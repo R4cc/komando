@@ -1,124 +1,122 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 566" width="860" height="566" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 480" width="860" height="480" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
 <title id="title">Komando, Windows Terminal, Tabby and MobaXterm benchmarks</title>
-<desc id="desc">Startup to visible window: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms; Memory, 1 idle SSH Session: Komando 29.7 MB, Windows Terminal 31.5 MB, Tabby 320 MB, MobaXterm 95.9 MB; Memory, 10 idle SSH Sessions: Komando 36.5 MB, Windows Terminal 132 MB, Tabby 384 MB, MobaXterm 140 MB; Print 1,000,000 coloured log lines: Komando 0.32 s, Windows Terminal 1.41 s, Tabby 3.67 s, MobaXterm 41.0 s. Lower is better. Bars are medians, whiskers the fastest and slowest run. Each panel has its own zero-based scale.</desc>
-<rect width="860" height="566" rx="12" fill="#ffffff"/>
+<desc id="desc">Startup to visible window: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms; Memory, 1 idle SSH Session: Komando 29.7 MB, Windows Terminal 31.5 MB, Tabby 320 MB, MobaXterm 95.9 MB; Memory, 10 idle SSH Sessions: Komando 36.5 MB, Windows Terminal 132 MB, Tabby 384 MB, MobaXterm 140 MB; Print 1,000,000 coloured log lines: Komando 0.32 s, Windows Terminal 1.41 s, Tabby 3.67 s, MobaXterm 41.0 s. Lower is better. Bars are medians, whiskers the fastest and slowest run. Each panel has its own zero-based scale; a bar far beyond the others is cut off at the end of the axis.</desc>
+<rect width="860" height="480" rx="12" fill="#ffffff"/>
 <text x="24" y="38" fill="#1f2328" font-size="17" font-weight="600">SSH terminals on Windows 11, lower is better</text>
-<text x="24" y="60" fill="#59636e" font-size="13">Bars show the median; whiskers span the fastest and slowest run. Each panel has its own scale, starting at zero.</text>
-<rect x="24" y="80" width="12" height="12" rx="3" fill="#2a78d6"/>
-<text x="42" y="90.5" fill="#1f2328" font-size="13">Komando 0.9.2</text>
-<rect x="160.3" y="80" width="12" height="12" rx="3" fill="#eb6834"/>
-<text x="178.3" y="90.5" fill="#1f2328" font-size="13">Windows Terminal 1.25 + OpenSSH 9.5</text>
-<rect x="452.8" y="80" width="12" height="12" rx="3" fill="#1baf7a"/>
-<text x="470.8" y="90.5" fill="#1f2328" font-size="13">Tabby 1.0.238</text>
-<rect x="589.1" y="80" width="12" height="12" rx="3" fill="#eda100"/>
-<text x="607.1" y="90.5" fill="#1f2328" font-size="13">MobaXterm 26.6</text>
-<text x="24.0" y="128" fill="#1f2328" font-size="14" font-weight="600">Startup to visible window <tspan fill="#59636e" font-weight="400">(ms)</tspan></text>
-<line x1="142.0" y1="142" x2="142.0" y2="262" stroke="#c8d1da" stroke-width="1"/>
-<text x="142.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">0</text>
-<line x1="194.0" y1="142" x2="194.0" y2="262" stroke="#eaeef2" stroke-width="1"/>
-<text x="194.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">200</text>
-<line x1="246.0" y1="142" x2="246.0" y2="262" stroke="#eaeef2" stroke-width="1"/>
-<text x="246.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">400</text>
-<line x1="298.0" y1="142" x2="298.0" y2="262" stroke="#eaeef2" stroke-width="1"/>
-<text x="298.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">600</text>
-<line x1="350.0" y1="142" x2="350.0" y2="262" stroke="#eaeef2" stroke-width="1"/>
-<text x="350.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">800</text>
-<text x="24.0" y="161.5" fill="#59636e" font-size="12.5">Komando</text>
-<path d="M142.00,148.00 H177.93 A4.00,4.00 0 0 1 181.93,152.00 V162.00 A4.00,4.00 0 0 1 177.93,166.00 H142.00 Z" fill="#2a78d6"><title>Komando 0.9.2: median 154 ms, range 138 ms to 156 ms, 10 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="178.00" y1="157.0" x2="182.67" y2="157.0"/><line x1="178.00" y1="153.0" x2="178.00" y2="161.0"/><line x1="182.67" y1="153.0" x2="182.67" y2="161.0"/></g>
-<text x="189.67" y="161.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">154 ms</text>
-<text x="24.0" y="191.5" fill="#59636e" font-size="12.5">Windows Terminal</text>
-<path d="M142.00,178.00 H198.56 A4.00,4.00 0 0 1 202.56,182.00 V192.00 A4.00,4.00 0 0 1 198.56,196.00 H142.00 Z" fill="#eb6834"><title>Windows Terminal 1.25: median 233 ms, range 217 ms to 246 ms, 10 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="198.44" y1="187.0" x2="206.09" y2="187.0"/><line x1="198.44" y1="183.0" x2="198.44" y2="191.0"/><line x1="206.09" y1="183.0" x2="206.09" y2="191.0"/></g>
-<text x="213.09" y="191.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">233 ms</text>
-<text x="24.0" y="221.5" fill="#59636e" font-size="12.5">Tabby</text>
-<path d="M142.00,208.00 H321.21 A4.00,4.00 0 0 1 325.21,212.00 V222.00 A4.00,4.00 0 0 1 321.21,226.00 H142.00 Z" fill="#1baf7a"><title>Tabby 1.0.238: median 705 ms, range 680 ms to 715 ms, 10 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="318.69" y1="217.0" x2="327.92" y2="217.0"/><line x1="318.69" y1="213.0" x2="318.69" y2="221.0"/><line x1="327.92" y1="213.0" x2="327.92" y2="221.0"/></g>
-<text x="334.92" y="221.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">705 ms</text>
-<text x="24.0" y="251.5" fill="#59636e" font-size="12.5">MobaXterm</text>
-<path d="M142.00,238.00 H313.77 A4.00,4.00 0 0 1 317.77,242.00 V252.00 A4.00,4.00 0 0 1 313.77,256.00 H142.00 Z" fill="#eda100"><title>MobaXterm 26.6: median 676 ms, range 665 ms to 725 ms, 10 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="314.96" y1="247.0" x2="330.58" y2="247.0"/><line x1="314.96" y1="243.0" x2="314.96" y2="251.0"/><line x1="330.58" y1="243.0" x2="330.58" y2="251.0"/></g>
-<text x="337.58" y="251.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">676 ms</text>
-<text x="444.0" y="128" fill="#1f2328" font-size="14" font-weight="600">Memory, 1 idle SSH Session <tspan fill="#59636e" font-weight="400">(MB)</tspan></text>
-<line x1="562.0" y1="142" x2="562.0" y2="262" stroke="#c8d1da" stroke-width="1"/>
-<text x="562.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">0</text>
-<line x1="614.0" y1="142" x2="614.0" y2="262" stroke="#eaeef2" stroke-width="1"/>
-<text x="614.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">100</text>
-<line x1="666.0" y1="142" x2="666.0" y2="262" stroke="#eaeef2" stroke-width="1"/>
-<text x="666.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">200</text>
-<line x1="718.0" y1="142" x2="718.0" y2="262" stroke="#eaeef2" stroke-width="1"/>
-<text x="718.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">300</text>
-<line x1="770.0" y1="142" x2="770.0" y2="262" stroke="#eaeef2" stroke-width="1"/>
-<text x="770.0" y="278" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">400</text>
-<text x="444.0" y="161.5" fill="#59636e" font-size="12.5">Komando</text>
-<path d="M562.00,148.00 H573.47 A4.00,4.00 0 0 1 577.47,152.00 V162.00 A4.00,4.00 0 0 1 573.47,166.00 H562.00 Z" fill="#2a78d6"><title>Komando 0.9.2: median 29.7 MB, range 29.4 MB to 30.3 MB, 15 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="577.27" y1="157.0" x2="577.74" y2="157.0"/><line x1="577.27" y1="153.0" x2="577.27" y2="161.0"/><line x1="577.74" y1="153.0" x2="577.74" y2="161.0"/></g>
-<text x="584.74" y="161.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">29.7 MB</text>
-<text x="444.0" y="191.5" fill="#59636e" font-size="12.5">Windows Terminal</text>
-<path d="M562.00,178.00 H574.39 A4.00,4.00 0 0 1 578.39,182.00 V192.00 A4.00,4.00 0 0 1 574.39,196.00 H562.00 Z" fill="#eb6834"><title>Windows Terminal 1.25: median 31.5 MB, range 31.4 MB to 31.8 MB, 15 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="578.32" y1="187.0" x2="578.54" y2="187.0"/><line x1="578.32" y1="183.0" x2="578.32" y2="191.0"/><line x1="578.54" y1="183.0" x2="578.54" y2="191.0"/></g>
-<text x="585.54" y="191.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">31.5 MB</text>
-<text x="444.0" y="221.5" fill="#59636e" font-size="12.5">Tabby</text>
-<path d="M562.00,208.00 H724.26 A4.00,4.00 0 0 1 728.26,212.00 V222.00 A4.00,4.00 0 0 1 724.26,226.00 H562.00 Z" fill="#1baf7a"><title>Tabby 1.0.238: median 320 MB, range 319 MB to 321 MB, 15 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="727.77" y1="217.0" x2="728.83" y2="217.0"/><line x1="727.77" y1="213.0" x2="727.77" y2="221.0"/><line x1="728.83" y1="213.0" x2="728.83" y2="221.0"/></g>
-<text x="735.83" y="221.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">320 MB</text>
-<text x="444.0" y="251.5" fill="#59636e" font-size="12.5">MobaXterm</text>
-<path d="M562.00,238.00 H607.88 A4.00,4.00 0 0 1 611.88,242.00 V252.00 A4.00,4.00 0 0 1 607.88,256.00 H562.00 Z" fill="#eda100"><title>MobaXterm 26.6: median 95.9 MB, range 95.6 MB to 96.4 MB, 15 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="611.72" y1="247.0" x2="612.11" y2="247.0"/><line x1="611.72" y1="243.0" x2="611.72" y2="251.0"/><line x1="612.11" y1="243.0" x2="612.11" y2="251.0"/></g>
-<text x="619.11" y="251.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">95.9 MB</text>
-<text x="24.0" y="328" fill="#1f2328" font-size="14" font-weight="600">Memory, 10 idle SSH Sessions <tspan fill="#59636e" font-weight="400">(MB)</tspan></text>
-<line x1="142.0" y1="342" x2="142.0" y2="462" stroke="#c8d1da" stroke-width="1"/>
-<text x="142.0" y="478" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">0</text>
-<line x1="194.0" y1="342" x2="194.0" y2="462" stroke="#eaeef2" stroke-width="1"/>
-<text x="194.0" y="478" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">100</text>
-<line x1="246.0" y1="342" x2="246.0" y2="462" stroke="#eaeef2" stroke-width="1"/>
-<text x="246.0" y="478" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">200</text>
-<line x1="298.0" y1="342" x2="298.0" y2="462" stroke="#eaeef2" stroke-width="1"/>
-<text x="298.0" y="478" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">300</text>
-<line x1="350.0" y1="342" x2="350.0" y2="462" stroke="#eaeef2" stroke-width="1"/>
-<text x="350.0" y="478" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">400</text>
-<text x="24.0" y="361.5" fill="#59636e" font-size="12.5">Komando</text>
-<path d="M142.00,348.00 H157.00 A4.00,4.00 0 0 1 161.00,352.00 V362.00 A4.00,4.00 0 0 1 157.00,366.00 H142.00 Z" fill="#2a78d6"><title>Komando 0.9.2: median 36.5 MB, range 36.2 MB to 37.1 MB, 15 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="160.81" y1="357.0" x2="161.27" y2="357.0"/><line x1="160.81" y1="353.0" x2="160.81" y2="361.0"/><line x1="161.27" y1="353.0" x2="161.27" y2="361.0"/></g>
-<text x="168.27" y="361.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">36.5 MB</text>
-<text x="24.0" y="391.5" fill="#59636e" font-size="12.5">Windows Terminal</text>
-<path d="M142.00,378.00 H206.41 A4.00,4.00 0 0 1 210.41,382.00 V392.00 A4.00,4.00 0 0 1 206.41,396.00 H142.00 Z" fill="#eb6834"><title>Windows Terminal 1.25: median 132 MB, range 130 MB to 132 MB, 15 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="209.77" y1="387.0" x2="210.84" y2="387.0"/><line x1="209.77" y1="383.0" x2="209.77" y2="391.0"/><line x1="210.84" y1="383.0" x2="210.84" y2="391.0"/></g>
-<text x="217.84" y="391.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">132 MB</text>
-<text x="24.0" y="421.5" fill="#59636e" font-size="12.5">Tabby</text>
-<path d="M142.00,408.00 H337.60 A4.00,4.00 0 0 1 341.60,412.00 V422.00 A4.00,4.00 0 0 1 337.60,426.00 H142.00 Z" fill="#1baf7a"><title>Tabby 1.0.238: median 384 MB, range 378 MB to 386 MB, 15 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="338.70" y1="417.0" x2="342.74" y2="417.0"/><line x1="338.70" y1="413.0" x2="338.70" y2="421.0"/><line x1="342.74" y1="413.0" x2="342.74" y2="421.0"/></g>
-<text x="349.74" y="421.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">384 MB</text>
-<text x="24.0" y="451.5" fill="#59636e" font-size="12.5">MobaXterm</text>
-<path d="M142.00,438.00 H210.65 A4.00,4.00 0 0 1 214.65,442.00 V452.00 A4.00,4.00 0 0 1 210.65,456.00 H142.00 Z" fill="#eda100"><title>MobaXterm 26.6: median 140 MB, range 140 MB to 140 MB, 15 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="214.65" y1="447.0" x2="214.83" y2="447.0"/><line x1="214.65" y1="443.0" x2="214.65" y2="451.0"/><line x1="214.83" y1="443.0" x2="214.83" y2="451.0"/></g>
-<text x="221.83" y="451.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">140 MB</text>
-<text x="444.0" y="328" fill="#1f2328" font-size="14" font-weight="600">Print 1,000,000 coloured log lines <tspan fill="#59636e" font-weight="400">(s)</tspan></text>
-<line x1="562.0" y1="342" x2="562.0" y2="462" stroke="#c8d1da" stroke-width="1"/>
-<text x="562.0" y="478" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">0</text>
-<line x1="631.3" y1="342" x2="631.3" y2="462" stroke="#eaeef2" stroke-width="1"/>
-<text x="631.3" y="478" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">20</text>
-<line x1="700.7" y1="342" x2="700.7" y2="462" stroke="#eaeef2" stroke-width="1"/>
-<text x="700.7" y="478" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">40</text>
-<line x1="770.0" y1="342" x2="770.0" y2="462" stroke="#eaeef2" stroke-width="1"/>
-<text x="770.0" y="478" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">60</text>
-<text x="444.0" y="361.5" fill="#59636e" font-size="12.5">Komando</text>
-<path d="M562.00,348.00 H562.00 A1.10,1.10 0 0 1 563.10,349.10 V364.90 A1.10,1.10 0 0 1 562.00,366.00 H562.00 Z" fill="#2a78d6"><title>Komando 0.9.2: median 0.32 s, range 0.29 s to 0.41 s, 10 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="563.02" y1="357.0" x2="563.42" y2="357.0"/><line x1="563.02" y1="353.0" x2="563.02" y2="361.0"/><line x1="563.42" y1="353.0" x2="563.42" y2="361.0"/></g>
-<text x="570.42" y="361.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">0.32 s</text>
-<text x="444.0" y="391.5" fill="#59636e" font-size="12.5">Windows Terminal</text>
-<path d="M562.00,378.00 H562.89 A4.00,4.00 0 0 1 566.89,382.00 V392.00 A4.00,4.00 0 0 1 562.89,396.00 H562.00 Z" fill="#eb6834"><title>Windows Terminal 1.25: median 1.41 s, range 1.25 s to 1.88 s, 10 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="566.34" y1="387.0" x2="568.53" y2="387.0"/><line x1="566.34" y1="383.0" x2="566.34" y2="391.0"/><line x1="568.53" y1="383.0" x2="568.53" y2="391.0"/></g>
-<text x="575.53" y="391.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">1.41 s</text>
-<text x="444.0" y="421.5" fill="#59636e" font-size="12.5">Tabby</text>
-<path d="M562.00,408.00 H570.72 A4.00,4.00 0 0 1 574.72,412.00 V422.00 A4.00,4.00 0 0 1 570.72,426.00 H562.00 Z" fill="#1baf7a"><title>Tabby 1.0.238: median 3.67 s, range 3.64 s to 3.90 s, 10 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="574.62" y1="417.0" x2="575.52" y2="417.0"/><line x1="574.62" y1="413.0" x2="574.62" y2="421.0"/><line x1="575.52" y1="413.0" x2="575.52" y2="421.0"/></g>
-<text x="582.52" y="421.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">3.67 s</text>
-<text x="444.0" y="451.5" fill="#59636e" font-size="12.5">MobaXterm</text>
-<path d="M562.00,438.00 H700.18 A4.00,4.00 0 0 1 704.18,442.00 V452.00 A4.00,4.00 0 0 1 700.18,456.00 H562.00 Z" fill="#eda100"><title>MobaXterm 26.6: median 41.0 s, range 40.4 s to 48.4 s, 10 samples</title></path>
-<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="702.14" y1="447.0" x2="729.86" y2="447.0"/><line x1="702.14" y1="443.0" x2="702.14" y2="451.0"/><line x1="729.86" y1="443.0" x2="729.86" y2="451.0"/></g>
-<text x="736.86" y="451.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">41.0 s</text>
-<text x="24" y="510" fill="#59636e" font-size="12">Windows 11, Ryzen 7 9800X3D, RTX 5070 Ti, 32 GB, measured 2026-11-27 (MobaXterm 2026-11-28). Loopback SSH server, 107 × 40 grid.</text>
-<text x="24" y="527" fill="#59636e" font-size="12">Startup: 10 warm launches. Memory: private working set of every process, 3 launches × 5 samples. Log lines: 10 runs of 100.8 MB.</text>
-<text x="24" y="544" fill="#59636e" font-size="12">Built-in SSH clients, except Windows Terminal (ssh.exe via ConPTY). 100,000-line Scrollback; MobaXterm keeps its 360,000.</text>
+<rect x="24" y="58" width="12" height="12" rx="3" fill="#2a78d6"/>
+<text x="42" y="68.5" fill="#1f2328" font-size="13">Komando 0.9.2</text>
+<rect x="160.3" y="58" width="12" height="12" rx="3" fill="#eb6834"/>
+<text x="178.3" y="68.5" fill="#1f2328" font-size="13">Windows Terminal 1.25 + OpenSSH 9.5</text>
+<rect x="452.8" y="58" width="12" height="12" rx="3" fill="#1baf7a"/>
+<text x="470.8" y="68.5" fill="#1f2328" font-size="13">Tabby 1.0.238</text>
+<rect x="589.1" y="58" width="12" height="12" rx="3" fill="#eda100"/>
+<text x="607.1" y="68.5" fill="#1f2328" font-size="13">MobaXterm 26.6</text>
+<text x="24.0" y="106" fill="#1f2328" font-size="14" font-weight="600">Startup to visible window <tspan fill="#59636e" font-weight="400">(ms)</tspan></text>
+<line x1="142.0" y1="120" x2="142.0" y2="240" stroke="#c8d1da" stroke-width="1"/>
+<text x="142.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="194.0" y1="120" x2="194.0" y2="240" stroke="#eaeef2" stroke-width="1"/>
+<text x="194.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="246.0" y1="120" x2="246.0" y2="240" stroke="#eaeef2" stroke-width="1"/>
+<text x="246.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">400</text>
+<line x1="298.0" y1="120" x2="298.0" y2="240" stroke="#eaeef2" stroke-width="1"/>
+<text x="298.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">600</text>
+<line x1="350.0" y1="120" x2="350.0" y2="240" stroke="#eaeef2" stroke-width="1"/>
+<text x="350.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">800</text>
+<text x="24.0" y="139.5" fill="#59636e" font-size="12.5">Komando</text>
+<path d="M142.00,126.00 H177.93 A4.00,4.00 0 0 1 181.93,130.00 V140.00 A4.00,4.00 0 0 1 177.93,144.00 H142.00 Z" fill="#2a78d6"><title>Komando 0.9.2: median 154 ms, range 138 ms to 156 ms, 10 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="178.00" y1="135.0" x2="182.67" y2="135.0"/><line x1="178.00" y1="131.0" x2="178.00" y2="139.0"/><line x1="182.67" y1="131.0" x2="182.67" y2="139.0"/></g>
+<text x="189.67" y="139.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">154 ms</text>
+<text x="24.0" y="169.5" fill="#59636e" font-size="12.5">Windows Terminal</text>
+<path d="M142.00,156.00 H198.56 A4.00,4.00 0 0 1 202.56,160.00 V170.00 A4.00,4.00 0 0 1 198.56,174.00 H142.00 Z" fill="#eb6834"><title>Windows Terminal 1.25: median 233 ms, range 217 ms to 246 ms, 10 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="198.44" y1="165.0" x2="206.09" y2="165.0"/><line x1="198.44" y1="161.0" x2="198.44" y2="169.0"/><line x1="206.09" y1="161.0" x2="206.09" y2="169.0"/></g>
+<text x="213.09" y="169.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">233 ms</text>
+<text x="24.0" y="199.5" fill="#59636e" font-size="12.5">Tabby</text>
+<path d="M142.00,186.00 H321.21 A4.00,4.00 0 0 1 325.21,190.00 V200.00 A4.00,4.00 0 0 1 321.21,204.00 H142.00 Z" fill="#1baf7a"><title>Tabby 1.0.238: median 705 ms, range 680 ms to 715 ms, 10 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="318.69" y1="195.0" x2="327.92" y2="195.0"/><line x1="318.69" y1="191.0" x2="318.69" y2="199.0"/><line x1="327.92" y1="191.0" x2="327.92" y2="199.0"/></g>
+<text x="334.92" y="199.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">705 ms</text>
+<text x="24.0" y="229.5" fill="#59636e" font-size="12.5">MobaXterm</text>
+<path d="M142.00,216.00 H313.77 A4.00,4.00 0 0 1 317.77,220.00 V230.00 A4.00,4.00 0 0 1 313.77,234.00 H142.00 Z" fill="#eda100"><title>MobaXterm 26.6: median 676 ms, range 665 ms to 725 ms, 10 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="314.96" y1="225.0" x2="330.58" y2="225.0"/><line x1="314.96" y1="221.0" x2="314.96" y2="229.0"/><line x1="330.58" y1="221.0" x2="330.58" y2="229.0"/></g>
+<text x="337.58" y="229.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">676 ms</text>
+<text x="444.0" y="106" fill="#1f2328" font-size="14" font-weight="600">Memory, 1 idle SSH Session <tspan fill="#59636e" font-weight="400">(MB)</tspan></text>
+<line x1="562.0" y1="120" x2="562.0" y2="240" stroke="#c8d1da" stroke-width="1"/>
+<text x="562.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="614.0" y1="120" x2="614.0" y2="240" stroke="#eaeef2" stroke-width="1"/>
+<text x="614.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">100</text>
+<line x1="666.0" y1="120" x2="666.0" y2="240" stroke="#eaeef2" stroke-width="1"/>
+<text x="666.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="718.0" y1="120" x2="718.0" y2="240" stroke="#eaeef2" stroke-width="1"/>
+<text x="718.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">300</text>
+<line x1="770.0" y1="120" x2="770.0" y2="240" stroke="#eaeef2" stroke-width="1"/>
+<text x="770.0" y="256" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">400</text>
+<text x="444.0" y="139.5" fill="#59636e" font-size="12.5">Komando</text>
+<path d="M562.00,126.00 H573.47 A4.00,4.00 0 0 1 577.47,130.00 V140.00 A4.00,4.00 0 0 1 573.47,144.00 H562.00 Z" fill="#2a78d6"><title>Komando 0.9.2: median 29.7 MB, range 29.4 MB to 30.3 MB, 15 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="577.27" y1="135.0" x2="577.74" y2="135.0"/><line x1="577.27" y1="131.0" x2="577.27" y2="139.0"/><line x1="577.74" y1="131.0" x2="577.74" y2="139.0"/></g>
+<text x="584.74" y="139.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">29.7 MB</text>
+<text x="444.0" y="169.5" fill="#59636e" font-size="12.5">Windows Terminal</text>
+<path d="M562.00,156.00 H574.39 A4.00,4.00 0 0 1 578.39,160.00 V170.00 A4.00,4.00 0 0 1 574.39,174.00 H562.00 Z" fill="#eb6834"><title>Windows Terminal 1.25: median 31.5 MB, range 31.4 MB to 31.8 MB, 15 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="578.32" y1="165.0" x2="578.54" y2="165.0"/><line x1="578.32" y1="161.0" x2="578.32" y2="169.0"/><line x1="578.54" y1="161.0" x2="578.54" y2="169.0"/></g>
+<text x="585.54" y="169.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">31.5 MB</text>
+<text x="444.0" y="199.5" fill="#59636e" font-size="12.5">Tabby</text>
+<path d="M562.00,186.00 H724.26 A4.00,4.00 0 0 1 728.26,190.00 V200.00 A4.00,4.00 0 0 1 724.26,204.00 H562.00 Z" fill="#1baf7a"><title>Tabby 1.0.238: median 320 MB, range 319 MB to 321 MB, 15 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="727.77" y1="195.0" x2="728.83" y2="195.0"/><line x1="727.77" y1="191.0" x2="727.77" y2="199.0"/><line x1="728.83" y1="191.0" x2="728.83" y2="199.0"/></g>
+<text x="735.83" y="199.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">320 MB</text>
+<text x="444.0" y="229.5" fill="#59636e" font-size="12.5">MobaXterm</text>
+<path d="M562.00,216.00 H607.88 A4.00,4.00 0 0 1 611.88,220.00 V230.00 A4.00,4.00 0 0 1 607.88,234.00 H562.00 Z" fill="#eda100"><title>MobaXterm 26.6: median 95.9 MB, range 95.6 MB to 96.4 MB, 15 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="611.72" y1="225.0" x2="612.11" y2="225.0"/><line x1="611.72" y1="221.0" x2="611.72" y2="229.0"/><line x1="612.11" y1="221.0" x2="612.11" y2="229.0"/></g>
+<text x="619.11" y="229.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">95.9 MB</text>
+<text x="24.0" y="306" fill="#1f2328" font-size="14" font-weight="600">Memory, 10 idle SSH Sessions <tspan fill="#59636e" font-weight="400">(MB)</tspan></text>
+<line x1="142.0" y1="320" x2="142.0" y2="440" stroke="#c8d1da" stroke-width="1"/>
+<text x="142.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="194.0" y1="320" x2="194.0" y2="440" stroke="#eaeef2" stroke-width="1"/>
+<text x="194.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">100</text>
+<line x1="246.0" y1="320" x2="246.0" y2="440" stroke="#eaeef2" stroke-width="1"/>
+<text x="246.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">200</text>
+<line x1="298.0" y1="320" x2="298.0" y2="440" stroke="#eaeef2" stroke-width="1"/>
+<text x="298.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">300</text>
+<line x1="350.0" y1="320" x2="350.0" y2="440" stroke="#eaeef2" stroke-width="1"/>
+<text x="350.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">400</text>
+<text x="24.0" y="339.5" fill="#59636e" font-size="12.5">Komando</text>
+<path d="M142.00,326.00 H157.00 A4.00,4.00 0 0 1 161.00,330.00 V340.00 A4.00,4.00 0 0 1 157.00,344.00 H142.00 Z" fill="#2a78d6"><title>Komando 0.9.2: median 36.5 MB, range 36.2 MB to 37.1 MB, 15 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="160.81" y1="335.0" x2="161.27" y2="335.0"/><line x1="160.81" y1="331.0" x2="160.81" y2="339.0"/><line x1="161.27" y1="331.0" x2="161.27" y2="339.0"/></g>
+<text x="168.27" y="339.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">36.5 MB</text>
+<text x="24.0" y="369.5" fill="#59636e" font-size="12.5">Windows Terminal</text>
+<path d="M142.00,356.00 H206.41 A4.00,4.00 0 0 1 210.41,360.00 V370.00 A4.00,4.00 0 0 1 206.41,374.00 H142.00 Z" fill="#eb6834"><title>Windows Terminal 1.25: median 132 MB, range 130 MB to 132 MB, 15 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="209.77" y1="365.0" x2="210.84" y2="365.0"/><line x1="209.77" y1="361.0" x2="209.77" y2="369.0"/><line x1="210.84" y1="361.0" x2="210.84" y2="369.0"/></g>
+<text x="217.84" y="369.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">132 MB</text>
+<text x="24.0" y="399.5" fill="#59636e" font-size="12.5">Tabby</text>
+<path d="M142.00,386.00 H337.60 A4.00,4.00 0 0 1 341.60,390.00 V400.00 A4.00,4.00 0 0 1 337.60,404.00 H142.00 Z" fill="#1baf7a"><title>Tabby 1.0.238: median 384 MB, range 378 MB to 386 MB, 15 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="338.70" y1="395.0" x2="342.74" y2="395.0"/><line x1="338.70" y1="391.0" x2="338.70" y2="399.0"/><line x1="342.74" y1="391.0" x2="342.74" y2="399.0"/></g>
+<text x="349.74" y="399.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">384 MB</text>
+<text x="24.0" y="429.5" fill="#59636e" font-size="12.5">MobaXterm</text>
+<path d="M142.00,416.00 H210.65 A4.00,4.00 0 0 1 214.65,420.00 V430.00 A4.00,4.00 0 0 1 210.65,434.00 H142.00 Z" fill="#eda100"><title>MobaXterm 26.6: median 140 MB, range 140 MB to 140 MB, 15 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="214.65" y1="425.0" x2="214.83" y2="425.0"/><line x1="214.65" y1="421.0" x2="214.65" y2="429.0"/><line x1="214.83" y1="421.0" x2="214.83" y2="429.0"/></g>
+<text x="221.83" y="429.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">140 MB</text>
+<text x="444.0" y="306" fill="#1f2328" font-size="14" font-weight="600">Print 1,000,000 coloured log lines <tspan fill="#59636e" font-weight="400">(s)</tspan></text>
+<line x1="562.0" y1="320" x2="562.0" y2="440" stroke="#c8d1da" stroke-width="1"/>
+<text x="562.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">0</text>
+<line x1="614.0" y1="320" x2="614.0" y2="440" stroke="#eaeef2" stroke-width="1"/>
+<text x="614.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">1</text>
+<line x1="666.0" y1="320" x2="666.0" y2="440" stroke="#eaeef2" stroke-width="1"/>
+<text x="666.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">2</text>
+<line x1="718.0" y1="320" x2="718.0" y2="440" stroke="#eaeef2" stroke-width="1"/>
+<text x="718.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">3</text>
+<line x1="770.0" y1="320" x2="770.0" y2="440" stroke="#eaeef2" stroke-width="1"/>
+<text x="770.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">4</text>
+<text x="444.0" y="339.5" fill="#59636e" font-size="12.5">Komando</text>
+<path d="M562.00,326.00 H574.49 A4.00,4.00 0 0 1 578.49,330.00 V340.00 A4.00,4.00 0 0 1 574.49,344.00 H562.00 Z" fill="#2a78d6"><title>Komando 0.9.2: median 0.32 s, range 0.29 s to 0.41 s, 10 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="577.29" y1="335.0" x2="583.37" y2="335.0"/><line x1="577.29" y1="331.0" x2="577.29" y2="339.0"/><line x1="583.37" y1="331.0" x2="583.37" y2="339.0"/></g>
+<text x="590.37" y="339.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">0.32 s</text>
+<text x="444.0" y="369.5" fill="#59636e" font-size="12.5">Windows Terminal</text>
+<path d="M562.00,356.00 H631.32 A4.00,4.00 0 0 1 635.32,360.00 V370.00 A4.00,4.00 0 0 1 631.32,374.00 H562.00 Z" fill="#eb6834"><title>Windows Terminal 1.25: median 1.41 s, range 1.25 s to 1.88 s, 10 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="627.14" y1="365.0" x2="659.93" y2="365.0"/><line x1="627.14" y1="361.0" x2="627.14" y2="369.0"/><line x1="659.93" y1="361.0" x2="659.93" y2="369.0"/></g>
+<text x="666.93" y="369.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">1.41 s</text>
+<text x="444.0" y="399.5" fill="#59636e" font-size="12.5">Tabby</text>
+<path d="M562.00,386.00 H748.79 A4.00,4.00 0 0 1 752.79,390.00 V400.00 A4.00,4.00 0 0 1 748.79,404.00 H562.00 Z" fill="#1baf7a"><title>Tabby 1.0.238: median 3.67 s, range 3.64 s to 3.90 s, 10 samples</title></path>
+<g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="751.31" y1="395.0" x2="764.78" y2="395.0"/><line x1="751.31" y1="391.0" x2="751.31" y2="399.0"/><line x1="764.78" y1="391.0" x2="764.78" y2="399.0"/></g>
+<text x="771.78" y="399.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">3.67 s</text>
+<text x="444.0" y="429.5" fill="#59636e" font-size="12.5">MobaXterm</text>
+<path d="M562.00,416.00 H766.00 A4.00,4.00 0 0 1 770.00,420.00 V430.00 A4.00,4.00 0 0 1 766.00,434.00 H562.00 Z" fill="#eda100"><title>MobaXterm 26.6: median 41.0 s, range 40.4 s to 48.4 s, 10 samples</title></path>
+<g stroke="#ffffff" stroke-width="2.5"><line x1="745.00" y1="435.00" x2="751.00" y2="415.00"/><line x1="752.00" y1="435.00" x2="758.00" y2="415.00"/></g>
+<text x="777.00" y="429.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">41.0 s</text>
 </svg>

@@ -110,8 +110,8 @@ def chart(summary, environment, dark):
     panel_w = (width - 2 * pad - gap) / 2
     name_w, value_w, band, bar = 118, 66, 30, 18
     panel_h = 26 + len(APPS) * band + 26
-    top = 118
-    height = top + 2 * panel_h + gap + 76
+    top = 96
+    height = top + 2 * panel_h + gap + 12
 
     def value_text(key, value, unit, digits):
         # At most three significant figures: 30.0 MB, 321 MB.
@@ -126,24 +126,28 @@ def chart(summary, environment, dark):
            f'sans-serif" role="img" aria-labelledby="title desc">',
            '<title id="title">Komando, Windows Terminal, Tabby and MobaXterm benchmarks</title>',
            f'<desc id="desc">{escape(alt)}. Lower is better. Bars are medians, whiskers the fastest '
-           f'and slowest run. Each panel has its own zero-based scale.</desc>',
+           f'and slowest run. Each panel has its own zero-based scale; a bar far beyond the others '
+           f'is cut off at the end of the axis.</desc>',
            # An explicit surface keeps the text readable where GitHub's theme selectors are ignored.
            f'<rect width="{width}" height="{height}" rx="12" fill="{c["surface"]}"/>',
            f'<text x="{pad}" y="38" fill="{c["text"]}" font-size="17" font-weight="600">'
-           f'SSH terminals on Windows 11, lower is better</text>',
-           f'<text x="{pad}" y="60" fill="{c["muted"]}" font-size="13">Bars show the median; whiskers '
-           f'span the fastest and slowest run. Each panel has its own scale, starting at zero.</text>']
+           f'SSH terminals on Windows 11, lower is better</text>']
     x = pad
     for app in APPS:
         label = f"{NAMES[app]} {versions[app]}" + (" + OpenSSH 9.5" if app == "wt" else "")
-        out += [f'<rect x="{x}" y="80" width="12" height="12" rx="3" fill="{c["series"][app]}"/>',
-                f'<text x="{x + 18}" y="90.5" fill="{c["text"]}" font-size="13">{escape(label)}</text>']
+        out += [f'<rect x="{x}" y="58" width="12" height="12" rx="3" fill="{c["series"][app]}"/>',
+                f'<text x="{x + 18}" y="68.5" fill="{c["text"]}" font-size="13">{escape(label)}</text>']
         x += 18 + 7.1 * len(label) + 26
     for index, (label, key, div, unit, digits) in enumerate(METRICS):
         px = pad + (index % 2) * (panel_w + gap)
         py = top + (index // 2) * (panel_h + gap)
         x0, x1 = px + name_w, px + panel_w - value_w
-        ticks = nice_ticks(max(summary[app][key]["max"] / div for app in APPS))
+        # An application more than four times slower than all others would squash their bars, so
+        # the scale leaves it out and its bar is cut off at the end of the axis.
+        highs = {app: summary[app][key]["max"] / div for app in APPS}
+        off_chart = {app for app in APPS
+                     if highs[app] > 4 * max(v for other, v in highs.items() if other != app)}
+        ticks = nice_ticks(max(v for app, v in highs.items() if app not in off_chart))
         scale = (x1 - x0) / ticks[-1]
         plot_top, plot_bottom = py + 24, py + 24 + len(APPS) * band
         out.append(f'<text x="{px}" y="{py + 10}" fill="{c["text"]}" font-size="14" font-weight="600">'
@@ -158,7 +162,7 @@ def chart(summary, environment, dark):
             m = summary[app][key]
             median, low, high = m["median"] / div, m["min"] / div, m["max"] / div
             cy = plot_top + row * band + band / 2
-            end = x0 + median * scale
+            end = x1 if app in off_chart else x0 + median * scale
             r = min(4, end - x0)
             tip = (f'{NAMES[app]} {versions[app]}: median {value_text(key, median, unit, digits)}, '
                    f'range {value_text(key, low, unit, digits)} to {value_text(key, high, unit, digits)}, '
@@ -167,23 +171,23 @@ def chart(summary, environment, dark):
                     f'<path d="M{x0:.2f},{cy - bar / 2:.2f} H{end - r:.2f} A{r:.2f},{r:.2f} 0 0 1 {end:.2f},'
                     f'{cy - bar / 2 + r:.2f} V{cy + bar / 2 - r:.2f} A{r:.2f},{r:.2f} 0 0 1 {end - r:.2f},'
                     f'{cy + bar / 2:.2f} H{x0:.2f} Z" fill="{c["series"][app]}"><title>{escape(tip)}</title></path>']
-            lx, hx = x0 + low * scale, x0 + high * scale
-            out += [f'<g stroke="{c["whisker"]}" stroke-width="1.5" stroke-linecap="round" opacity="0.85">'
-                    f'<line x1="{lx:.2f}" y1="{cy}" x2="{hx:.2f}" y2="{cy}"/>'
-                    f'<line x1="{lx:.2f}" y1="{cy - 4}" x2="{lx:.2f}" y2="{cy + 4}"/>'
-                    f'<line x1="{hx:.2f}" y1="{cy - 4}" x2="{hx:.2f}" y2="{cy + 4}"/></g>',
-                    f'<text x="{max(end, hx) + 7:.2f}" y="{cy + 4.5}" fill="{c["text"]}" font-size="12.5" '
-                    f'font-weight="600" style="font-variant-numeric: tabular-nums">'
-                    f'{value_text(key, median, unit, digits)}</text>']
-    lines = [f"{environment['machine_short']}, measured {DATE} (MobaXterm {DATES['mobaxterm']}). "
-             "Loopback SSH server, 107 × 40 grid.",
-             "Startup: 10 warm launches. Memory: private working set of every process, 3 launches × 5 samples. "
-             "Log lines: 10 runs of 100.8 MB.",
-             "Built-in SSH clients, except Windows Terminal (ssh.exe via ConPTY). 100,000-line Scrollback; "
-             "MobaXterm keeps its 360,000."]
-    out += [f'<text x="{pad}" y="{height - 56 + i * 17}" fill="{c["muted"]}" font-size="12">{escape(line)}</text>'
-            for i, line in enumerate(lines)] + ['</svg>']
-    return "\n".join(out) + "\n"
+            if app in off_chart:
+                # A break mark: two slanted cuts in the surface colour near the bar's end.
+                out.append(f'<g stroke="{c["surface"]}" stroke-width="2.5">' + "".join(
+                    f'<line x1="{bx - 3:.2f}" y1="{cy + bar / 2 + 1:.2f}" x2="{bx + 3:.2f}" '
+                    f'y2="{cy - bar / 2 - 1:.2f}"/>' for bx in (x1 - 22, x1 - 15)) + '</g>')
+                label_x = end
+            else:
+                lx, hx = x0 + low * scale, x0 + high * scale
+                out.append(f'<g stroke="{c["whisker"]}" stroke-width="1.5" stroke-linecap="round" opacity="0.85">'
+                           f'<line x1="{lx:.2f}" y1="{cy}" x2="{hx:.2f}" y2="{cy}"/>'
+                           f'<line x1="{lx:.2f}" y1="{cy - 4}" x2="{lx:.2f}" y2="{cy + 4}"/>'
+                           f'<line x1="{hx:.2f}" y1="{cy - 4}" x2="{hx:.2f}" y2="{cy + 4}"/></g>')
+                label_x = max(end, hx)
+            out.append(f'<text x="{label_x + 7:.2f}" y="{cy + 4.5}" fill="{c["text"]}" font-size="12.5" '
+                       f'font-weight="600" style="font-variant-numeric: tabular-nums">'
+                       f'{value_text(key, median, unit, digits)}</text>')
+    return "\n".join(out + ['</svg>']) + "\n"
 
 
 if __name__ == "__main__":

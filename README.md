@@ -14,7 +14,7 @@ Your servers, files and remote desktops organized into projects.
 ![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-GPU%20rendered-000000?logo=rust)
 
-**[Download](#download)** · [Features](#features) · [Performance](#performance) · [Changelog](CHANGELOG.md)
+**[Download](#download)** · [Performance](#performance) · [Features](#features) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -31,58 +31,89 @@ Your servers, files and remote desktops organized into projects.
   - SSH, SFTP, RDP and VNC, a key vault and log highlighting.
   - Startup commands, jump hosts, port forwarding, sudo without retyping.
 
+## Performance
+
+Komando is built in Rust for fast startup, low memory use and responsive SSH sessions.
+
+<p align="center">
+  <img src="assets/benchmark-dark.svg#gh-dark-mode-only" width="860" alt="Bar charts, lower is better. Window on screen after launch: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms. Memory with 1 idle SSH Session: 29.7, 31.5, 320 and 95.9 MB. With 10 Sessions: 36.5, 132, 384 and 140 MB. 1,000,000 coloured log lines: 0.32, 1.41, 3.67 and 41.0 seconds; MobaXterm's bar runs off the chart.">
+  <img src="assets/benchmark-light.svg#gh-light-mode-only" width="860" alt="Bar charts, lower is better. Window on screen after launch: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms. Memory with 1 idle SSH Session: 29.7, 31.5, 320 and 95.9 MB. With 10 Sessions: 36.5, 132, 384 and 140 MB. 1,000,000 coloured log lines: 0.32, 1.41, 3.67 and 41.0 seconds; MobaXterm's bar runs off the chart.">
+</p>
+
+<p align="center"><sub>Medians, measured on one Windows 11 PC. <a href="docs/benchmarks.md">How the benchmarks were made.</a></sub></p>
+
+<details>
+<summary>Results as a table</summary>
+<br>
+
+| Median, lower is better | Komando | Windows Terminal + OpenSSH | Tabby | MobaXterm |
+|---|---:|---:|---:|---:|
+| Window on screen after launch | **154 ms** | 233 ms | 705 ms | 676 ms |
+| Memory, 1 idle SSH Session | **29.7 MB** | 31.5 MB | 320 MB | 95.9 MB |
+| Memory, 10 idle SSH Sessions | **36.5 MB** | 132 MB | 384 MB | 140 MB |
+| Processes, 10 Sessions | **1** | 21 | 5 | 16 |
+| 1,000,000 coloured log lines | **0.32 s** | 1.41 s | 3.67 s | 41.0 s |
+
+</details>
+
+### On slow and distant connections
+
+We have optimized throughput and input performance over simulated slow links:
+
+| Metric | Result |
+|---|---:|
+| Output after Ctrl+C during a flood, 10 Mbit/s, 30 ms | **0.1 s** |
+| Output after Ctrl+C during a flood, 100 Mbit/s, 50 ms | **0.1 s** |
+| Extra delay on each key while a file uploads, 10 Mbit/s, 30 ms | **25 ms** |
+| A million log lines from a Host 25 ms behind a Jump Host 25 ms away | **1.5 s** |
+
 ## Download
 
-| | | |
-|---|---|---|
-| **Windows installer** | `Komando-<version>-x64.msi` | Recommended. Install for yourself (no admin rights) or for every user of the PC. Updates in one click. |
-| **Windows portable** | `Komando-<version>-x64.exe` | One file, nothing to install. Put it anywhere and run it. |
-| **Linux** | `Komando-<version>-linux-x86_64.tar.gz` | Unpack it and run `./install.sh` to add Komando to your app menu for your user (it goes in `~/.local`), or run `./komando` from the folder. Built for X11 and Wayland. Needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and libxcb, libxkbcommon and libxkbcommon-x11 (`libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0` on Debian and Ubuntu, which desktops normally have). |
-| **macOS** | `Komando-<version>-macos-arm64.dmg` | Open it and drag Komando to Applications. macOS 12 or later on Apple Silicon. |
-
 **[⬇ Get the latest release](https://github.com/R4cc/komando/releases/latest)** and pick a file
-under **Assets**. On Linux and macOS, Komando tells you when a new version is out and opens its
-release page; you install it yourself for now.
+under **Assets**:
+
+| | |
+|---|---|
+| **Windows installer** (recommended) | `Komando-<version>-x64.msi`. Installs for you without admin rights, or for every user; updates in one click. |
+| **Windows portable** | `Komando-<version>-x64.exe`. One file, nothing to install. |
+| **Linux** x86_64, X11 and Wayland | `Komando-<version>-linux-x86_64.tar.gz`. Run `./install.sh`, or `./komando` from the folder. |
+| **macOS 12+** on Apple Silicon | `Komando-<version>-macos-arm64.dmg`. Drag Komando to Applications. |
+
+Coming from Tabby, MobaXterm or `ssh`? **Settings → Import** brings your hosts over.
 
 <details>
-<summary><b>Windows SmartScreen warns about the portable EXE</b></summary>
+<summary><b>Install notes: SmartScreen, macOS, Linux libraries, updates and your data</b></summary>
 <br>
 
-Komando isn't code-signed yet, so Windows warns about the downloaded `.exe`. Right-click it →
-**Properties** → tick **Unblock** → **OK**, or in PowerShell from its folder:
+**Windows SmartScreen warns about the portable EXE.** Komando isn't code-signed yet. Right-click
+it → **Properties** → tick **Unblock** → **OK**, or run `Unblock-File .\Komando-*-x64.exe` in
+PowerShell from its folder. If your company blocks unknown programs entirely (AppLocker), this
+won't help; [building it yourself](docs/development.md#build-it-yourself-on-windows) never
+triggers the warning.
 
-```powershell
-Unblock-File .\Komando-*-x64.exe
-```
+**macOS says Komando can't be opened.** Komando isn't notarized by Apple yet. Open it once, then
+go to **System Settings** → **Privacy & Security** and click **Open Anyway**; each new version
+needs this once more. Or run `xattr -dr com.apple.quarantine /Applications/Komando.app`.
 
-If your company blocks unknown programs entirely (AppLocker), this won't help.
-[Building it yourself](docs/development.md#build-it-yourself-on-windows) never triggers the warning.
+**Linux** needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and libxcb,
+libxkbcommon and libxkbcommon-x11 (`libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0` on Debian
+and Ubuntu, which desktops normally have). `./install.sh` adds Komando to your app menu for your
+user, in `~/.local`.
 
-</details>
+**Updates.** On Linux and macOS, Komando tells you when a new version is out and opens its release
+page; you install it yourself for now.
 
-<details>
-<summary><b>macOS says Komando can't be opened</b></summary>
-<br>
+**Import.** Tabby profiles, MobaXterm sessions and the hosts in your `~/.ssh/config` with their
+ProxyJump routes and forwards. The experimental MobaXterm importer also brings over direct RDP
+and VNC sessions; desktop sessions using an SSH gateway are left out with an explanation.
+Passwords stay in MobaXterm.
 
-Komando isn't notarized by Apple yet. Open it once, then go to **System Settings** → **Privacy &
-Security** and click **Open Anyway** next to the message about Komando. Each new version you
-download needs this once more. Or, in Terminal:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Komando.app
-```
-
-</details>
-
-**First start:** add a project and a host, then click it to connect. The first time Komando saves a
-password or key, it asks you to choose a master password for the vault. Your data stays on your
+**First start.** Add a project and a host, then click it to connect. The first time Komando saves
+a password or key, it asks you to choose a master password for the vault. Your data stays on your
 machine: `%APPDATA%\Komando` on Windows, `~/.config/Komando` (or `$XDG_CONFIG_HOME/Komando`) on
 Linux and `~/Library/Application Support/Komando` on macOS.
 
-**Coming from Tabby, MobaXterm or plain `ssh`?** Settings → Import brings your SSH profiles and
-sessions over, or the hosts in your `~/.ssh/config` with their ProxyJump routes and forwards.
-The experimental MobaXterm importer also brings over direct RDP and VNC sessions; desktop
-sessions using an SSH gateway are left out with an explanation. Passwords stay in MobaXterm.
+</details>
 
 ## Features
 
@@ -187,42 +218,6 @@ sessions using an SSH gateway are left out with an explanation. Passwords stay i
 <img src="assets/screenshot-light.png" alt="Komando in light mode with colour-coded hosts, highlighted SSH logs and a scrollback minimap">
 
 </details>
-
-## Performance
-
-Komando is built in Rust for fast startup, low memory use and responsive SSH sessions.
-
-<p align="center">
-  <img src="assets/benchmark-dark.svg#gh-dark-mode-only" width="860" alt="Bar charts, lower is better. Window on screen after launch: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms. Memory with 1 idle SSH Session: 29.7, 31.5, 320 and 95.9 MB. With 10 Sessions: 36.5, 132, 384 and 140 MB. 1,000,000 coloured log lines: 0.32, 1.41, 3.67 and 41.0 seconds.">
-  <img src="assets/benchmark-light.svg#gh-light-mode-only" width="860" alt="Bar charts, lower is better. Window on screen after launch: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms. Memory with 1 idle SSH Session: 29.7, 31.5, 320 and 95.9 MB. With 10 Sessions: 36.5, 132, 384 and 140 MB. 1,000,000 coloured log lines: 0.32, 1.41, 3.67 and 41.0 seconds.">
-</p>
-
-<p align="center"><sub>Komando 0.9.2, Windows Terminal 1.25 with OpenSSH 9.5, and Tabby 1.0.238 measured on 2026-11-27, MobaXterm 26.6 on 2026-11-28, on the same Windows 11 PC with the same grid. MobaXterm uses 11 pt instead of 10.5 pt and keeps its default 360,000-line Scrollback. <a href="docs/benchmarks.md">Method, raw data and limits.</a></sub></p>
-
-<details>
-<summary>Results as a table</summary>
-<br>
-
-| Median, lower is better | Komando | Windows Terminal + OpenSSH | Tabby | MobaXterm |
-|---|---:|---:|---:|---:|
-| Window on screen after launch | **154 ms** | 233 ms | 705 ms | 676 ms |
-| Memory, 1 idle SSH Session | **29.7 MB** | 31.5 MB | 320 MB | 95.9 MB |
-| Memory, 10 idle SSH Sessions | **36.5 MB** | 132 MB | 384 MB | 140 MB |
-| Processes, 10 Sessions | **1** | 21 | 5 | 16 |
-| 1,000,000 coloured log lines | **0.32 s** | 1.41 s | 3.67 s | 41.0 s |
-
-</details>
-
-### On slow and distant connections
-
-We have optimized throughput and input performance over simulated slow links:
-
-| Metric | Result |
-|---|---:|
-| Output after Ctrl+C during a flood, 10 Mbit/s, 30 ms | **0.1 s** |
-| Output after Ctrl+C during a flood, 100 Mbit/s, 50 ms | **0.1 s** |
-| Extra delay on each key while a file uploads, 10 Mbit/s, 30 ms | **25 ms** |
-| A million log lines from a Host 25 ms behind a Jump Host 25 ms away | **1.5 s** |
 
 ## Keyboard shortcuts
 
