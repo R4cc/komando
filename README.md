@@ -193,23 +193,23 @@ sessions using an SSH gateway are left out with an explanation. Passwords stay i
 Komando is built in Rust for fast startup, low memory use and responsive SSH sessions.
 
 <p align="center">
-  <img src="assets/benchmark-dark.svg#gh-dark-mode-only" width="860" alt="Bar charts, lower is better. Window on screen after launch: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms. Memory with 1 idle SSH Session: 29.7, 31.5 and 320 MB. With 10 Sessions: 36.5, 132 and 384 MB. 1,000,000 coloured log lines: 0.32, 1.41 and 3.67 seconds.">
-  <img src="assets/benchmark-light.svg#gh-light-mode-only" width="860" alt="Bar charts, lower is better. Window on screen after launch: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms. Memory with 1 idle SSH Session: 29.7, 31.5 and 320 MB. With 10 Sessions: 36.5, 132 and 384 MB. 1,000,000 coloured log lines: 0.32, 1.41 and 3.67 seconds.">
+  <img src="assets/benchmark-dark.svg#gh-dark-mode-only" width="860" alt="Bar charts, lower is better. Window on screen after launch: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms. Memory with 1 idle SSH Session: 29.7, 31.5, 320 and 95.9 MB. With 10 Sessions: 36.5, 132, 384 and 140 MB. 1,000,000 coloured log lines: 0.32, 1.41, 3.67 and 41.0 seconds.">
+  <img src="assets/benchmark-light.svg#gh-light-mode-only" width="860" alt="Bar charts, lower is better. Window on screen after launch: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms. Memory with 1 idle SSH Session: 29.7, 31.5, 320 and 95.9 MB. With 10 Sessions: 36.5, 132, 384 and 140 MB. 1,000,000 coloured log lines: 0.32, 1.41, 3.67 and 41.0 seconds.">
 </p>
 
-<p align="center"><sub>Komando 0.9.2, Windows Terminal 1.25 with OpenSSH 9.5, and Tabby 1.0.238, all measured on 2026-11-27 on the same Windows 11 PC with the same grid, font and Scrollback. <a href="docs/benchmarks.md">Method, raw data and limits.</a></sub></p>
+<p align="center"><sub>Komando 0.9.2, Windows Terminal 1.25 with OpenSSH 9.5, and Tabby 1.0.238 measured on 2026-11-27, MobaXterm 26.6 on 2026-11-28, on the same Windows 11 PC with the same grid. MobaXterm uses 11 pt instead of 10.5 pt and keeps its default 360,000-line Scrollback. <a href="docs/benchmarks.md">Method, raw data and limits.</a></sub></p>
 
 <details>
 <summary>Results as a table</summary>
 <br>
 
-| Median, lower is better | Komando | Windows Terminal + OpenSSH | Tabby |
-|---|---:|---:|---:|
-| Window on screen after launch | **154 ms** | 233 ms | 705 ms |
-| Memory, 1 idle SSH Session | **29.7 MB** | 31.5 MB | 320 MB |
-| Memory, 10 idle SSH Sessions | **36.5 MB** | 132 MB | 384 MB |
-| Processes, 10 Sessions | **1** | 21 | 5 |
-| 1,000,000 coloured log lines | **0.32 s** | 1.41 s | 3.67 s |
+| Median, lower is better | Komando | Windows Terminal + OpenSSH | Tabby | MobaXterm |
+|---|---:|---:|---:|---:|
+| Window on screen after launch | **154 ms** | 233 ms | 705 ms | 676 ms |
+| Memory, 1 idle SSH Session | **29.7 MB** | 31.5 MB | 320 MB | 95.9 MB |
+| Memory, 10 idle SSH Sessions | **36.5 MB** | 132 MB | 384 MB | 140 MB |
+| Processes, 10 Sessions | **1** | 21 | 5 | 16 |
+| 1,000,000 coloured log lines | **0.32 s** | 1.41 s | 3.67 s | 41.0 s |
 
 </details>
 

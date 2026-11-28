@@ -1,5 +1,11 @@
 {
   "date": "2026-11-27",
+  "dates": {
+    "komando": "2026-11-27",
+    "wt": "2026-11-27",
+    "tabby": "2026-11-27",
+    "mobaxterm": "2026-11-28"
+  },
   "memory_unit": "bytes; MB in the README means 1,000,000 bytes",
   "summary": {
     "komando": {
@@ -111,6 +117,43 @@
         "samples_per_launch": 5,
         "runs": 15,
         "process_count": 5
+      }
+    },
+    "mobaxterm": {
+      "startup": {
+        "median": 676.0274999999183,
+        "min": 665.247700000009,
+        "max": 725.3086000000621,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10
+      },
+      "throughput": {
+        "median": 41.01319680000006,
+        "min": 40.425572099999954,
+        "max": 48.42127190000019,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10,
+        "megabytes_per_second": 2.4572225494014615
+      },
+      "idle_1": {
+        "median": 95920128,
+        "min": 95612928,
+        "max": 96362496,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 7
+      },
+      "idle_10": {
+        "median": 139718656,
+        "min": 139702272,
+        "max": 140062720,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 16
       }
     }
   },
@@ -3417,6 +3460,1788 @@
         }
       ],
       "errors": []
+    },
+    {
+      "id": "mobaxterm-startup-d2f3040a",
+      "app": "mobaxterm",
+      "mode": "startup",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "milliseconds": 725.3086000000621,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 666.3851000000705,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 670.4285999999229,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 681.6263999999137,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 681.7121999999927,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 682.6522000001205,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 684.0915999998742,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 665.5921999999919,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 665.247700000009,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 670.1161000000866,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        }
+      ],
+      "connections": [],
+      "errors": [],
+      "side_channels": []
+    },
+    {
+      "id": "mobaxterm-throughput-80ceafea",
+      "app": "mobaxterm",
+      "mode": "throughput",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "run": 1,
+          "seconds": 41.206568800000014,
+          "sent_seconds": 40.310122800000045,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 2,
+          "seconds": 40.819824800000106,
+          "sent_seconds": 40.0584867,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 3,
+          "seconds": 40.55280780000021,
+          "sent_seconds": 39.470594899999924,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 4,
+          "seconds": 40.46710630000007,
+          "sent_seconds": 38.9069813000001,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 5,
+          "seconds": 40.425572099999954,
+          "sent_seconds": 38.175832799999625,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 6,
+          "seconds": 40.69974260000026,
+          "sent_seconds": 38.32628509999995,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 7,
+          "seconds": 46.23095039999998,
+          "sent_seconds": 43.41193599999997,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 8,
+          "seconds": 46.5520832000002,
+          "sent_seconds": 43.72073619999992,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 9,
+          "seconds": 46.15456210000002,
+          "sent_seconds": 44.478137699999934,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 10,
+          "seconds": 48.42127190000019,
+          "sent_seconds": 45.174563000000035,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-d4719440",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 96362496,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37232640,
+            50044928,
+            3567616,
+            1515520,
+            1511424,
+            1241088,
+            1249280
+          ]
+        },
+        {
+          "private_working_set_bytes": 96362496,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37232640,
+            50044928,
+            3567616,
+            1515520,
+            1511424,
+            1241088,
+            1249280
+          ]
+        },
+        {
+          "private_working_set_bytes": 96362496,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37232640,
+            50044928,
+            3567616,
+            1515520,
+            1511424,
+            1241088,
+            1249280
+          ]
+        },
+        {
+          "private_working_set_bytes": 96362496,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37232640,
+            50044928,
+            3567616,
+            1515520,
+            1511424,
+            1241088,
+            1249280
+          ]
+        },
+        {
+          "private_working_set_bytes": 96362496,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37232640,
+            50044928,
+            3567616,
+            1515520,
+            1511424,
+            1241088,
+            1249280
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-536a8548",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 95920128,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36646912,
+            50204672,
+            3547136,
+            1519616,
+            1511424,
+            1245184,
+            1245184
+          ]
+        },
+        {
+          "private_working_set_bytes": 95920128,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36646912,
+            50204672,
+            3547136,
+            1519616,
+            1511424,
+            1245184,
+            1245184
+          ]
+        },
+        {
+          "private_working_set_bytes": 95920128,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36646912,
+            50204672,
+            3547136,
+            1519616,
+            1511424,
+            1245184,
+            1245184
+          ]
+        },
+        {
+          "private_working_set_bytes": 95920128,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36646912,
+            50204672,
+            3547136,
+            1519616,
+            1511424,
+            1245184,
+            1245184
+          ]
+        },
+        {
+          "private_working_set_bytes": 95920128,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36646912,
+            50204672,
+            3547136,
+            1519616,
+            1511424,
+            1245184,
+            1245184
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-b015f0db",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 95612928,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36438016,
+            50122752,
+            3530752,
+            1515520,
+            1519616,
+            1245184,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 95612928,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36438016,
+            50122752,
+            3530752,
+            1515520,
+            1519616,
+            1245184,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 95612928,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36438016,
+            50122752,
+            3530752,
+            1515520,
+            1519616,
+            1245184,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 95612928,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36438016,
+            50122752,
+            3530752,
+            1515520,
+            1519616,
+            1245184,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 95612928,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            36438016,
+            50122752,
+            3530752,
+            1515520,
+            1519616,
+            1245184,
+            1241088
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-01f1ac40",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 139702272,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50335744,
+            50229248,
+            3395584,
+            3297280,
+            3305472,
+            3371008,
+            3375104,
+            3325952,
+            3305472,
+            3366912,
+            3379200,
+            3502080,
+            1515520,
+            1511424,
+            1245184,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 139702272,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50335744,
+            50229248,
+            3395584,
+            3297280,
+            3305472,
+            3371008,
+            3375104,
+            3325952,
+            3305472,
+            3366912,
+            3379200,
+            3502080,
+            1515520,
+            1511424,
+            1245184,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 139702272,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50335744,
+            50229248,
+            3395584,
+            3297280,
+            3305472,
+            3371008,
+            3375104,
+            3325952,
+            3305472,
+            3366912,
+            3379200,
+            3502080,
+            1515520,
+            1511424,
+            1245184,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 139702272,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50335744,
+            50229248,
+            3395584,
+            3297280,
+            3305472,
+            3371008,
+            3375104,
+            3325952,
+            3305472,
+            3366912,
+            3379200,
+            3502080,
+            1515520,
+            1511424,
+            1245184,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 139702272,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50335744,
+            50229248,
+            3395584,
+            3297280,
+            3305472,
+            3371008,
+            3375104,
+            3325952,
+            3305472,
+            3366912,
+            3379200,
+            3502080,
+            1515520,
+            1511424,
+            1245184,
+            1241088
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench1",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench2",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench3",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench4",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench5",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench6",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench7",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench8",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench9",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-97c6b53d",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 140062720,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50339840,
+            50245632,
+            3416064,
+            3375104,
+            3366912,
+            3391488,
+            3391488,
+            3391488,
+            3366912,
+            3366912,
+            3371008,
+            3510272,
+            1515520,
+            1527808,
+            1241088,
+            1245184
+          ]
+        },
+        {
+          "private_working_set_bytes": 140062720,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50339840,
+            50245632,
+            3416064,
+            3375104,
+            3366912,
+            3391488,
+            3391488,
+            3391488,
+            3366912,
+            3366912,
+            3371008,
+            3510272,
+            1515520,
+            1527808,
+            1241088,
+            1245184
+          ]
+        },
+        {
+          "private_working_set_bytes": 140062720,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50339840,
+            50245632,
+            3416064,
+            3375104,
+            3366912,
+            3391488,
+            3391488,
+            3391488,
+            3366912,
+            3366912,
+            3371008,
+            3510272,
+            1515520,
+            1527808,
+            1241088,
+            1245184
+          ]
+        },
+        {
+          "private_working_set_bytes": 140062720,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50339840,
+            50245632,
+            3416064,
+            3375104,
+            3366912,
+            3391488,
+            3391488,
+            3391488,
+            3366912,
+            3366912,
+            3371008,
+            3510272,
+            1515520,
+            1527808,
+            1241088,
+            1245184
+          ]
+        },
+        {
+          "private_working_set_bytes": 140062720,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50339840,
+            50245632,
+            3416064,
+            3375104,
+            3366912,
+            3391488,
+            3391488,
+            3391488,
+            3366912,
+            3366912,
+            3371008,
+            3510272,
+            1515520,
+            1527808,
+            1241088,
+            1245184
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench1",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench2",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench3",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench4",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench5",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench6",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench7",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench8",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench9",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-59da4bf4",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 139718656,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50143232,
+            50274304,
+            3407872,
+            3379200,
+            3391488,
+            3379200,
+            3375104,
+            3371008,
+            3297280,
+            3371008,
+            3305472,
+            3497984,
+            1515520,
+            1511424,
+            1236992,
+            1261568
+          ]
+        },
+        {
+          "private_working_set_bytes": 139718656,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50143232,
+            50274304,
+            3407872,
+            3379200,
+            3391488,
+            3379200,
+            3375104,
+            3371008,
+            3297280,
+            3371008,
+            3305472,
+            3497984,
+            1515520,
+            1511424,
+            1236992,
+            1261568
+          ]
+        },
+        {
+          "private_working_set_bytes": 139718656,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50143232,
+            50274304,
+            3407872,
+            3379200,
+            3391488,
+            3379200,
+            3375104,
+            3371008,
+            3297280,
+            3371008,
+            3305472,
+            3497984,
+            1515520,
+            1511424,
+            1236992,
+            1261568
+          ]
+        },
+        {
+          "private_working_set_bytes": 139718656,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50143232,
+            50274304,
+            3407872,
+            3379200,
+            3391488,
+            3379200,
+            3375104,
+            3371008,
+            3297280,
+            3371008,
+            3305472,
+            3497984,
+            1515520,
+            1511424,
+            1236992,
+            1261568
+          ]
+        },
+        {
+          "private_working_set_bytes": 139718656,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            50143232,
+            50274304,
+            3407872,
+            3379200,
+            3391488,
+            3379200,
+            3375104,
+            3371008,
+            3297280,
+            3371008,
+            3305472,
+            3497984,
+            1515520,
+            1511424,
+            1236992,
+            1261568
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench1",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench2",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench3",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench4",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench5",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench6",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench7",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench8",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench9",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
     }
   ]
 }

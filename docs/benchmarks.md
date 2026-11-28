@@ -2,16 +2,19 @@
 
 The numbers in the README, how they were measured, and their limits.
 
-## Komando, Windows Terminal and Tabby (2026-11-27)
+## Komando, Windows Terminal, Tabby and MobaXterm (2026-11-27 and 2026-11-28)
 
-All three were measured on 2026-11-27 on the same machine, with the same SSH server, the same
-terminal grid and the same Scrollback length:
+Komando, Windows Terminal and Tabby were measured on 2026-11-27 on the same machine, with the
+same SSH server, the same terminal grid and the same Scrollback length. MobaXterm was added on
+2026-11-28 on the same machine with the same server, grid and scripts; the other three were not
+measured again. Its font size and Scrollback differ, see [MobaXterm](#mobaxterm):
 
 | Application | Build measured |
 |---|---|
 | Komando | 0.9.2, built with `cargo build --release --locked`. Startup was measured at the `v0.9.2` tag (`3389102`). Memory and throughput were measured at `79e2b82`, the commit before 0.9.2's startup change, which doesn't touch the SSH or terminal code |
 | Windows Terminal + OpenSSH | Windows Terminal 1.25.3131.0 (official portable build) running the `ssh.exe` that ships with Windows (OpenSSH for Windows 9.5p2) |
 | Tabby | 1.0.238, installed |
+| MobaXterm | Home Edition 26.6 (26.6.0.5560), installed. Its `MobaXterm.exe` is the same file as the portable `MobaXterm_Personal_26.6.exe` |
 
 The [raw trials and computed medians](performance/2026-11-27/results.json),
 [versions, source revision and executable hashes](performance/2026-11-27/environment.json) and
@@ -30,18 +33,18 @@ throughput in MB/s. Ranges are the fastest and slowest single sample.
 
 ### Results
 
-| Metric | Komando | Windows Terminal + OpenSSH | Tabby |
-|---|---:|---:|---:|
-| Warm launch to visible window, median of 10 | **154 ms** | 233 ms | 705 ms |
-| Range | 138–156 ms | 217–246 ms | 680–715 ms |
-| Memory, 1 idle SSH Session | **29.7 MB** | 31.5 MB | 319.7 MB |
-| Range, 15 samples | 29.4–30.3 MB | 31.4–31.8 MB | 318.8–320.8 MB |
-| Memory, 10 idle SSH Sessions | **36.5 MB** | 131.6 MB | 383.8 MB |
-| Range, 15 samples | 36.2–37.1 MB | 130.3–132.4 MB | 378.3–386.0 MB |
-| Processes, 1 / 10 Sessions | **1 / 1** | 3 / 21 | 5 / 5 |
-| 1,000,000 coloured log lines, median of 10 | **0.317 s** | 1.410 s | 3.669 s |
-| Range | 0.294–0.411 s | 1.253–1.883 s | 3.641–3.900 s |
-| Throughput, median | **318 MB/s** | 71.5 MB/s | 27.5 MB/s |
+| Metric | Komando | Windows Terminal + OpenSSH | Tabby | MobaXterm |
+|---|---:|---:|---:|---:|
+| Warm launch to visible window, median of 10 | **154 ms** | 233 ms | 705 ms | 676 ms |
+| Range | 138–156 ms | 217–246 ms | 680–715 ms | 665–725 ms |
+| Memory, 1 idle SSH Session | **29.7 MB** | 31.5 MB | 319.7 MB | 95.9 MB |
+| Range, 15 samples | 29.4–30.3 MB | 31.4–31.8 MB | 318.8–320.8 MB | 95.6–96.4 MB |
+| Memory, 10 idle SSH Sessions | **36.5 MB** | 131.6 MB | 383.8 MB | 139.7 MB |
+| Range, 15 samples | 36.2–37.1 MB | 130.3–132.4 MB | 378.3–386.0 MB | 139.7–140.1 MB |
+| Processes, 1 / 10 Sessions | **1 / 1** | 3 / 21 | 5 / 5 | 7 / 16 |
+| 1,000,000 coloured log lines, median of 10 | **0.317 s** | 1.410 s | 3.669 s | 41.01 s |
+| Range | 0.294–0.411 s | 1.253–1.883 s | 3.641–3.900 s | 40.43–48.42 s |
+| Throughput, median | **318 MB/s** | 71.5 MB/s | 27.5 MB/s | 2.5 MB/s |
 
 Komando's launches fall into two groups, around 139 and 154 ms, rather than spreading evenly.
 With one Session Komando and Windows Terminal use about the same memory; each
@@ -49,6 +52,11 @@ further Windows Terminal tab adds an `OpenConsole.exe` and an `ssh.exe`, about 1
 further Komando Session adds under 1 MB. Windows Terminal's throughput varies more from run to
 run than the others': an extra five-run trial that is not part of these results took 1.15–1.25 s
 (see [Trials not used](#trials-not-used)).
+
+About half of MobaXterm's memory is its X server, `XWin_MobaX.exe`, which it starts by default:
+50 MB of the 95.9 MB with one Session. Each further Session adds a `MoTTY.exe` (about 3.4 MB) and
+grows `MobaXterm.exe` by about 1.5 MB. Its first six throughput runs took 40.4–41.2 s and the last
+four 46.2–48.4 s.
 
 ### Method
 
@@ -89,7 +97,36 @@ run than the others': an extra five-run trial that is not part of these results 
   but not the GPU presenting the final frame. It is not a claim about Internet links, real
   shells or other workloads.
 - **Order:** all startups, then all throughput runs, then the idle launches, alternating
-  applications, with only one benchmark application open at a time.
+  applications, with only one benchmark application open at a time. MobaXterm's trials ran in
+  the same order on 2026-11-28.
+
+### MobaXterm
+
+The method above applies, with these differences:
+
+- **Settings:** each trial passes a disposable `MobaXterm.ini` with `-i`. MobaXterm's home and `/`
+  folders are put next to it, so the user's own MobaXterm settings, sessions and passwords are
+  neither read nor changed. Each Session is a saved SSH session with the fields of MobaXterm's
+  default new SSH session, the fixture's address and Cascadia Mono. The trial's Host Key is
+  written to its `[SSH_Hostkeys]`. A second `MobaXterm.exe -bookmark "Benchmark i"` hands each
+  further Session to the running instance, so ten Sessions are ten tabs in one window. MobaXterm
+  records the last `-i` path in `HKCU\Software\Mobatek\MobaXterm\LastIniPath`.
+- **Font and grid:** MobaXterm takes whole font points only (10.5 is read as 10). At 10 pt its
+  narrowest window with the session sidebar shown is 108 columns, so it uses **11 pt** (14.7 px
+  against the others' 14 px). Its window is 1253 × 1008 for the 107 × 40 grid, on the same
+  2560 × 1440 display at 100 % scale; it was 1280 × 800 for the startup launches. On 2026-11-28
+  a second, 3840 × 2160 display at 125 % scale was also connected and was the primary display.
+- **Scrollback:** MobaXterm keeps its default of **360,000 lines**. It stores this in an
+  undocumented "advanced terminal settings" string, which the script does not write. The idle
+  Sessions hold only the prompt, so this affects the throughput runs, not idle memory.
+- **Defaults kept:** MobaXterm starts its X server, and for the active SSH tab it opens remote
+  monitoring and its SSH browser over three more channels that run commands such as `ps -ef`,
+  in `MobaSCP.exe` and `MobaSCPRi.exe`. All of this is in its memory figures. The fixture keeps
+  these channels open without output and does not count them as Sessions. The monitoring bar
+  (two rows) shows under the active tab only, so with ten Sessions the nine background tabs
+  report 107 × 42 and the active tab 107 × 40.
+- **Startup:** timed until MobaXterm's main window (`TMobaXtermForm`) appears, not its splash
+  form. The discarded first launch includes unpacking its `/` folder.
 
 ### Trials not used
 
@@ -104,7 +141,8 @@ took 1.15–1.25 s (median 1.16 s).
 
 ### Reproduce
 
-From the repository root, on Windows with Tabby installed in `C:\Program Files\Tabby`:
+From the repository root, on Windows with Tabby installed in `C:\Program Files\Tabby` and
+MobaXterm in `C:\Program Files (x86)\Mobatek\MobaXterm` (close any running MobaXterm first):
 
 ```powershell
 python -m venv target/tabby-benchmark/venv
@@ -120,15 +158,15 @@ summarize:
 ```powershell
 $benchmarkPython = 'target/tabby-benchmark/venv/Scripts/python.exe'
 $benchmarkScript = 'docs/performance/2026-11-27/compare.py'
-foreach ($benchmarkApp in @('komando', 'wt', 'tabby')) {
+foreach ($benchmarkApp in @('komando', 'wt', 'tabby', 'mobaxterm')) {
     & $benchmarkPython -B $benchmarkScript --app $benchmarkApp --mode startup --runs 10
 }
-foreach ($benchmarkApp in @('komando', 'wt', 'tabby')) {
+foreach ($benchmarkApp in @('komando', 'wt', 'tabby', 'mobaxterm')) {
     & $benchmarkPython -B $benchmarkScript --app $benchmarkApp --mode throughput --runs 10
 }
 foreach ($benchmarkRepeat in 1..3) {
     foreach ($benchmarkSessions in @(1, 10)) {
-        foreach ($benchmarkApp in @('komando', 'wt', 'tabby')) {
+        foreach ($benchmarkApp in @('komando', 'wt', 'tabby', 'mobaxterm')) {
             & $benchmarkPython -B $benchmarkScript --app $benchmarkApp --mode idle --sessions $benchmarkSessions
         }
     }
@@ -140,7 +178,8 @@ Output and disposable configurations go under the ignored `target/benchmark-2026
 directory. The summary takes the newest complete trials it finds there, so move earlier trials
 out first. The script stops only the processes it started. If font metrics, display scaling or
 Komando's layout differ, a run stops and reports the grid it found: set `GRID` in compare.py to
-Komando's grid and adjust `TABBY_WINDOW` until Tabby reports the same grid.
+Komando's grid and adjust `TABBY_WINDOW` and `MOBAXTERM_WINDOW` until Tabby and MobaXterm report
+the same grid.
 [summarize.py](performance/2026-11-27/summarize.py) writes `results.json` and the README's light
 and dark charts, `assets/benchmark-light.svg` and `assets/benchmark-dark.svg`; with
 `--charts-only` it redraws them from the checked-in results. When repeating the run elsewhere,

@@ -3,7 +3,8 @@
 python docs/performance/2026-11-27/summarize.py target/benchmark-2026-11-27
 python docs/performance/2026-11-27/summarize.py --charts-only
 Requires ten startup launches, ten throughput runs, and three idle launches of five samples
-for each application and Session count.
+for each application and Session count. MobaXterm was added on 2026-11-28; the other
+applications' trials are the 2026-11-27 ones.
 """
 from html import escape
 import json
@@ -15,9 +16,13 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 DATE = "2026-11-27"
+DATES = {"komando": DATE, "wt": DATE, "tabby": DATE, "mobaxterm": "2026-11-28"}
 GRID = [107, 40]
+# MobaXterm's remote-monitoring bar is under the active (last) tab only; background tabs
+# are two rows taller.
+MOBAXTERM_BACKGROUND_GRID = [107, 42]
 FIXTURE_BYTES = 100_778_552
-APPS = ("komando", "wt", "tabby")
+APPS = ("komando", "wt", "tabby", "mobaxterm")
 RUNS = {"startup": 10, "throughput": 10, "idle": 5}
 IDLE_LAUNCHES = 3
 FIELD = {"startup": "milliseconds", "throughput": "seconds", "idle": "private_working_set_bytes"}
@@ -26,8 +31,11 @@ FIELD = {"startup": "milliseconds", "throughput": "seconds", "idle": "private_wo
 def complete(data):
     if data["errors"] or len(data["runs"]) != RUNS[data["mode"]]:
         return False
-    if data["mode"] != "startup" and any(c["terminal"][:2] != GRID for c in data["connections"]):
-        return False
+    if data["mode"] != "startup":
+        sizes = [c["terminal"][:2] for c in data["connections"]]
+        background = MOBAXTERM_BACKGROUND_GRID if data["app"] == "mobaxterm" else GRID
+        if not sizes or sizes[-1] != GRID or any(size not in (GRID, background) for size in sizes[:-1]):
+            return False
     if data["mode"] == "throughput":
         return all(r["bytes"] == FIXTURE_BYTES for r in data["runs"])
     if data["mode"] == "idle":
@@ -66,11 +74,11 @@ def summarize(source):
                     summary[app][metric]["process_count"] = counts.pop()
                 if mode == "throughput":
                     summary[app][metric]["megabytes_per_second"] = FIXTURE_BYTES / 1e6 / statistics.median(values)
-    return {"date": DATE, "memory_unit": "bytes; MB in the README means 1,000,000 bytes",
+    return {"date": DATE, "dates": DATES, "memory_unit": "bytes; MB in the README means 1,000,000 bytes",
             "summary": summary, "trials": selected}
 
 
-NAMES = {"komando": "Komando", "wt": "Windows Terminal", "tabby": "Tabby"}
+NAMES = {"komando": "Komando", "wt": "Windows Terminal", "tabby": "Tabby", "mobaxterm": "MobaXterm"}
 # label, summary key, divisor, unit, decimals
 METRICS = [("Startup to visible window", "startup", 1, "ms", 0),
            ("Memory, 1 idle SSH Session", "idle_1", 1e6, "MB", 1),
@@ -93,15 +101,15 @@ def tick_text(value):
 def chart(summary, environment, dark):
     c = {"surface": "#0d1117", "text": "#f0f3f6", "muted": "#9198a1", "grid": "#262c36",
          "axis": "#3d444d", "whisker": "#f0f3f6",
-         "series": {"komando": "#3987e5", "wt": "#d95926", "tabby": "#199e70"}} if dark else \
+         "series": {"komando": "#3987e5", "wt": "#d95926", "tabby": "#199e70", "mobaxterm": "#c98500"}} if dark else \
         {"surface": "#ffffff", "text": "#1f2328", "muted": "#59636e", "grid": "#eaeef2",
          "axis": "#c8d1da", "whisker": "#1f2328",
-         "series": {"komando": "#2a78d6", "wt": "#eb6834", "tabby": "#1baf7a"}}
+         "series": {"komando": "#2a78d6", "wt": "#eb6834", "tabby": "#1baf7a", "mobaxterm": "#eda100"}}
     versions = environment["versions"]
     width, pad, gap = 860, 24, 28
     panel_w = (width - 2 * pad - gap) / 2
     name_w, value_w, band, bar = 118, 66, 30, 18
-    panel_h = 26 + 3 * band + 26
+    panel_h = 26 + len(APPS) * band + 26
     top = 118
     height = top + 2 * panel_h + gap + 76
 
@@ -116,7 +124,7 @@ def chart(summary, environment, dark):
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" '
            f'height="{height}" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, '
            f'sans-serif" role="img" aria-labelledby="title desc">',
-           '<title id="title">Komando, Windows Terminal and Tabby benchmarks</title>',
+           '<title id="title">Komando, Windows Terminal, Tabby and MobaXterm benchmarks</title>',
            f'<desc id="desc">{escape(alt)}. Lower is better. Bars are medians, whiskers the fastest '
            f'and slowest run. Each panel has its own zero-based scale.</desc>',
            # An explicit surface keeps the text readable where GitHub's theme selectors are ignored.
@@ -137,7 +145,7 @@ def chart(summary, environment, dark):
         x0, x1 = px + name_w, px + panel_w - value_w
         ticks = nice_ticks(max(summary[app][key]["max"] / div for app in APPS))
         scale = (x1 - x0) / ticks[-1]
-        plot_top, plot_bottom = py + 24, py + 24 + 3 * band
+        plot_top, plot_bottom = py + 24, py + 24 + len(APPS) * band
         out.append(f'<text x="{px}" y="{py + 10}" fill="{c["text"]}" font-size="14" font-weight="600">'
                    f'{escape(label)} <tspan fill="{c["muted"]}" font-weight="400">({unit})</tspan></text>')
         for tick in ticks:
@@ -167,11 +175,12 @@ def chart(summary, environment, dark):
                     f'<text x="{max(end, hx) + 7:.2f}" y="{cy + 4.5}" fill="{c["text"]}" font-size="12.5" '
                     f'font-weight="600" style="font-variant-numeric: tabular-nums">'
                     f'{value_text(key, median, unit, digits)}</text>']
-    lines = [f"{environment['machine_short']}, measured {DATE}. Loopback SSH server, "
-             f"107 × 40 grid, 100,000-line Scrollback.",
+    lines = [f"{environment['machine_short']}, measured {DATE} (MobaXterm {DATES['mobaxterm']}). "
+             "Loopback SSH server, 107 × 40 grid.",
              "Startup: 10 warm launches. Memory: private working set of every process, 3 launches × 5 samples. "
              "Log lines: 10 runs of 100.8 MB.",
-             "Komando and Tabby use their built-in SSH clients; Windows Terminal runs ssh.exe through ConPTY."]
+             "Built-in SSH clients, except Windows Terminal (ssh.exe via ConPTY). 100,000-line Scrollback; "
+             "MobaXterm keeps its 360,000."]
     out += [f'<text x="{pad}" y="{height - 56 + i * 17}" fill="{c["muted"]}" font-size="12">{escape(line)}</text>'
             for i, line in enumerate(lines)] + ['</svg>']
     return "\n".join(out) + "\n"

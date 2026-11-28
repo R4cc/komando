@@ -12,7 +12,8 @@
   "versions": {
     "komando": "0.9.2",
     "wt": "1.25",
-    "tabby": "1.0.238"
+    "tabby": "1.0.238",
+    "mobaxterm": "26.6"
   },
   "komando_source": "Startup: 33891021cee6d1c3bf53550d38d2ff90f6294b65 (v0.9.2). SSH memory and throughput: 79e2b82fe431ad7435820c5acbf660208ca308d7 (main before 0.9.2's startup change)",
   "benchmark_library_checkout": "79e2b82fe431ad7435820c5acbf660208ca308d7",
@@ -60,6 +61,45 @@
       "version": "1.0.238",
       "sha256": "0280FFEADD44C30641146EF28391DF262E9B025A9675DE6929B650723B3F0986",
       "used_for": "startup, idle SSH memory and throughput"
+    },
+    {
+      "name": "installed MobaXterm.exe (MobaXterm Home Edition, Authenticode-signed by Mobatek; same file as MobaXterm_Personal_26.6.exe in the portable zip)",
+      "version": "26.6.0.5560",
+      "sha256": "E9A66144B3A1C4D32F8062B1EB34E26E9ED5298106ABF1982B4654AB107F13A5",
+      "used_for": "startup, idle SSH memory and throughput"
+    },
+    {
+      "name": "CygUtils64.plugin (installed next to MobaXterm.exe)",
+      "version": "26.6",
+      "sha256": "4750DC32BA3372FA7F4B8CA38583F98D9D0477D9B0686966FEE40AA181BFF915",
+      "used_for": "unpacked by MobaXterm into its / folder"
+    },
+    {
+      "name": "MoTTY.exe (unpacked from CygUtils64.plugin)",
+      "version": "26.6",
+      "sha256": "D7FF6F3CD8780837AD4E7F2E25572DFE078CAD77560598B83CD8967ABE6E8CCB",
+      "used_for": "terminal and SSH client for each MobaXterm tab"
+    },
+    {
+      "name": "XWin_MobaX.exe (unpacked from CygUtils64.plugin)",
+      "version": "26.6",
+      "sha256": "DF3101D4B335346A5D44FCC911F24D059CA1B3D94CFEF9A5ADF4DF71CEEF9FEE",
+      "used_for": "X server MobaXterm starts by default"
     }
-  ]
+  ],
+  "mobaxterm": {
+    "measured": "2026-11-28",
+    "display": "Same 2560 x 1440 display at 100 % scale; a second, 3840 x 2160 display at 125 % was also connected and was the primary display",
+    "window": [
+      1253,
+      1008
+    ],
+    "startup_window": [
+      1280,
+      800
+    ],
+    "font": "Cascadia Mono 11 pt (whole points only)",
+    "scrollback_lines": 360000,
+    "settings": "disposable MobaXterm.ini passed with -i; home and / folders next to it"
+  }
 }

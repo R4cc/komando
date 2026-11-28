@@ -2,7 +2,7 @@
 
 pip install asyncssh==2.24.1 psutil==7.2.2 PyYAML==6.0.3
 Build: cargo build --release --locked --example benchmark_client
-Run: python compare.py --app komando|wt|tabby --mode startup|idle|throughput
+Run: python compare.py --app komando|wt|tabby|mobaxterm --mode startup|idle|throughput
 """
 import argparse
 import asyncio
@@ -34,6 +34,15 @@ TABBY_EXE = Path(r"C:\Program Files\Tabby\Tabby.exe")
 # The official portable (unpackaged) build, so its settings folder is disposable.
 WT_DIR = ROOT / "target" / "wt-portable" / "terminal-1.25.3131.0"
 OPENSSH = Path(r"C:\Windows\System32\OpenSSH\ssh.exe")
+MOBAXTERM_EXE = Path(r"C:\Program Files (x86)\Mobatek\MobaXterm\MobaXterm.exe")
+# MobaXterm's window, in physical pixels on the 100 % display, sized to give GRID with its
+# default sidebar and status bar. It takes whole font points only (10.5 is read as 10), and
+# at 10 pt its narrowest window with the sidebar is 108 columns, so 11 pt (14.7 px) is used.
+MOBAXTERM_WINDOW = (1253, 1008)
+MOBAXTERM_FONT_POINTS = 11
+# MobaXterm's remote-monitoring bar (two rows) is shown under the active tab only, so its
+# background tabs are two rows taller.
+MOBAXTERM_BACKGROUND_GRID = (GRID[0], GRID[1] + 2)
 USER32 = ctypes.WinDLL("user32", use_last_error=True)
 DWM = ctypes.WinDLL("dwmapi")
 CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -44,14 +53,21 @@ USER32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 DWM.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
 
 
-def windows(pid):
+def window_class(hwnd):
+    name = ctypes.create_unicode_buffer(256)
+    USER32.GetClassNameW(hwnd, name, 256)
+    return name.value
+
+
+def windows(pid, class_name=None):
     found = []
 
     @CALLBACK
     def visit(hwnd, _):
         owner, rect, cloaked = wintypes.DWORD(), wintypes.RECT(), wintypes.DWORD()
         USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value == pid and USER32.IsWindowVisible(hwnd):
+        if owner.value == pid and USER32.IsWindowVisible(hwnd) and (
+                class_name is None or window_class(hwnd) == class_name):
             USER32.GetWindowRect(hwnd, ctypes.byref(rect))
             DWM.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)
             if not cloaked.value and rect.right - rect.left > 100 and rect.bottom - rect.top > 100:
@@ -134,6 +150,70 @@ def wt_settings(directory, port, host_key, sessions):
     }, indent=2))
 
 
+def monitors():
+    """Each display's physical rectangle and DPI, in Windows' enumeration order."""
+    class Info(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("rect", wintypes.RECT), ("work", wintypes.RECT),
+                    ("flags", wintypes.DWORD)]
+    visit_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                                    ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+    found = []
+
+    @visit_type
+    def visit(monitor, _dc, _rect, _):
+        info, dpi_x, dpi_y = Info(), wintypes.UINT(), wintypes.UINT()
+        info.size = ctypes.sizeof(Info)
+        USER32.GetMonitorInfoW(monitor, ctypes.byref(info))
+        ctypes.windll.shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y))
+        r = info.rect
+        found.append({"rect": (r.left, r.top, r.right, r.bottom), "dpi": dpi_x.value})
+        return True
+
+    USER32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+    USER32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    previous = USER32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # per-monitor v2
+    try:
+        USER32.EnumDisplayMonitors(None, None, visit, 0)
+    finally:
+        USER32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
+    return found
+
+
+def mobaxterm_session(port, i):
+    """A bookmark with the fields of MobaXterm's default new SSH session (as in its exports),
+    pointing at the fixture, with Cascadia Mono instead of MobaXterm's own font."""
+    fields = ["0", "127.0.0.1", str(port), f"bench{i}", "", "-1", "0", "", "", "", "", "0", "-1", "0", "",
+              "", "-1", "-1", "0", "0", "", "1080", "", "0", "0", "1", "", "0", "", "", "", "0", "-1", "-1",
+              "0", "", "", "0", ""]
+    terminal = ["Cascadia Mono", str(MOBAXTERM_FONT_POINTS), "0", "0", "-1", "15", "236,236,236",
+                "30,30,30", "180,180,192", "0", "-1", "0", "", "xterm", "-1", "0", "_Std_Colors_0_", "80",
+                "24", "0", "1", "-1", "<none>", "", "0", "0", "-1", "0", ""]
+    return f"Benchmark {i}=#109#{'%'.join(fields)}#{'%'.join(terminal)}#0# #-1"
+
+
+def mobaxterm_config(directory, port, host_key, sessions, width=MOBAXTERM_WINDOW[0],
+                     height=MOBAXTERM_WINDOW[1]):
+    """Write a disposable MobaXterm.ini, used with `-i`; MobaXterm's home and / go next to it."""
+    directory.mkdir(parents=True, exist_ok=True)
+    blob = base64.b64decode(host_key.export_public_key().split()[1])
+    fingerprint = ":".join(f"{b:02x}" for b in hashlib.sha256(blob).digest())
+    displays = monitors()
+    # MobaXterm keeps one window position per display layout. Place it on the 100 % display
+    # the other applications were measured on.
+    left, top, _, _ = next((m for m in displays if m["dpi"] == 96), displays[0])["rect"]
+    layout = "_".join(f"{m['rect'][2] - m['rect'][0]}_{m['rect'][3] - m['rect'][1]}" for m in displays)
+    lines = ["[Misc]", "PasswordsInRegistry=0", "LocalShell=Bash (64 bit)",
+             f"SlashDir={directory / 'slash'}", f"HomeDir={directory / 'home'}", "",
+             "[Bookmarks]", "SubRep=", "ImgNum=42", *(mobaxterm_session(port, i) for i in range(sessions)), "",
+             "[SSH_Hostkeys]", f"sha256-ssh-ed25519@{port}:127.0.0.1={fingerprint}", "",
+             f"[WindowPos_{os.environ['COMPUTERNAME']}_{layout}]", "CompactMode=0",
+             f"MonitorCount={len(displays)}", f"Left={left + 100}", f"Top={top + 100}", f"Width={width}",
+             f"Height={height}", "Maximized=0", "SidebarVisible=1", "SidebarWidth=300", ""]
+    ini = directory / "MobaXterm.ini"
+    ini.write_bytes("\r\n".join(lines).encode("cp1252"))
+    return ini
+
+
 def launch(app, mode, directory, port, host_key, sessions):
     env = os.environ.copy()
     if app == "wt":
@@ -147,6 +227,9 @@ def launch(app, mode, directory, port, host_key, sessions):
         command = [str(ROOT / "target/release/examples/benchmark_client.exe"), str(directory),
                    str(directory.parent / "client_ed25519"), str(directory.parent / "host_ed25519.pub"),
                    str(port), str(sessions)]
+    elif app == "mobaxterm":
+        ini = mobaxterm_config(directory, port, host_key, sessions)
+        command = [str(MOBAXTERM_EXE), "-i", str(ini), "-bookmark", "Benchmark 0"]
     else:
         tabby_config(directory, port, host_key, sessions)
         env["TABBY_CONFIG_DIRECTORY"] = str(directory)
@@ -178,13 +261,23 @@ async def main(args):
     client_key = asyncssh.generate_private_key("ssh-ed25519")
     (directory / "client_ed25519").write_bytes(client_key.export_private_key())
     (directory / "host_ed25519.pub").write_bytes(host_key.export_public_key())
-    connected, measurements, errors, shells = [], [], [], []
+    connected, measurements, errors, shells, side_channels = [], [], [], [], []
     blocks = []
     if args.mode == "throughput":
         blocks = ["".join(logline(i) for i in range(start, min(start + 600, args.lines))).encode()
                   for start in range(0, args.lines, 600)]
 
     async def shell(proc):
+        if proc.get_terminal_type() is None:
+            # MobaXterm's default remote monitoring and SSH browser run commands on extra
+            # channels next to each Session. They are held open without output and are not
+            # counted as Sessions.
+            side_channels.append(proc.command)
+            try:
+                await proc.stdin.read()
+            except (asyncssh.Error, asyncio.IncompleteReadError, ConnectionError):
+                pass
+            return
         shells.append(proc)
         connected.append({"user": proc.get_extra_info("username"), "terminal": proc.get_terminal_size()})
         print(json.dumps({"connected": connected[-1]}), flush=True)
@@ -235,6 +328,8 @@ async def main(args):
     port = server.get_port()
     result = {"app": args.app, "mode": args.mode, "sessions": args.sessions, "server": asyncssh.__version__,
               "runs": [], "connections": connected, "errors": errors}
+    if args.app == "mobaxterm":
+        result["side_channels"] = side_channels
     child = None
     try:
         if args.mode == "startup":
@@ -243,6 +338,8 @@ async def main(args):
                 tabby_config(config_dir, port, host_key, 0, width=1280, height=800)
             elif args.app == "wt":
                 wt_settings(config_dir, port, host_key, 0)
+            elif args.app == "mobaxterm":
+                mobaxterm_config(config_dir, port, host_key, 0, width=1280, height=800)
             else:
                 config_dir.mkdir()
                 (config_dir / "settings.toml").write_text("check_for_updates = false\n")
@@ -252,13 +349,17 @@ async def main(args):
                 env["KOMANDO_HOME"] = str(config_dir)
                 env["TABBY_CONFIG_DIRECTORY"] = str(config_dir)
                 command = {"komando": [str(KOMANDO_EXE)], "wt": [str(WT_DIR / "WindowsTerminal.exe")],
-                           "tabby": [str(TABBY_EXE), f"--user-data-dir={config_dir}"]}[args.app]
+                           "tabby": [str(TABBY_EXE), f"--user-data-dir={config_dir}"],
+                           "mobaxterm": [str(MOBAXTERM_EXE), "-i", str(config_dir / "MobaXterm.ini")]}[args.app]
+                # MobaXterm shows a small splash form first (while it unpacks on a cold start);
+                # the timer stops at its main window.
+                main_window = "TMobaXtermForm" if args.app == "mobaxterm" else None
                 with open(directory / f"startup-{i}.log", "wb") as logfile:
                     start = time.perf_counter()
                     child = subprocess.Popen(command, env=env, stdout=logfile, stderr=logfile,
                                              creationflags=subprocess.CREATE_NO_WINDOW)
                     while time.perf_counter() - start < 30:
-                        rects = windows(child.pid)
+                        rects = windows(child.pid, main_window)
                         if rects:
                             row = {"milliseconds": (time.perf_counter() - start) * 1000, "windows": rects}
                             if i >= 0:
@@ -293,25 +394,38 @@ async def main(args):
                     while request.poll() is None:
                         await asyncio.sleep(0.1)
                     await asyncio.sleep(1)
+                if args.app == "mobaxterm" and len(connected) and len(connected) < args.sessions:
+                    # A second MobaXterm hands the bookmark to the running one, which opens it
+                    # from its own disposable ini, and exits. With `-i` the handoff is ignored.
+                    request = subprocess.Popen([str(MOBAXTERM_EXE), "-bookmark", f"Benchmark {len(connected)}"])
+                    while request.poll() is None:
+                        await asyncio.sleep(0.1)
+                    await asyncio.sleep(1)
                 await asyncio.sleep(0.1)
             if args.mode == "idle":
                 await asyncio.sleep(10)
                 for i, proc in enumerate(shells):
                     connected[i]["terminal"] = proc.get_terminal_size()
-                    if proc.get_terminal_size()[:2] != GRID:
+                    background = args.app == "mobaxterm" and i < len(shells) - 1
+                    if proc.get_terminal_size()[:2] != GRID and not (
+                            background and proc.get_terminal_size()[:2] == MOBAXTERM_BACKGROUND_GRID):
                         raise RuntimeError(f"expected {GRID[0]} x {GRID[1]} terminal, got {proc.get_terminal_size()}")
                 if errors or any(proc.stdin.at_eof() for proc in shells):
                     raise RuntimeError(f"idle shell closed: {errors}")
                 for _ in range(5):
                     procs = processes(child)
-                    sample = {"private_working_set_bytes": sum(p.memory_full_info().uss for p in procs),
+                    usage = [p.memory_full_info().uss for p in procs]
+                    sample = {"private_working_set_bytes": sum(usage),
                               "process_count": len(procs), "windows": windows(child.pid),
                               "processes": [p.name() for p in procs]}
+                    if args.app == "mobaxterm":
+                        sample["process_bytes"] = usage
                     result["runs"].append(sample)
                     print(json.dumps(sample), flush=True)
                     await asyncio.sleep(1)
             else:
-                deadline = time.perf_counter() + 240
+                # MobaXterm takes about 40 s per run.
+                deadline = time.perf_counter() + max(240, 60 * args.runs)
                 while len(measurements) < args.runs and not errors:
                     if time.perf_counter() > deadline:
                         raise TimeoutError("throughput did not finish")
@@ -330,7 +444,7 @@ async def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--app", choices=["komando", "wt", "tabby"], required=True)
+    parser.add_argument("--app", choices=["komando", "wt", "tabby", "mobaxterm"], required=True)
     parser.add_argument("--mode", choices=["startup", "idle", "throughput"], required=True)
     parser.add_argument("--sessions", type=int, default=1)
     parser.add_argument("--runs", type=int, default=5)
