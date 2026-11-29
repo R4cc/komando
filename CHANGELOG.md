@@ -6,6 +6,13 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- On Windows, crash reports (`komando-crash-….dmp` in the logs folder) keep only what's
+  needed to see where Komando crashed. Before, they could hold memory with unlocked
+  passwords, private keys or terminal output, which then went along with a bug report.
+- Updated dependencies.
+
 ## [0.9.4] - 2026-11-29
 
 ### Added
@@ -32,13 +39,6 @@ All notable changes to Komando are listed here. The format follows
   upgrade`: new lines are added at the bottom.
 - Coloured blocks show on the minimap as they do on screen, so a progress bar at the bottom,
   such as apt's, is visible there.
-
-### Security
-
-- On Windows, crash reports (`komando-crash-….dmp` in the logs folder) keep only what's
-  needed to see where Komando crashed. Before, they could hold memory with unlocked
-  passwords, private keys or terminal output, which then went along with a bug report.
-- Updated dependencies.
 
 ## [0.9.3] - 2026-11-27
 
