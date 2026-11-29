@@ -10,6 +10,7 @@ All notable changes to Komando are listed here. The format follows
 
 - Clicking the ☰ button while its menu is open closes the menu instead of opening it again.
 - The ☰ menu shows its shortcuts, such as Ctrl+Shift+B for the sidebar, as soon as it opens.
+- A row's tooltip, such as a project's, no longer covers its right-click menu.
 
 ## [0.9.3] - 2026-11-27
 

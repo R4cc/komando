@@ -354,12 +354,20 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
         {
             window.set_focus_handle(trigger_focus, cx);
         }
-        let position = request_layout.shared_state.borrow().position;
-        request_layout.draws_menu.set(bounds.contains(&position));
+        let (position, open) = {
+            let shared_state = request_layout.shared_state.borrow();
+            (shared_state.position, shared_state.open)
+        };
+        let draws_menu = bounds.contains(&position);
+        request_layout.draws_menu.set(draws_menu);
         if let Some(element) = &mut request_layout.element {
             element.prepaint(window, cx);
         }
-        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+        // Komando: while this trigger's menu is open, its hitbox goes over the trigger's
+        // children and blocks the pointer from them, so the row under the menu shows no
+        // tooltip or hover over the menu. A right-click still reaches this element.
+        let behavior = if open && draws_menu { HitboxBehavior::BlockMouse } else { HitboxBehavior::Normal };
+        window.insert_hitbox(bounds, behavior)
     }
 
     fn paint(

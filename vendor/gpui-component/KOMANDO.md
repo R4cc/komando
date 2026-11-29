@@ -23,3 +23,10 @@ without updating the menu in the middle of its own render.
 The popup renderer uses a 14 px slot at the default text scale for its leading
 icons, checkmarks and placeholders. Rows with text alone share the same label
 alignment when a menu has a leading icon or checkmark.
+
+## 3. An open context menu keeps the pointer off its trigger
+
+While a right-click menu is open, the trigger it opened from blocks the pointer from its own
+children. The row stays where the menu appeared, so without this its tooltip (a project's
+"Drag to reorder projects") shows on top of the menu as the pointer moves over the row.
+Right-clicking the row again still moves the menu, and a left click closes it.
