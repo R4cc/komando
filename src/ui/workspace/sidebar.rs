@@ -282,7 +282,7 @@ impl Workspace {
                             .when(!focused, |el| el.invisible().group_hover("project-row", |s| s.visible()))
                             .child(
                                 div().rounded(p.corner(7.)).bg(p.hover).child(
-                                    icon_button(SharedString::from(format!("add-host-{}", project.id)), "plus", p)
+                                    row_action_button(SharedString::from(format!("add-host-{}", project.id)), "plus", p)
                                         .aria_label("Add host")
                                         .size(px(24.))
                                         .tooltip(|window, cx| Tooltip::new("Add host").build(window, cx))

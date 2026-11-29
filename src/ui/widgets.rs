@@ -230,6 +230,36 @@ pub fn icon_button_sized(
         .child(icon_el(icon, icon_size, if enabled { p.text_muted } else { disabled_color(p) }))
 }
 
+/// A hovered sidebar row's + or ⋯. It sits on the row's hover colour, so it lights up a step
+/// further than `icon_button` would (whose hover is that same colour), and its icon brightens.
+pub fn row_action_button(id: impl Into<ElementId>, icon: &str, p: AppPalette) -> Stateful<gpui::Div> {
+    let id: ElementId = id.into();
+    let group = SharedString::from(format!("row-action-{id}"));
+    let lit = p.hover.blend(p.text.opacity(if p.dark { 0.16 } else { 0.10 }));
+    div()
+        .id(id)
+        .group(group.clone())
+        .role(gpui::Role::Button)
+        .aria_label(icon.replace('-', " "))
+        .tab_index(0)
+        .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(p.corner(6.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(lit))
+        .child(
+            svg()
+                .path(SharedString::from(format!("icons/{icon}.svg")))
+                .size(px(16.))
+                .flex_shrink_0()
+                .text_color(p.text_muted)
+                .group_hover(group, move |s| s.text_color(p.hover_text)),
+        )
+}
+
 /// A sidebar row's × button: like `icon_button`, but it turns red under the pointer, icon
 /// and all, since it disconnects or discards.
 pub fn close_button(id: impl Into<ElementId>, size: f32, p: AppPalette) -> Stateful<gpui::Div> {

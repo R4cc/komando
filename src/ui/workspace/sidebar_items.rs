@@ -270,7 +270,7 @@ impl Workspace {
             SharedString::from(format!("more-{key:?}")),
             NavTarget::Item(key.clone()),
             MenuTrigger::new(
-                icon_button(SharedString::from(format!("more-button-{key:?}")), "ellipsis", p)
+                row_action_button(SharedString::from(format!("more-button-{key:?}")), "ellipsis", p)
                     .aria_label("More actions")
                     .size(px(24.))
                     .tooltip(|window, cx| Tooltip::new("More actions").build(window, cx)),
@@ -466,7 +466,7 @@ impl Workspace {
                                 .rounded(p.corner(7.))
                                 .bg(if active { p.active } else { p.hover })
                                 .child(
-                                    icon_button(SharedString::from(format!("another-{key:?}")), "plus", p)
+                                    row_action_button(SharedString::from(format!("another-{key:?}")), "plus", p)
                                         .aria_label(new_tip.clone())
                                         .size(px(24.))
                                         .tooltip(move |window, cx| Tooltip::new(new_tip.clone()).build(window, cx))
