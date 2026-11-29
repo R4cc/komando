@@ -145,7 +145,7 @@ impl Workspace {
         let text = zeroize::Zeroizing::new(text);
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(CLIPBOARD_CLEAR).await;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 if cx.read_from_clipboard().and_then(|item| item.text()).is_some_and(|now| now == *text) {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
                 }

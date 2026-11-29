@@ -285,11 +285,10 @@ pub(super) fn icon_picker(
     let text = query.read(cx).value().to_string();
     let (mut icons, total) = search_icons(&text);
     let searching = !text.trim().is_empty();
-    if !selected.is_empty() && !icons.contains(&selected) && !(searching && total == 0) {
-        if let Some(name) = all_icons().iter().find(|n| n.as_str() == selected) {
+    if !selected.is_empty() && !icons.contains(&selected) && !(searching && total == 0)
+        && let Some(name) = all_icons().iter().find(|n| n.as_str() == selected) {
             icons.insert(0, name.as_str());
         }
-    }
     let status = if !searching {
         format!("Suggested · {} icons in total, search to find more", all_icons().len())
     } else if total == 0 {

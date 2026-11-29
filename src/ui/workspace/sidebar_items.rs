@@ -127,7 +127,7 @@ impl Workspace {
                         move |this, _, cx| this.toggle_item_sessions(&fold, cx),
                     ))
                     .item(menu_item(
-                        &format!("Close all {count}"),
+                        format!("Close all {count}"),
                         None,
                         &ws,
                         move |this, window, cx| this.end_item_sessions(&all, false, window, cx),
@@ -278,7 +278,7 @@ impl Workspace {
             cx,
         );
         // A name given to the Session the row stands for, after the Host's.
-        let session_name = main.and_then(|s| s.name().clone());
+        let session_name = main.and_then(|s| s.name());
         let label_color = if active { p.active_text } else if live { p.text } else { p.text_muted };
         let mut rows = vec![];
         rows.push(

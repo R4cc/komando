@@ -3024,10 +3024,10 @@ fn decode_key_text(bytes: &[u8]) -> Result<String, &'static str> {
 }
 
 fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Result<String, &'static str> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err("it is not valid UTF-16 text");
     }
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])).collect();
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|pair| unit([pair[0], pair[1]])).collect();
     String::from_utf16(&units).map_err(|_| "it is not valid UTF-16 text")
 }
 

@@ -1029,7 +1029,7 @@ mod tests {
             let mut imported = original.clone();
             imported.extra.insert("custom".into(), Value::Bool(true));
             for modified in [renamed, toggled, recoloured, reordered, imported, bundled[0].clone()] {
-                save(&dir, &[modified.clone()]).unwrap();
+                save(&dir, std::slice::from_ref(&modified)).unwrap();
                 assert_eq!(load(&dir).0, vec![modified]);
             }
         }

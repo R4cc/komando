@@ -77,7 +77,7 @@ struct Running {
 }
 
 impl Running {
-    fn new(size: GridSize) -> (SharedTerm, EventProxy, mpsc::UnboundedReceiver<SessionEvent>) {
+    fn term(size: GridSize) -> (SharedTerm, EventProxy, mpsc::UnboundedReceiver<SessionEvent>) {
         let (tx, events) = mpsc::unbounded();
         let proxy = EventProxy::new(tx);
         proxy.set_palette(&TerminalPalette::dark());
@@ -87,7 +87,7 @@ impl Running {
 
     fn spawn(program: &std::path::Path, args: &[&str], cols: u16, rows: u16) -> Self {
         let size = GridSize { cols, rows, cell_width: 9, cell_height: 18 };
-        let (term, proxy, events) = Self::new(size);
+        let (term, proxy, events) = Self::term(size);
         let mut env = HashMap::new();
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".to_string(), "truecolor".to_string());
@@ -462,7 +462,7 @@ impl LocalSshd {
     }
 
     fn connect(&self, hops: Vec<komando::session::ssh::Hop>, size: GridSize) -> Running {
-        let (term, proxy, events) = Running::new(size);
+        let (term, proxy, events) = Running::term(size);
         let target = komando::session::ssh::Target { hops, known_hosts: self.dir.join("known_hosts"), forwards: vec![], ..Default::default() };
         let sink = komando::session::ssh::spawn(target, size, term.clone(), proxy.clone());
         Running { term, proxy, sink, events, size, ended: false, hops: vec![] }
@@ -961,7 +961,7 @@ fn compat_sftp_stress() {
             assert!(cancelled_at.elapsed() < Duration::from_secs(2), "cancelling is prompt: {:?}", cancelled_at.elapsed());
             let left: Vec<_> = std::fs::read_dir(&l).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
             assert!(left.is_empty(), "nothing left after cancelling: {left:?}");
-            assert!(rm.list(&b.rsplit_once('/').unwrap().0.to_string()).await.is_ok(), "still connected");
+            assert!(rm.list(b.rsplit_once('/').unwrap().0).await.is_ok(), "still connected");
         }));
 
         for dir in [&local, &upload_dir] {

@@ -234,11 +234,11 @@ mod tests {
         let keymap = Keymap::new(super::key_bindings());
         let confirmation = [KeyContext::parse("Workspace").unwrap(), KeyContext::parse(&format!("Terminal {PASTE_CONFIRM_CONTEXT}")).unwrap()];
         let enter = Keystroke::parse("enter").unwrap();
-        let (bindings, _) = keymap.bindings_for_input(&[enter.clone()], &confirmation);
+        let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(&enter), &confirmation);
         assert!(bindings.first().is_some_and(|b| b.action().as_any().is::<ConfirmPaste>()));
         for context in ["Terminal", "Input", "TerminalSearch Input", "Sidebar"] {
             let path = [KeyContext::parse("Workspace").unwrap(), KeyContext::parse(context).unwrap()];
-            let (bindings, _) = keymap.bindings_for_input(&[enter.clone()], &path);
+            let (bindings, _) = keymap.bindings_for_input(std::slice::from_ref(&enter), &path);
             assert!(bindings.iter().all(|b| !b.action().as_any().is::<ConfirmPaste>()), "{context}");
         }
     }
@@ -249,7 +249,7 @@ mod tests {
         let keymap = Keymap::new(super::key_bindings());
         let terminal = [KeyContext::parse("Root").unwrap(), KeyContext::parse("Terminal").unwrap()];
         let key = Keystroke::parse("ctrl-shift-a").unwrap();
-        let (bindings, pending) = keymap.bindings_for_input(&[key.clone()], &terminal);
+        let (bindings, pending) = keymap.bindings_for_input(std::slice::from_ref(&key), &terminal);
         assert!(!pending);
         assert_eq!(bindings.len(), 2);
         assert!(bindings[0].action().as_any().is::<super::SelectOutput>());
@@ -275,7 +275,7 @@ mod tests {
         let terminal = [KeyContext::parse("Root").unwrap(), KeyContext::parse("Terminal").unwrap()];
         for (key, backwards) in [("tab", false), ("shift-tab", true)] {
             let keystroke = Keystroke::parse(key).unwrap();
-            let (bindings, pending) = keymap.bindings_for_input(&[keystroke.clone()], &terminal);
+            let (bindings, pending) = keymap.bindings_for_input(std::slice::from_ref(&keystroke), &terminal);
             assert!(!pending);
             assert_eq!(bindings.len(), 2);
             if backwards {

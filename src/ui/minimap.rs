@@ -1024,6 +1024,7 @@ pub fn beside(
 /// The minimap laid over the output's right edge while it is open; otherwise the handle in the
 /// terminal's right padding (`padding`: its width and the inset at the top and bottom). Nothing
 /// while there is no Scrollback: everything is on screen and there is nothing to scroll.
+#[allow(clippy::too_many_arguments)]
 pub fn over(
     term: SharedTerm,
     state: Rc<MinimapState>,
@@ -1069,6 +1070,7 @@ pub fn over(
 /// A thin scroll thumb in the terminal's right padding: where you are in the Scrollback, and
 /// where the minimap opens. It turns the accent colour and widens while the minimap is about
 /// to open; a click opens it at once.
+#[allow(clippy::too_many_arguments)]
 fn handle(
     state: Rc<MinimapState>,
     app: &AppPalette,
@@ -1399,7 +1401,7 @@ mod tests {
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, b"ERROR INFO\r\n");
         let (_, quads, _) = layout(&term, &mut LineCache::default(), &TerminalPalette::dark(), &bundled_rules(), strip());
-        let last = quads.iter().filter(|(_, color)| color.a == 1.).last().unwrap();
+        let last = quads.iter().rfind(|(_, color)| color.a == 1.).unwrap();
         let color: gpui::Rgba = last.1.into();
         assert!(color.r > color.b, "red should be on top where enlarged highlights overlap");
     }
@@ -1916,7 +1918,7 @@ mod tests {
                 let mut text = String::new();
                 for _ in 0..300 {
                     i += 1;
-                    let level = if i % 37 == 0 { "\x1b[31mERROR\x1b[0m" } else { "\x1b[32mINFO \x1b[0m" };
+                    let level = if i.is_multiple_of(37) { "\x1b[31mERROR\x1b[0m" } else { "\x1b[32mINFO \x1b[0m" };
                     text.push_str(&format!(
                         "\x1b[2m2026-11-11T09:{:02}:{:02}Z\x1b[0m {level} {message} page={i} took {}ms trace={:x}\r\n",
                         i / 60 % 60,

@@ -37,7 +37,7 @@ impl Workspace {
     /// After a Host or Project changed: turn each open terminal's highlighting on or off.
     pub(super) fn refresh_session_highlights(&mut self, cx: &mut Context<Self>) {
         for entry in &self.sessions {
-            let on = self.highlights_item(&entry.item());
+            let on = self.highlights_item(entry.item());
             if let Some(view) = entry.ui.view.terminal() {
                 view.update(cx, |v, cx| {
                     if v.highlight != on {
@@ -67,7 +67,7 @@ impl Workspace {
     /// After the clipboard setting or a Host's choice changed: tell each open terminal.
     pub(super) fn refresh_session_clipboard(&mut self, cx: &mut Context<Self>) {
         for entry in &self.sessions {
-            let policy = self.clipboard_for(&entry.item());
+            let policy = self.clipboard_for(entry.item());
             if let Some(view) = entry.ui.view.terminal() {
                 view.update(cx, |v, cx| v.set_clipboard(policy, cx));
             }

@@ -13,7 +13,7 @@ impl Workspace {
                 ItemKey::Host { project, host } => (true, Some(project.as_str()), host.as_str()),
                 ItemKey::Shell { project, name } => (false, project.as_deref(), name.as_str()),
             };
-            counts.entry(id).or_insert((&s.item(), 0)).1 += 1;
+            counts.entry(id).or_insert((s.item(), 0)).1 += 1;
         }
         let nested = |id| counts.get(&id).map_or(0, |&(key, count)| self.nested_rows(key, count));
         let hosts = self.library.host_indices();

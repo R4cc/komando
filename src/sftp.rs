@@ -1326,11 +1326,10 @@ impl Remote {
         let Ok(meta) = std::fs::metadata(local) else { return };
         // No setuid, setgid or sticky bits: those are the server admin's to give.
         let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o777 != 0o644 {
-            if let Err(err) = self.set_mode(remote, mode).await {
+        if mode & 0o777 != 0o644
+            && let Err(err) = self.set_mode(remote, mode).await {
                 log::warn!("Could not set the permissions of {remote}: {err}");
             }
-        }
     }
 
     #[cfg(not(unix))]
@@ -1547,11 +1546,10 @@ impl Remote {
             // A file replaced by a file keeps its permissions (an executable script stays
             // executable); a folder, even an empty one, keeps its own.
             let one_file = matches!(plan.as_slice(), [(_, Some(_))]);
-            if one_file && !is_dir_mode(attrs.permissions) && !is_link_mode(attrs.permissions) {
-                if let Some(mode) = attrs.permissions {
+            if one_file && !is_dir_mode(attrs.permissions) && !is_link_mode(attrs.permissions)
+                && let Some(mode) = attrs.permissions {
                     let _ = self.set_mode(&partial, mode).await;
                 }
-            }
             let put_in = async { self.sftp.rename(partial.as_str(), target.as_str()).await.map_err(|e| OpError::from(e).at(&target)) };
             self.replace_existing(&target, put_in).await?;
             Ok(target.clone())

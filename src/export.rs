@@ -79,6 +79,24 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
+#[cfg(windows)]
+pub fn copy_file_to_clipboard(path: &std::path::Path, _cx: &mut gpui::App) -> Result<String> {
+    let path = path.to_string_lossy().to_string();
+    let _clipboard = clipboard_win::Clipboard::new_attempts(10)
+        .map_err(|e| anyhow::anyhow!("clipboard busy: {e}"))?;
+    clipboard_win::raw::empty().map_err(|e| anyhow::anyhow!("clipboard: {e}"))?;
+    clipboard_win::raw::set_file_list(&[path.as_str()]).map_err(|e| anyhow::anyhow!("clipboard: {e}"))?;
+    Ok(" to the clipboard.".into())
+}
+
+/// Putting a file on the clipboard is Windows-only so far; on Linux and macOS its path goes
+/// there as text instead.
+#[cfg(not(windows))]
+pub fn copy_file_to_clipboard(path: &std::path::Path, cx: &mut gpui::App) -> Result<String> {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
+    Ok(" (path copied).".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,22 +152,4 @@ mod tests {
         assert_eq!(note, " note");
         assert_eq!(copied, Some(export_bytes("hi")));
     }
-}
-
-#[cfg(windows)]
-pub fn copy_file_to_clipboard(path: &std::path::Path, _cx: &mut gpui::App) -> Result<String> {
-    let path = path.to_string_lossy().to_string();
-    let _clipboard = clipboard_win::Clipboard::new_attempts(10)
-        .map_err(|e| anyhow::anyhow!("clipboard busy: {e}"))?;
-    clipboard_win::raw::empty().map_err(|e| anyhow::anyhow!("clipboard: {e}"))?;
-    clipboard_win::raw::set_file_list(&[path.as_str()]).map_err(|e| anyhow::anyhow!("clipboard: {e}"))?;
-    Ok(" to the clipboard.".into())
-}
-
-/// Putting a file on the clipboard is Windows-only so far; on Linux and macOS its path goes
-/// there as text instead.
-#[cfg(not(windows))]
-pub fn copy_file_to_clipboard(path: &std::path::Path, cx: &mut gpui::App) -> Result<String> {
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
-    Ok(" (path copied).".into())
 }

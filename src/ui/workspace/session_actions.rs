@@ -421,8 +421,8 @@ impl Workspace {
             self.focus_active(window, cx);
             return;
         };
-        if let (true, SessionKind::Ssh { host_id }, Some(project_id)) = (use_vault, &kind, project_id.as_deref()) {
-            if self.host_needs_unlock(project_id, host_id) {
+        if let (true, SessionKind::Ssh { host_id }, Some(project_id)) = (use_vault, &kind, project_id.as_deref())
+            && self.host_needs_unlock(project_id, host_id) {
                 // Clicked again while the prompt is up: reconnect once, not twice.
                 if !self.pending.iter().any(|job| matches!(job, Pending::Reconnect { session } if *session == id)) {
                     self.pending.push(Pending::Reconnect { session: id });
@@ -430,7 +430,6 @@ impl Workspace {
                 self.show_host_unlock(host_id, window, cx);
                 return;
             }
-        }
         view.update(cx, |v, _| v.close_for_reconnect());
         self.start_backend(&view, &kind, project_id.as_deref(), cx);
         self.focus_active(window, cx);

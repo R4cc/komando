@@ -133,7 +133,7 @@ impl Picture {
             let to = &mut self.bgra[start..start + row_bytes];
             to.copy_from_slice(from);
             // Servers leave the fourth byte as padding (often 0): the picture is opaque.
-            for pixel in to.chunks_exact_mut(4) {
+            for pixel in to.as_chunks_mut::<4>().0 {
                 pixel[3] = 0xff;
             }
         }

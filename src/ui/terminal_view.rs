@@ -365,7 +365,7 @@ impl WidthPreparation {
         }
         // A divider often moves a column per frame. Prepare a small group together so those
         // frames can share the worker instead of continually cancelling and restarting it.
-        let cols = ((u32::from(cols) + 15) / 16 * 16).min(u32::from(u16::MAX)) as u16;
+        let cols = (u32::from(cols).div_ceil(16) * 16).min(u32::from(u16::MAX)) as u16;
         let cancelled = Arc::new(AtomicBool::new(false));
         self.pending = Some(PreparingWidth { cols, ready: false, cancelled: cancelled.clone() });
         Some((cols, cancelled))

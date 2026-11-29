@@ -144,11 +144,10 @@ impl Workspace {
         }
         if let Some(DropTarget::ProjectOrder { id, index, .. }) = target && id == project {
             let mut library = self.library.clone();
-            if library.reorder_project(&dragged.id, index) {
-                if let Err(err) = self.commit_library(library) {
+            if library.reorder_project(&dragged.id, index)
+                && let Err(err) = self.commit_library(library) {
                     self.show_toast(format!("Could not reorder projects: {err:#}"), cx);
                 }
-            }
         }
     }
 

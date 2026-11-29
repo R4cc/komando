@@ -222,6 +222,7 @@ fn env_proxy_set() -> bool {
 
 /// GET `url`. Tries the Windows certificate store first, then the bundled web roots, so an
 /// unusable store never makes things worse. Status errors are final; only transport errors retry.
+#[allow(clippy::result_large_err)] // ureq::Error is ureq's own type.
 fn get(url: &str, accept: Option<&str>) -> Result<ureq::Response, ureq::Error> {
     with_store_fallback(url, |agent| {
         let mut request = agent.get(url);
@@ -234,6 +235,7 @@ fn get(url: &str, accept: Option<&str>) -> Result<ureq::Response, ureq::Error> {
 
 /// POST a JSON `body` to `url` with extra `headers`, through the same proxy and certificate
 /// handling as `get`. Used by the usage ping (`crate::usage`).
+#[allow(clippy::result_large_err)] // ureq::Error is ureq's own type.
 pub(crate) fn post_json(url: &str, headers: &[(&str, &str)], body: &str) -> Result<ureq::Response, ureq::Error> {
     with_store_fallback(url, |agent| {
         let mut request = agent.post(url).set("Content-Type", "application/json");
@@ -246,6 +248,7 @@ pub(crate) fn post_json(url: &str, headers: &[(&str, &str)], body: &str) -> Resu
 
 /// Make `request` with the Windows certificate store, then again with the bundled web roots
 /// after a transport error there.
+#[allow(clippy::result_large_err)] // ureq::Error is ureq's own type.
 fn with_store_fallback(url: &str, request: impl Fn(ureq::Agent) -> Result<ureq::Response, ureq::Error>) -> Result<ureq::Response, ureq::Error> {
     match request(agent_for(url, true)) {
         Err(ureq::Error::Transport(first)) if cfg!(windows) => {

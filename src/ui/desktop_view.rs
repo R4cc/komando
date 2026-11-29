@@ -118,6 +118,7 @@ pub struct DesktopView {
     stale: Vec<Arc<RenderImage>>,
     prompt: Option<ActivePrompt>,
     /// The pane's bounds and the window's scale, as last laid out.
+    #[allow(clippy::type_complexity)]
     pane: Rc<Cell<Option<(Bounds<Pixels>, f32)>>>,
     placement: Rc<Cell<Option<Placement>>>,
     /// The size last asked of the RDP server, and the timer that asks for a new one.
@@ -1152,38 +1153,10 @@ impl DesktopView {
 /// Downsample before blurring: text becomes unreadable while the desktop's broad shapes
 /// remain, without retaining another full-resolution frame or blurring every repaint.
 fn blurred_snapshot(buffer: &image::RgbaImage) -> image::RgbaImage {
-    let width = buffer.width().min(160).max(1);
+    let width = buffer.width().clamp(1, 160);
     let height = ((buffer.height() as f64 * width as f64 / buffer.width().max(1) as f64).round() as u32).max(1);
     let small = image::imageops::resize(buffer, width, height, image::imageops::FilterType::Triangle);
     image::imageops::blur(&small, 5.)
-}
-
-#[cfg(test)]
-mod snapshot_tests {
-    use super::blurred_snapshot;
-    use image::{Rgba, RgbaImage};
-
-    #[test]
-    fn disconnected_snapshot_removes_fine_detail_and_preserves_shape() {
-        let original = RgbaImage::from_fn(640, 400, |x, _| {
-            let value = if x % 4 < 2 { 0 } else { 255 };
-            Rgba([value, value, value, 255])
-        });
-        let blurred = blurred_snapshot(&original);
-        assert_eq!(blurred.dimensions(), (160, 100));
-        // Sharp black/white detail becomes a soft gray field, rather than just dimming it.
-        assert!(blurred.pixels().all(|p| (80..=175).contains(&p[0]) && p[3] == 255));
-        assert_eq!(original.get_pixel(0, 0)[0], 0);
-        assert_eq!(original.get_pixel(2, 0)[0], 255);
-    }
-
-    #[test]
-    fn disconnected_snapshot_preserves_small_solid_frames() {
-        let original = RgbaImage::from_pixel(16, 8, Rgba([40, 90, 130, 255]));
-        let blurred = blurred_snapshot(&original);
-        assert_eq!(blurred.dimensions(), original.dimensions());
-        assert!(blurred.pixels().all(|p| p.0.into_iter().zip([40u8, 90, 130, 255]).all(|(a, b)| a.abs_diff(b) <= 1)));
-    }
 }
 
 fn button_of(button: MouseButton) -> Option<Button> {
@@ -1280,5 +1253,33 @@ impl Render for DesktopView {
             .font_family(app.font_family)
             // In full screen the toolbar floats over the desktop, drawn after it.
             .map(|el| if fullscreen { el.child(picture).child(toolbar) } else { el.child(toolbar).child(picture) })
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::blurred_snapshot;
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn disconnected_snapshot_removes_fine_detail_and_preserves_shape() {
+        let original = RgbaImage::from_fn(640, 400, |x, _| {
+            let value = if x % 4 < 2 { 0 } else { 255 };
+            Rgba([value, value, value, 255])
+        });
+        let blurred = blurred_snapshot(&original);
+        assert_eq!(blurred.dimensions(), (160, 100));
+        // Sharp black/white detail becomes a soft gray field, rather than just dimming it.
+        assert!(blurred.pixels().all(|p| (80..=175).contains(&p[0]) && p[3] == 255));
+        assert_eq!(original.get_pixel(0, 0)[0], 0);
+        assert_eq!(original.get_pixel(2, 0)[0], 255);
+    }
+
+    #[test]
+    fn disconnected_snapshot_preserves_small_solid_frames() {
+        let original = RgbaImage::from_pixel(16, 8, Rgba([40, 90, 130, 255]));
+        let blurred = blurred_snapshot(&original);
+        assert_eq!(blurred.dimensions(), original.dimensions());
+        assert!(blurred.pixels().all(|p| p.0.into_iter().zip([40u8, 90, 130, 255]).all(|(a, b)| a.abs_diff(b) <= 1)));
     }
 }

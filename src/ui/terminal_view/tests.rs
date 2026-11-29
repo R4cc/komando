@@ -737,7 +737,7 @@ fn bench_grid_frames_while_output_scrolls() {
             i % 1000,
             i % 256,
             i * 7 % 256,
-            if i % 16 == 0 { 500 } else { 200 },
+            if i.is_multiple_of(16) { 500 } else { 200 },
             i % 997,
         )
     };

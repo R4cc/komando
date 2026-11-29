@@ -38,6 +38,7 @@ impl Thumb {
 /// What a theme menu tells its owner: the choice the keyboard or pointer is on, to show it
 /// for a moment (`None`: nothing is, show the saved one); the one clicked or entered, to keep;
 /// and that the menu closed, after which nothing is being shown for a moment any more.
+#[allow(clippy::type_complexity)]
 pub struct Handlers {
     pub preview: Box<dyn Fn(Option<&'static str>, &mut Window, &mut App)>,
     pub select: Box<dyn Fn(&'static str, &mut Window, &mut App)>,

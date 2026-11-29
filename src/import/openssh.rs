@@ -357,7 +357,7 @@ fn yes_or_no(value: &str) -> Option<bool> {
 
 /// Where a name leads: its `HostName` (with `%h` for the name itself), port and user.
 fn address_of(settings: &Settings, name: &str) -> (String, u16, Option<String>) {
-    let address = usable_host_name(&settings, name).unwrap_or_else(|| name.to_string());
+    let address = usable_host_name(settings, name).unwrap_or_else(|| name.to_string());
     let port = settings.first("port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0).unwrap_or(22);
     let user = settings.first("user").filter(|u| !u.contains('%')).map(str::to_string);
     (address, port, user)

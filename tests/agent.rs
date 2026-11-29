@@ -254,7 +254,7 @@ fn a_saved_password_goes_before_the_agents_keys() {
 #[test]
 fn a_host_without_the_agent_asks_for_a_password() {
     let right = key(2);
-    let fixture = start("off", &[right.clone()], &right, Opts { password: true, ..Default::default() });
+    let fixture = start("off", std::slice::from_ref(&right), &right, Opts { password: true, ..Default::default() });
     let outcome = connect(&fixture, None, AgentUse::Off, false, |_| true);
     assert!(!outcome.signed_in);
     assert_eq!(outcome.asked, ["Password for alice@127.0.0.1"]);
@@ -264,7 +264,7 @@ fn a_host_without_the_agent_asks_for_a_password() {
 #[test]
 fn a_key_the_agent_no_longer_holds_falls_back_to_a_password() {
     let right = key(2);
-    let fixture = start("missing", &[right.clone()], &right, Opts { password: true, ..Default::default() });
+    let fixture = start("missing", std::slice::from_ref(&right), &right, Opts { password: true, ..Default::default() });
     let outcome = connect(&fixture, None, AgentUse::Key(fingerprint(&key(3))), false, |_| true);
     assert!(!outcome.signed_in);
     assert_eq!(outcome.asked, ["Password for alice@127.0.0.1"]);
@@ -285,7 +285,7 @@ fn the_agent_is_forwarded_to_the_host_when_switched_on() {
 #[test]
 fn the_agent_is_not_forwarded_unless_switched_on() {
     let right = key(2);
-    let fixture = start("no-forward", &[right.clone()], &right, Opts::default());
+    let fixture = start("no-forward", std::slice::from_ref(&right), &right, Opts::default());
     let outcome = connect(&fixture, None, AgentUse::Any, false, |_| true);
     assert!(outcome.signed_in, "ended: {:?}", outcome.ended);
     // Give a forward request time to arrive, if one were sent.
@@ -296,7 +296,7 @@ fn the_agent_is_not_forwarded_unless_switched_on() {
 #[test]
 fn a_rejected_saved_password_lets_the_agent_try_before_asking() {
     let right = key(2);
-    let fixture = start("stale", &[right.clone()], &right, Opts { password: true, ..Default::default() });
+    let fixture = start("stale", std::slice::from_ref(&right), &right, Opts { password: true, ..Default::default() });
     let outcome = connect(&fixture, Some(Secret::Password { password: "old".into() }), AgentUse::Any, false, |_| true);
     assert!(outcome.signed_in, "ended: {:?}", outcome.ended);
     assert_eq!(outcome.asked, Vec::<String>::new());
@@ -305,7 +305,7 @@ fn a_rejected_saved_password_lets_the_agent_try_before_asking() {
 #[test]
 fn an_agent_channel_the_client_didnt_ask_for_is_refused() {
     let right = key(2);
-    let fixture = start("pushed", &[right.clone()], &right, Opts { push_agent: true, ..Default::default() });
+    let fixture = start("pushed", std::slice::from_ref(&right), &right, Opts { push_agent: true, ..Default::default() });
     let outcome = connect(&fixture, None, AgentUse::Any, false, |seen| seen.agent_channel_accepted.is_some());
     assert!(outcome.signed_in, "ended: {:?}", outcome.ended);
     let seen = fixture.seen.lock().unwrap();

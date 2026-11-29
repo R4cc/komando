@@ -82,147 +82,6 @@ impl KeyboardSelection {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alacritty_terminal::vte::ansi::Processor;
-
-    struct Shell {
-        term: SharedTerm,
-        parser: Processor,
-        selection: KeyboardSelection,
-    }
-
-    impl Shell {
-        fn new(cols: u16, rows: u16) -> Self {
-            let (tx, _rx) = mpsc::unbounded();
-            let term = new_term(GridSize { cols, rows, cell_width: 8, cell_height: 16 }, 100, EventProxy::new(tx));
-            Self { term, parser: Processor::new(), selection: Default::default() }
-        }
-        fn feed(&mut self, bytes: &str) {
-            self.parser.advance(&mut *self.term.lock(), bytes.as_bytes());
-        }
-        fn key(&mut self, key: &str, ctrl: bool, shift: bool) -> bool {
-            self.selection.key(&mut self.term.lock(), key, ctrl, shift)
-        }
-        fn text(&self) -> String {
-            self.term.lock().selection_to_string().unwrap_or_default()
-        }
-    }
-
-    #[test]
-    fn ctrl_a_selects_the_wrapped_unicode_command_then_all_output() {
-        let mut s = Shell::new(18, 6);
-        s.feed("earlier output\r\n界 ❯ echo café 世界\u{301} and more");
-        assert!(s.key("a", true, false));
-        assert_eq!(s.text(), "echo café 世界\u{301} and more");
-        s.key("a", true, false);
-        assert_eq!(s.text(), "earlier output\n界 ❯ echo café 世界\u{301} and more");
-    }
-
-    #[test]
-    fn ctrl_a_reads_the_whole_command_when_cursor_is_in_the_middle() {
-        let mut s = Shell::new(40, 4);
-        s.feed("ops@host:~$ echo one two\x1b[5D");
-        s.key("a", true, false);
-        assert_eq!(s.text(), "echo one two");
-    }
-
-    #[test]
-    fn unrecognised_and_empty_prompts_fall_back_to_all_output() {
-        for line in ["custom prompt: text", "ops@host:~$ "] {
-            let mut s = Shell::new(40, 4);
-            s.feed(&format!("old output\r\n{line}"));
-            s.key("a", true, false);
-            assert!(s.text().starts_with("old output\n"));
-        }
-    }
-
-    #[test]
-    fn selecting_words_can_shrink_and_reverse_without_moving_the_shell_cursor() {
-        let mut s = Shell::new(40, 4);
-        s.feed("$ echo one two");
-        let cursor = s.term.lock().grid().cursor.point;
-        s.key("left", true, true);
-        assert_eq!(s.text(), "two");
-        s.key("left", true, true);
-        assert_eq!(s.text(), "one two");
-        s.key("right", true, true);
-        assert_eq!(s.text(), " two");
-        assert_eq!(s.term.lock().grid().cursor.point, cursor);
-        s.key("end", false, true);
-        assert_eq!(s.text(), "");
-        s.key("left", false, true);
-        assert_eq!(s.text(), "o");
-    }
-
-    #[test]
-    fn wide_characters_are_selected_as_whole_cells() {
-        let mut s = Shell::new(40, 4);
-        s.feed("$ 界");
-        s.key("left", false, true);
-        assert_eq!(s.text(), "界");
-        s.key("right", false, true);
-        assert_eq!(s.text(), "");
-    }
-
-    #[test]
-    fn buffer_navigation_reaches_scrollback_and_escape_clears_locally() {
-        let mut s = Shell::new(20, 3);
-        s.feed("first\r\nsecond\r\nthird\r\n$ echo hi");
-        s.key("home", true, true);
-        assert_eq!(s.text(), "first\nsecond\nthird\n$ echo hi");
-        assert!(s.term.lock().grid().display_offset() > 0);
-        assert!(s.key("escape", false, false));
-        assert!(s.term.lock().selection.is_none());
-        assert!(!s.key("escape", false, false));
-    }
-
-    #[test]
-    fn new_output_invalidates_keyboard_endpoints_and_mouse_selections_can_expand() {
-        let mut s = Shell::new(20, 3);
-        s.feed("$ echo hi");
-        s.key("left", true, true);
-        s.term.lock().selection = None;
-        s.feed("!x");
-        s.key("left", false, true);
-        assert_eq!(s.text(), "x");
-        let mut mouse = Selection::new(SelectionType::Simple, GridPoint::new(Line(0), Column(2)), Side::Left);
-        mouse.update(GridPoint::new(Line(0), Column(5)), Side::Right);
-        s.term.lock().selection = Some(mouse);
-        s.key("right", false, true);
-        assert_eq!(s.text(), "echo ");
-    }
-
-    #[test]
-    fn full_screen_programs_and_plain_keys_keep_their_input() {
-        let mut s = Shell::new(20, 3);
-        s.feed("$ echo hi");
-        assert!(!s.key("a", false, false));
-        assert!(!s.key("left", true, false));
-        s.feed("\x1b[?1049h");
-        for (key, ctrl, shift) in [("a", true, false), ("left", true, true), ("pageup", false, true)] {
-            assert!(!s.key(key, ctrl, shift));
-            assert!(s.term.lock().selection.is_none());
-        }
-    }
-
-    #[test]
-    fn word_selection_crosses_wrapped_rows_and_handles_a_pending_wrap() {
-        let mut s = Shell::new(8, 4);
-        s.feed("$ abcdefghijkl");
-        s.key("left", true, true);
-        assert_eq!(s.text(), "abcdefghijkl");
-        s.key("right", true, true);
-        assert_eq!(s.text(), "");
-
-        let mut s = Shell::new(8, 4);
-        s.feed("$ abcdef");
-        s.key("left", false, true);
-        assert_eq!(s.text(), "f");
-    }
-}
-
 fn between<T>(term: &Term<T>, start: GridPoint, end: GridPoint) -> Selection {
     let edge = |p: GridPoint| {
         if p.column.0 >= term.columns() {
@@ -369,4 +228,145 @@ fn moved<T>(term: &Term<T>, mut p: GridPoint, key: &str, ctrl: bool) -> GridPoin
         _ => {}
     }
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    struct Shell {
+        term: SharedTerm,
+        parser: Processor,
+        selection: KeyboardSelection,
+    }
+
+    impl Shell {
+        fn new(cols: u16, rows: u16) -> Self {
+            let (tx, _rx) = mpsc::unbounded();
+            let term = new_term(GridSize { cols, rows, cell_width: 8, cell_height: 16 }, 100, EventProxy::new(tx));
+            Self { term, parser: Processor::new(), selection: Default::default() }
+        }
+        fn feed(&mut self, bytes: &str) {
+            self.parser.advance(&mut *self.term.lock(), bytes.as_bytes());
+        }
+        fn key(&mut self, key: &str, ctrl: bool, shift: bool) -> bool {
+            self.selection.key(&mut self.term.lock(), key, ctrl, shift)
+        }
+        fn text(&self) -> String {
+            self.term.lock().selection_to_string().unwrap_or_default()
+        }
+    }
+
+    #[test]
+    fn ctrl_a_selects_the_wrapped_unicode_command_then_all_output() {
+        let mut s = Shell::new(18, 6);
+        s.feed("earlier output\r\n界 ❯ echo café 世界\u{301} and more");
+        assert!(s.key("a", true, false));
+        assert_eq!(s.text(), "echo café 世界\u{301} and more");
+        s.key("a", true, false);
+        assert_eq!(s.text(), "earlier output\n界 ❯ echo café 世界\u{301} and more");
+    }
+
+    #[test]
+    fn ctrl_a_reads_the_whole_command_when_cursor_is_in_the_middle() {
+        let mut s = Shell::new(40, 4);
+        s.feed("ops@host:~$ echo one two\x1b[5D");
+        s.key("a", true, false);
+        assert_eq!(s.text(), "echo one two");
+    }
+
+    #[test]
+    fn unrecognised_and_empty_prompts_fall_back_to_all_output() {
+        for line in ["custom prompt: text", "ops@host:~$ "] {
+            let mut s = Shell::new(40, 4);
+            s.feed(&format!("old output\r\n{line}"));
+            s.key("a", true, false);
+            assert!(s.text().starts_with("old output\n"));
+        }
+    }
+
+    #[test]
+    fn selecting_words_can_shrink_and_reverse_without_moving_the_shell_cursor() {
+        let mut s = Shell::new(40, 4);
+        s.feed("$ echo one two");
+        let cursor = s.term.lock().grid().cursor.point;
+        s.key("left", true, true);
+        assert_eq!(s.text(), "two");
+        s.key("left", true, true);
+        assert_eq!(s.text(), "one two");
+        s.key("right", true, true);
+        assert_eq!(s.text(), " two");
+        assert_eq!(s.term.lock().grid().cursor.point, cursor);
+        s.key("end", false, true);
+        assert_eq!(s.text(), "");
+        s.key("left", false, true);
+        assert_eq!(s.text(), "o");
+    }
+
+    #[test]
+    fn wide_characters_are_selected_as_whole_cells() {
+        let mut s = Shell::new(40, 4);
+        s.feed("$ 界");
+        s.key("left", false, true);
+        assert_eq!(s.text(), "界");
+        s.key("right", false, true);
+        assert_eq!(s.text(), "");
+    }
+
+    #[test]
+    fn buffer_navigation_reaches_scrollback_and_escape_clears_locally() {
+        let mut s = Shell::new(20, 3);
+        s.feed("first\r\nsecond\r\nthird\r\n$ echo hi");
+        s.key("home", true, true);
+        assert_eq!(s.text(), "first\nsecond\nthird\n$ echo hi");
+        assert!(s.term.lock().grid().display_offset() > 0);
+        assert!(s.key("escape", false, false));
+        assert!(s.term.lock().selection.is_none());
+        assert!(!s.key("escape", false, false));
+    }
+
+    #[test]
+    fn new_output_invalidates_keyboard_endpoints_and_mouse_selections_can_expand() {
+        let mut s = Shell::new(20, 3);
+        s.feed("$ echo hi");
+        s.key("left", true, true);
+        s.term.lock().selection = None;
+        s.feed("!x");
+        s.key("left", false, true);
+        assert_eq!(s.text(), "x");
+        let mut mouse = Selection::new(SelectionType::Simple, GridPoint::new(Line(0), Column(2)), Side::Left);
+        mouse.update(GridPoint::new(Line(0), Column(5)), Side::Right);
+        s.term.lock().selection = Some(mouse);
+        s.key("right", false, true);
+        assert_eq!(s.text(), "echo ");
+    }
+
+    #[test]
+    fn full_screen_programs_and_plain_keys_keep_their_input() {
+        let mut s = Shell::new(20, 3);
+        s.feed("$ echo hi");
+        assert!(!s.key("a", false, false));
+        assert!(!s.key("left", true, false));
+        s.feed("\x1b[?1049h");
+        for (key, ctrl, shift) in [("a", true, false), ("left", true, true), ("pageup", false, true)] {
+            assert!(!s.key(key, ctrl, shift));
+            assert!(s.term.lock().selection.is_none());
+        }
+    }
+
+    #[test]
+    fn word_selection_crosses_wrapped_rows_and_handles_a_pending_wrap() {
+        let mut s = Shell::new(8, 4);
+        s.feed("$ abcdefghijkl");
+        s.key("left", true, true);
+        assert_eq!(s.text(), "abcdefghijkl");
+        s.key("right", true, true);
+        assert_eq!(s.text(), "");
+
+        let mut s = Shell::new(8, 4);
+        s.feed("$ abcdef");
+        s.key("left", false, true);
+        assert_eq!(s.text(), "f");
+    }
 }

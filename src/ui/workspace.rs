@@ -263,7 +263,7 @@ impl SidebarItem {
     fn icon(&self) -> String {
         match self {
             Self::Host { host, .. } => host.icon.clone().unwrap_or_else(|| "server".into()),
-            Self::Shell { shell, .. } => crate::icons::shell_icon(&shell).into(),
+            Self::Shell { shell, .. } => crate::icons::shell_icon(shell).into(),
         }
     }
 
@@ -358,6 +358,8 @@ impl SessionParts {
     }
 }
 
+// Only one Overlay exists at a time, so the size of its largest form costs nothing.
+#[allow(clippy::large_enum_variant)]
 enum Overlay {
     /// Quick connect. `selected` is the result Enter opens, moved with Up and Down.
     Picker { query: Entity<InputState>, results: Vec<PickerResult>, selected: usize, scroll: ScrollHandle },

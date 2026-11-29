@@ -515,7 +515,7 @@ fn parse_project_hex(value: &str) -> Option<u32> {
         3 => {
             let v = u32::from_str_radix(digits, 16).ok()?;
             let (r, g, b) = ((v >> 8) & 0xf, (v >> 4) & 0xf, v & 0xf);
-            Some((r * 17) << 16 | (g * 17) << 8 | b * 17)
+            Some((r * 17) << 16 | (g * 17) << 8 | (b * 17))
         }
         _ => None,
     }
@@ -555,6 +555,19 @@ const LIGHT_ANSI: [Rgb; 16] = [
 const fn rgb8(v: u32) -> Rgb {
     Rgb { r: (v >> 16) as u8, g: (v >> 8) as u8, b: v as u8 }
 }
+
+/// The active App Theme, Terminal Theme and terminal font, shared by all views.
+pub struct Appearance {
+    pub app: AppPalette,
+    pub term: TerminalPalette,
+    pub font_family: gpui::SharedString,
+    pub font_size: f32,
+    /// The terminal's regular and bold font weights.
+    pub font_weight: gpui::FontWeight,
+    pub bold_font_weight: gpui::FontWeight,
+}
+
+impl gpui::Global for Appearance {}
 
 #[cfg(test)]
 mod tests {
@@ -798,17 +811,4 @@ mod tests {
         assert_eq!(project_color_from_hex(""), None);
     }
 }
-
-/// The active App Theme, Terminal Theme and terminal font, shared by all views.
-pub struct Appearance {
-    pub app: AppPalette,
-    pub term: TerminalPalette,
-    pub font_family: gpui::SharedString,
-    pub font_size: f32,
-    /// The terminal's regular and bold font weights.
-    pub font_weight: gpui::FontWeight,
-    pub bold_font_weight: gpui::FontWeight,
-}
-
-impl gpui::Global for Appearance {}
 

@@ -2559,7 +2559,7 @@ mod tests {
         let path = dir.join(Library::FILE);
         fs::write(&path, "hosts = [oops").unwrap();
         let aside = set_aside(&path, |_, _| Err(std::io::Error::other("held open"))).unwrap();
-        assert_eq!(kept_beside(&path), [aside.clone()]);
+        assert_eq!(kept_beside(&path), std::slice::from_ref(&aside));
         assert_eq!(fs::read_to_string(&aside).unwrap(), "hosts = [oops");
         assert_eq!(fs::read_to_string(&path).unwrap(), "hosts = [oops");
         fs::remove_dir_all(dir).unwrap();

@@ -23,7 +23,7 @@ pub fn init() {
         std::thread::sleep(Duration::from_secs(5));
         let mut stats = stats().lock().unwrap();
         let mut rows: Vec<_> = stats.drain().collect();
-        rows.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1.1));
         let mut out = String::from("perf (last 5 s):\n");
         for (name, (count, total)) in rows {
             let avg = if count > 0 { total / count as u32 } else { Duration::ZERO };

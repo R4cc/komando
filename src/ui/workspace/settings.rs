@@ -107,7 +107,7 @@ const AUTO_LOCK_CHOICES: [(u32, &str); 8] = [
 pub(super) fn auto_lock_label(minutes: u32) -> String {
     match AUTO_LOCK_CHOICES.iter().find(|(m, _)| *m == minutes) {
         Some((_, label)) => label.to_string(),
-        None if minutes % 60 == 0 => format!("{} h", minutes / 60),
+        None if minutes.is_multiple_of(60) => format!("{} h", minutes / 60),
         None => format!("{minutes} min"),
     }
 }
@@ -1874,7 +1874,7 @@ impl Workspace {
             let name = shell.name.clone();
             let (n_toggle, n_edit, n_remove, n_confirm) = (name.clone(), name.clone(), name.clone(), name.clone());
             let confirming = self.confirm_remove_shell.armed_for(&name);
-            let icon = crate::icons::shell_icon(&shell);
+            let icon = crate::icons::shell_icon(shell);
             let command = format!("{} {}", shell.program, shell.args_line()).trim().to_string();
             let open = self.sessions_of(&ItemKey::Shell { project: None, name: name.clone() }).count();
             let detail = match open {

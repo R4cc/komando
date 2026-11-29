@@ -544,7 +544,7 @@ mod tests {
                 let workspace = cx.new(|cx| Workspace::new(data_dir, Startup::default(), window, cx));
                 workspace.update(cx, |this, cx| {
                     let mut project = Project::new("Lab", "blue", "folder");
-                    let hosts: Vec<_> = (0..100).map(|i| Host::new(&format!("host-{i}"), "localhost")).collect();
+                    let hosts: Vec<_> = (0..100).map(|i| Host::new(format!("host-{i}"), "localhost")).collect();
                     project.hosts = hosts.iter().map(|host| host.id.clone()).collect();
                     let first = NavTarget::Project(project.id.clone());
                     let target = NavTarget::Item(ItemKey::Host {

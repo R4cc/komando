@@ -305,7 +305,7 @@ impl TerminalView {
                 });
             }));
         }
-        (elapsed.as_millis() / 500) % 2 == 0
+        (elapsed.as_millis() / 500).is_multiple_of(2)
     }
 
     /// Pointer motion over the terminal, for programs that asked for it. A selection follows
