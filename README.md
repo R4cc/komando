@@ -1,8 +1,5 @@
 <div align="center">
 
-<img src="assets/logo-dark.png#gh-dark-mode-only" width="440" alt="">
-<img src="assets/logo.png#gh-light-mode-only" width="440" alt="">
-
 # Komando
 
 **A fast SSH, SFTP, RDP and VNC client that organizes your servers into projects.**<br>
