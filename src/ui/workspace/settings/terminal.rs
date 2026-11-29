@@ -1,0 +1,436 @@
+//! Settings → Terminal: font, cursor, scrollback and the minimap, and applying them to open
+//! terminals.
+
+use super::*;
+
+/// Where the minimap goes.
+pub(in crate::ui::workspace) const MINIMAP_PLACEMENTS: [(MinimapPlacement, &str); 2] =
+    [(MinimapPlacement::Beside, "Beside output"), (MinimapPlacement::Over, "Over output")];
+
+/// How long the pointer rests at the right edge before the overlaid minimap opens, in ms.
+const MINIMAP_DELAYS: [(u32, &str); 5] = [(0, "None"), (150, "0.15 s"), (300, "0.3 s"), (600, "0.6 s"), (1000, "1 s")];
+
+const SCROLLBACK_CHOICES: [(usize, &str); 4] = [(10_000, "10k"), (50_000, "50k"), (100_000, "100k"), (500_000, "500k")];
+
+/// Which terminal font weight a field sets; the index of its field in `weight_inputs`.
+#[derive(Clone, Copy)]
+pub(super) enum FontWeightKind {
+    Regular = 0,
+    Bold = 1,
+}
+
+impl FontWeightKind {
+    pub(super) fn default(self) -> u16 {
+        let defaults = Settings::default();
+        match self {
+            Self::Regular => defaults.font_weight,
+            Self::Bold => defaults.bold_font_weight,
+        }
+    }
+}
+
+/// Installed fonts matching `query`, those starting with it first, at most ten. An exact
+/// match alone suggests nothing: there is nothing left to complete.
+pub(super) fn font_matches(names: &[String], query: &str) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() || names.iter().any(|n| n.to_lowercase() == q) {
+        return vec![];
+    }
+    let (mut starts, mut contains): (Vec<&String>, Vec<&String>) = (vec![], vec![]);
+    for name in names {
+        let lower = name.to_lowercase();
+        if lower.starts_with(&q) {
+            starts.push(name);
+        } else if lower.contains(&q) {
+            contains.push(name);
+        }
+    }
+    starts.into_iter().chain(contains).take(10).cloned().collect()
+}
+
+impl Workspace {
+    pub(super) fn font_weight_of(&self, kind: FontWeightKind) -> u16 {
+        match kind {
+            FontWeightKind::Regular => self.settings.font_weight,
+            FontWeightKind::Bold => self.settings.bold_font_weight,
+        }
+    }
+
+    /// Use a terminal font weight, and show it in its field (as Reset needs).
+    pub(super) fn set_font_weight(&mut self, kind: FontWeightKind, weight: u16, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(inputs) = &self.weight_inputs {
+            let input = inputs[kind as usize].clone();
+            if input.read(cx).value() != weight.to_string() {
+                input.update(cx, |i, cx| i.set_value(weight.to_string(), window, cx));
+            }
+        }
+        if self.font_weight_of(kind) == weight {
+            return;
+        }
+        match kind {
+            FontWeightKind::Regular => self.settings.font_weight = weight,
+            FontWeightKind::Bold => self.settings.bold_font_weight = weight,
+        }
+        self.save_appearance(window, cx);
+    }
+
+    /// A font weight field with its Reset button.
+    fn font_weight_control(&self, kind: FontWeightKind, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let input = self.weight_inputs.as_ref().map(|inputs| Input::new(&inputs[kind as usize]).into_any_element());
+        let id = match kind {
+            FontWeightKind::Regular => "reset-font-weight",
+            FontWeightKind::Bold => "reset-bold-font-weight",
+        };
+        div()
+            .w(px(260.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_1().children(input))
+            .child(
+                button(id, "Reset", ButtonKind::Secondary, p)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.set_font_weight(kind, kind.default(), window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Push terminal behaviour settings into every open session.
+    pub(in crate::ui::workspace) fn apply_terminal_settings(&mut self, cx: &mut Context<Self>) {
+        let pointer = self.settings.pointer.clone();
+        let windows_selection = self.settings.windows_selection;
+        let option_as_meta = self.settings.option_as_meta;
+        let cursor_shape = self.settings.cursor_shape;
+        let cursor_blink = self.settings.cursor_blink;
+        let rail = self.settings.command_rail;
+        let history = self.settings.command_history;
+        let minimap_overlay = self.settings.minimap_placement == MinimapPlacement::Over;
+        let minimap_delay = std::time::Duration::from_millis(self.settings.minimap_delay_ms.into());
+        for entry in &self.sessions {
+            let ssh = matches!(entry.kind(), SessionKind::Ssh { .. });
+            let in_split = self.sessions.in_split(entry.id());
+            let minimap = self.minimap_shown(in_split);
+            let Some(view) = entry.ui.view.terminal() else { continue };
+            view.update(cx, |v, cx| {
+                v.pointer = pointer.clone();
+                v.windows_selection = windows_selection;
+                v.option_as_meta = option_as_meta;
+                v.set_cursor(cursor_shape, cursor_blink);
+                v.command_rail = rail;
+                v.command_history = history && ssh;
+                v.minimap = minimap;
+                v.minimap_overlay = minimap_overlay;
+                v.minimap_delay = minimap_delay;
+                v.in_split = in_split;
+                cx.notify();
+            });
+        }
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    /// Whether a terminal shows its minimap: in Split View only with Minimap in split view on.
+    pub(in crate::ui::workspace) fn minimap_shown(&self, in_split: bool) -> bool {
+        self.settings.minimap && (self.settings.minimap_in_split || !in_split)
+    }
+
+    /// Tell each terminal whether it is in the remembered split, after the split changed: it
+    /// hides or shows its minimap (see `minimap_shown`) and offers Close split view.
+    pub(in crate::ui::workspace) fn sync_split_views(&mut self, cx: &mut Context<Self>) {
+        for entry in &self.sessions {
+            let Some(view) = entry.ui.view.terminal() else { continue };
+            let in_split = self.sessions.in_split(entry.id());
+            let minimap = self.minimap_shown(in_split);
+            if view.read(cx).in_split != in_split || view.read(cx).minimap != minimap {
+                view.update(cx, |v, cx| {
+                    v.in_split = in_split;
+                    v.minimap = minimap;
+                    cx.notify();
+                });
+            }
+        }
+    }
+
+    pub(super) fn settings_terminal(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let scrollback = self.settings.scrollback_lines;
+        let windows_selection = self.settings.windows_selection;
+        let option_as_meta = self.settings.option_as_meta;
+        let cursor_blink = self.settings.cursor_blink;
+        use crate::model::TerminalCursor;
+        const CURSOR_SHAPES: [(TerminalCursor, &str); 3] =
+            [(TerminalCursor::Line, "Line"), (TerminalCursor::Block, "Block"), (TerminalCursor::Underline, "Underline")];
+        let cursor_choice = Self::setting_choice(
+            "cursor-shape",
+            &CURSOR_SHAPES,
+            self.settings.cursor_shape,
+            p,
+            cx,
+            |s, shape| s.cursor_shape = shape,
+            Self::apply_terminal_settings,
+        );
+        let rail = self.settings.command_rail;
+        let minimap = self.settings.minimap;
+        let placement = self.settings.minimap_placement;
+        let delay = self.settings.minimap_delay_ms;
+        let minimap_in_split = self.settings.minimap_in_split;
+        let placement_choice = Self::setting_choice(
+            "minimap-placement",
+            &MINIMAP_PLACEMENTS,
+            placement,
+            p,
+            cx,
+            |s, placement| s.minimap_placement = placement,
+            Self::apply_terminal_settings,
+        );
+        let delay_choice =
+            Self::setting_choice("minimap-delay", &MINIMAP_DELAYS, delay, p, cx, |s, ms| s.minimap_delay_ms = ms, Self::apply_terminal_settings);
+        let font_slider = self.font_slider.clone().map(|s| Slider::new(&s).into_any_element());
+        let font_input = self.font_input.clone().map(|i| Input::new(&i).into_any_element());
+        let scrollback_choice = Self::setting_choice(
+            "scrollback",
+            &SCROLLBACK_CHOICES,
+            scrollback,
+            p,
+            cx,
+            |s, lines| s.scrollback_lines = lines,
+            |this, cx| {
+                this.save_settings(cx);
+                cx.notify();
+            },
+        );
+        group(
+            p,
+            vec![
+                setting_row(
+                    p,
+                    "Font",
+                    "Empty uses the theme’s font. Press Enter to apply.",
+                    self.font_field(font_input, p, cx),
+                ),
+                setting_row(
+                    p,
+                    "Font size",
+                    "",
+                    div()
+                        .w(px(260.))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(div().flex_1().children(font_slider))
+                        .child(value_label(format!("{} px", self.settings.font_size), p))
+                        .into_any_element(),
+                ),
+                setting_row(
+                    p,
+                    "Font weight",
+                    "100 to 900. Regular is 400. Press Enter to apply.",
+                    self.font_weight_control(FontWeightKind::Regular, p, cx),
+                ),
+                setting_row(
+                    p,
+                    "Bold font weight",
+                    "For bold text. Bold is 700.",
+                    self.font_weight_control(FontWeightKind::Bold, p, cx),
+                ),
+                setting_row(
+                    p,
+                    "Cursor shape",
+                    "",
+                    cursor_choice,
+                ),
+                setting_row(
+                    p,
+                    "Blinking cursor",
+                    "",
+                    Self::setting_switch("cursor-blink", "Blinking cursor", cursor_blink, p, cx, |s, on| s.cursor_blink = on, Self::apply_terminal_settings),
+                ),
+                setting_row(
+                    p,
+                    "Windows-style keyboard selection",
+                    "Select output with Shift+arrows and Ctrl+A, as in a text field. Replaces the shell's shortcuts for these keys.",
+                    Self::setting_switch(
+                        "windows-selection",
+                        "Windows-style keyboard selection",
+                        windows_selection,
+                        p,
+                        cx,
+                        |s, on| s.windows_selection = on,
+                        Self::apply_terminal_settings,
+                    ),
+                ),
+                setting_row(
+                    p,
+                    "Scrollback",
+                    "Applies to new sessions.",
+                    scrollback_choice,
+                ),
+                setting_row(
+                    p,
+                    "Command rail",
+                    "Marks each command at the left edge. Click one to jump back to it.",
+                    Self::setting_switch("command-rail", "Command rail", rail, p, cx, |s, on| s.command_rail = on, Self::apply_terminal_settings),
+                ),
+                setting_row(
+                    p,
+                    "Minimap",
+                    "",
+                    Self::setting_switch("minimap", "Minimap", minimap, p, cx, |s, on| s.minimap = on, Self::apply_terminal_settings),
+                ),
+            ]
+            .into_iter()
+            .chain(minimap.then(|| {
+                setting_row(
+                    p,
+                    "Minimap placement",
+                    if placement == MinimapPlacement::Beside {
+                        "Takes its own column, so the terminal is a little narrower."
+                    } else {
+                        "Opens over the output when the pointer rests at the right edge."
+                    },
+                    placement_choice,
+                )
+            }))
+            .chain((minimap && placement == MinimapPlacement::Over).then(|| {
+                setting_row(
+                    p,
+                    "Open after",
+                    "",
+                    delay_choice,
+                )
+            }))
+            .chain(minimap.then(|| {
+                setting_row(
+                    p,
+                    "Minimap in split view",
+                    "Off, both sessions of a split view give its room to output.",
+                    Self::setting_switch(
+                        "minimap-in-split",
+                        "Minimap in split view",
+                        minimap_in_split,
+                        p,
+                        cx,
+                        |s, on| s.minimap_in_split = on,
+                        Self::apply_terminal_settings,
+                    ),
+                )
+            }))
+            .chain(cfg!(target_os = "macos").then(|| {
+                setting_row(
+                    p,
+                    "Use Option as Meta key",
+                    "Option+B and Option+F move by word in the shell, as Alt does elsewhere. Off, Option types characters such as @ and |.",
+                    Self::setting_switch("option-as-meta", "Use Option as Meta key", option_as_meta, p, cx, |s, on| s.option_as_meta = on, Self::apply_terminal_settings),
+                )
+            }))
+            .collect(),
+        )
+    }
+
+    /// The font field with the installed fonts that match what is typed in a list under it:
+    /// a click, or the arrow keys and Enter (or Tab), takes one; Escape closes it.
+    fn font_field(&self, input: Option<AnyElement>, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.font_input.as_ref().map(|i| i.read(cx).value().to_string()).unwrap_or_default();
+        let matches = match (self.font_suggest, &self.font_names) {
+            (Some(_), Some(names)) => font_matches(names, &query),
+            _ => vec![],
+        };
+        let selected = self.font_suggest.unwrap_or(0).min(matches.len().saturating_sub(1));
+        let count = matches.len();
+        let list = (!matches.is_empty()).then(|| {
+            let rows = matches.into_iter().enumerate().map(|(i, name)| {
+                let pick = name.clone();
+                div()
+                    .id(("font-suggestion", i))
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_selected(i == selected)
+                    .px(px(8.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .rounded(p.corner(6.))
+                    .text_size(px(13.))
+                    .text_color(p.popover_text)
+                    .cursor_pointer()
+                    .when(i == selected, |el| el.bg(p.hover))
+                    .hover(|s| s.bg(p.hover))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.pick_font(pick.clone(), window, cx);
+                    }))
+                    // Each name in its own face, so the list shows what it offers.
+                    .child(div().truncate().font_family(SharedString::from(name.clone())).child(name))
+            });
+            div().absolute().top_full().left_0().size_0().child(
+                deferred(
+                    anchored().offset(gpui::point(px(0.), px(4.))).snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .id("font-suggestions")
+                            .role(gpui::Role::ListBox)
+                            .w(px(260.))
+                            .p(px(4.))
+                            .flex()
+                            .flex_col()
+                            .rounded(p.corner(8.))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.popover)
+                            .shadow_lg()
+                            .occlude()
+                            .children(rows),
+                    ),
+                )
+                .with_priority(3),
+            )
+        });
+        div()
+            .relative()
+            .w(px(260.))
+            .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                let Some(i) = this.font_suggest.filter(|_| count > 0) else { return };
+                match event.keystroke.key.as_str() {
+                    "down" => this.font_suggest = Some((i + 1).min(count - 1)),
+                    "up" => this.font_suggest = Some(i.saturating_sub(1)),
+                    "escape" => this.font_suggest = None,
+                    "tab" => {
+                        let query = this.font_input.as_ref().map(|f| f.read(cx).value().to_string()).unwrap_or_default();
+                        if let Some(name) = font_matches(this.font_names.as_deref().unwrap_or_default(), &query).get(i).cloned() {
+                            this.pick_font(name, window, cx);
+                        }
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .children(input)
+            .children(list)
+            .into_any_element()
+    }
+
+    /// Use a font picked from the suggestions.
+    fn pick_font(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.font_suggest = None;
+        if let Some(input) = self.font_input.clone() {
+            input.update(cx, |f, cx| f.set_value(name.clone(), window, cx));
+        }
+        if name != self.settings.font_family {
+            self.settings.font_family = name;
+            self.save_appearance(window, cx);
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod font_matches_tests {
+    use super::font_matches;
+
+    #[test]
+    fn fonts_starting_with_the_text_come_first() {
+        let names: Vec<String> = ["Cascadia Code", "Fira Code", "Fira Mono", "JetBrains Mono", "Source Code Pro"].map(String::from).into();
+        assert_eq!(font_matches(&names, "fira"), ["Fira Code", "Fira Mono"]);
+        assert_eq!(font_matches(&names, "code"), ["Cascadia Code", "Fira Code", "Source Code Pro"]);
+        assert_eq!(font_matches(&names, "MONO"), ["Fira Mono", "JetBrains Mono"]);
+        assert!(font_matches(&names, "  ").is_empty());
+        assert!(font_matches(&names, "fira code").is_empty(), "already complete");
+    }
+}
