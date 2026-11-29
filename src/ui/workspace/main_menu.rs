@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::ui::popup::Popup;
-use gpui::point;
+use gpui::{MouseDownEvent, point};
 
 /// What Presentation mode changed, to put back when it ends.
 pub(super) struct Presentation {
@@ -101,6 +101,9 @@ impl Workspace {
         let rail = self.settings.command_rail;
         let presenting = self.presenting();
         let vault_open = self.vault.is_some();
+        // Shortcut hints resolve against the Workspace, drawn every frame, so Ctrl+Shift+B
+        // and the rest show from the menu's first frame instead of after the next redraw.
+        let workspace_focus = self.focus.clone();
         // Below the button, its left edge lined up with the button's.
         let position = point(px(ISLAND_GAP + 8. + TRAFFIC_LIGHTS_WIDTH), px(TITLE_BAR_HEIGHT - 4.));
         self.main_menu = Popup::open(position, |this: &mut Workspace| &mut this.main_menu, window, cx, move |menu, _, _| {
@@ -112,6 +115,7 @@ impl Workspace {
                 })
             };
             let menu = menu
+                .action_context(workspace_focus)
                 .min_w(px(260.))
                 .item(menu_item("Quick connect…", Some("search"), &ws, |this, window, cx| this.open_picker(window, cx)).action(Box::new(QuickConnect)))
                 .item(menu_item("New project…", None, &ws, |this, window, cx| this.open_new_project(window, cx)))
@@ -162,7 +166,20 @@ impl Workspace {
                 .aria_expanded(menu_open)
                 .when(menu_open, |el| el.bg(p.active))
                 .when(locked, |el| el.opacity(0.45).cursor_default())
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_main_menu(window, cx)))
+                // Capture runs before the open menu's click-outside handler closes it.
+                .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                    this.main_menu_open_at_press = this.main_menu.is_open();
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    if std::mem::take(&mut this.main_menu_open_at_press) {
+                        if this.main_menu.is_open() {
+                            this.main_menu = Popup::default();
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    this.toggle_main_menu(window, cx);
+                }))
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if pressed(event) {
                         this.toggle_main_menu(window, cx);

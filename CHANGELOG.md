@@ -6,6 +6,11 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Clicking the ☰ button while its menu is open closes the menu instead of opening it again.
+- The ☰ menu shows its shortcuts, such as Ctrl+Shift+B for the sidebar, as soon as it opens.
+
 ## [0.9.3] - 2026-11-27
 
 ### Fixed

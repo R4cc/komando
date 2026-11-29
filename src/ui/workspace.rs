@@ -492,6 +492,9 @@ pub struct Workspace {
     presentation_slider: Option<Entity<SliderState>>,
     /// The menu behind the title bar's ☰ button.
     main_menu: crate::ui::popup::Popup,
+    /// The ☰ menu was open when the mouse went down on its button. The press itself closes
+    /// the menu (it is a click outside it), so the click that follows must not reopen it.
+    main_menu_open_at_press: bool,
     /// The active Session's Port Forwards, out of the session strip.
     forwards_menu: crate::ui::popup::Popup,
     /// The Session whose forwards the menu shows.
@@ -712,6 +715,7 @@ impl Workspace {
             font_slider: None,
             presentation_slider: None,
             main_menu: Default::default(),
+            main_menu_open_at_press: false,
             forwards_menu: Default::default(),
             forwards_menu_session: None,
             presentation: None,
