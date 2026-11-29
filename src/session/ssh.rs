@@ -248,18 +248,20 @@ const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// question waits for the user, who may take longer than that to compare a fingerprint. A VNC
 /// Remote Desktop's handshake uses it the same way around its sign-in prompt.
 #[derive(Clone)]
-pub(crate) struct ConnectClock(Arc<std::sync::Mutex<Option<Instant>>>);
+// tokio's Instant, which is std's except under a test runtime with paused time: there the
+// tests below run on a clock no slow machine can make late.
+pub(crate) struct ConnectClock(Arc<std::sync::Mutex<Option<tokio::time::Instant>>>);
 
 impl ConnectClock {
     pub(crate) fn new() -> Self {
-        Self(Arc::new(std::sync::Mutex::new(Some(Instant::now()))))
+        Self(Arc::new(std::sync::Mutex::new(Some(tokio::time::Instant::now()))))
     }
 
-    fn set(&self, started: Option<Instant>) {
+    fn set(&self, started: Option<tokio::time::Instant>) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = started;
     }
 
-    fn started(&self) -> Option<Instant> {
+    fn started(&self) -> Option<tokio::time::Instant> {
         *self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -270,7 +272,7 @@ impl ConnectClock {
 
     /// Count again from now, with the whole timeout ahead.
     pub(crate) fn resume(&self) {
-        self.set(Some(Instant::now()));
+        self.set(Some(tokio::time::Instant::now()));
     }
 
     /// `future`, with the clock stopped while it runs: it waits on the user.
@@ -289,10 +291,10 @@ impl ConnectClock {
         loop {
             // While paused, look again after a whole timeout: answering resumes the clock,
             // and the next wait then ends when its timeout does.
-            let wake = self.started().map_or(Instant::now() + timeout, |started| started + timeout);
+            let wake = self.started().map_or(tokio::time::Instant::now() + timeout, |started| started + timeout);
             tokio::select! {
                 out = &mut future => return Some(out),
-                _ = tokio::time::sleep_until(wake.into()) => {
+                _ = tokio::time::sleep_until(wake) => {
                     if self.started().is_some_and(|started| started.elapsed() >= timeout) {
                         return None;
                     }
@@ -1779,9 +1781,10 @@ mod tests {
 
     #[test]
     fn the_connect_timeout_does_not_count_a_host_key_question() {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        // Paused time: the sleeps end in order, at once, however busy the machine is.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
         let timeout = Duration::from_millis(80);
-        let clock = super::ConnectClock::new();
+        let clock = runtime.block_on(async { super::ConnectClock::new() });
         // The user takes several timeouts to answer; the key exchange then finishes promptly.
         let slow_answer = runtime.block_on(clock.limit(timeout, {
             let clock = clock.clone();
@@ -1801,9 +1804,10 @@ mod tests {
 
     #[test]
     fn signing_in_times_out_only_while_waiting_on_the_server() {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        // Paused time: the sleeps end in order, at once, however busy the machine is.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
         let timeout = Duration::from_millis(80);
-        let clock = super::ConnectClock::new();
+        let clock = runtime.block_on(async { super::ConnectClock::new() });
         // A slow password prompt, then two server replies each well within the limit.
         let signed_in = runtime.block_on(clock.limit(timeout, {
             let clock = clock.clone();
