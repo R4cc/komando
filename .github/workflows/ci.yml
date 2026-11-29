@@ -80,11 +80,17 @@ jobs:
       - name: Install build libraries
         run: sudo apt-get update && sudo apt-get install -y libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v2-ci
       - name: Build
         run: cargo build --profile ci --locked
+      # Linux only: the Windows- and macOS-only code isn't linted. A lint that argues with a
+      # deliberate shape is allowed at that item, with the reason beside it.
+      - name: Clippy
+        run: cargo clippy --profile ci --locked --all-targets -- -D warnings
       # Nothing else builds the examples, so this keeps them from breaking unnoticed.
       - name: Check examples
         run: cargo check --profile ci --locked --examples
@@ -109,3 +115,29 @@ jobs:
           XDG_DATA_HOME= sh "$work/komando-0.0.0/uninstall.sh"
           test ! -e "$HOME/.local/bin/komando"
           test ! -e "$HOME/.local/share/applications/komando.desktop"
+
+  macos:
+    name: Build and test (macOS)
+    # Apple Silicon, as released.
+    runs-on: macos-latest
+    env:
+      # As in release.yml: GPUI's Metal shaders are compiled for macOS 12.
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # GPUI compiles its Metal shaders at build time. Since Xcode 26 the Metal compiler is a
+      # separate download.
+      - name: Check Metal compiler
+        run: |
+          xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version; }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-ci
+      - name: Build
+        run: cargo build --profile ci --locked
+      # The same suites as on Linux.
+      - name: Test
+        run: cargo test --profile ci --locked --lib --test sign_in --test agent --test forwards --test latency

@@ -1,0 +1,57 @@
+name: Dependencies
+
+# cargo-deny's checks (deny.toml): known vulnerabilities, yanked crates, licences and sources.
+# New advisories appear without any change here, so this also runs weekly rather than failing
+# unrelated pushes on the day one is published.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - deny.toml
+      - vendor/**
+      - .github/workflows/dependencies.yml
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - deny.toml
+      - vendor/**
+      - .github/workflows/dependencies.yml
+  schedule:
+    # Mondays, 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependencies-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cargo-deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --locked
+
+  vendored:
+    # cargo-deny skips crates patched in from vendor/, and Dependabot doesn't update them.
+    name: Advisories for vendored crates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch the RustSec advisory database
+        run: git clone --depth 1 https://github.com/rustsec/advisory-db "$RUNNER_TEMP/advisory-db"
+      - name: Check
+        run: python3 tools/check-vendored-advisories.py "$RUNNER_TEMP/advisory-db"

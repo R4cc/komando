@@ -1,0 +1,56 @@
+# cargo-deny's checks of the dependency tree, run in CI (.github/workflows/ci.yml).
+# Run them locally with `cargo deny --locked check`.
+
+[graph]
+# The platforms Komando ships for. Crates only other platforms pull in are not checked.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+
+[advisories]
+# Vulnerabilities and yanked crates fail the check. "Unmaintained" notices fail it only for
+# Komando's own dependencies: one deep in GPUI's or IronRDP's tree is not ours to replace.
+yanked = "deny"
+unmaintained = "workspace"
+# Each entry says why it doesn't affect Komando. Look again when the crate or its users change.
+ignore = [
+    # rsa: timing side channel in private-key operations (the Marvin attack), with no fixed
+    # release. Komando's own use of a private RSA key is signing an SSH sign-in: one signature
+    # per connection, too few and too noisy to measure across a network.
+    { id = "RUSTSEC-2023-0071", reason = "no fix upstream; one RSA signature per SSH sign-in leaks too little to exploit" },
+    # chrono is unmaintained. Komando uses it for local timestamps (logs, history, marks);
+    # gpui-component uses it too, so replacing ours alone would not drop it from the tree.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained notice, no known vulnerability; gpui-component depends on it too" },
+]
+
+[licenses]
+# Permissive licences, and MPL-2.0 (file-level copyleft: changes to those files stay open).
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[licenses.private]
+# Komando itself (publish = false, under its own PolyForm licence).
+ignore = true
+
+[bans]
+# GPUI and wgpu pull in several versions of the windows crates; that is theirs to settle.
+multiple-versions = "allow"
+
+[sources]
+# Everything comes from crates.io or vendor/. A git dependency or another registry must be
+# added here on purpose.
+unknown-registry = "deny"
+unknown-git = "deny"

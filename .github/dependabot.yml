@@ -10,7 +10,8 @@ updates:
     ignore:
       # Patched copies live in vendor/ (see the [patch.crates-io] notes in Cargo.toml). A newer
       # release would bypass the patch or fail to build against it, so these are updated by hand
-      # together with their vendor/ copy and its KOMANDO.md.
+      # together with their vendor/ copy and its KOMANDO.md. The Dependencies workflow checks
+      # them against RustSec's advisories each week (tools/check-vendored-advisories.py).
       - dependency-name: "gpui-pre*"
       - dependency-name: "gpui-component"
       - dependency-name: "gpui-kit-assets"
