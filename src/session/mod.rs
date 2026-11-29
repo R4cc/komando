@@ -189,6 +189,19 @@ impl InputSink {
         }
     }
 
+    /// End it for a new connection in the same terminal. An SSH Session ends without saying
+    /// it disconnected, which would only flash up before the new one replaced it.
+    pub fn replace(&self) {
+        match self {
+            InputSink::Local(sender) => {
+                let _ = sender.send(Msg::Shutdown);
+            }
+            InputSink::Ssh(sender) => {
+                let _ = sender.send(ssh::Command::Replace);
+            }
+        }
+    }
+
     pub fn close(&self) {
         match self {
             InputSink::Local(sender) => {

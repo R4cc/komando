@@ -566,7 +566,7 @@ pub(super) fn strip_action(id: &'static str, icon: &str, label: &'static str, da
 /// while a failed connection's own notice offers it.
 pub(super) fn reconnect_action(live: bool, failed: bool, p: AppPalette) -> Option<gpui::Stateful<gpui::Div>> {
     match (live, failed) {
-        (true, _) => Some(strip_action("session-reconnect", "refresh-cw", "Reconnect (ends this connection first)", false, p)),
+        (true, _) => Some(strip_action("session-reconnect", "refresh-cw", "Reconnect", false, p)),
         (false, true) => None,
         (false, false) => Some(strip_button("session-reconnect", "refresh-cw", "Reconnect", false, true, p)),
     }

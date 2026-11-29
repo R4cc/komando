@@ -45,7 +45,13 @@ pub enum Command {
     /// Desktop reached through SSH.
     OpenTunnel { port: u16, reply: oneshot::Sender<Result<crate::desktop::Stream>> },
     Close,
+    /// End without a word: a new connection is taking this terminal over (Reconnect), so no
+    /// "Disconnected" line or status is shown for this one on the way.
+    Replace,
 }
+
+/// How the shell loop ends on `Command::Replace`.
+const REPLACED: &str = "Replaced by a new connection.";
 
 /// Everything a connection needs, resolved on the UI thread before it starts.
 #[derive(Default)]
@@ -473,6 +479,8 @@ pub fn spawn(target: Target, size: GridSize, term: SharedTerm, proxy: EventProxy
         proxy.send(SessionEvent::Status(Status::Connecting));
         let log = ConnectLog::new(term.clone(), proxy.clone());
         let (reason, kind) = match run(target, size, term, proxy.clone(), log.clone(), rx).await {
+            // The new connection says what happens from here.
+            Ok(reason) if reason == REPLACED => return,
             Ok(reason) => (reason, LogKind::Step),
             Err(err) => {
                 let reason = format!("{err:#}");
@@ -1089,6 +1097,7 @@ async fn shell(
                     });
                 }
                 Some(Command::Close) | None => break super::CLOSED_BY_USER.to_string(),
+                Some(Command::Replace) => break REPLACED.to_string(),
             },
             // A program began a synchronized update (DECSET 2026) and did not finish it in
             // time: show what it drew so far rather than freezing the screen.

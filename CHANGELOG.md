@@ -24,6 +24,8 @@ All notable changes to Komando are listed here. The format follows
 - A row's tooltip, such as a project's, no longer covers its right-click menu.
 - The + and ⋯ buttons on a hovered sidebar row light up under the pointer. On a host without
   an open session they barely changed before.
+- Reconnecting an SSH session no longer flashes "Disconnected: Session closed." before the
+  new connection starts. The Reconnect button's tooltip now just says Reconnect.
 
 ## [0.9.3] - 2026-11-27
 

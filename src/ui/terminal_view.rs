@@ -756,6 +756,13 @@ impl TerminalView {
         }
     }
 
+    /// End the connection for a new one in this terminal (see `InputSink::replace`).
+    pub fn close_for_reconnect(&mut self) {
+        if let Some(sink) = self.sink.take() {
+            sink.replace();
+        }
+    }
+
     /// Set the status from outside (connect, close) and tell the workspace, which keeps its
     /// own copy for the sidebar.
     pub fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {

@@ -431,7 +431,7 @@ impl Workspace {
                 return;
             }
         }
-        view.update(cx, |v, _| v.close());
+        view.update(cx, |v, _| v.close_for_reconnect());
         self.start_backend(&view, &kind, project_id.as_deref(), cx);
         self.focus_active(window, cx);
     }
