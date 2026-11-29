@@ -26,6 +26,10 @@ All notable changes to Komando are listed here. The format follows
   an open session they barely changed before.
 - Reconnecting an SSH session no longer flashes "Disconnected: Session closed." before the
   new connection starts. The Reconnect button's tooltip now just says Reconnect.
+- The minimap no longer jumps at the top while a command prints quickly, such as `apt
+  upgrade`: new lines are added at the bottom.
+- Coloured blocks show on the minimap as they do on screen, so a progress bar at the bottom,
+  such as apt's, is visible there.
 
 ## [0.9.3] - 2026-11-27
 

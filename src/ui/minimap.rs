@@ -27,7 +27,7 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::{self, Colors};
 use alacritty_terminal::term::{Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color, Rgb};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{
     AnyElement, Bounds, Context, Hsla, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Stateful, canvas, div,
     fill, point, prelude::*, px, relative, size,
@@ -343,6 +343,7 @@ struct StripKey {
     offset: usize,
     screen: usize,
     columns: usize,
+    sized_for: Option<usize>,
 }
 
 impl PartialEq for StripKey {
@@ -351,8 +352,8 @@ impl PartialEq for StripKey {
             && self.bounds == other.bounds
             && self.palette == other.palette
             && Arc::ptr_eq(&self.highlighter, &other.highlighter)
-            && (self.history, self.offset, self.screen, self.columns)
-                == (other.history, other.offset, other.screen, other.columns)
+            && (self.history, self.offset, self.screen, self.columns, self.sized_for)
+                == (other.history, other.offset, other.screen, other.columns, other.sized_for)
     }
 }
 
@@ -528,6 +529,15 @@ fn content_lines<T>(term: &Term<T>) -> usize {
     grid.history_size() + used.min(grid.screen_lines())
 }
 
+/// Whether a cell has a background colour of its own, rather than the terminal's.
+fn has_background(bg: Color) -> bool {
+    !matches!(bg, Color::Named(NamedColor::Background))
+}
+
+/// What a space with a background colour of its own counts as on the minimap: not whitespace,
+/// so it is drawn.
+const BLOCK: char = '\u{2588}';
+
 /// Rectangles to fill, and their colours.
 type Quads = Vec<(Bounds<Pixels>, Hsla)>;
 
@@ -628,7 +638,7 @@ fn layout<T>(
     highlighter: &Arc<Highlighter>,
     bounds: Bounds<Pixels>,
 ) -> (Geometry, Quads, Option<Bounds<Pixels>>) {
-    let collected = collect(term, cache, palette, highlighter, bounds);
+    let collected = collect(term, cache, palette, highlighter, bounds, None);
     finish(collected, cache, palette, highlighter, bounds)
 }
 
@@ -636,18 +646,25 @@ fn layout<T>(
 /// lock meanwhile: lines already in the cache are looked up, new ones only copied. Running the
 /// Highlight Rules on them (`finish`) waits until the lock is released; during a flood nearly
 /// every line on the minimap is new at every repaint.
+///
+/// `sized_for`: the lines the strip's height was laid out for. Output that arrived since then
+/// waits for the next frame: counted now, it would overfill the strip and push its top down by
+/// those few lines, only for the next frame to put it back, so the top jumped while a busy
+/// command printed.
 fn collect<T>(
     term: &Term<T>,
     cache: &mut LineCache,
     palette: &TerminalPalette,
     highlighter: &Arc<Highlighter>,
     bounds: Bounds<Pixels>,
+    sized_for: Option<usize>,
 ) -> Collected {
     let grid = term.grid();
     let history = grid.history_size();
     let screen = grid.screen_lines();
     let cols = grid.columns();
     let total = content_lines(term);
+    let total = sized_for.map_or(total, |sized| total.min(sized));
     let viewport_top = viewport_top(term);
 
     let capacity = (f32::from(bounds.size.height) / LINE_H).floor().max(1.) as usize;
@@ -683,7 +700,7 @@ fn collect<T>(
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for col in 0..cols {
             let cell = &row[Column(col)];
-            if cell.c == ' ' && !cell.flags.intersects(Flags::INVERSE) {
+            if cell.c == ' ' && !cell.flags.intersects(Flags::INVERSE) && !has_background(cell.bg) {
                 continue;
             }
             let flags = (cell.flags & (Flags::INVERSE | Flags::HIDDEN | Flags::WIDE_CHAR_SPACER)).bits() as u64;
@@ -706,10 +723,17 @@ fn collect<T>(
                         continue;
                     }
                     let mut fg = palette.resolve(cell.fg, colors);
+                    let mut ch = if cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
                     if cell.flags.contains(Flags::INVERSE) {
                         fg = palette.resolve(cell.bg, colors);
+                    } else if has_background(cell.bg) {
+                        // A coloured block, such as apt's progress bar: drawn in its background
+                        // colour, spaces and all, as it shows on screen.
+                        fg = palette.resolve(cell.bg, colors);
+                        if ch == ' ' {
+                            ch = BLOCK;
+                        }
                     }
-                    let ch = if cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
                     cells.push((col, ch, fg));
                 }
                 lines.push(Pending::New { hash, cells: from..cells.len() });
@@ -740,6 +764,7 @@ fn layout_strip<T>(
     palette: &TerminalPalette,
     highlighter: &Arc<Highlighter>,
     bounds: Bounds<Pixels>,
+    sized_for: Option<usize>,
     marks: impl FnOnce(&Term<T>, &Geometry) -> Quads,
 ) -> (Rc<Strip>, Quads) {
     let term = term.lock();
@@ -753,6 +778,7 @@ fn layout_strip<T>(
         offset: grid.display_offset(),
         screen: grid.screen_lines(),
         columns: grid.columns(),
+        sized_for,
     };
     let kept = state.strip.borrow().as_ref().filter(|(shown, _)| *shown == key).map(|(_, strip)| strip.clone());
     if let Some(strip) = kept {
@@ -760,7 +786,7 @@ fn layout_strip<T>(
         return (strip, found);
     }
     let mut cache = state.cache.borrow_mut();
-    let collected = crate::perf::time("minimap layout", || collect(&term, &mut cache, palette, highlighter, bounds));
+    let collected = crate::perf::time("minimap layout", || collect(&term, &mut cache, palette, highlighter, bounds, sized_for));
     let found = marks(&term, &collected.geometry);
     drop(term);
     let (geometry, rects, slider) =
@@ -890,11 +916,12 @@ fn strip(
     app: AppPalette,
     highlighter: Arc<Highlighter>,
     marks: Option<SearchMarks>,
+    sized_for: usize,
 ) -> impl IntoElement {
     let paint_state = state.clone();
     canvas(
         move |bounds, _window, _cx| {
-            let (strip, found) = layout_strip(&term, &state, &palette, &highlighter, bounds, |term, geometry| {
+            let (strip, found) = layout_strip(&term, &state, &palette, &highlighter, bounds, Some(sized_for), |term, geometry| {
                 marks.map(|marks| match_quads(term, geometry, bounds, &marks, &app)).unwrap_or_default()
             });
             state.geometry.set(strip.geometry);
@@ -989,7 +1016,7 @@ pub fn beside(
                 .h(px(lines as f32 * LINE_H + PAD_Y * 2.))
                 .max_h_full()
                 .py(px(PAD_Y))
-                .child(strip(term, state, palette, app, highlighter, marks)),
+                .child(strip(term, state, palette, app, highlighter, marks, lines)),
         )
         .into_any_element()
 }
@@ -1036,7 +1063,7 @@ pub fn over(
         .rounded_bl(app.corner(10.))
         .rounded_tr(app.corner(crate::ui::widgets::ISLAND_RADIUS - 1.))
         .opacity(opacity);
-    Some(controls(card, state.clone(), cx).child(strip(term, state, palette, app, highlighter, marks)).into_any_element())
+    Some(controls(card, state.clone(), cx).child(strip(term, state, palette, app, highlighter, marks, lines)).into_any_element())
 }
 
 /// A thin scroll thumb in the terminal's right padding: where you are in the Scrollback, and
@@ -1403,7 +1430,7 @@ mod tests {
         bounds: Bounds<Pixels>,
     ) -> bool {
         let last = state.strip.borrow().as_ref().map(|(_, strip)| strip.clone());
-        let (strip, _) = layout_strip(term, state, palette, rules, bounds, |_, _| Quads::new());
+        let (strip, _) = layout_strip(term, state, palette, rules, bounds, None, |_, _| Quads::new());
         let (geometry, rects, slider) = layout(&term.lock(), &mut LineCache::default(), palette, rules, bounds);
         assert_eq!(format!("{:?}", strip.geometry), format!("{geometry:?}"));
         assert!(strip.rects == rects, "the strip is not what the terminal shows now");
@@ -1471,7 +1498,7 @@ mod tests {
             let start = Instant::now();
             for _ in 0..500 {
                 if reuse {
-                    std::hint::black_box(layout_strip(&term, &state, &palette, &rules, strip(), |_, _| Quads::new()));
+                    std::hint::black_box(layout_strip(&term, &state, &palette, &rules, strip(), None, |_, _| Quads::new()));
                 } else {
                     std::hint::black_box(layout(&term.lock(), &mut cache, &palette, &rules, strip()));
                 }
@@ -1685,6 +1712,40 @@ mod tests {
     }
 
     #[test]
+    fn output_after_layout_waits_instead_of_pushing_the_top_down() {
+        // A strip laid out for 120 lines; 5 more arrive before it is painted.
+        let mut term = busy_log(120);
+        let sized = content_lines(&term);
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(MAX_WIDTH), px(sized as f32 * LINE_H)));
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, "one more line
+".repeat(5).as_bytes());
+        let (palette, rules) = (TerminalPalette::dark(), bundled_rules());
+        let kept = collect(&term, &mut LineCache::default(), &palette, &rules, bounds, Some(sized)).geometry;
+        assert_eq!((kept.start, kept.total), (0, sized));
+        // Counted at once, they would have scrolled the strip by 5 lines for one frame.
+        let pushed = collect(&term, &mut LineCache::default(), &palette, &rules, bounds, None).geometry;
+        assert_eq!(pushed.start, 5);
+    }
+
+    #[test]
+    fn coloured_backgrounds_show_like_a_progress_bar() {
+        let mut term = busy_log(60);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, b"[42m[30mProgress: [ 44%][0m [[47m          [0m]
+");
+        let palette = TerminalPalette::dark();
+        let (geometry, quads, _) = layout(&term, &mut LineCache::default(), &palette, &Arc::new(Highlighter::default()), strip());
+        let row = geometry.total - geometry.start - 2;
+        let y = px(f32::from(strip().origin.y) + row as f32 * LINE_H);
+        let on_row: Vec<_> = quads.iter().filter(|(b, _)| b.origin.y == y).collect();
+        let green = rgb_to_hsla(palette.resolve(Color::Named(NamedColor::Green), term.colors()));
+        // "Progress: [ 44%]" is one green block, not black text, and the bar's spaces show.
+        assert!(on_row.iter().any(|(b, c)| c.h == green.h && f32::from(b.size.width) >= 15. * char_width(strip(), 160)));
+        assert!(on_row.len() >= 2, "the bar's coloured spaces are drawn: {on_row:?}");
+    }
+
+    #[test]
     fn only_lines_with_output_count() {
         let config = Config { scrolling_history: 100, ..Config::default() };
         let mut term = Term::new(config, &TermSize::new(80, 24), VoidListener);
@@ -1866,7 +1927,7 @@ mod tests {
                 }
                 parser.advance(&mut term, text.as_bytes());
                 let t = Instant::now();
-                let collected = collect(&term, &mut cache, &palette, &rules, strip());
+                let collected = collect(&term, &mut cache, &palette, &rules, strip(), None);
                 let t1 = Instant::now();
                 std::hint::black_box(finish(collected, &mut cache, &palette, &rules, strip()));
                 if frame >= 10 {
