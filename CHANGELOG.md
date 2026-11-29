@@ -6,6 +6,11 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A project's color can be any color: a hex field beside the presets shows the color picked
+  and takes a code of your own, such as `#3B82F6`.
+
 ### Fixed
 
 - Clicking the ☰ button while its menu is open closes the menu instead of opening it again.

@@ -485,6 +485,42 @@ pub fn project_color(value: &str) -> Hsla {
     hex(v)
 }
 
+/// A Project color as `#RRGGBB`, as the color field shows it.
+pub fn project_color_hex(value: &str) -> String {
+    let v = parse_project_hex(value)
+        .or_else(|| PROJECT_COLORS.iter().find(|(name, _)| name.eq_ignore_ascii_case(value)).map(|(_, v)| *v))
+        .unwrap_or(PROJECT_COLORS[0].1);
+    format!("#{v:06X}")
+}
+
+/// A typed hex color (`#RRGGBB`, `#RGB`, the `#` optional) as a Project color: a preset's
+/// name when it is one, otherwise `#RRGGBB`. `None` if it isn't a hex color.
+pub fn project_color_from_hex(text: &str) -> Option<String> {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    let v = parse_project_hex(&format!("#{digits}"))?;
+    Some(match PROJECT_COLORS.iter().find(|(_, preset)| *preset == v) {
+        Some((name, _)) => name.to_string(),
+        None => format!("#{v:06X}"),
+    })
+}
+
+fn parse_project_hex(value: &str) -> Option<u32> {
+    let digits = value.strip_prefix('#')?;
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match digits.len() {
+        6 => u32::from_str_radix(digits, 16).ok(),
+        3 => {
+            let v = u32::from_str_radix(digits, 16).ok()?;
+            let (r, g, b) = ((v >> 8) & 0xf, (v >> 4) & 0xf, v & 0xf);
+            Some((r * 17) << 16 | (g * 17) << 8 | b * 17)
+        }
+        _ => None,
+    }
+}
+
 pub fn hex(v: u32) -> Hsla {
     rgb(v).into()
 }
@@ -748,6 +784,18 @@ mod tests {
         assert_eq!(project_color("nonsense"), hex(0x64748b));
         // A sign is not a hex digit, though the number parser takes one.
         assert_eq!(project_color("#+fffff"), hex(0x64748b));
+    }
+
+    #[test]
+    fn project_colors_round_trip_through_hex() {
+        assert_eq!(project_color_hex("blue"), "#3B82F6");
+        assert_eq!(project_color_hex("#12ab34"), "#12AB34");
+        assert_eq!(project_color_from_hex("#3b82f6").as_deref(), Some("blue"));
+        assert_eq!(project_color_from_hex("12ab34").as_deref(), Some("#12AB34"));
+        assert_eq!(project_color_from_hex("#fff").as_deref(), Some("#FFFFFF"));
+        assert_eq!(project_color_from_hex("#12ab3"), None);
+        assert_eq!(project_color_from_hex("#+fffff"), None);
+        assert_eq!(project_color_from_hex(""), None);
     }
 }
 

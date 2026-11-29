@@ -275,7 +275,7 @@ impl UnsavedForm for HostForm {
 
 impl UnsavedForm for ProjectForm {
     fn values(&self, cx: &App) -> String {
-        let mut fields = vec![&self.name, &self.default_user, &self.key_path];
+        let mut fields = vec![&self.name, &self.color_hex, &self.default_user, &self.key_path];
         fields.extend(row_fields(&self.commands, &self.jumps, &self.forwards));
         let choices = format!(
             "{}|{}|{:?}|{}|{}|{}",
@@ -324,7 +324,10 @@ pub(super) struct DesktopRow {
 pub(super) struct ProjectForm {
     editing: Option<String>,
     name: Entity<InputState>,
+    /// A preset's name or `#RRGGBB`.
     color: String,
+    /// The color as hex, beside the presets: shows the one picked, or takes a color of your own.
+    color_hex: Entity<InputState>,
     icon: String,
     icon_query: Entity<InputState>,
     default_user: Entity<InputState>,
@@ -2078,10 +2081,12 @@ impl Workspace {
         let forwards = pr.port_forwards.iter().map(|f| self.forward_row(Some(f), window, cx)).collect();
         name.update(cx, |f, cx| f.focus(window, cx));
         let icon_query = self.new_icon_query(window, cx);
+        let color_hex = self.project_color_input(&pr.color, window, cx);
         self.overlay = Some(Overlay::ProjectForm(ProjectForm {
             editing,
             name,
             color: pr.color.clone(),
+            color_hex,
             icon: pr.icon.clone(),
             icon_query,
             default_user,
@@ -2102,6 +2107,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The project form's hex color field. A valid color takes effect as it is typed.
+    fn project_color_input(&mut self, color: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let field = self.form_input("#RRGGBB", &crate::theme::project_color_hex(color), window, cx);
+        let sub = cx.subscribe_in(&field, window, |this, field, event: &InputEvent, _, cx| {
+            if let InputEvent::Change = event
+                && let Some(color) = crate::theme::project_color_from_hex(&field.read(cx).value())
+                && let Some(form) = this.project_form()
+            {
+                form.color = color;
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(sub);
+        field
+    }
+
     fn submit_project_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = self.save_project_form(cx);
         self.refresh_session_highlights(cx);
@@ -2115,6 +2136,9 @@ impl Workspace {
         let (name, default_user, key_path) = (text(&form.name), text(&form.default_user), text(&form.key_path));
         if name.is_empty() {
             return Err(on_tab(FormTab::General)("Give the project a name.".into()));
+        }
+        if crate::theme::project_color_from_hex(&text(&form.color_hex)).is_none() {
+            return Err(on_tab(FormTab::General)("Type the color as a hex code, such as #3B82F6, or pick one.".into()));
         }
         let jumps = read_jump_rows(&form.jumps, cx).map_err(on_tab(FormTab::JumpHosts))?;
         let port_forwards = read_forward_rows(&form.forwards, &[], cx).map_err(on_tab(FormTab::Forwards))?;
@@ -2240,14 +2264,34 @@ impl Workspace {
                 .cursor_pointer()
                 .border_2()
                 .border_color(if selected { c } else { gpui::transparent_black() })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     if let Some(form) = this.project_form() {
                         form.color = cname.clone();
+                        form.error = None;
+                        let hex = crate::theme::project_color_hex(&cname);
+                        form.color_hex.update(cx, |field, cx| field.set_value(hex, window, cx));
                     }
                     cx.notify();
                 }))
                 .child(div().size_full().rounded_full().bg(c))
         }));
+        // On the right: the color as hex, with a dot of it. Typing a code gives the project a
+        // color of its own; picking a preset fills it in.
+        let custom = !crate::theme::PROJECT_COLORS.iter().any(|(cname, _)| *cname == current);
+        let hex_field = div().flex_shrink_0().w(px(124.)).child(
+            Input::new(&form.color_hex)
+                .font_family(p.mono_family)
+                .prefix(
+                    div()
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(color)
+                        .border_1()
+                        .border_color(p.text.opacity(0.12))
+                        .when(custom, |el| el.border_2().border_color(p.text.opacity(0.35))),
+                ),
+        );
+        let swatches = div().flex().items_start().gap(px(16.)).child(swatches.flex_1().min_w_0()).child(hex_field);
         let icons = icon_picker(&form.icon_query, &form.icon, color, p, cx, |this, name| {
             if let Some(form) = this.project_form() {
                 form.icon = name;
