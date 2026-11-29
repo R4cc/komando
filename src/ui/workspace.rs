@@ -564,7 +564,7 @@ pub struct Workspace {
     sftp_resizing: bool,
     /// The divider between the two panes of a split is being dragged.
     split_resizing: bool,
-    /// The last key handed to a jump host row in a form (see `forms::JumpRow`).
+    /// The last key handed to a jump host row in a form (see `forms::jump_hosts::JumpRow`).
     next_jump_row: usize,
     /// Settings → Import: where an import from another SSH client is.
     import: import::ImportFlow,
