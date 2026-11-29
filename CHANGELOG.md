@@ -11,6 +11,12 @@ All notable changes to Komando are listed here. The format follows
 - A project's color can be any color: a hex field beside the presets shows the color picked
   and takes a code of your own, such as `#3B82F6`.
 
+### Changed
+
+- The Port Forwards page is tidier. Forwards sit together in one card, each with a line saying
+  what it does, such as "Port 5432 on this computer reaches db:5432 from the host", in place
+  of the paragraphs that explained every type.
+
 ### Fixed
 
 - Clicking the ☰ button while its menu is open closes the menu instead of opening it again.

@@ -1689,10 +1689,16 @@ impl Workspace {
         use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
         let (kind_width, port_width, actions_width) = (104., 72., 64.);
         let column_label = |text: &'static str| div().text_size(px(11.5)).text_color(p.text_faint).child(text);
+        // The column names on a tinted strip at the top of the card.
         let header = div()
             .flex()
             .gap(px(8.))
-            .pl(px(22.))
+            .pl(px(36.))
+            .pr(px(14.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(p.border)
+            .bg(p.hover.opacity(0.5))
             .child(column_label("Type").w(px(kind_width)).flex_shrink_0())
             .child(column_label("Listens on").w(px(port_width)).flex_shrink_0())
             .child(div().w(px(14.)).flex_shrink_0())
@@ -1700,9 +1706,12 @@ impl Workspace {
             .child(column_label("Port").w(px(port_width)).flex_shrink_0())
             .child(div().w(px(actions_width)).flex_shrink_0());
         let any = !rows.is_empty();
+        let count = rows.len();
         let ws = cx.entity().downgrade();
         let rows = rows.iter().enumerate().map(|(i, row)| {
             let (key, kind, n) = (row.key, row.kind, i + 1);
+            let text = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
+            let summary = forward_summary(kind, &text(&row.port), &text(&row.to_host), &text(&row.to_port), row.open_to_network);
             let ws = ws.clone();
             let kind_picker = Button::new((prefix, 200 + key * 4))
                 .w_full()
@@ -1779,7 +1788,7 @@ impl Workspace {
                     this.update_forward_row(key, |row| row.open_to_network = !row.open_to_network);
                     cx.notify();
                 }));
-            div()
+            let line = div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -1807,22 +1816,58 @@ impl Workspace {
                                     cx.notify();
                                 })),
                         ),
-                )
+                );
+            // Under the fields, what this forward does in words, in place of a legend of types.
+            let summary = div()
+                .pl(px(22.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(11.5))
+                .text_color(p.text_faint)
+                .when(open, |el| el.child(icon_el("globe", 11., p.text_faint)))
+                .child(div().min_w_0().truncate().child(summary));
+            div()
+                .px(px(14.))
+                .py(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .when(i + 1 < count, |el| el.border_b_1().border_color(p.border))
+                .child(line)
+                .child(summary)
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .when(any, |el| el.child(header).children(rows))
-            .child(
-                div().flex().child(
-                    icon_text_button((prefix, 99usize), "plus", "Add port forward", ButtonKind::Ghost, p)
-                        .px(px(10.))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_forward_row(window, cx))),
-                ),
+        let add = icon_text_button((prefix, 99usize), "plus", "Add port forward", ButtonKind::Ghost, p)
+            .px(px(10.))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_forward_row(window, cx)));
+        let card = div().rounded(p.corner(12.)).border_1().border_color(p.border).bg(p.surface).flex().flex_col();
+        let card = if any {
+            card.child(header).children(rows).child(div().px(px(8.)).py(px(6.)).border_t_1().border_color(p.border).flex().child(add))
+        } else {
+            // Nothing yet: what a forward is for, and the way to add one.
+            card.child(
+                div()
+                    .px(px(18.))
+                    .py(px(22.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(icon_el("arrow-right-left", 18., p.text_faint))
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child("No port forwards"))
+                    .child(
+                        div()
+                            .max_w(px(380.))
+                            .text_center()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(p.text_muted)
+                            .child(FORWARDS_EMPTY),
+                    )
+                    .child(add),
             )
-            .child(div().pt(px(4.)).flex().flex_col().gap(px(6.)).children(FORWARDS_HINT.iter().map(|line| hint_text((*line).into(), p))))
-            .into_any_element()
+        };
+        div().flex().flex_col().gap(px(10.)).child(card).child(hint_text(FORWARDS_HINT.into(), p)).into_any_element()
     }
 
     // ---- startup command list (both forms) -----------------------------------------------
@@ -2411,14 +2456,29 @@ impl Workspace {
     }
 }
 
-/// Below a form's Port Forwards: what each type does, and who can use them.
-const FORWARDS_HINT: [&str; 4] = [
-    "Local: a port on this computer reaches an address from the host's side, such as a database only the host can see.",
-    "Remote: a port on the host reaches an address from this computer's side.",
-    "SOCKS: a proxy on this computer. Programs set to use it connect from the host.",
-    "Forwards open while a session of the host is connected. Only this computer (for Remote, the host) can use them, \
-     unless you open one to the network.",
-];
+/// Below a form's Port Forwards: when they open. Each row says what it does itself.
+const FORWARDS_HINT: &str = "Forwards open while a session of the host is connected.";
+
+/// A form's Port Forwards before there are any.
+const FORWARDS_EMPTY: &str =
+    "Reach something only the host can see, such as a database, through a port on this computer. Or the other way round.";
+
+/// What a Port Forward row does, in words, from what is typed in it so far.
+fn forward_summary(kind: ForwardKind, port: &str, to_host: &str, to_port: &str, open_to_network: bool) -> String {
+    let port = if port.is_empty() { "…" } else { port };
+    let to_host = if to_host.is_empty() { "localhost" } else { to_host };
+    let to_port = if to_port.is_empty() { port } else { to_port };
+    let summary = match kind {
+        ForwardKind::Local => format!("Port {port} on this computer reaches {to_host}:{to_port} from the host"),
+        ForwardKind::Remote => format!("Port {port} on the host reaches {to_host}:{to_port} from this computer"),
+        ForwardKind::Socks => format!("A SOCKS proxy on port {port} of this computer: programs using it connect from the host"),
+    };
+    match (open_to_network, kind.listens_here()) {
+        (false, _) => summary,
+        (true, true) => format!("{summary}. Open to your network"),
+        (true, false) => format!("{summary}. Open to the host's network"),
+    }
+}
 
 /// Below a form's Startup Commands: when each is typed.
 const COMMANDS_HINT: &str = "Typed into the shell in turn, as if you typed them: each once the shell is quiet, or once \
@@ -2973,8 +3033,21 @@ fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Result<String, &'stat
 
 #[cfg(test)]
 mod tests {
-    use super::{ForwardFields, ForwardKind, PortForward, clash_with_hosts, decode_key_text, expand_home, name_list, parse_forwards};
+    use super::{ForwardFields, ForwardKind, PortForward, clash_with_hosts, decode_key_text, expand_home, forward_summary, name_list, parse_forwards};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn forward_summary_says_what_a_row_does() {
+        assert_eq!(
+            forward_summary(ForwardKind::Local, "5432", "db", "", false),
+            "Port 5432 on this computer reaches db:5432 from the host"
+        );
+        assert_eq!(
+            forward_summary(ForwardKind::Remote, "8080", "", "3000", true),
+            "Port 8080 on the host reaches localhost:3000 from this computer. Open to the host's network"
+        );
+        assert!(forward_summary(ForwardKind::Socks, "", "", "", true).starts_with("A SOCKS proxy on port … of this computer"));
+    }
 
     const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n";
 
