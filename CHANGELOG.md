@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-11-29
+
 ### Added
 
 - A project's color can be any color: a hex field beside the presets shows the color picked
@@ -2292,7 +2294,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/R4cc/komando/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/R4cc/komando/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/R4cc/komando/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/R4cc/komando/compare/v0.9.0...v0.9.1
