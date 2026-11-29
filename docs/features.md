@@ -1,0 +1,95 @@
+# Features
+
+Everything Komando does, in more detail than the [README](../README.md).
+
+## Projects and hosts
+
+- **Projects with colors and icons.** Each project's color and icon mark its hosts in the
+  sidebar, so you can tell environments apart. A color can be a preset or any hex code.
+- **Shared settings per project.** Set the default user, key or password, jump hosts and startup
+  commands once. Hosts in the project inherit them unless you set their own.
+- **Quick connect.** Ctrl+Shift+K, type a few letters, pick with ↑/↓ and press Enter, or
+  Ctrl+Enter for another session.
+- **Jump hosts.** Reach servers that sit behind others. Komando shows each hop while it connects.
+- **Share a project.** Send a teammate a `.komando` file with its hosts, users, jump hosts,
+  startup commands and forwards. It leaves out the passwords and keys in your vault, so check
+  startup commands for anything secret before you share.
+- **Port forwarding.** Local, remote and SOCKS forwards open with the host's session, set once for
+  a project or per host. The session's top bar shows each forward and why one failed; click a
+  local one to copy its address. Forwards listen on your computer only, unless you open them to
+  the network.
+- **Startup commands.** `cd /srv/app`, `sudo -i` or `tmux attach`, typed for you once the shell is
+  ready. A command can wait for text first, such as the root prompt after `sudo -i`.
+- **Several sessions per host.** Ctrl+click a host, or hover it and click **+**, for another
+  terminal. Each one gets a row under the host that you can rename.
+- **Reconnect in place**, with your output kept.
+- **Sidebar by keyboard.** See [Keyboard shortcuts](keyboard.md#sidebar).
+- **Resizable sidebar.** Drag the gap beside it to set its width. Komando remembers it.
+- **Local shells.** On Windows, PowerShell 7, Windows PowerShell, Command Prompt and your WSL
+  distributions are detected; you can add Git Bash yourself. On Linux and macOS, your login shell
+  is offered.
+
+## Remote desktops
+
+RDP and VNC desktops open as sessions under their host, directly or through SSH, with a shared
+clipboard and certificate checks. See [Remote desktops](remote-desktop.md).
+
+## Files over SFTP
+
+- **A file browser beside the terminal**, over the connection you already have. No second login.
+- **Upload and download** files and whole folders, or drop them in from Explorer or your file
+  manager.
+- **Create, rename, copy, move and delete**, with sizes, dates and permissions.
+- **Favorite folders** like `/var/log`, on every server or just one.
+- **Safe with Windows names.** Remote files called `con`, or `README` and `readme` side by side,
+  download without overwriting each other.
+
+## Reading logs
+
+- **Highlighting.** ERROR in red, WARN in orange, `Active: active` in green. Built-in rules cover
+  Linux and service logs.
+- **Your own rules.** Import and export rule sets in Tabby's format. See [Highlights](highlights.md).
+- **Minimap.** The whole scrollback in miniature on the right edge, with errors and warnings in
+  color. Drag its slider or click to jump. It sits beside the output, or over it until you need it.
+- **Command rail.** A mark beside every command you ran. Click one to scroll back to it.
+- **Search the scrollback.** Ctrl+Shift+F finds text or a regular expression in all of the output,
+  highlights every match and marks them on the minimap.
+- **Copy the whole output** as text, or as a `.txt` file to drop into Outlook or Teams. On Linux
+  and macOS, the file's path goes on the clipboard instead.
+
+## Security
+
+- **Encrypted vault** for passwords and SSH keys: Argon2id and XChaCha20-Poly1305, locked by your
+  master password. It locks itself after a time you choose, while your sessions stay connected.
+- **Saves passwords for you** once they work, for one host or the whole project.
+- **Sudo without retyping.** After a password sign-in, when `sudo` asks for that password, a
+  hint appears; press Enter and Komando types it. Any other key dismisses the hint.
+- **Server fingerprints checked.** New hosts ask for your trust, changed keys are blocked, and
+  your OpenSSH `known_hosts` is honored.
+- **OpenSSH and PuTTY (`.ppk`) keys** both work.
+- **SSH agents.** Sign in with keys that stay in `ssh-agent`, Pageant, 1Password, Bitwarden,
+  KeePassXC, Secretive or a YubiKey. Agent forwarding is off unless you switch it on for a project
+  or host.
+
+## Appearance
+
+- **Light and dark themes**, with separate app and terminal colors.
+- **A light or dark app icon**, chosen in **Settings → Appearance** independently of the theme.
+  On Windows it also updates the taskbar and notification area.
+
+![Appearance settings with the light Komando icon selected while the app stays in dark mode](../assets/screenshot-appearance.png)
+
+## Windows-only for now
+
+SSH, SFTP, remote desktops, projects, the vault and themes work on Windows, Linux and macOS.
+These are Windows-only for now:
+
+- In-place updates
+- The tray icon and minimize to tray
+- Completion notifications
+- Mica and background blur
+- Remembering the vault unlock
+- WSL and administrator shells
+- Copying text with its colors and styles, and copying a file itself to the clipboard
+- The app icon switch
+- The keyboard hook that sends Windows keys to a remote desktop

@@ -185,6 +185,22 @@ and dark charts, `assets/benchmark-light.svg` and `assets/benchmark-dark.svg`; w
 `--charts-only` it redraws them from the checked-in results. When repeating the run elsewhere,
 record the machine and binary versions in `environment.json`.
 
+## Slow and distant connections: Komando 0.4.0
+
+Measured for Komando 0.4.0 with the throughput tests in `tests/throughput.rs`, which run an SSH
+server and simulated links on the same machine. Each simulated link limits a single connection.
+[Developing on Linux](development.md#developing-on-linux) describes the tests and how to run them.
+"Before" is Komando 0.3.7, the version before these changes.
+
+| Measurement | Link | Before | 0.4.0 |
+|---|---|---:|---:|
+| Prompt back after Ctrl+C during a flood of output | 10 Mbit/s, 30 ms | almost 4 s | **0.1 s** |
+| Prompt back after Ctrl+C during a flood of output | 100 Mbit/s, 50 ms | almost 0.5 s | **0.1 s** |
+| Extra delay on each key while a file uploads | 10 Mbit/s, 30 ms | over 0.5 s | **25 ms** |
+| Extra delay on each key while a file uploads | 100 Mbit/s, 50 ms | 65 ms | **15 ms** |
+| 1,000,000 log lines through one jump host | 25 ms to the jump host, 25 ms more to the host | 2.5 s | **1.5 s** |
+| 1,000,000 log lines through two jump hosts | 25 ms per hop | 3.7 s | **2.0 s** |
+
 ## Earlier Tabby comparison: Komando 0.8.4
 
 Measured on 2026-11-18 with the method above, except: five startup launches and five throughput
