@@ -3,6 +3,10 @@
 //! stops. This writes a minidump to the logs folder, and a line to the log saying what
 //! crashed and where, before Windows Error Reporting takes over.
 //!
+//! People attach these dumps to bug reports, and Komando's memory holds unlocked vault
+//! passwords, private keys and whatever the terminals show. So a dump keeps only what a
+//! backtrace needs: the threads, the modules, and the stacks filtered down to their pointers.
+//!
 //! The crashing thread may have overflowed its stack, leaving only the few kilobytes Rust
 //! reserves for its stack-overflow message. So it does no work itself: it hands the exception
 //! to a thread started for this at launch, and waits for that thread to write it all down.
@@ -17,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::System::Diagnostics::Debug::{
-    EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MiniDumpNormal, MiniDumpWithIndirectlyReferencedMemory,
+    EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MiniDumpFilterMemory, MiniDumpNormal,
     MiniDumpWithThreadInfo, MiniDumpWithUnloadedModules, MiniDumpWriteDump, SetUnhandledExceptionFilter,
 };
 use windows::Win32::System::LibraryLoader::{
@@ -123,9 +127,10 @@ fn write_dump(path: &Path, exception: *mut EXCEPTION_POINTERS, thread: u32) -> s
     use std::os::windows::io::AsRawHandle as _;
     let file = std::fs::File::create(path)?;
     let info = MINIDUMP_EXCEPTION_INFORMATION { ThreadId: thread, ExceptionPointers: exception, ClientPointers: false.into() };
-    // Threads, their stacks and what those point to: enough for a backtrace and a look at
-    // the locals, without the whole heap.
-    let kind = MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules | MiniDumpWithIndirectlyReferencedMemory;
+    // Threads and their stacks, with everything on a stack but the pointers a backtrace
+    // follows zeroed out, and no memory the stacks point to. Locals are lost along with
+    // anything secret they held.
+    let kind = MiniDumpNormal | MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules | MiniDumpFilterMemory;
     let written = unsafe {
         MiniDumpWriteDump(
             GetCurrentProcess(),
