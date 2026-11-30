@@ -179,7 +179,7 @@ impl TerminalView {
 
     pub(super) fn answer_input(&mut self, submit: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ActivePrompt::Input { input, remember, reply, .. }) = self.prompt.as_mut() {
-            let value = input.read(cx).value().to_string();
+            let value = zeroize::Zeroizing::new(input.read(cx).value().to_string());
             let remember = remember.unwrap_or(false);
             if let Some(reply) = reply.take() {
                 let _ = reply.send(submit.then_some(Answer { value, remember }));

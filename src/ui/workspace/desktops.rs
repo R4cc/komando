@@ -279,7 +279,7 @@ impl Workspace {
         host_id: &str,
         protocol: Protocol,
         user: Option<String>,
-        password: Zeroizing<String>,
+        mut password: Zeroizing<String>,
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.library.hosts.iter().position(|h| h.id == host_id) else { return };
@@ -290,7 +290,7 @@ impl Workspace {
             Some(user) => format!("{user}@{} ({})", host.name, protocol.label()),
             None => format!("{} ({})", host.name, protocol.label()),
         };
-        let credential = Credential { label, secret: Secret::Password { password: password.to_string() } };
+        let credential = Credential { label, secret: Secret::Password { password: std::mem::take(&mut *password) } };
         let (result, added) = match &remote.credential {
             Some(id) => (vault.replace(id, credential).map(|_| id.clone()), false),
             None => (vault.add(credential), true),

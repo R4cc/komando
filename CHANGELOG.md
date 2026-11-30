@@ -6,6 +6,28 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- On Linux and macOS, opening Komando while it's already running brings the open window
+  forward. Before, a second copy started, and the two could save over each other's settings,
+  hosts and open tabs.
+- The log file stays near its 1 MB limit while Komando runs. Before, it was trimmed only at
+  start, so a session left open for weeks could grow it without end.
+- If the list of tabs to restore can't be read, Komando keeps the file aside and says where.
+  Before, it was silently replaced.
+- If replacing a file on a server fails and the original can't be put back, the error says
+  what it was renamed to. Before, it was left under a hidden name with no mention.
+- If updating the portable Windows version fails and the current version can't be put back,
+  the error says which file to rename to start Komando again.
+
+### Security
+
+- On Windows, an in-app update's installer stays locked from its final check until Windows
+  Installer is done with it. Before, another program could swap it in between, and the swapped
+  file could run with administrator rights.
+- Passwords typed at an SSH sign-in prompt are wiped from memory once used, including when
+  they are saved to the vault.
+
 ## [0.9.6] - 2026-11-30
 
 ### Added

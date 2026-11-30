@@ -33,6 +33,7 @@ use alacritty_terminal::term::test::TermSize;
 use futures::channel::{mpsc, oneshot};
 
 use crate::theme::TerminalPalette;
+use zeroize::Zeroizing;
 
 pub type SharedTerm = Arc<FairMutex<Term<EventProxy>>>;
 
@@ -120,9 +121,10 @@ pub enum Prompt {
     },
 }
 
-/// What was typed into an Input prompt, and whether to remember it for the Host.
+/// What was typed into an Input prompt, and whether to remember it for the Host. The value
+/// may be a password, so it is wiped from memory once dropped.
 pub struct Answer {
-    pub value: String,
+    pub value: Zeroizing<String>,
     pub remember: bool,
 }
 
@@ -130,7 +132,7 @@ pub struct Answer {
 #[derive(Clone)]
 pub enum Remembered {
     User(String),
-    Password(String),
+    Password(Zeroizing<String>),
 }
 
 /// Where keyboard input for a Session goes.

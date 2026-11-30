@@ -287,5 +287,8 @@ mod notifications;
 pub use notifications::Notifications;
 #[cfg(windows)]
 pub mod instance;
+#[cfg(unix)]
+#[path = "platform/instance_unix.rs"]
+pub mod instance;
 #[cfg(windows)]
 pub use tray::Tray;

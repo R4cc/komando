@@ -1754,12 +1754,13 @@ pub struct OpenTabs {
 impl OpenTabs {
     pub const FILE: &'static str = "tabs.toml";
 
-    /// The tabs last saved; none when the file is missing or unreadable.
-    pub fn load(dir: &Path) -> Self {
-        fs::read_to_string(dir.join(Self::FILE))
-            .ok()
-            .and_then(|text| toml::from_str(&text).ok())
-            .unwrap_or_default()
+    /// The tabs last saved; none when the file is missing. A file that can't be read is kept
+    /// aside (see [`Unreadable`]) rather than silently replaced by the next save.
+    pub fn load(dir: &Path) -> (Self, Option<Unreadable>) {
+        match load_toml(dir, Self::FILE, "the tabs to restore", "the open tabs") {
+            Ok(tabs) => (tabs.unwrap_or_default(), None),
+            Err(unreadable) => (Self::default(), Some(unreadable)),
+        }
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
@@ -2104,7 +2105,7 @@ mod tests {
     #[test]
     fn open_tabs_survive_a_relaunch() {
         let dir = std::env::temp_dir().join(format!("komando-open-tabs-{}", uuid::Uuid::new_v4()));
-        assert_eq!(OpenTabs::load(&dir), OpenTabs::default());
+        assert_eq!(OpenTabs::load(&dir), (OpenTabs::default(), None));
         let tabs = OpenTabs {
             tabs: vec![
                 SavedTab::Shell { project: None, shell: "PowerShell 7".into(), name: None },
@@ -2114,10 +2115,25 @@ mod tests {
             active: Some(1),
         };
         tabs.save(&dir).unwrap();
-        assert_eq!(OpenTabs::load(&dir), tabs);
+        assert_eq!(OpenTabs::load(&dir), (tabs, None));
         OpenTabs::clear(&dir).unwrap();
         OpenTabs::clear(&dir).unwrap();
-        assert_eq!(OpenTabs::load(&dir), OpenTabs::default());
+        assert_eq!(OpenTabs::load(&dir), (OpenTabs::default(), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_open_tabs_are_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("komando-open-tabs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(OpenTabs::FILE), "tabs = 3").unwrap();
+        let (tabs, unreadable) = OpenTabs::load(&dir);
+        assert_eq!(tabs, OpenTabs::default());
+        let unreadable = unreadable.expect("reported");
+        assert_eq!(unreadable.in_place, None);
+        assert!(!dir.join(OpenTabs::FILE).exists(), "moved out of the next save's way");
+        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert!(kept.iter().any(|name| name.starts_with("tabs.toml.broken-")), "{kept:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

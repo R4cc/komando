@@ -412,7 +412,7 @@ enum Pending {
     Desktop { session: usize },
     /// Save a Remote Desktop's password typed in with "Remember" ticked.
     SaveDesktop { host_id: String, protocol: Protocol, user: Option<String>, password: zeroize::Zeroizing<String> },
-    Save { session: usize, hop: usize, password: String },
+    Save { session: usize, hop: usize, password: zeroize::Zeroizing<String> },
     /// Save the open host or project form, which imports a key file into the Vault.
     Form,
 }
@@ -452,7 +452,7 @@ pub struct Workspace {
     settings_read_only: Option<PathBuf>,
     #[cfg(windows)]
     tray: Option<crate::platform::Tray>,
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     _activation: Option<crate::platform::instance::WindowBinding>,
     #[cfg(windows)]
     notifications: Option<crate::platform::Notifications>,
@@ -682,6 +682,27 @@ impl Workspace {
             crate::platform::instance::WindowBinding::new(window, &data_dir)
                 .map_err(|error| log::error!("Could not register the running window: {error:#}")).ok()
         };
+        // A later launch brings this window forward instead of opening a second Komando.
+        #[cfg(unix)]
+        let activation = match crate::platform::instance::WindowBinding::listen(&data_dir) {
+            Ok((binding, mut shown)) => {
+                cx.spawn_in(window, async move |_, cx| {
+                    use futures::StreamExt as _;
+                    while shown.next().await.is_some() {
+                        let _ = cx.update(|window, cx| {
+                            cx.activate(true);
+                            window.activate_window();
+                        });
+                    }
+                })
+                .detach();
+                Some(binding)
+            }
+            Err(error) => {
+                log::error!("Could not listen for later launches: {error:#}");
+                None
+            }
+        };
         let sidebar_visible = !settings.sidebar_auto_hide;
         let mut this = Self {
             data_dir,
@@ -690,7 +711,7 @@ impl Workspace {
             settings_read_only: settings_unreadable.as_ref().and_then(|u| u.in_place.clone()),
             #[cfg(windows)]
             tray: crate::platform::Tray::new(window, settings.minimize_to_tray, !auxiliary),
-            #[cfg(windows)]
+            #[cfg(any(windows, unix))]
             _activation: activation,
             #[cfg(windows)]
             notifications: None,

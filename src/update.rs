@@ -531,8 +531,15 @@ pub fn replace_exe(exe: &Path, new_exe: &Path) -> Result<()> {
     crate::model::rename_with_retries(exe, &old).with_context(|| format!("Couldn't move {} aside", exe.display()))?;
     if let Err(err) = crate::model::rename_with_retries(new_exe, exe) {
         // Put the old one back so Komando still starts.
-        let _ = crate::model::rename_with_retries(&old, exe);
-        return Err(err).with_context(|| format!("Couldn't put the new version at {}", exe.display()));
+        let failed = format!("Couldn't put the new version at {}", exe.display());
+        if let Err(restore) = crate::model::rename_with_retries(&old, exe) {
+            // Nothing is at `exe` now: say where the program is, or the user is left with none.
+            log::error!("putting {} back from {}: {restore}", exe.display(), old.display());
+            return Err(err).with_context(|| {
+                format!("{failed}, nor put the current one back ({restore}). Rename {} to {} to start Komando again", old.display(), exe.display())
+            });
+        }
+        return Err(err).with_context(|| failed);
     }
     Ok(())
 }

@@ -180,10 +180,10 @@ fn sign_in_trusting(name: &str, port: u16, secret: Option<Secret>, answers: &[(&
             }
             SessionEvent::Prompt(Prompt::Input { label, secret, remember, error, reply }) => {
                 outcome.asked.push(Asked { label, secret, remember, error });
-                let answer = answers.next().map(|(value, remember)| Answer { value: value.to_string(), remember: *remember });
+                let answer = answers.next().map(|(value, remember)| Answer { value: zeroize::Zeroizing::new(value.to_string()), remember: *remember });
                 let _ = reply.send(answer);
             }
-            SessionEvent::Remember { what: Remembered::Password(password), .. } => outcome.remembered = Some(password),
+            SessionEvent::Remember { what: Remembered::Password(password), .. } => outcome.remembered = Some(password.to_string()),
             SessionEvent::Hop { step: HopStep::Done, .. } => outcome.signed_in = true,
             SessionEvent::Status(Status::Disconnected(reason)) => outcome.ended = Some(reason),
             _ => {}

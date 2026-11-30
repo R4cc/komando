@@ -49,7 +49,15 @@ impl Workspace {
     /// Reopen the tabs saved when Komando last closed. Hosts that sign in from the Vault
     /// wait for it to be unlocked, as when opened from the sidebar.
     pub(super) fn restore_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = OpenTabs::load(&self.data_dir);
+        let (saved, unreadable) = OpenTabs::load(&self.data_dir);
+        if let Some(unreadable) = unreadable {
+            self.show_toast(unreadable.message, cx);
+            // Still the only copy of what it holds: don't save over it this run.
+            if unreadable.in_place.is_some() {
+                self.tab_memory = None;
+                return;
+            }
+        }
         let items = self.sidebar_items();
         let mut missing = 0;
         let mut active = None;

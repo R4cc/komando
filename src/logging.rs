@@ -15,9 +15,49 @@ pub fn log_path(data_dir: &Path) -> PathBuf {
 }
 
 struct FileLogger {
-    file: Mutex<Option<File>>,
+    file: Mutex<Option<LogFile>>,
     level: LevelFilter,
     others: LevelFilter,
+}
+
+/// The open log, rotated once it passes `max` bytes, at startup and while Komando runs: a
+/// session left open for weeks must not grow it without end.
+struct LogFile {
+    path: PathBuf,
+    file: Option<File>,
+    written: u64,
+    max: u64,
+}
+
+impl LogFile {
+    fn open(path: &Path, max: u64) -> Option<Self> {
+        crate::model::create_private_dir(path.parent()?).ok()?;
+        rotate_if_large(path, max);
+        let file = crate::model::open_private_append(path).ok()?;
+        let written = file.metadata().map_or(0, |m| m.len());
+        Some(Self { path: path.to_path_buf(), file: Some(file), written, max })
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        if self.written > 0 && self.written + bytes.len() as u64 > self.max {
+            // Closed first: Windows can't always rename a file that is open.
+            self.file = None;
+            rotate(&self.path);
+            self.file = crate::model::open_private_append(&self.path).ok();
+            self.written = 0;
+        }
+        if let Some(file) = self.file.as_mut()
+            && file.write_all(bytes).is_ok()
+        {
+            self.written += bytes.len() as u64;
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(file) = self.file.as_mut() {
+            let _ = file.flush();
+        }
+    }
 }
 
 fn format_line(timestamp: &str, record: &Record) -> String {
@@ -40,7 +80,7 @@ impl Log for FileLogger {
         if let Ok(mut guard) = self.file.lock()
             && let Some(file) = guard.as_mut()
         {
-            let _ = file.write_all(line.as_bytes());
+            file.write(line.as_bytes());
         }
         if cfg!(debug_assertions) {
             let _ = std::io::stderr().write_all(line.as_bytes());
@@ -51,7 +91,7 @@ impl Log for FileLogger {
         if let Ok(mut guard) = self.file.lock()
             && let Some(file) = guard.as_mut()
         {
-            let _ = file.flush();
+            file.flush();
         }
     }
 }
@@ -59,16 +99,15 @@ impl Log for FileLogger {
 /// Moves `path` to `komando.old.log` next to it when it exceeds `max` bytes.
 fn rotate_if_large(path: &Path, max: u64) {
     if fs::metadata(path).is_ok_and(|m| m.len() > max) {
-        let old = path.with_file_name("komando.old.log");
-        let _ = fs::remove_file(&old);
-        let _ = fs::rename(path, old);
+        rotate(path);
     }
 }
 
-fn open_log(path: &Path) -> Option<File> {
-    crate::model::create_private_dir(path.parent()?).ok()?;
-    rotate_if_large(path, MAX_LOG_BYTES);
-    crate::model::open_private_append(path).ok()
+/// Moves `path` to `komando.old.log` next to it, replacing the one there.
+fn rotate(path: &Path) {
+    let old = path.with_file_name("komando.old.log");
+    let _ = fs::remove_file(&old);
+    let _ = fs::rename(path, old);
 }
 
 /// Komando's own level and other crates' level: Info and Warn, or both as `KOMANDO_LOG` says.
@@ -82,7 +121,7 @@ fn levels_from_env() -> (LevelFilter, LevelFilter) {
 /// Installs the file logger and the panic hook. Safe to call once; later calls are no-ops.
 pub fn init(data_dir: &Path) {
     let (level, others) = levels_from_env();
-    let logger = FileLogger { file: Mutex::new(open_log(&log_path(data_dir))), level, others };
+    let logger = FileLogger { file: Mutex::new(LogFile::open(&log_path(data_dir), MAX_LOG_BYTES)), level, others };
     if log::set_boxed_logger(Box::new(logger)).is_err() {
         return;
     }
@@ -137,6 +176,23 @@ mod tests {
         fs::write(&path, "small").unwrap();
         rotate_if_large(&path, 50);
         assert!(path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_that_grows_past_the_limit_while_open_is_rotated() {
+        let dir = temp_dir("grow");
+        let path = dir.join("komando.log");
+        let mut log = LogFile::open(&path, 50).unwrap();
+        log.write(&[b'a'; 30]);
+        log.write(&[b'b'; 30]);
+        log.flush();
+        assert_eq!(fs::read(dir.join("komando.old.log")).unwrap(), vec![b'a'; 30]);
+        assert_eq!(fs::read(&path).unwrap(), vec![b'b'; 30]);
+        // A single line longer than the limit is still written whole.
+        log.write(&[b'c'; 80]);
+        log.flush();
+        assert_eq!(fs::read(&path).unwrap(), vec![b'c'; 80]);
         let _ = fs::remove_dir_all(&dir);
     }
 

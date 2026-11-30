@@ -28,9 +28,11 @@ impl Workspace {
 
     /// Save a password typed for a Jump Host on a Session's way, where that Jump Host is
     /// saved. It gets a Credential of its own; the one it had goes once nothing uses it.
-    fn save_jump_password(&mut self, jump: model::RouteJump, password: String, cx: &mut Context<Self>) {
+    fn save_jump_password(&mut self, jump: model::RouteJump, mut password: zeroize::Zeroizing<String>, cx: &mut Context<Self>) {
         let Some(vault) = self.vault.as_mut() else { return };
         let label = format!("{} (jump host)", jump.jump.label());
+        // Moved, not copied: the Credential wipes it when dropped.
+        let password = std::mem::take(&mut *password);
         let cred_id = match vault.add(Credential { label, secret: Secret::Password { password } }) {
             Ok(id) => id,
             Err(err) => return self.show_toast(format!("Could not save: {err}"), cx),
@@ -67,7 +69,7 @@ impl Workspace {
     }
 
     /// Save a password typed for one hop of a Session for that hop's Host.
-    pub(super) fn save_password(&mut self, session_id: usize, hop: usize, password: String, cx: &mut Context<Self>) {
+    pub(super) fn save_password(&mut self, session_id: usize, hop: usize, mut password: zeroize::Zeroizing<String>, cx: &mut Context<Self>) {
         let (project_id, host_id) = match self.hop_target(session_id, hop) {
             Some(HopTarget::Host { project_id, host_id }) => (project_id, host_id),
             Some(HopTarget::Jump(jump)) => return self.save_jump_password(jump, password, cx),
@@ -76,7 +78,8 @@ impl Workspace {
         let Some(resolved) = self.library.resolve(&project_id, &host_id) else { return };
         let Some(vault) = self.vault.as_mut() else { return };
         let label = format!("{}@{}", resolved.user.clone().unwrap_or_default(), resolved.name);
-        let credential = Credential { label, secret: Secret::Password { password } };
+        // Moved, not copied: the Credential wipes it when dropped.
+        let credential = Credential { label, secret: Secret::Password { password: std::mem::take(&mut *password) } };
 
         // Replace the secret in place when the Host already has its own Credential, so every
         // Host sharing it picks up the new password.

@@ -876,7 +876,7 @@ async fn run(
                 let answer = ask(&proxy, &clock, &format!("User name for {}", hop.name), false, Some(false), None)
                     .await
                     .ok_or_else(|| anyhow!(CANCELLED))?;
-                (answer.value, answer.remember)
+                (answer.value.to_string(), answer.remember)
             }
         };
         proxy.send(SessionEvent::Hop { index, step: HopStep::SigningIn });
@@ -895,7 +895,7 @@ async fn run(
         if let Some(password) = &signed_in.password
             && signed_in.remember
         {
-            proxy.send(SessionEvent::Remember { hop: index, what: Remembered::Password(password.to_string()) });
+            proxy.send(SessionEvent::Remember { hop: index, what: Remembered::Password(password.clone()) });
         }
         sudo = signed_in.password.map(|password| SudoPassword::new(user, password));
         proxy.send(SessionEvent::Hop { index, step: HopStep::Done });
@@ -1717,7 +1717,7 @@ async fn keyboard_interactive(
                         let answer = ask(proxy, &state.clock, &label, !prompt.echo, None, state.last_error.take())
                             .await
                             .ok_or_else(|| anyhow!(CANCELLED))?;
-                        answers.push(answer.value);
+                        answers.push(answer.value.to_string());
                     }
                 }
                 reply = handle.authenticate_keyboard_interactive_respond(answers).await?;
@@ -1740,7 +1740,7 @@ async fn ask_password(user: &str, address: &str, state: &mut PasswordState<'_>, 
         .await
         .ok_or_else(|| anyhow!(CANCELLED))?;
     state.remember = answer.remember;
-    Ok(Zeroizing::new(answer.value))
+    Ok(answer.value)
 }
 
 /// A hidden question that asks for the password, which a saved password may answer. Servers

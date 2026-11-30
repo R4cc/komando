@@ -2,6 +2,7 @@
 # Paths arrive through the environment; never interpolate them into executable script text.
 $ErrorActionPreference = 'Stop'
 $canRestart = $false
+$msiLock = $null
 try {
     $parent = Get-Process -Id ([int]$env:KOMANDO_UPDATE_PARENT) -ErrorAction SilentlyContinue
     # Tell Komando the helper is running before it closes its sessions and exits.
@@ -12,7 +13,15 @@ try {
     $canRestart = $true
     # The installer waited in a folder other programs can write to: check it is still the
     # file Komando downloaded and verified before Windows Installer (perhaps elevated) runs it.
-    $digest = (Get-FileHash -LiteralPath $env:KOMANDO_UPDATE_MSI -Algorithm SHA256).Hash
+    # It stays open, shared for reading only, until Windows Installer is done: nothing can
+    # change, replace or rename it between this check and the install.
+    $msiLock = [IO.File]::Open($env:KOMANDO_UPDATE_MSI, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = [BitConverter]::ToString($sha256.ComputeHash($msiLock)).Replace('-', '')
+    } finally {
+        $sha256.Dispose()
+    }
     if ($digest -ne $env:KOMANDO_UPDATE_SHA256) {
         throw 'The downloaded installer was changed before it could run. Please try the update again.'
     }
@@ -41,6 +50,7 @@ try {
     # Even a full or unwritable disk must not prevent reopening the existing app.
     try { [IO.File]::WriteAllText($env:KOMANDO_UPDATE_ERROR, $message) } catch { }
 } finally {
+    if ($null -ne $msiLock) { $msiLock.Dispose() }
     Remove-Item -LiteralPath $env:KOMANDO_UPDATE_READY -Force -ErrorAction SilentlyContinue
 }
 if ($canRestart) {

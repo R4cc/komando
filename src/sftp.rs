@@ -1144,8 +1144,12 @@ impl Remote {
     async fn replace_existing(&self, to: &str, put_in: impl Future<Output = Result<(), OpError>>) -> Result<(), OpError> {
         let aside = copy_partial_path(to, &crate::model::new_id());
         self.sftp.rename(to, aside.as_str()).await.map_err(|e| OpError::from(e).at(to))?;
-        if let Err(err) = put_in.await {
-            let _ = self.sftp.rename(aside.as_str(), to).await;
+        if let Err(mut err) = put_in.await {
+            if let Err(restore) = self.sftp.rename(aside.as_str(), to).await {
+                // Nothing removes it later: say where the original is, so it can be found.
+                log::warn!("putting the replaced {to} back from {aside}: {restore}");
+                err.message = format!("{}. The original \"{}\" couldn't be put back and is kept as {aside}", err.message, file_name(to));
+            }
             return Err(err);
         }
         if let Err(err) = self.remove(&aside).await {

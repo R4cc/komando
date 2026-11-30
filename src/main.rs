@@ -27,5 +27,14 @@ fn main() {
             }
         }
     };
+    #[cfg(unix)]
+    let _instance = match komando::platform::instance::Instance::claim(&data_dir) {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return,
+        Err(error) => {
+            eprintln!("Could not open Komando: {error:#}");
+            return;
+        }
+    };
     komando::run(komando::Options { data_dir, startup });
 }
