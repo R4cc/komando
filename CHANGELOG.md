@@ -11,7 +11,7 @@ All notable changes to Komando are listed here. The format follows
 - The terminal font and font weight fields in Settings → Terminal save when you leave them,
   without pressing Enter, and a notification confirms the change.
 - Importing from MobaXterm is no longer marked experimental.
-- Host forms and the icon picker are tidier, with fewer explanatory lines.
+- Host and project forms, Settings and the icon picker are tidier, with fewer explanatory lines.
 
 ### Security
 

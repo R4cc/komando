@@ -121,20 +121,12 @@ impl FormTab {
 
     /// The line under the page's title, for a project's form or a host's, if it has one.
     fn about(self, project: bool) -> Option<&'static str> {
-        let about = match (self, project) {
-            (Self::General, false) => "Its name in the sidebar, where to reach it, and its icon.",
-            (Self::General, true) => "Its name, color and icon in the sidebar.",
-            (Self::SignIn, false) => return None,
-            (Self::SignIn, true) => "Defaults for its hosts. Each host can set its own instead.",
-            (Self::JumpHosts, false) => "Hosts to sign in to on the way, such as a bastion.",
-            (Self::JumpHosts, true) => "Every host in the project goes through these, unless it switches them off.",
-            (Self::Forwards, false) => "Ports carried through its SSH connection while a session is connected.",
-            (Self::Forwards, true) => "Every host in the project opens these, unless it leaves them out.",
-            (Self::Terminal, false) => return None,
-            (Self::Terminal, true) => "What is typed into every host's shell, and how their output looks.",
-            (Self::RemoteDesktop, _) => "RDP and VNC desktops.",
-        };
-        Some(about)
+        match (self, project) {
+            (Self::SignIn, true) => Some("Defaults for its hosts. Each host can set its own instead."),
+            (Self::Forwards, false) => Some("Ports carried through its SSH connection while a session is connected."),
+            (Self::RemoteDesktop, _) => Some("RDP and VNC desktops."),
+            _ => None,
+        }
     }
 }
 

@@ -232,7 +232,7 @@ impl Workspace {
                 setting_row(
                     p,
                     "Bold font weight",
-                    "For bold text. Bold is 700.",
+                    "Bold is 700.",
                     self.font_weight_control(FontWeightKind::Bold, p, cx),
                 ),
                 setting_row(
