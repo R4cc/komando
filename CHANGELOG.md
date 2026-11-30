@@ -10,6 +10,9 @@ All notable changes to Komando are listed here. The format follows
 
 - Dragging a project to reorder it no longer highlights the project under the pointer, which
   looked as if it would be dropped inside it. The line between projects shows where it goes.
+- The notice under a disconnected session sits right under the last line of output and
+  scrolls with it. In a scrolled terminal, such as after reconnecting, it could cover the
+  output a few lines higher and stayed put while scrolling.
 
 ## [0.9.5] - 2026-11-30
 

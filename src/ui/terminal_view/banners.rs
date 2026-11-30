@@ -474,12 +474,14 @@ impl TerminalView {
         // An SSH connection: its log above has the exact reason, and its Host can be edited.
         let said = self.tells_end;
         // Right under the last line of output, where the failure is read, unless that is
-        // too far down to fit: then at the bottom.
+        // too far down to fit: then at the bottom. It scrolls with the output, and is gone
+        // while the end of the output is scrolled out of view, so it never covers the history.
         let (_, line_h) = self.cell.get();
-        let (cursor_line, screen_lines) = {
+        let (cursor_row, screen_lines) = {
             let term = self.term.lock();
-            (term.grid().cursor.point.line.0.max(0) as f32, term.screen_lines() as f32)
+            (cursor_cell(&*term).map(|(_, row)| row as f32), term.screen_lines() as f32)
         };
+        let cursor_line = cursor_row?;
         let under_output = cursor_line < screen_lines - 6.;
         // What happened, in a few words, then where: the log line above keeps the exact reason.
         let heading = match (failed, self.status.timed_out(), said) {
