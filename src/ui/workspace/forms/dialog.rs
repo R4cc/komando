@@ -222,7 +222,7 @@ pub(super) fn form_dialog(
         // Without the rail's labels, say here what is edited.
         .when(!wide, |el| el.child(div().text_size(px(12.)).text_color(p.text_faint).child(frame.title.clone())))
         .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(current.label()))
-        .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(p.text_muted).child(current.about(frame.project)));
+        .children(current.about(frame.project).map(|about| div().text_size(px(12.5)).line_height(px(18.)).text_color(p.text_muted).child(about)));
     let page = div()
         .flex_1()
         .min_w_0()

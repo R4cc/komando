@@ -290,7 +290,7 @@ pub(super) fn icon_picker(
             icons.insert(0, name.as_str());
         }
     let status = if !searching {
-        format!("Suggested · {} icons in total, search to find more", all_icons().len())
+        format!("{} icons", all_icons().len())
     } else if total == 0 {
         format!("No icon matches \"{}\".", text.trim())
     } else if total > icons.len() {

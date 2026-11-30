@@ -46,6 +46,6 @@ for your trust.
 | **VNC** | No authentication, classic VNC passwords | VNC over TLS / VeNCrypt |
 
 - [Sharing a project](../README.md#features) shares its SSH settings only, not its desktops.
-- The experimental MobaXterm importer brings over direct RDP and VNC sessions.
+- The MobaXterm importer brings over direct RDP and VNC sessions.
 - On Windows, a keyboard hook sends Windows keys to the remote desktop. This isn't available on
   Linux and macOS yet.

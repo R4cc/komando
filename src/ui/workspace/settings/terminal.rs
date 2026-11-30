@@ -56,8 +56,9 @@ impl Workspace {
         }
     }
 
-    /// Use a terminal font weight, and show it in its field (as Reset needs).
-    pub(super) fn set_font_weight(&mut self, kind: FontWeightKind, weight: u16, window: &mut Window, cx: &mut Context<Self>) {
+    /// Use a terminal font weight, and show it in its field (as Reset needs). Whether it
+    /// changed, and so was saved.
+    pub(super) fn set_font_weight(&mut self, kind: FontWeightKind, weight: u16, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(inputs) = &self.weight_inputs {
             let input = inputs[kind as usize].clone();
             if input.read(cx).value() != weight.to_string() {
@@ -65,13 +66,14 @@ impl Workspace {
             }
         }
         if self.font_weight_of(kind) == weight {
-            return;
+            return false;
         }
         match kind {
             FontWeightKind::Regular => self.settings.font_weight = weight,
             FontWeightKind::Bold => self.settings.bold_font_weight = weight,
         }
         self.save_appearance(window, cx);
+        true
     }
 
     /// A font weight field with its Reset button.
@@ -89,7 +91,9 @@ impl Workspace {
             .child(div().flex_1().children(input))
             .child(
                 button(id, "Reset", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.set_font_weight(kind, kind.default(), window, cx))),
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set_font_weight(kind, kind.default(), window, cx);
+                    })),
             )
             .into_any_element()
     }
@@ -203,7 +207,7 @@ impl Workspace {
                 setting_row(
                     p,
                     "Font",
-                    "Empty uses the theme’s font. Press Enter to apply.",
+                    "Empty uses the theme’s font.",
                     self.font_field(font_input, p, cx),
                 ),
                 setting_row(
@@ -222,7 +226,7 @@ impl Workspace {
                 setting_row(
                     p,
                     "Font weight",
-                    "100 to 900. Regular is 400. Press Enter to apply.",
+                    "100 to 900. Regular is 400.",
                     self.font_weight_control(FontWeightKind::Regular, p, cx),
                 ),
                 setting_row(
@@ -415,6 +419,7 @@ impl Workspace {
         if name != self.settings.font_family {
             self.settings.font_family = name;
             self.save_appearance(window, cx);
+            self.show_toast("Saved the terminal font.", cx);
         }
         cx.notify();
     }

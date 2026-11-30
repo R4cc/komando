@@ -6,6 +6,13 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The terminal font and font weight fields in Settings → Terminal save when you leave them,
+  without pressing Enter, and a notification confirms the change.
+- Importing from MobaXterm is no longer marked experimental.
+- Host forms and the icon picker are tidier, with fewer explanatory lines.
+
 ### Security
 
 - On Windows, crash reports (`komando-crash-….dmp` in the logs folder) keep only what's

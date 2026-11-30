@@ -253,7 +253,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(18.))
-            .child(form_field("Name", Some("As the sidebar shows it."), Input::new(&form.name).into_any_element(), p))
+            .child(form_field("Name", None, Input::new(&form.name).into_any_element(), p))
             .child(div().flex().flex_col().gap(px(8.)).child(field_label("Color", p)).child(swatches))
             .child(div().pt(px(6.)).flex().flex_col().gap(px(8.)).child(field_label("Icon", p)).child(icons))
             .into_any_element()

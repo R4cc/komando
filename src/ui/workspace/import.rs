@@ -340,7 +340,6 @@ impl Workspace {
             source_row(
                 "square-terminal",
                 "Tabby",
-                false,
                 "SSH profiles with their icons, forwarded ports and login scripts. Profile groups become projects.".into(),
                 import("import-tabby", Source::Tabby, tabby::find_config),
                 p,
@@ -348,7 +347,6 @@ impl Workspace {
             source_row(
                 "file-cog",
                 "SSH config",
-                false,
                 "Hosts from ~/.ssh/config and the files it includes, with their jump hosts and forwards.".into(),
                 import("import-openssh", Source::OpenSsh, openssh::find_config),
                 p,
@@ -356,7 +354,6 @@ impl Workspace {
             source_row(
                 "app-window",
                 "MobaXterm",
-                true,
                 "SSH, RDP and VNC sessions. Session folders become projects.".into(),
                 import("import-mobaxterm", Source::MobaXterm, mobaxterm::find_config),
                 p,
@@ -365,7 +362,6 @@ impl Workspace {
         let project = source_row(
             "folder-input",
             "Komando project",
-            false,
             format!("A .{} file made with \"Share project…\".", share::EXTENSION),
             button("import-project", "Choose file…", ButtonKind::Secondary, p)
                 .aria_label("Choose a project file")
@@ -918,7 +914,7 @@ fn routes_and_commands(
 
 /// One way to import on the start page: an icon, what it is and what it brings over, and the
 /// button that starts it.
-fn source_row(icon: &str, name: &str, experimental: bool, about: String, action: AnyElement, p: AppPalette) -> AnyElement {
+fn source_row(icon: &str, name: &str, about: String, action: AnyElement, p: AppPalette) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -931,14 +927,7 @@ fn source_row(icon: &str, name: &str, experimental: bool, about: String, action:
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name.to_string()))
-                        .when(experimental, |el| el.child(tag("Experimental", p.warning, p))),
-                )
+                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name.to_string()))
                 .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(about)),
         )
         .child(action)

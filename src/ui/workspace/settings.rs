@@ -256,6 +256,7 @@ impl Workspace {
                         input.update(cx, |f, cx| f.set_value(name, window, cx));
                     }
                 }
+                // Saved once the field is left (or on Enter), if it changed.
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     this.font_suggest = None;
                     let value = input.read(cx).value().trim().to_string();
@@ -263,6 +264,7 @@ impl Workspace {
                     if family != this.settings.font_family {
                         this.settings.font_family = family;
                         this.save_appearance(window, cx);
+                        this.show_toast("Saved the terminal font.", cx);
                     }
                 }
             });
@@ -274,10 +276,18 @@ impl Workspace {
                 let value = self.font_weight_of(kind).to_string();
                 let input = cx.new(|cx| InputState::new(window, cx).default_value(value).placeholder(kind.default().to_string()));
                 let sub = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+                    // Saved once the field is left (or on Enter), if it changed.
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let text = input.read(cx).value().to_string();
                         match crate::model::parse_font_weight(&text) {
-                            Some(weight) => this.set_font_weight(kind, weight, window, cx),
+                            Some(weight) => {
+                                if this.set_font_weight(kind, weight, window, cx) {
+                                    this.show_toast(match kind {
+                                        FontWeightKind::Regular => "Saved the font weight.",
+                                        FontWeightKind::Bold => "Saved the bold font weight.",
+                                    }, cx);
+                                }
+                            }
                             None => {
                                 // Put back the weight in use.
                                 let current = this.font_weight_of(kind).to_string();

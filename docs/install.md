@@ -52,7 +52,7 @@ Komando checks for new versions by asking GitHub for the latest release.
 **Settings → Import** brings over:
 
 - **Tabby** profiles.
-- **MobaXterm** sessions. The experimental importer also brings over direct RDP and VNC sessions;
+- **MobaXterm** sessions. The importer also brings over direct RDP and VNC sessions;
   desktop sessions that use an SSH gateway are left out with an explanation. Passwords stay in
   MobaXterm.
 - **OpenSSH**: the hosts in your `~/.ssh/config`, with their ProxyJump routes and forwards.
