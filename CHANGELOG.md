@@ -6,9 +6,20 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The app calls the machines you save "hosts" everywhere, including the start screen, the
+  sidebar and the Tabby and MobaXterm import screens. A new first project is named "My hosts".
+- Error messages are worded the same way throughout ("Couldn't …").
+
 ### Fixed
 
 - The ☰ button's "Main menu" tooltip no longer covers the first item of the open menu.
+- On Linux and macOS, keyboard shortcuts in RDP desktops reach the remote computer on the right
+  key with keyboard layouts other than US. Before, Ctrl+Z on a German keyboard arrived as
+  Ctrl+Y.
+- On a busy Mac, widening a terminal with a long scrollback no longer waits needlessly before
+  the new width is ready.
 
 ## [0.9.7] - 2026-11-30
 
