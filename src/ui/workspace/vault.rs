@@ -47,7 +47,8 @@ impl Workspace {
         self.sidebar_visible = true;
         if let Some(state) = self.unlock.as_mut() {
             if self.pending.len() > 1 {
-                state.reason = "The hosts you're opening sign in with passwords or keys saved in your vault.".into();
+                // Several things wait now, so no one reason covers them.
+                state.reason.clear();
             }
             let password = state.password.clone();
             password.update(cx, |input, cx| input.focus(window, cx));
@@ -105,7 +106,6 @@ impl Workspace {
                 self.unlock = None;
                 self.last_activity = SystemTime::now();
                 let pending = std::mem::take(&mut self.pending);
-                self.lock_after_use = !pending.is_empty() && !self.settings.stay_unlocked;
                 self.sync_remembered_unlock_with_notice(cx);
                 if pending.is_empty() {
                     self.focus_active(window, cx);
@@ -122,7 +122,6 @@ impl Workspace {
                         Pending::Form => self.submit_form(window, cx),
                     }
                 }
-                self.lock_if_used(cx);
             }
             Err(err) => {
                 // A vault created elsewhere since the dialog opened: ask for its password now.
@@ -161,20 +160,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// With "Stay unlocked" off, lock the Vault once what waited for it has read it: saving
-    /// and imports do at once, a new Session when it starts (see `start_when_sized`).
-    pub(super) fn lock_if_used(&mut self, cx: &mut Context<Self>) {
-        if self.lock_after_use && !self.sessions.iter().any(|s| s.ui.waiting_for_size) {
-            self.lock_after_use = false;
-            self.vault = None;
-            self.vault_revealed.clear();
-            self.clear_remembered_unlock(cx);
-            cx.notify();
-        }
-    }
-
     pub(super) fn lock_vault(&mut self, cx: &mut Context<Self>) {
-        self.lock_after_use = false;
         self.vault_revealed.clear();
         if self.vault.take().is_some() {
             self.vault_exists = true;
@@ -193,9 +179,7 @@ impl Workspace {
     }
 
     pub(super) fn sync_remembered_unlock(&mut self) -> anyhow::Result<()> {
-        let minutes = if self.settings.stay_unlocked && !self.lock_after_use {
-            self.settings.auto_lock_minutes
-        } else { 0 };
+        let minutes = self.settings.auto_lock_minutes;
         let Some(vault) = &self.vault else { return Ok(()) };
         let current = (self.last_activity, minutes);
         if self.remembered_unlock != Some(current) {
@@ -288,13 +272,11 @@ impl Workspace {
     /// The master password popover, drawn upward from the vault row's right edge over the
     /// terminal area, its bottom level with the row. It is not a modal: there is no backdrop and
     /// the rest of the window keeps working. It must not be mistaken for a server's password
-    /// question (a plain card titled "Password for …"): it carries the vault badge and a
-    /// brand-coloured top edge, names Komando's vault, and says under the field that this is
-    /// not the server's password.
+    /// question (a plain card titled "Password for …"): it carries the vault badge and names
+    /// Komando's vault.
     fn render_unlock(&self, state: &UnlockState, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let p = p.panel();
         let creating = state.creating;
-        let waiting = !self.pending.is_empty();
         let skip_label = if self.pending.iter().any(|job| matches!(job, Pending::Open { .. } | Pending::Reconnect { .. })) {
             "Use server password"
         } else {
@@ -326,14 +308,16 @@ impl Workspace {
                             .text_color(p.text)
                             .child(if creating { "Create a master password" } else { "Unlock your vault" }),
                     )
-                    .child(
-                        div()
-                            .pt(px(2.))
-                            .text_size(px(12.5))
-                            .line_height(px(18.))
-                            .text_color(p.text_muted)
-                            .child(state.reason.clone()),
-                    ),
+                    .when(!state.reason.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .pt(px(2.))
+                                .text_size(px(12.5))
+                                .line_height(px(18.))
+                                .text_color(p.text_muted)
+                                .child(state.reason.clone()),
+                        )
+                    }),
             )
             // Same as the skip button or Escape.
             .child(
@@ -352,74 +336,19 @@ impl Workspace {
             // instead of reaching past it.
             .child(div().px(px(3.)).child(password_input(&state.password, p)))
             .when(creating, |el| el.child(div().px(px(3.)).child(password_input(&state.confirm, p))))
-            // Under the field, one line that keeps it apart from a server's password question.
-            .child(match &state.error {
-                Some(error) => field_note("circle-alert", error.clone(), p.danger),
-                None if creating => field_note(
+            // Under the field: a wrong password, or what a new one is for.
+            .children(match &state.error {
+                Some(error) => Some(field_note("circle-alert", error.clone(), p.danger)),
+                None if creating => Some(field_note(
                     "key-round",
                     "Protects the passwords and keys Komando saves. It is not a server's password.",
                     p.text_faint,
-                ),
-                None => field_note("key-round", "The password you chose for Komando, not the server's.", p.text_faint),
+                )),
+                None => None,
             });
 
         // The one sentence that must not be skimmed past.
         let warning = creating.then(|| no_recovery_warning(p));
-
-        // Stay unlocked for the auto-lock time, or lock again once what waits has used the
-        // Vault. Only offered when something waits: unlocking from the row means to stay.
-        let stay = self.settings.stay_unlocked;
-        let stay_detail = if !stay {
-            "Locks again right after this".to_string()
-        } else {
-            match self.settings.auto_lock_minutes {
-                0 => "Until Komando closes".to_string(),
-                minutes if cfg!(windows) => format!("Locks after {} without use, including across restarts", settings::auto_lock_label(minutes)),
-                minutes => format!("Locks after {} without use", settings::auto_lock_label(minutes)),
-            }
-        };
-        let remember = waiting.then(|| {
-            div()
-                .id("unlock-stay")
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(p.corner(8.))
-                .bg(p.hover)
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.settings.stay_unlocked = !this.settings.stay_unlocked;
-                    this.save_settings(cx);
-                    this.sync_remembered_unlock_with_notice(cx);
-                    cx.notify();
-                }))
-                .child(switch("unlock-stay-switch".into(), "Stay unlocked", stay, p))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child("Stay unlocked"))
-                        .child(div().text_size(px(11.5)).text_color(p.text_faint).child(stay_detail)),
-                )
-                .child(
-                    div()
-                        .id("unlock-stay-change")
-                        .flex_shrink_0()
-                        .text_size(px(11.5))
-                        .text_color(p.text_muted)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(p.brand))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.open_settings(SettingsSection::Security, window, cx);
-                        }))
-                        .child("Change"),
-                )
-        });
 
         let actions = div()
             .flex()
@@ -457,9 +386,6 @@ impl Workspace {
             .child(
                 div()
                     .rounded(p.corner(14.))
-                    // A brand-coloured top edge, which the plain server questions don't have.
-                    .border_t_4()
-                    .border_color(p.brand)
                     .child(
                         div()
                             .px(px(20.))
@@ -470,8 +396,7 @@ impl Workspace {
                             .gap(px(14.))
                             .child(header)
                             .children(warning)
-                            .child(form)
-                            .children(remember),
+                            .child(form),
                     )
                     .child(actions),
             )

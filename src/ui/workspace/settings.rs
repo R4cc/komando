@@ -21,7 +21,6 @@ use terminal::{FontWeightKind, font_matches};
 // The rest of the workspace reaches these through `settings::`.
 pub(super) use about::VERSION;
 pub(super) use appearance::ThemePreview;
-pub(super) use security::auto_lock_label;
 pub(super) use shells::ShellEditor;
 pub(super) use terminal::MINIMAP_PLACEMENTS;
 

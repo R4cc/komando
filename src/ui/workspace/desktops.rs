@@ -144,7 +144,8 @@ impl Workspace {
         };
         if use_vault && remote.credential.is_some() && self.vault.is_none() {
             self.pending.push(Pending::Desktop { session: id });
-            self.show_unlock(format!("{}'s remote desktop signs in with a password saved in your vault.", host.name), window, cx);
+            // Opening the desktop says why, so the popover doesn't.
+            self.show_unlock("", window, cx);
             return;
         }
         let password = remote.credential.as_deref().and_then(|c| self.vault.as_ref()?.get(c)).and_then(|c| match &c.secret {
@@ -199,7 +200,6 @@ impl Workspace {
             v.target = label.into();
             v.connect(target, cx);
         });
-        self.lock_if_used(cx);
     }
 
     /// A Host's SSH Session just connected: its Remote Desktops waiting to go through it

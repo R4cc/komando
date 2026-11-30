@@ -537,8 +537,6 @@ pub struct Workspace {
     unlock: Option<UnlockState>,
     /// What waits for the master password, in the order it was asked for.
     pending: Vec<Pending>,
-    /// Unlocked with "Stay unlocked" off: lock again once what waited has used the Vault.
-    lock_after_use: bool,
     sessions: sessions::Sessions<SessionParts>,
     /// The terminal tabs last written for Restore tabs on start; `None` while they aren't
     /// kept (switched off, before the saved ones are reopened, or a window opened by tooling).
@@ -583,7 +581,8 @@ struct UnlockState {
     password: Entity<InputState>,
     confirm: Entity<InputState>,
     error: Option<String>,
-    /// Why it's asked, in a sentence: "web01 signs in with a password saved in your vault."
+    /// Why it's asked, in a sentence: "To remember the password for web01, Komando saves it in
+    /// your vault." Empty when what the user just did says it (opening a Host).
     reason: String,
 }
 
@@ -754,7 +753,6 @@ impl Workspace {
             vault_exists: false,
             unlock: None,
             pending: vec![],
-            lock_after_use: false,
             sessions: Default::default(),
             tab_memory: None,
             drop_target: None,
@@ -784,7 +782,7 @@ impl Workspace {
         this._subscriptions.push(sub);
         // An unexpired timed unlock can survive a restart on this Windows account.
         // Until-restart and one-use unlocks never restore a saved key.
-        let minutes = if this.settings.stay_unlocked { this.settings.auto_lock_minutes } else { 0 };
+        let minutes = this.settings.auto_lock_minutes;
         match Vault::restore_unlock(&this.data_dir, minutes, SystemTime::now()) {
             Ok(Some((vault, activity))) => {
                 this.vault = Some(vault);

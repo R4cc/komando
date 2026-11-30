@@ -12,6 +12,11 @@ All notable changes to Komando are listed here. The format follows
   whether to share them, with the switch off; the tour itself no longer has the switch. If you
   already use Komando, your choice stays as it was, and you can change it in
   **Settings → About**.
+- The master password popup is simpler. It no longer has the "Stay unlocked" switch: how long
+  the vault stays unlocked is set only by **Settings → Security → Auto-lock**. If you had
+  "Stay unlocked" switched off, auto-lock is now 5 minutes. The popup also leaves out the
+  "signs in with a password or key" line when you open a host or remote desktop, the note under
+  the password field, and the coloured top edge.
 - The usage statistics description now says that Aptabase works out an approximate location
   (country and region) from your IP address. A new [privacy page](docs/privacy.md) lists what
   Komando sends and keeps.

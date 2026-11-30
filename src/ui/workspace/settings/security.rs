@@ -5,7 +5,7 @@ use super::*;
 
 /// Idle time before the vault locks, in minutes; 0 keeps it unlocked until Komando closes.
 const AUTO_LOCK_CHOICES: [(u32, &str); 8] = [
-    (5, "5 min"),
+    (crate::model::SHORTEST_AUTO_LOCK, "5 min"),
     (15, "15 min"),
     (30, "30 min"),
     (60, "1 h"),
@@ -14,15 +14,6 @@ const AUTO_LOCK_CHOICES: [(u32, &str); 8] = [
     (7 * 24 * 60, "7 days"),
     (0, "Until restart"),
 ];
-
-/// An auto-lock time as the Security settings name it ("15 min", "1 h").
-pub(in crate::ui::workspace) fn auto_lock_label(minutes: u32) -> String {
-    match AUTO_LOCK_CHOICES.iter().find(|(m, _)| *m == minutes) {
-        Some((_, label)) => label.to_string(),
-        None if minutes.is_multiple_of(60) => format!("{} h", minutes / 60),
-        None => format!("{minutes} min"),
-    }
-}
 
 impl Workspace {
     /// Save a new lock-after time, and keep a remembered unlock in step with it.

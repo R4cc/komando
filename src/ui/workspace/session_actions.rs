@@ -253,7 +253,8 @@ impl Workspace {
     pub(super) fn open_host(&mut self, project_id: &str, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.host_needs_unlock(project_id, host_id) {
             self.pending.push(Pending::Open { project_id: project_id.into(), host_id: host_id.into() });
-            self.show_host_unlock(host_id, window, cx);
+            // Opening the host says why, so the popover doesn't.
+            self.show_unlock("", window, cx);
             return;
         }
         self.open_host_session(project_id, host_id, window, cx);
@@ -265,11 +266,6 @@ impl Workspace {
         self.vault.is_none() && self.library.resolve(project_id, host_id).is_some_and(|host| host.signs_in_with_vault())
     }
 
-    /// Ask for the Master Password to connect to a Host, once its job is in `pending`.
-    fn show_host_unlock(&mut self, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.library.host(host_id).map(|h| h.name.clone()).unwrap_or_else(|| "This host".into());
-        self.show_unlock(format!("{name} signs in with a password or key saved in your vault."), window, cx);
-    }
 
     pub(super) fn open_host_session(&mut self, project_id: &str, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(resolved) = self.library.resolve(project_id, host_id) else { return };
@@ -324,7 +320,6 @@ impl Workspace {
             }
             self.start_backend(&view, &kind, project_id.as_deref(), cx);
         }
-        self.lock_if_used(cx);
     }
 
     fn start_backend(&mut self, view: &Entity<TerminalView>, kind: &SessionKind, project_id: Option<&str>, cx: &mut Context<Self>) {
@@ -427,7 +422,8 @@ impl Workspace {
                 if !self.pending.iter().any(|job| matches!(job, Pending::Reconnect { session } if *session == id)) {
                     self.pending.push(Pending::Reconnect { session: id });
                 }
-                self.show_host_unlock(host_id, window, cx);
+                // Reconnecting says why, so the popover doesn't.
+                self.show_unlock("", window, cx);
                 return;
             }
         view.update(cx, |v, _| v.close_for_reconnect());

@@ -1371,6 +1371,9 @@ pub enum MinimapPlacement {
     Over,
 }
 
+/// The shortest auto-lock time Settings → Security offers, in minutes.
+pub const SHORTEST_AUTO_LOCK: u32 = 5;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -1399,8 +1402,10 @@ pub struct Settings {
     /// Minutes of inactivity before the Vault locks, up to 7 days. 0 means it stays unlocked
     /// until Komando closes. Timed unlocks can be restored on the same Windows account.
     pub auto_lock_minutes: u32,
-    /// The master password popover's "Stay unlocked": on, the Vault stays unlocked for
-    /// `auto_lock_minutes`; off, it locks again once what asked for it has used it.
+    /// The old "Stay unlocked" switch of the master password popover: off locked the Vault
+    /// again once what asked for it had used it. Now `auto_lock_minutes` alone decides; read
+    /// once by `load` (see `migrated`) and never written.
+    #[serde(skip_serializing)]
     pub stay_unlocked: bool,
     /// The old single PuTTY-style clipboard switch, now `copy_on_select` with a right-click
     /// that pastes. Read once by `load` and never written.
@@ -1707,6 +1712,10 @@ impl Settings {
 
     /// Settings saved by older versions, in today's terms.
     fn migrated(mut self) -> Self {
+        // Locking right after use is now the shortest auto-lock.
+        if !std::mem::replace(&mut self.stay_unlocked, true) && !(1..=SHORTEST_AUTO_LOCK).contains(&self.auto_lock_minutes) {
+            self.auto_lock_minutes = SHORTEST_AUTO_LOCK;
+        }
         if std::mem::take(&mut self.putty_clipboard) {
             self.pointer.set_putty_style(true);
         }
@@ -2404,6 +2413,18 @@ mod tests {
         assert!(unreadable.message.contains(&kept[0].display().to_string()), "{}", unreadable.message);
         assert_eq!(fs::read_to_string(&kept[0]).unwrap(), "font_size = \"huge\"");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn locking_right_after_use_becomes_the_shortest_auto_lock() {
+        let load = |text: &str| toml::from_str::<Settings>(text).unwrap().migrated();
+        assert_eq!(load("stay_unlocked = false\nauto_lock_minutes = 0").auto_lock_minutes, SHORTEST_AUTO_LOCK);
+        assert_eq!(load("stay_unlocked = false\nauto_lock_minutes = 480").auto_lock_minutes, SHORTEST_AUTO_LOCK);
+        assert_eq!(load("stay_unlocked = false\nauto_lock_minutes = 5").auto_lock_minutes, 5);
+        assert_eq!(load("stay_unlocked = true\nauto_lock_minutes = 0").auto_lock_minutes, 0);
+        assert_eq!(load("auto_lock_minutes = 60").auto_lock_minutes, 60);
+        let saved = toml::to_string(&load("stay_unlocked = false")).unwrap();
+        assert!(!saved.contains("stay_unlocked"), "{saved}");
     }
 
     #[test]
