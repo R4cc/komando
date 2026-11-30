@@ -161,8 +161,10 @@ impl Workspace {
         let locked = self.unlock.is_some();
         let menu_open = self.main_menu.is_open();
         let mut buttons = vec![
-            strip_action("main-menu", "menu", "Main menu", false, p)
+            strip_action_untipped("main-menu", "menu", "Main menu", false, p)
                 .size(px(30.))
+                // No tooltip while the menu is open: it would cover the menu's first item.
+                .when(!menu_open, |el| el.tooltip(|window, cx| Tooltip::new("Main menu").build(window, cx)))
                 .aria_expanded(menu_open)
                 .when(menu_open, |el| el.bg(p.active))
                 .when(locked, |el| el.opacity(0.45).cursor_default())

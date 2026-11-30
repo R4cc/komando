@@ -6,6 +6,10 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The ☰ button's "Main menu" tooltip no longer covers the first item of the open menu.
+
 ## [0.9.7] - 2026-11-30
 
 ### Added

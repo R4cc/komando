@@ -530,6 +530,11 @@ pub(super) fn admin_badge(p: AppPalette) -> impl IntoElement {
 /// A small icon-only action for the session strip above the terminal.
 /// `danger` marks an action that ends something: it turns red on hover.
 pub(super) fn strip_action(id: &'static str, icon: &str, label: &'static str, danger: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
+    strip_action_untipped(id, icon, label, danger, p).tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+}
+
+/// A `strip_action` without its tooltip, for a button that shows one only some of the time.
+pub(super) fn strip_action_untipped(id: &'static str, icon: &str, label: &'static str, danger: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
     let (hover_bg, hover_fg) = if danger { (p.danger.opacity(0.12), p.danger) } else { (p.hover, p.text) };
     div()
         .id(id)
@@ -549,7 +554,6 @@ pub(super) fn strip_action(id: &'static str, icon: &str, label: &'static str, da
         // this, Windows is told the button is caption: a click starts a window move and is
         // lost, and a double click maximises the window. Blocking the area keeps it a button.
         .occlude()
-        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
         .child(
             gpui::svg()
                 .path(SharedString::from(format!("icons/{icon}.svg")))
