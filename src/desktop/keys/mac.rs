@@ -82,6 +82,12 @@ fn scancode_in(c: char, types: impl Fn(u16, u32) -> Option<char>) -> Option<u16>
 /// Unicode key layout data, or no key types `c`.
 #[cfg(target_os = "macos")]
 pub(super) fn scancode(c: char) -> Option<u16> {
+    // Text Input Sources may only be asked on the main thread: elsewhere macOS aborts the
+    // process (as it did the unit tests, which run on threads of their own). Key events arrive
+    // on the main thread; anything else gets the US position.
+    if !ffi::on_main_thread() {
+        return None;
+    }
     let layout = ffi::Layout::current()?;
     scancode_in(c, |key, modifiers| layout.types(key, modifiers))
 }
@@ -108,6 +114,15 @@ mod ffi {
         ) -> i32;
         fn LMGetKbdType() -> u8;
         static kTISPropertyUnicodeKeyLayoutData: *const c_void;
+    }
+
+    unsafe extern "C" {
+        fn pthread_main_np() -> i32;
+    }
+
+    pub(super) fn on_main_thread() -> bool {
+        // SAFETY: takes nothing and only reports whether this is the process's main thread.
+        unsafe { pthread_main_np() != 0 }
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
