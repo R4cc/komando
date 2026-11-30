@@ -6,6 +6,16 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Usage statistics are off unless you switch them on. After the welcome tour, Komando asks once
+  whether to share them, with the switch off; the tour itself no longer has the switch. If you
+  already use Komando, your choice stays as it was, and you can change it in
+  **Settings → About**.
+- The usage statistics description now says that Aptabase works out an approximate location
+  (country and region) from your IP address. A new [privacy page](docs/privacy.md) lists what
+  Komando sends and keeps.
+
 ## [0.9.8] - 2026-11-30
 
 ### Changed

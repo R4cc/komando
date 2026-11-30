@@ -288,9 +288,21 @@ impl Workspace {
 
     /// A press on the backdrop beside a dialog. Quick connect, a question and the history
     /// close; a host, project, shell or highlight form stays, since a stray click would throw away what was
-    /// typed into it. Escape, Cancel and the close button still close it.
+    /// typed into it, and so do the tour and the usage question after it. Escape, Cancel and the
+    /// close button still close it.
     fn backdrop_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.overlay, Some(Overlay::HostForm(_) | Overlay::ProjectForm(_) | Overlay::ShellForm | Overlay::RuleForm(_) | Overlay::SetForm(_) | Overlay::Tour(_))) {
+        if !matches!(
+            self.overlay,
+            Some(
+                Overlay::HostForm(_)
+                    | Overlay::ProjectForm(_)
+                    | Overlay::ShellForm
+                    | Overlay::RuleForm(_)
+                    | Overlay::SetForm(_)
+                    | Overlay::Tour(_)
+                    | Overlay::UsageConsent(_)
+            )
+        ) {
             self.close_overlay(window, cx);
         }
     }
@@ -333,14 +345,19 @@ impl Workspace {
         if matches!(self.overlay, Some(Overlay::ShellForm)) {
             self.clear_shell_editor(window, cx);
         }
-        if matches!(self.overlay, Some(Overlay::Tour(_))) {
-            self.tour_closed(cx);
+        if matches!(self.overlay, Some(Overlay::Tour(_))) && self.tour_closed(cx) {
+            // The first tour is followed by the usage statistics question.
+            self.ask_usage_consent(window, cx);
+            return;
         }
-        self.overlay = None;
+        let closed = self.overlay.take();
         if matches!(self.page, Page::Settings(_)) {
             window.focus(&self.focus, cx);
         } else {
             self.focus_active(window, cx);
+        }
+        if let Some(Overlay::UsageConsent(consent)) = closed {
+            self.usage_consent_closed(consent, window, cx);
         }
         cx.notify();
     }
@@ -462,6 +479,7 @@ impl Workspace {
             Overlay::SetForm(form) => self.render_set_form(form, p, cx),
             Overlay::History(panel) => self.render_history(panel, p, cx),
             Overlay::Tour(tour) => self.render_tour(tour, p, cx),
+            Overlay::UsageConsent(consent) => self.render_usage_consent(consent, p, cx),
             Overlay::RenameSession { name, .. } => self.render_rename_session(name, p, cx),
             Overlay::Confirm { title, body, action } => form_card(
                 p,

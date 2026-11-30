@@ -4,8 +4,9 @@
 //! It carries Komando's version and the operating system's name and nothing else: no hosts,
 //! addresses, commands, user names or a lasting id. Each ping gets a fresh random session id;
 //! Aptabase counts daily users from a hash it salts anew every day, so pings can't be linked
-//! across days. On by default, also for installs from before it existed (`Settings::usage_ping`);
-//! switched off in the welcome tour or Settings → About, nothing is sent.
+//! across days. Aptabase works out an approximate location (country and region) from the
+//! request's IP address and doesn't keep the address. Off unless switched on
+//! (`Settings::usage_ping`), in the question after the first welcome tour or in Settings → About.
 //!
 //! The day of the last ping (UTC) is kept in `usage-ping.txt` in the data folder, so a restart
 //! doesn't send another one the same day. A ping that fails is tried again later that day.

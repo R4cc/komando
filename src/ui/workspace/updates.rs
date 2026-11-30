@@ -58,7 +58,7 @@ impl Workspace {
     }
 
     /// Send today's usage ping if it is switched on and not sent yet. Not before the welcome
-    /// tour is closed, where it can be switched off first.
+    /// tour is closed.
     pub(super) fn send_usage_ping(&mut self, cx: &mut Context<Self>) {
         if !self.settings.usage_ping || !self.settings.onboarded {
             return;

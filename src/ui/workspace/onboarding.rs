@@ -70,8 +70,26 @@ pub(super) struct Tour {
     error: Option<String>,
 }
 
-/// What the usage ping is, in the tour and Settings → About (see `crate::usage`).
-pub(super) const USAGE_PING_HINT: &str = "Once a day, Komando sends an anonymous ping so the developers can estimate how many people use it. Only the version and operating system: no hosts, commands or anything about you.";
+/// The usage ping's switch, in the usage question after the tour and in Settings → About
+/// (see `crate::usage`).
+pub(super) const USAGE_PING_LABEL: &str = "Share usage statistics";
+
+/// What the usage ping sends, under its switch.
+pub(super) const USAGE_PING_HINT: &str = "Daily usage ping, operating system, app version and approximate location.";
+
+/// What it leaves out, below `USAGE_PING_HINT`.
+pub(super) const USAGE_PING_LEFT_OUT: &str = "No terminal commands, credentials, SSH hosts or persistent device identifiers are collected.";
+
+/// What Komando sends and keeps, linked below the usage ping's switch.
+pub(super) const PRIVACY_URL: &str = "https://github.com/R4cc/komando/blob/main/docs/privacy.md";
+
+/// The question after the first tour: share usage statistics or not. Off until switched on;
+/// nothing changes until "Finish setup", and closing it any other way leaves the ping off.
+pub(super) struct UsageConsent {
+    share: bool,
+    /// What the tour was closed to show, shown once this is answered.
+    then: TourThen,
+}
 
 /// Lock-after choices offered in the tour: a shorter list than Settings → Security's.
 const TOUR_AUTO_LOCK: [(u32, &str); 5] = [(15, "15 min"), (60, "1 h"), (8 * 60, "8 h"), (24 * 60, "1 day"), (0, "Until restart")];
@@ -107,14 +125,36 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The tour was closed, finished or skipped: don't offer it again.
-    pub(super) fn tour_closed(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.onboarded {
-            self.settings.onboarded = true;
-            self.save_settings(cx);
-            // Held back while the tour was open, where it can be switched off.
-            self.send_usage_ping(cx);
+    /// The tour was closed, finished or skipped: don't offer it again. True the first time,
+    /// when the usage question follows (see `ask_usage_consent`).
+    pub(super) fn tour_closed(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.settings.onboarded {
+            return false;
         }
+        self.settings.onboarded = true;
+        self.save_settings(cx);
+        true
+    }
+
+    /// Ask whether to share usage statistics, with the switch off.
+    pub(super) fn ask_usage_consent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = Some(Overlay::UsageConsent(UsageConsent { share: false, then: TourThen::Nothing }));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// "Finish setup": keep the choice, and send today's ping if it is on.
+    fn finish_usage_consent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Overlay::UsageConsent(consent)) = &self.overlay else { return };
+        self.settings.usage_ping = consent.share;
+        self.save_settings(cx);
+        self.send_usage_ping(cx);
+        self.close_overlay(window, cx);
+    }
+
+    /// The usage question closed: show what the tour was closed to show.
+    pub(super) fn usage_consent_closed(&mut self, consent: UsageConsent, window: &mut Window, cx: &mut Context<Self>) {
+        self.tour_then(consent.then, window, cx);
     }
 
     fn tour_mut(&mut self) -> Option<&mut Tour> {
@@ -141,6 +181,15 @@ impl Workspace {
     /// Close the tour, then open a Settings page or a form when asked to.
     fn tour_finish(&mut self, then: TourThen, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay(window, cx);
+        // After the first tour the usage question comes first, and this once it is answered.
+        if let Some(Overlay::UsageConsent(consent)) = self.overlay.as_mut() {
+            consent.then = then;
+            return;
+        }
+        self.tour_then(then, window, cx);
+    }
+
+    fn tour_then(&mut self, then: TourThen, window: &mut Window, cx: &mut Context<Self>) {
         match then {
             TourThen::Nothing => {}
             TourThen::Settings(section) => self.open_settings(section, window, cx),
@@ -312,6 +361,89 @@ impl Workspace {
             .into_any_element()
     }
 
+    pub(super) fn render_usage_consent(&self, consent: &UsageConsent, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let share = consent.share;
+        let toggle = switch("usage-consent-share".into(), USAGE_PING_LABEL, share, p).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            if let Some(Overlay::UsageConsent(consent)) = this.overlay.as_mut() {
+                consent.share = !share;
+                cx.notify();
+            }
+        }));
+        let rule = || div().mx(px(24.)).h(px(1.)).bg(p.border);
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(24.))
+            .pt(px(22.))
+            .pb(px(18.))
+            // Room for the dialog's close button.
+            .pr(px(52.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(icon_el("chart-no-axes-column", 18., p.text))
+                    .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child("Help improve Komando")),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .text_color(p.text_muted)
+                    .child("Share limited usage statistics to help us understand how many people use Komando and which platforms to support."),
+            );
+        let privacy = div()
+            .id("usage-consent-privacy")
+            .role(gpui::Role::Link)
+            .aria_label("Privacy policy")
+            .text_size(px(12.))
+            .text_color(p.text_muted)
+            .underline()
+            .cursor_pointer()
+            .hover(|s| s.text_color(p.text))
+            .on_click(|_: &ClickEvent, _, cx| cx.open_url(PRIVACY_URL))
+            .child("Privacy policy");
+        let choice = div()
+            .flex()
+            .items_start()
+            .gap(px(16.))
+            .px(px(24.))
+            .py(px(18.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(USAGE_PING_LABEL))
+                    .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(USAGE_PING_HINT))
+                    .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(format!("{USAGE_PING_LEFT_OUT} You can change this preference at any time in Settings.")))
+                    .child(div().pt(px(4.)).flex().child(privacy)),
+            )
+            .child(div().flex_shrink_0().child(toggle));
+        let footer = div().flex().justify_end().px(px(24.)).py(px(16.)).child(
+            button("usage-consent-finish", "Finish setup", ButtonKind::Secondary, p)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.finish_usage_consent(window, cx))),
+        );
+        div()
+            .id("usage-consent")
+            .role(gpui::Role::Dialog)
+            .aria_label("Help improve Komando")
+            .tab_group()
+            .w(px(520.))
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(rule())
+            .child(choice)
+            .child(rule())
+            .child(footer)
+            .into_any_element()
+    }
+
     fn tour_essentials(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let s = &self.settings;
         let app = s.app_theme;
@@ -329,7 +461,6 @@ impl Workspace {
         let paste = s.pointer.confirm_multiline_paste;
         let tray = s.minimize_to_tray;
         let updates = s.check_for_updates;
-        let usage = s.usage_ping;
         let mut rows = vec![
             tour_row(
                 p,
@@ -385,13 +516,6 @@ impl Workspace {
                 "Check for updates",
                 "Look for a new version on GitHub when Komando starts. Nothing is installed without asking.",
                 Self::setting_switch("tour-updates", "Check for updates", updates, p, cx, |s, on| s.check_for_updates = on, Self::save_settings_and_notify),
-            ),
-            tour_row(
-                p,
-                "chart-no-axes-column",
-                "Anonymous daily ping",
-                USAGE_PING_HINT,
-                Self::setting_switch("tour-usage", "Anonymous daily ping", usage, p, cx, |s, on| s.usage_ping = on, Self::save_settings_and_notify),
             ),
         ];
         // The tray icon is Windows only (see `Settings` → Behaviour).
@@ -708,7 +832,7 @@ impl Workspace {
 }
 
 /// What to show once the tour closes.
-enum TourThen {
+pub(super) enum TourThen {
     Nothing,
     Settings(SettingsSection),
     AddConnection,
@@ -927,5 +1051,88 @@ mod tests {
         let mut library = Library::default();
         library.projects.push(Project::new("Atlas", "blue", "server"));
         assert_eq!(should_offer(&Settings::default(), &library, false), None);
+    }
+
+    #[test]
+    fn usage_statistics_are_off_by_default() {
+        assert!(!Settings::default().usage_ping);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod usage_consent_tests {
+    use super::*;
+    use gpui::WindowOptions;
+
+    /// Run `check` on a fresh install's Workspace in a headless window, then quit.
+    fn on_a_fresh_install(check: impl FnOnce(&mut Workspace, &std::path::Path, &mut Window, &mut Context<Workspace>) + 'static) {
+        let dir = std::env::temp_dir().join(format!("komando-usage-consent-{}", uuid::Uuid::new_v4()));
+        // A first run, without reaching for GitHub.
+        Settings { check_for_updates: false, ..Settings::default() }.save(&dir).unwrap();
+        let data_dir = dir.clone();
+        gpui_platform::headless().run(move |cx| {
+            crate::init(cx);
+            cx.open_window(WindowOptions::default(), move |window, cx| {
+                let workspace = cx.new(|cx| Workspace::new(data_dir.clone(), Startup::default(), window, cx));
+                workspace.update(cx, |this, cx| check(this, &data_dir, window, cx));
+                workspace
+            })
+            .unwrap();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(10)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_first_tour_is_followed_by_the_question_with_sharing_off() {
+        on_a_fresh_install(|this, dir, window, cx| {
+            this.start_tour(window, cx);
+            this.tour_finish(TourThen::Settings(SettingsSection::Import), window, cx);
+            let Some(Overlay::UsageConsent(consent)) = &this.overlay else { panic!("no usage question") };
+            assert!(!consent.share, "the switch starts off");
+            assert!(this.settings.onboarded && !this.settings.usage_ping);
+            assert!(!matches!(this.page, Page::Settings(_)), "what the tour asked for waits for the answer");
+
+            if let Some(Overlay::UsageConsent(consent)) = this.overlay.as_mut() {
+                consent.share = true;
+            }
+            this.finish_usage_consent(window, cx);
+            assert!(this.overlay.is_none());
+            assert!(this.settings.usage_ping);
+            assert!(Settings::load(dir).0.usage_ping, "the choice is saved");
+            assert!(matches!(this.page, Page::Settings(SettingsSection::Import)));
+        });
+    }
+
+    #[test]
+    fn closing_the_question_leaves_sharing_off() {
+        on_a_fresh_install(|this, dir, window, cx| {
+            this.start_tour(window, cx);
+            // Skip tour, Escape or ✕.
+            this.cancel_overlay(window, cx);
+            assert!(matches!(this.overlay, Some(Overlay::UsageConsent(_))));
+            if let Some(Overlay::UsageConsent(consent)) = this.overlay.as_mut() {
+                consent.share = true;
+            }
+            // A switch flipped but not confirmed with "Finish setup" counts for nothing.
+            this.cancel_overlay(window, cx);
+            assert!(this.overlay.is_none());
+            assert!(!this.settings.usage_ping);
+            assert!(!Settings::load(dir).0.usage_ping);
+        });
+    }
+
+    #[test]
+    fn a_replayed_tour_does_not_ask_again() {
+        on_a_fresh_install(|this, _, window, cx| {
+            this.settings.onboarded = true;
+            this.start_tour(window, cx);
+            this.cancel_overlay(window, cx);
+            assert!(this.overlay.is_none());
+        });
     }
 }

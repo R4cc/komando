@@ -162,17 +162,18 @@ separately and survive.
 <summary><b>Does Komando send anything over the internet?</b></summary>
 <br>
 
-Apart from your own connections, two things. Both are on by default, and you can switch each
-off in the welcome tour or in **Settings → About**.
+Apart from your own connections, two things, each of which you can switch in
+**Settings → About**. See [Privacy](docs/privacy.md) for the details.
 
-- **Update checks.** A few seconds after it starts, Komando asks GitHub for the latest release.
-  Updates also download from GitHub, and nothing is installed without asking.
-- **A daily usage ping.** Official release builds send one anonymous event a day to
+- **Update checks**, on by default. A few seconds after it starts, Komando asks GitHub for the
+  latest release. Updates also download from GitHub, and nothing is installed without asking.
+- **Usage statistics**, off unless you switch them on. Komando asks once, after the welcome
+  tour. Switched on, official release builds send one anonymous event a day to
   [Aptabase](https://aptabase.com), so the developers can estimate how many people use Komando.
   It holds the Komando version, the operating system's name, the time and a random ID that
-  changes with every ping: no hosts, addresses, commands or user names. Like any web request, it
-  reaches Aptabase from your IP address. It waits until the welcome tour is closed. Builds made
-  without an Aptabase app key, such as your own, never send it.
+  changes with every ping: no hosts, addresses, commands or user names. Aptabase works out an
+  approximate location (country and region) from your IP address and doesn't keep the address.
+  Builds made without an Aptabase app key, such as your own, never send it.
 
 </details>
 

@@ -77,11 +77,11 @@ impl Workspace {
                         .into_any_element(),
                     setting_row(
                         p,
-                        "Anonymous daily ping",
-                        super::super::onboarding::USAGE_PING_HINT,
+                        super::super::onboarding::USAGE_PING_LABEL,
+                        &format!("{} {}", super::super::onboarding::USAGE_PING_HINT, super::super::onboarding::USAGE_PING_LEFT_OUT),
                         Self::setting_switch(
                             "usage-ping",
-                            "Anonymous daily ping",
+                            super::super::onboarding::USAGE_PING_LABEL,
                             self.settings.usage_ping,
                             p,
                             cx,

@@ -1449,7 +1449,8 @@ pub struct Settings {
     /// Look for a newer release on GitHub when Komando starts.
     pub check_for_updates: bool,
     /// Send the usage ping: once a day, an anonymous event so the developers can estimate how
-    /// many people use Komando (see `crate::usage`). On unless switched off.
+    /// many people use Komando (see `crate::usage`). Off unless switched on, in the question
+    /// after the first welcome tour or in Settings → About.
     pub usage_ping: bool,
     /// Where the SSH Agent is (see `session::agent::Agent::from_setting`): empty finds the
     /// usual one, `none` switches it off, `pageant` picks Pageant, anything else is a socket or
@@ -1657,7 +1658,7 @@ impl Default for Settings {
             disconnect_on_close_to_tray: true,
             background_blur_intensity: 60,
             check_for_updates: true,
-            usage_ping: true,
+            usage_ping: false,
             ssh_agent: String::new(),
             sftp_width: 540.,
             sidebar_width: 264.,
@@ -1699,9 +1700,9 @@ impl Settings {
     }
 
     /// The defaults for someone whose settings file couldn't be read: not a first run, so no
-    /// welcome tour, and the usage ping off, as they may have switched it off.
+    /// welcome tour (and so no usage question: the ping stays off, as by default).
     fn recovered() -> Self {
-        Self { onboarded: true, usage_ping: false, ..Self::default() }
+        Self { onboarded: true, ..Self::default() }
     }
 
     /// Settings saved by older versions, in today's terms.

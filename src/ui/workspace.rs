@@ -381,6 +381,8 @@ enum Overlay {
     History(command_history::HistoryPanel),
     /// The welcome tour, shown on the first start (see `onboarding.rs`).
     Tour(onboarding::Tour),
+    /// Whether to share usage statistics, asked once after the first tour.
+    UsageConsent(onboarding::UsageConsent),
 }
 
 #[derive(Clone)]
@@ -832,7 +834,9 @@ impl Workspace {
         let tooling = startup.master_password.is_some() || !startup.open.is_empty() || startup.open_shell.is_some();
         match onboarding::should_offer(&this.settings, &this.library, this.vault_exists) {
             Some(true) if !tooling => cx.defer_in(window, |this, window, cx| this.start_tour(window, cx)),
-            None => this.tour_closed(cx),
+            None => {
+                this.tour_closed(cx);
+            }
             _ => {}
         }
         if !startup.open.is_empty() || startup.open_shell.is_some() {
