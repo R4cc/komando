@@ -1336,6 +1336,31 @@ pub enum AppIcon {
     Light,
 }
 
+/// What shows through Komando's window (Windows only).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowBackground {
+    /// Nothing: the window paints its own background.
+    #[default]
+    Opaque,
+    /// Windows 11 Mica: the desktop, blurred and tinted.
+    Mica,
+    /// The desktop and the windows behind, as they are.
+    Transparent,
+}
+
+impl WindowBackground {
+    pub const ALL: [WindowBackground; 3] = [Self::Opaque, Self::Mica, Self::Transparent];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Opaque => "Off",
+            Self::Mica => "Blur (Mica)",
+            Self::Transparent => "Transparent",
+        }
+    }
+}
+
 /// Where the minimap goes.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1409,14 +1434,18 @@ pub struct Settings {
     pub highlighting: bool,
     /// Highlight Rules also colour full-screen programs (the alternate screen: vim, htop).
     pub highlight_full_screen: bool,
-    /// Windows 11 Mica: the blurred desktop shows through Komando's background.
+    /// What shows through Komando's background, on Windows.
+    pub window_background: WindowBackground,
+    /// The old Background blur switch, now `window_background`'s Mica. Read once by `load`
+    /// and never written.
+    #[serde(skip_serializing)]
     pub background_blur: bool,
     /// Hide minimized windows in the Windows notification area.
     pub minimize_to_tray: bool,
     /// Closing the window into the notification area (see `minimize_to_tray`) disconnects
     /// every Session. On unless switched off; minimizing leaves them running either way.
     pub disconnect_on_close_to_tray: bool,
-    /// 0–100: how much of the blurred backdrop shows through.
+    /// 0–100: how much of the backdrop (`window_background`) shows through.
     pub background_blur_intensity: u8,
     /// Look for a newer release on GitHub when Komando starts.
     pub check_for_updates: bool,
@@ -1623,6 +1652,7 @@ impl Default for Settings {
             disabled_highlight_sets: vec![],
             highlighting: true,
             highlight_full_screen: false,
+            window_background: WindowBackground::default(),
             background_blur: false,
             minimize_to_tray: true,
             disconnect_on_close_to_tray: true,
@@ -1676,6 +1706,9 @@ impl Settings {
     fn migrated(mut self) -> Self {
         if std::mem::take(&mut self.putty_clipboard) {
             self.pointer.set_putty_style(true);
+        }
+        if std::mem::take(&mut self.background_blur) && self.window_background == WindowBackground::Opaque {
+            self.window_background = WindowBackground::Mica;
         }
         self
     }
@@ -2133,6 +2166,21 @@ mod tests {
         assert!(!project.highlight && !host.highlight);
         let settings: Settings = toml::from_str("").unwrap();
         assert!(settings.highlighting && !settings.highlight_full_screen);
+    }
+
+    #[test]
+    fn background_blur_becomes_the_mica_window_background() {
+        let old: Settings = toml::from_str("background_blur = true").unwrap();
+        let old = old.migrated();
+        assert_eq!(old.window_background, WindowBackground::Mica);
+        let text = toml::to_string_pretty(&old).unwrap();
+        assert!(!text.contains("background_blur ="), "{text}");
+        assert!(text.contains("window_background = \"mica\""), "{text}");
+        // Picked since: the old switch, if still in the file, doesn't override it.
+        let picked: Settings = toml::from_str("background_blur = true\nwindow_background = \"transparent\"").unwrap();
+        assert_eq!(picked.migrated().window_background, WindowBackground::Transparent);
+        let off: Settings = toml::from_str("background_blur = false").unwrap();
+        assert_eq!(off.migrated().window_background, WindowBackground::Opaque);
     }
 
     #[test]

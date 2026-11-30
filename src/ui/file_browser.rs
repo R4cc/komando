@@ -2175,7 +2175,21 @@ impl FileBrowser {
                             this.upload(paths.paths().to_vec(), drop_dir_ext.clone(), cx)
                         }))
                 })
-                .child(icon_el(file_icon(&entry), 16., if locked { icon_color.opacity(0.55) } else { icon_color }))
+                .child({
+                    let icon = icon_el(file_icon(&entry), 16., if locked { icon_color.opacity(0.55) } else { icon_color });
+                    // A link's icon says what it is on hover: its arrow is easy to miss.
+                    let link_tip = entry.link.then(|| match (entry.broken_link, entry.is_dir()) {
+                        (true, _) => "Broken link",
+                        (false, true) => "Linked folder",
+                        (false, false) => "Linked file",
+                    });
+                    div()
+                        .id(("sftp-icon", ix))
+                        .flex_shrink_0()
+                        .flex()
+                        .child(icon)
+                        .when_some(link_tip, |el, tip| el.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)))
+                })
                 .child(name_cell)
                 .child(
                     div()

@@ -204,12 +204,41 @@ impl AppPalette {
         hex(readable(packed(candidate), packed(foreground), 4.5))
     }
 
-    pub fn translucent(mut self, t: f32) -> Self {
+    /// Let `backdrop` show through by `t` (0–1).
+    pub fn translucent(mut self, t: f32, backdrop: Backdrop) -> Self {
         let t = t.clamp(0., 1.);
-        self.canvas.a *= 1. - 0.92 * t;
-        self.sidebar.a *= 1. - 0.55 * t;
-        self.background.a *= 1. - 0.55 * t;
+        let reach = backdrop.reach();
+        self.canvas.a *= 1. - reach.canvas * t;
+        self.sidebar.a *= 1. - reach.panels * t;
+        self.background.a *= 1. - reach.panels * t;
         self
+    }
+}
+
+/// What a see-through window shows behind its surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backdrop {
+    /// Windows' Mica: the desktop blurred and tinted to the app's mode, so text stays
+    /// readable over it with little of the surfaces left.
+    Mica,
+    /// The desktop and the windows behind as they are: the surfaces keep more of their
+    /// color, or busy wallpaper would make text hard to read.
+    Desktop,
+}
+
+/// How much of each surface lets the backdrop through at full transparency.
+struct Reach {
+    canvas: f32,
+    panels: f32,
+    terminal: f32,
+}
+
+impl Backdrop {
+    fn reach(self) -> Reach {
+        match self {
+            Self::Mica => Reach { canvas: 1., panels: 0.8, terminal: 0.9 },
+            Self::Desktop => Reach { canvas: 0.92, panels: 0.55, terminal: 0.7 },
+        }
     }
 }
 
@@ -374,16 +403,16 @@ impl TerminalPalette {
         }
     }
 
-    /// At full intensity the terminal lets most of the backdrop through, as the backdrop
-    /// is blurred and tinted enough to keep text readable. Its pane paints this background
-    /// once; nothing inside the pane repeats it, or the layers would add up to opaque.
+    /// At full intensity the terminal lets most of the backdrop through: Mica is blurred and
+    /// tinted enough to keep text readable. Its pane paints this background once; nothing
+    /// inside the pane repeats it, or the layers would add up to opaque.
     ///
     /// The backdrop takes the app's light or dark tint (`backdrop_dark`). A terminal of the
     /// other tone stays opaque: a dark background over a light backdrop washes out to gray
     /// and its light text becomes unreadable (and the reverse).
-    pub fn translucent(mut self, t: f32, backdrop_dark: bool) -> Self {
+    pub fn translucent(mut self, t: f32, backdrop_dark: bool, backdrop: Backdrop) -> Self {
         let t = if self.dark == backdrop_dark { t.clamp(0., 1.) } else { 0. };
-        self.background_alpha = 1. - 0.7 * t;
+        self.background_alpha = 1. - backdrop.reach().terminal * t;
         self
     }
 
@@ -784,10 +813,12 @@ mod tests {
 
     #[test]
     fn terminal_of_the_other_tone_stays_opaque_over_the_backdrop() {
-        assert!(TerminalPalette::dark().translucent(1., true).background_alpha < 1.);
-        assert!(TerminalPalette::light().translucent(1., false).background_alpha < 1.);
-        assert_eq!(TerminalPalette::dark().translucent(1., false).background_alpha, 1.);
-        assert_eq!(TerminalPalette::light().translucent(1., true).background_alpha, 1.);
+        for backdrop in [Backdrop::Mica, Backdrop::Desktop] {
+            assert!(TerminalPalette::dark().translucent(1., true, backdrop).background_alpha < 1.);
+            assert!(TerminalPalette::light().translucent(1., false, backdrop).background_alpha < 1.);
+            assert_eq!(TerminalPalette::dark().translucent(1., false, backdrop).background_alpha, 1.);
+            assert_eq!(TerminalPalette::light().translucent(1., true, backdrop).background_alpha, 1.);
+        }
     }
 
     #[test]

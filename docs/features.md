@@ -87,7 +87,7 @@ These are Windows-only for now:
 - In-place updates
 - The tray icon and minimize to tray
 - Completion notifications
-- Mica and background blur
+- A Mica (blurred) or transparent window background
 - Remembering the vault unlock
 - WSL and administrator shells
 - Copying text with its colors and styles, and copying a file itself to the clipboard

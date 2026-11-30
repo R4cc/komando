@@ -6,6 +6,18 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- In the file browser, hovering a link's icon says whether it's a linked folder, a linked file
+  or a broken link.
+- Settings → Appearance → Background can make the window plainly transparent, without blur,
+  besides Mica's blur. The Transparency slider (formerly Blur intensity) sets how much shows
+  through for both.
+
+### Changed
+
+- With Mica, a high Transparency lets more of the blurred desktop through than before.
+
 ### Fixed
 
 - Dragging a project to reorder it no longer highlights the project under the pointer, which
@@ -13,6 +25,8 @@ All notable changes to Komando are listed here. The format follows
 - The notice under a disconnected session sits right under the last line of output and
   scrolls with it. In a scrolled terminal, such as after reconnecting, it could cover the
   output a few lines higher and stayed put while scrolling.
+- On Windows with background blur on, the title bar no longer turns into a solid band of the
+  accent color when "Show accent color on title bars and window borders" is switched on.
 
 ## [0.9.5] - 2026-11-30
 

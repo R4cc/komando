@@ -15,44 +15,56 @@ impl Workspace {
         }
     }
 
-    /// Give a window the app's backdrop (Mica, when on), light or dark frame and frame colors.
-    /// Returns whether the backdrop shows.
-    pub(super) fn style_window(&self, window: &mut Window, app_dark: bool) -> bool {
-        // Mica: Windows blurs the desktop behind the window; our surfaces become partly
-        // transparent so it shows through. The slider sets how much.
-        let blur = crate::platform::SUPPORTS_BACKDROP && self.settings.background_blur;
-        window.set_background_appearance(if blur {
-            gpui::WindowBackgroundAppearance::MicaBackdrop
-        } else {
-            gpui::WindowBackgroundAppearance::Opaque
-        });
+    /// Give a window the app's backdrop (Mica or plain transparency, when picked), light or
+    /// dark frame and frame colors. Returns what shows through, if anything.
+    pub(super) fn style_window(&self, window: &mut Window, app_dark: bool) -> Option<crate::theme::Backdrop> {
+        use crate::theme::Backdrop;
+        use gpui::WindowBackgroundAppearance as Look;
+        // Our surfaces become partly transparent so what is behind shows through; the
+        // slider sets how much. Mica: Windows blurs and tints the desktop behind the window.
+        // Transparent: the desktop as it is, through the window's alpha.
+        let wanted = match self.settings.window_background {
+            _ if !crate::platform::SUPPORTS_BACKDROP => None,
+            crate::model::WindowBackground::Opaque => None,
+            crate::model::WindowBackground::Mica => Some(Backdrop::Mica),
+            crate::model::WindowBackground::Transparent => Some(Backdrop::Desktop),
+        };
+        // Back to opaque first: gpui leaves the transparent look's composition attribute in
+        // place when Mica is picked after it.
+        window.set_background_appearance(Look::Opaque);
         crate::platform::set_window_dark_mode(window, app_dark);
         crate::platform::set_app_icon(window, self.settings.app_icon);
-        let backdrop_enabled = crate::platform::set_backdrop(window, blur);
-        if blur && !backdrop_enabled {
-            window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
+        let mica = crate::platform::set_backdrop(window, wanted == Some(Backdrop::Mica));
+        let backdrop = match wanted {
+            Some(Backdrop::Mica) if mica => Some(Backdrop::Mica),
+            Some(Backdrop::Desktop) => Some(Backdrop::Desktop),
+            _ => None,
+        };
+        match backdrop {
+            Some(Backdrop::Mica) => window.set_background_appearance(Look::MicaBackdrop),
+            Some(Backdrop::Desktop) => window.set_background_appearance(Look::Transparent),
+            None => {}
         }
         let opaque = AppPalette::from_theme(self.theme_for(app_dark));
-        crate::platform::set_native_caption_color(
-            window,
-            (!backdrop_enabled).then(|| crate::theme::packed(opaque.canvas)),
-        );
-        backdrop_enabled
+        crate::platform::set_native_caption_color(window, crate::theme::packed(opaque.canvas), mica);
+        backdrop
     }
 
     pub(super) fn apply_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app_dark = self.app_dark(window);
         let term_dark = self.terminal_dark(app_dark);
-        let backdrop_enabled = self.style_window(window, app_dark);
+        let backdrop = self.style_window(window, app_dark);
         #[cfg(windows)]
         if let Some(tray) = &self.tray { tray.refresh_icon(); }
         for handle in self.own_windows() {
             let _ = handle.update(cx, |_, window, _| self.style_window(window, app_dark));
         }
-        let t = if backdrop_enabled { self.settings.background_blur_intensity as f32 / 100. } else { 0. };
+        let t = if backdrop.is_some() { self.settings.background_blur_intensity as f32 / 100. } else { 0. };
+        let backdrop = backdrop.unwrap_or(crate::theme::Backdrop::Mica);
         cx.set_global(Appearance {
-            app: AppPalette::from_theme(self.theme_for(app_dark)).translucent(t),
-            term: TerminalPalette::for_mode(term_dark, self.terminal_colors_for(term_dark), self.theme_for(term_dark)).translucent(t, app_dark),
+            app: AppPalette::from_theme(self.theme_for(app_dark)).translucent(t, backdrop),
+            term: TerminalPalette::for_mode(term_dark, self.terminal_colors_for(term_dark), self.theme_for(term_dark))
+                .translucent(t, app_dark, backdrop),
             font_family: if self.settings.font_family.trim().is_empty() { crate::theme::TERMINAL_FONT.into() } else { self.settings.font_family.clone().into() },
             font_size: self.terminal_font_size(),
             font_weight: font_weight(self.settings.font_weight),
@@ -110,8 +122,8 @@ impl Workspace {
         self.save_appearance(window, cx);
     }
 
-    pub(super) fn set_background_blur(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.background_blur = on;
+    pub(super) fn set_window_background(&mut self, background: crate::model::WindowBackground, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.window_background = background;
         self.save_appearance(window, cx);
     }
 

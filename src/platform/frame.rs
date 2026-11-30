@@ -13,7 +13,7 @@ use windows::Win32::{
         WindowsAndMessaging::{
             GWL_STYLE, GetWindowLongPtrW, IsZoomed, NCCALCSIZE_PARAMS, SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_NCCALCSIZE, WM_NCDESTROY,
-            WM_SETTINGCHANGE, WS_CAPTION, WS_THICKFRAME,
+            WM_DWMCOLORIZATIONCOLORCHANGED, WM_SETTINGCHANGE, WS_CAPTION, WS_THICKFRAME,
         },
     },
 };
@@ -56,6 +56,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             return result;
         }
         let result = DefSubclassProc(hwnd, message, wparam, lparam);
+        if (message == WM_SETTINGCHANGE || message == WM_DWMCOLORIZATIONCOLORCHANGED) && captionless(hwnd) {
+            // "Show accent color on title bars" may have been switched: gpui only reacts to
+            // light and dark, so pick the Mica caption's color again here.
+            super::apply_caption_color(hwnd, true);
+        }
         if message == WM_SETTINGCHANGE && wparam.0 == SPI_SETWORKAREA.0 as usize && IsZoomed(hwnd).as_bool() && captionless(hwnd) {
             // The taskbar was shown, hidden or moved: Windows may leave a captionless window's
             // rectangle alone, so ask for the client area again against the new work area.

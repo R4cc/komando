@@ -253,6 +253,31 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Settings → Background: what shows through the window.
+    fn window_background_dropdown(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_component::button::Button;
+        use gpui_component::menu::DropdownMenu as _;
+        let current = self.settings.window_background;
+        let ws = cx.entity().downgrade();
+        Button::new("window-background")
+            .accessibility_label(format!("Background: {}", current.label()))
+            .bg(p.popover)
+            .text_color(p.popover_text)
+            .border_color(p.input)
+            .label(current.label())
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for choice in crate::model::WindowBackground::ALL {
+                    let ws = ws.clone();
+                    menu = menu.item(PopupMenuItem::new(choice.label()).checked(choice == current).on_click(move |_, window, cx| {
+                        let _ = ws.update(cx, |this, cx| this.set_window_background(choice, window, cx));
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
     /// Hand a changed Minimize to tray to the tray icon (Windows only), and save it.
     pub(in crate::ui::workspace) fn apply_minimize_to_tray(&mut self, cx: &mut Context<Self>) {
         #[cfg(windows)]
@@ -265,7 +290,7 @@ impl Workspace {
     pub(super) fn settings_appearance(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let app = self.settings.app_theme;
         let term = self.settings.terminal_theme;
-        let blur = self.settings.background_blur;
+        let background = self.settings.window_background;
         // The mode the windows show right now, which System resolves from Windows.
         let showing_dark = cx.global::<Appearance>().app.dark;
         let mode_choice = {
@@ -339,21 +364,23 @@ impl Workspace {
             "",
             icon_choice,
         )];
-        // Windows 11 only (`platform::SUPPORTS_BACKDROP`): elsewhere there is no backdrop to blur.
+        // Windows only (`platform::SUPPORTS_BACKDROP`): elsewhere the window stays opaque.
         if crate::platform::SUPPORTS_BACKDROP {
             window_rows.push(setting_row(
                 p,
-                "Background blur",
-                "Lets the blurred desktop show through the window.",
-                switch("blur-toggle".into(), "Background blur", blur, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.set_background_blur(!blur, window, cx)))
-                    .into_any_element(),
+                "Background",
+                match background {
+                    crate::model::WindowBackground::Opaque => "",
+                    crate::model::WindowBackground::Mica => "The desktop shows through, blurred. Needs Windows 11.",
+                    crate::model::WindowBackground::Transparent => "The desktop and the windows behind show through.",
+                },
+                self.window_background_dropdown(p, cx),
             ));
         }
-        if blur && crate::platform::SUPPORTS_BACKDROP {
+        if background != crate::model::WindowBackground::Opaque && crate::platform::SUPPORTS_BACKDROP {
             window_rows.push(setting_row(
                 p,
-                "Blur intensity",
+                "Transparency",
                 "",
                 div()
                     .w(px(260.))

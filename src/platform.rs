@@ -66,16 +66,55 @@ pub fn set_window_dark_mode(window: &gpui::Window, dark: bool) {
 #[cfg(not(windows))]
 pub fn set_window_dark_mode(_window: &gpui::Window, _dark: bool) {}
 
-/// Match the native caption to the app canvas. Mica uses the default caption color.
+/// The app canvas (0xRRGGBB) the native caption takes when it can't stay Mica's.
 #[cfg(windows)]
-pub fn set_native_caption_color(window: &gpui::Window, caption: Option<u32>) {
-    use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT};
+static CAPTION_CANVAS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-    set_dwm_color(window, DWMWA_CAPTION_COLOR, caption, DWMWA_COLOR_DEFAULT);
+/// Match the native caption to the app canvas (0xRRGGBB). With Mica (`backdrop`) the caption
+/// keeps Windows' default, which is Mica, unless "Show accent color on title bars" is on:
+/// then Windows fills the caption strip with the accent color, a solid band behind Komando's
+/// translucent title bar, so it takes the canvas instead.
+#[cfg(windows)]
+pub fn set_native_caption_color(window: &gpui::Window, canvas: u32, backdrop: bool) {
+    CAPTION_CANVAS.store(canvas, std::sync::atomic::Ordering::Relaxed);
+    if let Some(handle) = window_handle(window) {
+        apply_caption_color(windows::Win32::Foundation::HWND(handle as *mut _), backdrop);
+    }
 }
 
 #[cfg(not(windows))]
-pub fn set_native_caption_color(_window: &gpui::Window, _caption: Option<u32>) {}
+pub fn set_native_caption_color(_window: &gpui::Window, _canvas: u32, _backdrop: bool) {}
+
+#[cfg(windows)]
+fn apply_caption_color(hwnd: windows::Win32::Foundation::HWND, backdrop: bool) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT};
+
+    let canvas = CAPTION_CANVAS.load(std::sync::atomic::Ordering::Relaxed);
+    let caption = (!backdrop || accent_on_title_bars()).then_some(canvas);
+    set_dwm_color_hwnd(hwnd, DWMWA_CAPTION_COLOR, caption, DWMWA_COLOR_DEFAULT);
+}
+
+/// Whether "Show accent color on title bars and window borders" is on in Windows' settings.
+#[cfg(windows)]
+fn accent_on_title_bars() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+
+    let mut value = 0u32;
+    let mut bytes = std::mem::size_of::<u32>() as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\DWM"),
+            w!("ColorPrevalence"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut bytes),
+        )
+    };
+    read.is_ok() && value != 0
+}
 
 /// Let DWM draw the hairline along the actual window shape, including the rounded corners.
 #[cfg(windows)]
@@ -92,17 +131,27 @@ fn set_dwm_color(
     rgb: Option<u32>,
     fallback: u32,
 ) {
-    use windows::Win32::Foundation::{COLORREF, HWND};
+    let Some(handle) = window_handle(window) else { return };
+    set_dwm_color_hwnd(windows::Win32::Foundation::HWND(handle as *mut _), attribute, rgb, fallback);
+}
+
+#[cfg(windows)]
+fn set_dwm_color_hwnd(
+    hwnd: windows::Win32::Foundation::HWND,
+    attribute: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE,
+    rgb: Option<u32>,
+    fallback: u32,
+) {
+    use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 
-    let Some(handle) = window_handle(window) else { return };
     // COLORREF is 0x00bbggrr.
     let value = COLORREF(rgb.map_or(fallback, |rgb| {
         ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff)
     }));
     unsafe {
         let _ = DwmSetWindowAttribute(
-            HWND(handle as *mut _),
+            hwnd,
             attribute,
             &value as *const COLORREF as *const core::ffi::c_void,
             std::mem::size_of::<COLORREF>() as u32,
