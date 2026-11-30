@@ -223,7 +223,7 @@ impl Workspace {
         // Persist before closing Sessions or removing sidebar state: a failed deletion
         // should leave the saved library and its running Sessions intact.
         if let Err(err) = self.save_library(&library) {
-            self.show_toast(format!("Could not delete: {err:#}"), cx);
+            self.show_toast(format!("Couldn't delete: {err:#}"), cx);
             self.focus_active(window, cx);
             return;
         }

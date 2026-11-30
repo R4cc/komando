@@ -187,7 +187,7 @@ impl Workspace {
             return;
         };
         if let Err(err) = vault.remove(id) {
-            self.show_toast(format!("Could not delete: {err:#}"), cx);
+            self.show_toast(format!("Couldn't delete: {err:#}"), cx);
             return;
         }
         self.vault_revealed.remove(id);
@@ -195,7 +195,7 @@ impl Workspace {
         if library.forget_credential(id) {
             // The Credential is gone either way; a host still pointing at it just asks.
             if let Err(err) = self.save_library(&library) {
-                self.show_toast(format!("Deleted, but your hosts could not be updated: {err:#}"), cx);
+                self.show_toast(format!("Deleted, but your hosts couldn't be updated: {err:#}"), cx);
                 return;
             }
             self.library = library;

@@ -498,12 +498,12 @@ impl Workspace {
                     source(
                         "terminal",
                         "Tabby",
-                        "SSH profiles with their names, addresses, ports, users, icons and login scripts. Profile groups become projects.",
+                        "SSH hosts with their names, addresses, ports, users, icons and login scripts. Tabby's groups become projects.",
                     ),
                     source(
                         "square-terminal",
                         "MobaXterm",
-                        "SSH, RDP and VNC sessions with their names, addresses, ports and users. Session folders become projects.",
+                        "SSH, RDP and VNC hosts with their names, addresses, ports and users. MobaXterm's folders become projects.",
                     ),
                     source(
                         "folder-input",
@@ -693,7 +693,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        icon_text_button("tour-add-host", "plus", "Add your first connection", ButtonKind::Secondary, p).on_click(cx.listener(
+                        icon_text_button("tour-add-host", "plus", "Add your first host", ButtonKind::Secondary, p).on_click(cx.listener(
                             |this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::AddConnection, window, cx),
                         )),
                     )

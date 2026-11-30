@@ -939,8 +939,8 @@ impl Remote {
         let channel = tokio::time::timeout(OPEN_TIMEOUT, handle.channel_open_session())
             .await
             .map_err(|_| anyhow!("The server did not open a channel for SFTP in time."))?
-            .map_err(|e| anyhow!("Could not open a channel: {e}"))?;
-        channel.request_subsystem(true, "sftp").await.map_err(|e| anyhow!("Could not start SFTP: {e}"))?;
+            .map_err(|e| anyhow!("Couldn't open a channel: {e}"))?;
+        channel.request_subsystem(true, "sftp").await.map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
         let config = russh_sftp::client::Config {
             request_timeout_secs: REQUEST_TIMEOUT_SECS,
             max_concurrent_reads: PIPELINE,
@@ -953,7 +953,7 @@ impl Remote {
         let sftp = tokio::time::timeout(OPEN_TIMEOUT, SftpSession::new_with_config(channel.into_stream(), config))
             .await
             .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
-            .map_err(|e| anyhow!("Could not start SFTP: {e}"))?;
+            .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
         // The download channel opens while the home folder is looked up.
         let opening_paced = tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::open(&handle));
         let (home, paced) = tokio::join!(sftp.canonicalize("."), opening_paced);

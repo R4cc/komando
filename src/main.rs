@@ -19,7 +19,7 @@ fn main() {
             Ok(None) => return,
             Err(error) => {
                 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-                let message: Vec<u16> = format!("Could not open Komando: {error}").encode_utf16().chain([0]).collect();
+                let message: Vec<u16> = format!("Couldn't open Komando: {error}").encode_utf16().chain([0]).collect();
                 unsafe {
                     MessageBoxW(None, windows::core::PCWSTR(message.as_ptr()), windows::core::w!("Komando"), MB_OK | MB_ICONERROR);
                 }
@@ -32,7 +32,7 @@ fn main() {
         Ok(Some(instance)) => instance,
         Ok(None) => return,
         Err(error) => {
-            eprintln!("Could not open Komando: {error:#}");
+            eprintln!("Couldn't open Komando: {error:#}");
             return;
         }
     };

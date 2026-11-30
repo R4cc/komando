@@ -445,7 +445,7 @@ impl Workspace {
     /// Save a changed copy of the Library. It is taken only once it is on disk, so a failed
     /// write changes nothing.
     pub(super) fn commit_library(&mut self, library: Library) -> Result<(), String> {
-        self.save_library(&library).map_err(|err| format!("Could not save: {err:#}"))?;
+        self.save_library(&library).map_err(|err| format!("Couldn't save: {err:#}"))?;
         self.library = library;
         Ok(())
     }
@@ -466,7 +466,7 @@ impl Workspace {
     fn add_password(&mut self, label: String, password: String, locked: &str, added: &mut Vec<CredentialId>) -> Result<CredentialId, String> {
         let result = match self.vault.as_mut() {
             Some(vault) => {
-                vault.add(Credential { label, secret: Secret::Password { password } }).map_err(|err| format!("Could not store the password: {err}"))
+                vault.add(Credential { label, secret: Secret::Password { password } }).map_err(|err| format!("Couldn't store the password: {err}"))
             }
             None => Err(locked.to_string()),
         };

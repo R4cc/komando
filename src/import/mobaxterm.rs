@@ -60,7 +60,7 @@ pub fn find_config() -> Option<PathBuf> {
 
 /// Read `MobaXterm.ini` or an exported `.mxtsessions` file.
 pub fn read(path: &Path) -> Result<Found> {
-    let bytes = std::fs::read(path).with_context(|| format!("Could not read {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("Couldn't read {}", path.display()))?;
     parse(&decode(&bytes))
 }
 

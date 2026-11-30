@@ -148,14 +148,14 @@ impl WindowBinding {
     fn attach(hwnd: HWND, dir: &Path) -> anyhow::Result<Self> {
         let key = wide(&identity(dir));
         let message = restore_message();
-        anyhow::ensure!(message != 0, "Could not register the activation message");
+        anyhow::ensure!(message != 0, "Couldn't register the activation message");
         unsafe {
             // Permit only this argument-free restore request across UAC integrity levels.
             // No commands, credentials or shell requests pass through this message.
             ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, None)?;
             anyhow::ensure!(
                 SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, 0).as_bool(),
-                "Could not install the activation handler"
+                "Couldn't install the activation handler"
             );
             if let Err(error) = SetPropW(hwnd, PCWSTR(key.as_ptr()), Some(HANDLE(1usize as *mut _))) {
                 let _ = RemoveWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID);

@@ -45,7 +45,7 @@ impl Workspace {
                             if trusted > 0 {
                                 match std::fs::remove_file(this.data_dir.join(crate::desktop::trust::FILE)) {
                                     Ok(()) => this.show_toast("Trusted RDP certificates forgotten.", cx),
-                                    Err(err) => this.show_toast(format!("Could not forget the certificates: {err}"), cx),
+                                    Err(err) => this.show_toast(format!("Couldn't forget the certificates: {err}"), cx),
                                 }
                             }
                         }))

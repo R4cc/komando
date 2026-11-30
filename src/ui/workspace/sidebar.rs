@@ -90,7 +90,7 @@ impl Workspace {
                     .text_size(px(12.5))
                     .line_height(px(18.))
                     .text_color(p.text_faint)
-                    .child("Group your servers into projects, each with its own colour.")
+                    .child("Group your hosts into projects, each with its own colour.")
                 .into_any_element()
             }
             SidebarRow::Project { index } => self.render_project_row(index, p, cx),

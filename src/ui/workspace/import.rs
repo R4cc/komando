@@ -340,7 +340,7 @@ impl Workspace {
             source_row(
                 "square-terminal",
                 "Tabby",
-                "SSH profiles with their icons, forwarded ports and login scripts. Profile groups become projects.".into(),
+                "SSH hosts with their icons, forwarded ports and login scripts. Tabby's groups become projects.".into(),
                 import("import-tabby", Source::Tabby, tabby::find_config),
                 p,
             ),
@@ -354,7 +354,7 @@ impl Workspace {
             source_row(
                 "app-window",
                 "MobaXterm",
-                "SSH, RDP and VNC sessions. Session folders become projects.".into(),
+                "SSH, RDP and VNC hosts. MobaXterm's folders become projects.".into(),
                 import("import-mobaxterm", Source::MobaXterm, mobaxterm::find_config),
                 p,
             ),
@@ -561,8 +561,8 @@ impl Workspace {
                 .id(("import-group", g))
                 .role(gpui::Role::Button)
                 .aria_label(match selection.from {
-                    Source::Tabby => format!("Profile group: {}", found.name),
-                    Source::MobaXterm => format!("Session folder: {}", found.name),
+                    Source::Tabby => format!("Tabby group: {}", found.name),
+                    Source::MobaXterm => format!("MobaXterm folder: {}", found.name),
                     Source::OpenSsh => found.name.clone(),
                     Source::ProjectFile => format!("Project: {}", found.name),
                 })

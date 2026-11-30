@@ -251,7 +251,7 @@ impl Workspace {
             if let Some(remote) = self.library.hosts[index].desktop_mut(protocol) {
                 remote.viewer = before;
             }
-            self.show_toast(format!("Could not save the desktop's options: {err:#}"), cx);
+            self.show_toast(format!("Couldn't save the desktop's options: {err:#}"), cx);
         }
     }
 
@@ -297,7 +297,7 @@ impl Workspace {
         };
         let credential_id = match result {
             Ok(id) => id,
-            Err(err) => return self.show_toast(format!("Could not save the password: {err:#}"), cx),
+            Err(err) => return self.show_toast(format!("Couldn't save the password: {err:#}"), cx),
         };
         let before = self.library.clone();
         if let Some(remote) = self.library.hosts[index].desktop_mut(protocol) {
@@ -317,7 +317,7 @@ impl Workspace {
                 if added && let Some(vault) = self.vault.as_mut() {
                     let _ = vault.remove(&credential_id);
                 }
-                self.show_toast(format!("Could not save the password: {err:#}"), cx);
+                self.show_toast(format!("Couldn't save the password: {err:#}"), cx);
             }
         }
     }

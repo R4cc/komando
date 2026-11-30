@@ -432,7 +432,7 @@ impl Workspace {
             icon_text_button(id, icon, label, kind, p).h(px(44.)).px(px(20.)).gap(px(10.)).rounded(p.corner(10.)).text_size(px(14.))
         };
         let mut actions = vec![
-            hero("welcome-add".into(), "plus", "Add connection".into(), ButtonKind::Primary)
+            hero("welcome-add".into(), "plus", "Add host".into(), ButtonKind::Primary)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_new_host(String::new(), window, cx)))
                 .into_any_element(),
             hero("welcome-project".into(), "folder-plus", "New project".into(), ButtonKind::Secondary)

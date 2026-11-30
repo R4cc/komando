@@ -34,7 +34,7 @@ impl Instance {
             Err(std::fs::TryLockError::WouldBlock) => {}
             // A file system without locks (some network shares): run unguarded, as before.
             Err(std::fs::TryLockError::Error(err)) => {
-                eprintln!("Komando: could not lock {}: {err}", dir.join(LOCK_FILE).display());
+                eprintln!("Komando: couldn't lock {}: {err}", dir.join(LOCK_FILE).display());
                 return Ok(Some(Self { _lock: lock }));
             }
         }

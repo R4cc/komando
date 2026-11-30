@@ -575,13 +575,13 @@ impl TerminalView {
 }
 
 /// The line under a dropped Session's heading: where it couldn't connect, in plain words for a
-/// timeout ("Could not connect to 10.0.0.1:22"), otherwise the reason itself. `None` when
+/// timeout ("Couldn't connect to 10.0.0.1:22"), otherwise the reason itself. `None` when
 /// there is nothing to say.
 fn failure_detail(reason: &str) -> Option<String> {
     use crate::session::{TIMED_OUT, TIMED_OUT_OPENING_SHELL, TIMED_OUT_SIGNING_IN};
     let reason = reason.trim();
     if let Some(at) = reason.strip_prefix(TIMED_OUT) {
-        return Some(format!("Could not connect to {at}"));
+        return Some(format!("Couldn't connect to {at}"));
     }
     if let Some(at) = reason.strip_prefix(TIMED_OUT_SIGNING_IN) {
         return Some(format!("{at} stopped answering while signing in"));
@@ -598,7 +598,7 @@ mod failure_detail_tests {
 
     #[test]
     fn says_where_a_timeout_happened_in_plain_words() {
-        assert_eq!(failure_detail("Timed out connecting to 10.30.1.11:22").as_deref(), Some("Could not connect to 10.30.1.11:22"));
+        assert_eq!(failure_detail("Timed out connecting to 10.30.1.11:22").as_deref(), Some("Couldn't connect to 10.30.1.11:22"));
         assert_eq!(failure_detail("Connection refused (os error 111)").as_deref(), Some("Connection refused (os error 111)"));
         assert_eq!(failure_detail("  "), None);
     }

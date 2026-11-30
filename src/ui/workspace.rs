@@ -901,7 +901,7 @@ impl Workspace {
 
 
 /// The project the first connection goes into when it is added before any project exists.
-pub(super) const FIRST_PROJECT_NAME: &str = "My servers";
+pub(super) const FIRST_PROJECT_NAME: &str = "My hosts";
 pub(super) const FIRST_PROJECT_COLOR: &str = "blue";
 
 /// The local shells offered on the start screen, with short labels: one per kind

@@ -84,7 +84,7 @@ impl Workspace {
             // Once per run: a full or read-only disk would otherwise say so for every command.
             static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                self.show_toast_for(format!("Could not save the command history: {err:#}"), Duration::from_secs(8), cx);
+                self.show_toast_for(format!("Couldn't save the command history: {err:#}"), Duration::from_secs(8), cx);
             }
             return;
         }
@@ -103,7 +103,7 @@ impl Workspace {
     pub(super) fn delete_all_history(&mut self, cx: &mut Context<Self>) {
         match history::forget_all(&self.data_dir) {
             Ok(()) => self.show_toast("Deleted the command history of every host.", cx),
-            Err(err) => self.show_toast(format!("Could not delete the command history: {err:#}"), cx),
+            Err(err) => self.show_toast(format!("Couldn't delete the command history: {err:#}"), cx),
         }
         cx.notify();
     }
@@ -188,7 +188,7 @@ impl Workspace {
             }
         };
         if let Some(err) = failed {
-            self.show_toast(format!("Could not delete the history: {err:#}"), cx);
+            self.show_toast(format!("Couldn't delete the history: {err:#}"), cx);
         }
         cx.notify();
     }

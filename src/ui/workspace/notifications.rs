@@ -73,7 +73,7 @@ impl Workspace {
             && let Err(error) = notifications.show(id, label)
         {
             log::warn!("Could not show completion notification: {error:#}");
-            self.show_toast("Windows could not show the notification.", cx);
+            self.show_toast("Windows couldn't show the notification.", cx);
         }
         #[cfg(not(windows))]
         let _ = (id, label, cx);

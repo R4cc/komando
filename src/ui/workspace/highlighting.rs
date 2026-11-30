@@ -81,7 +81,7 @@ impl Workspace {
         let Some(saved) = library.hosts.iter_mut().find(|h| &h.id == host) else { return };
         saved.clipboard = Some(allow);
         if let Err(err) = self.commit_library(library) {
-            self.show_toast(format!("Could not save the choice: {err:#}"), cx);
+            self.show_toast(format!("Couldn't save the choice: {err:#}"), cx);
         }
         self.refresh_session_clipboard(cx);
     }
@@ -102,7 +102,7 @@ impl Workspace {
         if let Some(held) = &self.highlights_read_only {
             self.show_toast(format!("Highlights aren't saved: {} {}. {}.", highlight::FILE, held.why(), held.remedy()), cx);
         } else if let Err(err) = highlight::save(&self.data_dir, &self.highlights) {
-            self.show_toast(format!("Could not save highlights: {err:#}"), cx);
+            self.show_toast(format!("Couldn't save highlights: {err:#}"), cx);
         }
         self.apply_highlights(cx);
     }
@@ -231,7 +231,7 @@ impl Workspace {
             let result = highlight::export(&set).and_then(|json| Ok(std::fs::write(&path, json)?));
             let _ = this.update(cx, |this, cx| match result {
                 Ok(()) => this.show_toast(format!("Exported {} to {}", set.name, path.display()), cx),
-                Err(err) => this.show_toast(format!("Could not export: {err:#}"), cx),
+                Err(err) => this.show_toast(format!("Couldn't export: {err:#}"), cx),
             });
         })
         .detach();
@@ -242,7 +242,7 @@ impl Workspace {
     pub(super) fn share_project(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.library.project(project_id) else { return };
         let Some(text) = crate::share::write(&self.library, project_id) else {
-            self.show_toast("Could not share the project.", cx);
+            self.show_toast("Couldn't share the project.", cx);
             return;
         };
         let project_name = project.name.clone();
@@ -263,7 +263,7 @@ impl Workspace {
                     Duration::from_secs(8),
                     cx,
                 ),
-                Err(err) => this.show_toast(format!("Could not save {}: {err}", path.display()), cx),
+                Err(err) => this.show_toast(format!("Couldn't save {}: {err}", path.display()), cx),
             });
         })
         .detach();

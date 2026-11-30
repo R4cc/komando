@@ -146,7 +146,7 @@ impl Workspace {
             let mut library = self.library.clone();
             if library.reorder_project(&dragged.id, index)
                 && let Err(err) = self.commit_library(library) {
-                    self.show_toast(format!("Could not reorder projects: {err:#}"), cx);
+                    self.show_toast(format!("Couldn't reorder projects: {err:#}"), cx);
                 }
         }
     }
@@ -442,7 +442,7 @@ impl Workspace {
         }
         if let Err(err) = self.commit_library(library) {
             let name = self.library.host(host_id).map(|h| h.name.clone()).unwrap_or_default();
-            self.show_toast(format!("Could not move {name}: {err:#}"), cx);
+            self.show_toast(format!("Couldn't move {name}: {err:#}"), cx);
         }
     }
 
@@ -463,7 +463,7 @@ impl Workspace {
             let project = self.library.project(to).map(|p| p.name.clone()).unwrap_or_default();
             let place = if own.kind.listens_here() { "on this computer" } else { "on the host" };
             let message = format!(
-                "Could not move {name}: its port forward \"{}\" listens on port {} {place}, as {project}'s \"{}\" does. \
+                "Couldn't move {name}: its port forward \"{}\" listens on port {} {place}, as {project}'s \"{}\" does. \
                  Pick another port, or have {name} leave out its project's forwards.",
                 own.label(),
                 own.port,
@@ -477,7 +477,7 @@ impl Workspace {
             return;
         }
         if let Err(err) = self.commit_library(library) {
-            self.show_toast(format!("Could not move {name}: {err:#}"), cx);
+            self.show_toast(format!("Couldn't move {name}: {err:#}"), cx);
             return;
         }
         let old = ItemKey::Host { project: from.to_string(), host: host_id.to_string() };

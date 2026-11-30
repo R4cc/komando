@@ -75,7 +75,7 @@ Komando checks for new versions by asking GitHub for the latest release.
 1. **The welcome tour** opens on a fresh install. It sets your theme and creates the master
    password for the vault; every step can be skipped. **Settings → About** replays it. If you
    skip the vault, Komando asks for a master password the first time it saves a password or key.
-2. **Click Add connection**, give the host a name and the server's address, and click
+2. **Click Add host**, give the host a name and the server's address, and click
    **Add host**. Your first host goes into a new project. The host's **Sign-in** tab sets a key,
    an SSH agent or a fixed user name.
 3. **Click the host to connect.** Komando asks for your user name and password. Check the

@@ -709,7 +709,7 @@ fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::
     match russh::keys::check_known_hosts_path(host, port, key, path) {
         Ok(true) => Ok(()),
         _ => Err(anyhow!(
-            "Could not replace the old host key of {host}: remove its line from {} and connect again.",
+            "Couldn't replace the old host key of {host}: remove its line from {} and connect again.",
             path.display()
         )),
     }
@@ -853,7 +853,7 @@ async fn run(
                 )
                 .await
                 .map_err(|_| timed_out())?
-                .map_err(|err| anyhow!("{via} could not open a tunnel to {}:{}: {err}", hop.address, hop.port))?;
+                .map_err(|err| anyhow!("{via} couldn't open a tunnel to {}:{}: {err}", hop.address, hop.port))?;
                 // The Jump Host answers once its own connection onwards is up: about a round
                 // trip from here to this hop.
                 let round_trip = opening.elapsed();
@@ -1422,7 +1422,7 @@ async fn authenticate(
                     }
                 }
             }
-            Err(err) => state.last_error = Some(format!("Could not read the saved key: {err}")),
+            Err(err) => state.last_error = Some(format!("Couldn't read the saved key: {err}")),
         }
         if let Some(error) = &state.last_error {
             log.line(LogKind::Warn, error);

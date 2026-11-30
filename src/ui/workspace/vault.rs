@@ -188,7 +188,7 @@ impl Workspace {
         self.remembered_unlock = None;
         if let Err(err) = Vault::forget_unlock(&self.data_dir) {
             log::warn!("{err:#}");
-            self.show_toast("Vault locked in this window, but its saved unlock could not be removed. Check folder permissions.", cx);
+            self.show_toast("Vault locked in this window, but its saved unlock couldn't be removed. Check folder permissions.", cx);
         }
     }
 
@@ -209,7 +209,7 @@ impl Workspace {
         if let Err(err) = self.sync_remembered_unlock() {
             log::warn!("Could not remember vault unlock: {err:#}");
             let system = if cfg!(windows) { "Windows" } else { "Komando" };
-            self.show_toast(format!("Vault unlocked for this window, but {system} could not remember it across restarts."), cx);
+            self.show_toast(format!("Vault unlocked for this window, but {system} couldn't remember it across restarts."), cx);
         }
     }
 

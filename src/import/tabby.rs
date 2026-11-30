@@ -78,7 +78,7 @@ pub fn config_in(path: &Path) -> Result<PathBuf> {
 
 /// Read Tabby's configuration. `is_icon` tells whether a Lucide icon of that name exists.
 pub fn read(path: &Path, is_icon: &dyn Fn(&str) -> bool) -> Result<Found> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("Could not read {}", path.display()))?;
+    let text = std::fs::read_to_string(path).with_context(|| format!("Couldn't read {}", path.display()))?;
     parse(&text, is_icon)
 }
 

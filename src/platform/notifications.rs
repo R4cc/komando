@@ -58,7 +58,7 @@ impl Notifications {
                 )
             }
             .as_bool(),
-            "Could not install notification activation handler"
+            "Couldn't install notification activation handler"
         );
         Ok((Self(state), receiver))
     }

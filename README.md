@@ -51,7 +51,7 @@ under the [PolyForm Noncommercial License](LICENSE).
 1. **Take the welcome tour**, or skip it. It sets your theme and creates the master password for
    the encrypted vault. Coming from Tabby, MobaXterm or `~/.ssh/config`? Import your hosts from
    the tour or **Settings → Import**.
-2. **Add an SSH host.** Click **Add connection**, give it a name and the server's address, and
+2. **Add an SSH host.** Click **Add host**, give it a name and the server's address, and
    click **Add host**. Komando puts your first host in a project for you. To pick a key, an SSH
    agent or a fixed user name, open the host's **Sign-in** tab.
 3. **Click the host to connect.** Komando asks for your user name and password. The first time,

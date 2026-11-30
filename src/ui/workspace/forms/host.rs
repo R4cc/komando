@@ -45,7 +45,7 @@ impl Workspace {
         let Some(copy) = library.duplicate_host(&project_id, &host_id) else { return };
         match self.commit_library(library) {
             Ok(()) => self.open_edit_host(project_id, copy, window, cx),
-            Err(err) => self.show_toast(format!("Could not duplicate: {err:#}"), cx),
+            Err(err) => self.show_toast(format!("Couldn't duplicate: {err:#}"), cx),
         }
         cx.notify();
     }

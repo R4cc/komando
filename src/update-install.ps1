@@ -42,7 +42,7 @@ try {
     $installer = Start-Process @options
     # 3010 means installation succeeded but Windows needs a reboot later. Never reboot here.
     if ($installer.ExitCode -notin @(0, 3010)) {
-        throw "Windows Installer could not finish the update (code $($installer.ExitCode)). Please try again or run the installer manually."
+        throw "Windows Installer couldn't finish the update (code $($installer.ExitCode)). Please try again or run the installer manually."
     }
     Remove-Item -LiteralPath $env:KOMANDO_UPDATE_ERROR -Force -ErrorAction SilentlyContinue
 } catch {

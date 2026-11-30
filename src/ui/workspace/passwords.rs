@@ -35,7 +35,7 @@ impl Workspace {
         let password = std::mem::take(&mut *password);
         let cred_id = match vault.add(Credential { label, secret: Secret::Password { password } }) {
             Ok(id) => id,
-            Err(err) => return self.show_toast(format!("Could not save: {err}"), cx),
+            Err(err) => return self.show_toast(format!("Couldn't save: {err}"), cx),
         };
         let mut library = self.library.clone();
         let Some(saved) = library.jump_host_mut(&jump.owner) else {
@@ -53,7 +53,7 @@ impl Workspace {
                 if let Some(vault) = self.vault.as_mut() {
                     let _ = vault.remove(&cred_id);
                 }
-                self.show_toast(format!("Could not save the password: {err:#}"), cx);
+                self.show_toast(format!("Couldn't save the password: {err:#}"), cx);
             }
         }
     }
@@ -94,7 +94,7 @@ impl Workspace {
         };
         let cred_id = match result {
             Ok(id) => id,
-            Err(err) => return self.show_toast(format!("Could not save: {err}"), cx),
+            Err(err) => return self.show_toast(format!("Couldn't save: {err}"), cx),
         };
         // Replacing an existing Credential changes only the Vault, which is already saved.
         // The Host still refers to the same id; no Library write or rollback is needed.
@@ -113,7 +113,7 @@ impl Workspace {
                 if let Some(vault) = self.vault.as_mut() {
                     let _ = vault.remove(&cred_id);
                 }
-                self.show_toast(format!("Could not save the password: {err:#}"), cx);
+                self.show_toast(format!("Couldn't save the password: {err:#}"), cx);
             }
         }
     }
@@ -145,7 +145,7 @@ impl Workspace {
         let name = format!("{}_{}.txt", sanitize(stem), chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
         match crate::export::write_and_copy_file(&name, text, cx) {
             Ok(note) => self.show_toast(format!("Copied {name}{note}"), cx),
-            Err(err) => self.show_toast(format!("Could not create file: {err:#}"), cx),
+            Err(err) => self.show_toast(format!("Couldn't create file: {err:#}"), cx),
         }
     }
 
@@ -202,7 +202,7 @@ impl Workspace {
             let message = format!("Settings aren't saved: {} {}. {}.", held.path.display(), held.why(), held.remedy());
             self.show_toast(message, cx);
         } else if let Err(err) = self.settings.save(&self.data_dir) {
-            self.show_toast(format!("Could not save settings: {err:#}"), cx);
+            self.show_toast(format!("Couldn't save settings: {err:#}"), cx);
         }
     }
 }
