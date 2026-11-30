@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-11-30
+
 ### Changed
 
 - The terminal font and font weight fields in Settings → Terminal save when you leave them,
@@ -2310,7 +2312,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.4...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/R4cc/komando/compare/v0.9.4...v0.9.5
 [0.9.4]: https://github.com/R4cc/komando/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/R4cc/komando/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/R4cc/komando/compare/v0.9.1...v0.9.2
