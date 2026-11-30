@@ -3,7 +3,8 @@ run-name: Release ${{ github.event.release.tag_name || inputs.tag }}
 
 # Publishing a GitHub release (tag like v0.2.0) builds Komando and attaches, each with the
 # release version in its filename: the Windows MSI installer and portable .exe, a Linux
-# .tar.gz and a macOS .dmg (Apple Silicon).
+# .tar.gz and a macOS .dmg (Apple Silicon). They are signed afterwards, off GitHub, with
+# packaging/sign-release.sh; the updater offers Windows copies a release only once it is signed.
 on:
   release:
     types: [published]
@@ -232,3 +233,23 @@ jobs:
           path: target/cargo-timings/*.html
           if-no-files-found: ignore
           retention-days: 7
+
+  # The signing key isn't on GitHub, so signing is a step for whoever holds it.
+  sign-reminder:
+    needs: [version, msi, linux, macos]
+    name: Remind to sign
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Write summary
+        run: |
+          {
+            echo "### Sign the release"
+            echo
+            echo "Windows copies aren't offered $TAG as an update until it is signed. On the computer with the release key, run:"
+            echo
+            echo '```sh'
+            echo "packaging/sign-release.sh $TAG"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

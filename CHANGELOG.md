@@ -27,6 +27,10 @@ All notable changes to Komando are listed here. The format follows
   file could run with administrator rights.
 - Passwords typed at an SSH sign-in prompt are wiped from memory once used, including when
   they are saved to the vault.
+- In-app updates are installed only with a valid signature from the Komando release key, which
+  is kept off GitHub. Before, they were checked only against the checksum GitHub lists, so
+  someone who took over the repository could have shipped their own installer. Each release
+  download now comes with a `.minisig` signature you can check yourself (see Installing Komando).
 
 ## [0.9.6] - 2026-11-30
 

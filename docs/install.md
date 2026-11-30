@@ -31,6 +31,19 @@ Komando isn't notarized by Apple yet. Open it once, then go to **System Settings
 xattr -dr com.apple.quarantine /Applications/Komando.app
 ```
 
+## Check a download
+
+Every file of a release from 0.9.7 on has a signature next to it, the same name with
+`.minisig` added. Komando checks it before installing an update. To check a download yourself,
+get [minisign](https://jedisct1.github.io/minisign/) and
+[release-key.pub](../packaging/release-key.pub), then run:
+
+```sh
+minisign -V -p release-key.pub -m Komando-<version>-x64.msi
+```
+
+It should say the signature is verified and name the file in the trusted comment.
+
 ## Linux requirements
 
 Komando needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and libxcb,

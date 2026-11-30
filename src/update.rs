@@ -16,6 +16,15 @@
 //!
 //! Downloads are checked against the size and SHA-256 digest GitHub reports for the asset
 //! before anything is replaced. An asset GitHub lists no SHA-256 digest for is not downloaded.
+//!
+//! The digest only shows the file is the one GitHub holds. What shows it is a Komando release
+//! is its minisign signature, `<file>.minisig`, made with the release key
+//! (`packaging/release-key.pub`) whose secret half never goes to GitHub
+//! (`packaging/sign-release.sh`). Someone who takes over the repository or its workflows can
+//! replace the files but can't sign them, so the update is refused. The signature also names
+//! the file it was made for, so a signed file from another release or platform can't stand in
+//! for this one. The EXE and MSI are offered as an update only once their signatures are
+//! attached.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -66,6 +75,10 @@ pub struct Asset {
     /// `"sha256:<hex>"`, listed by GitHub for assets uploaded since mid-2025.
     #[serde(default)]
     pub digest: Option<String>,
+    /// Its minisign signature, `<name>.minisig`, attached to the same release. Filled in for
+    /// the files Komando installs itself (the EXE and MSI).
+    #[serde(skip)]
+    pub signature: Option<Box<Asset>>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,8 +114,9 @@ impl Release {
     /// The same download is used when checking availability and when installing.
     pub fn asset_for(&self, kind: &InstallKind) -> Option<&Asset> {
         match kind {
-            InstallKind::Portable { .. } => self.exe.as_ref(),
-            InstallKind::Installer { .. } => self.msi.as_ref(),
+            // Installed without the user looking at it, so only once it can be checked.
+            InstallKind::Portable { .. } => self.exe.as_ref().filter(|asset| asset.is_signed()),
+            InstallKind::Installer { .. } => self.msi.as_ref().filter(|asset| asset.is_signed()),
             InstallKind::Unsupported => self.manual_download(std::env::consts::OS, std::env::consts::ARCH),
         }
         .filter(|asset| asset.is_ready())
@@ -168,6 +182,10 @@ impl Release {
 impl Asset {
     fn is_ready(&self) -> bool {
         self.size > 0 && !self.browser_download_url.trim().is_empty()
+    }
+
+    fn is_signed(&self) -> bool {
+        self.signature.as_deref().is_some_and(Asset::is_ready)
     }
 }
 
@@ -385,19 +403,15 @@ fn parse_release(release: ApiRelease) -> Result<Release> {
     let version =
         parse_version(&release.tag_name).ok_or_else(|| anyhow!("The latest release has an unexpected tag, {}.", release.tag_name))?;
     let (a, b, c) = version;
-    // Prefer the versioned file names; the unversioned copies are the same files.
-    let pick = |ext: &str| {
-        let versioned = format!("Komando-{a}.{b}.{c}-x64.{ext}");
-        let plain = format!("Komando-x64.{ext}");
-        release
-            .assets
-            .iter()
-            .find(|asset| asset.name == versioned)
-            .or_else(|| release.assets.iter().find(|asset| asset.name == plain))
-            .cloned()
-    };
-    // Linux and macOS have only ever been published with the version in the name.
     let exact = |name: String| release.assets.iter().find(|asset| asset.name == name).cloned();
+    // Only the versioned names: releases before 0.9.7 also had unversioned copies, but they
+    // weren't signed and are older than this program.
+    let signed = |name: String| {
+        exact(name).map(|mut asset| {
+            asset.signature = exact(format!("{}.minisig", asset.name)).map(Box::new);
+            asset
+        })
+    };
     Ok(Release {
         version,
         tag: release.tag_name.clone(),
@@ -408,17 +422,29 @@ fn parse_release(release: ApiRelease) -> Result<Release> {
             format!("https://github.com/{REPO}/releases/tag/{}", release.tag_name)
         },
         notes: release.body.clone().unwrap_or_default(),
-        exe: pick("exe"),
-        msi: pick("msi"),
+        exe: signed(format!("Komando-{a}.{b}.{c}-x64.exe")),
+        msi: signed(format!("Komando-{a}.{b}.{c}-x64.msi")),
         tarball: exact(format!("Komando-{a}.{b}.{c}-linux-x86_64.tar.gz")),
         dmg: exact(format!("Komando-{a}.{b}.{c}-macos-arm64.dmg")),
     })
 }
 
+/// The public half of the key releases are signed with. Its secret half is kept off GitHub;
+/// see `packaging/sign-release.sh`.
+const RELEASE_KEY: &str = include_str!("../packaging/release-key.pub");
+
+/// A `.minisig` file is a few hundred bytes.
+const MAX_SIGNATURE_SIZE: u64 = 4096;
+
 /// Download `asset` to `dest`, counting bytes into `progress`. The file is written next to
-/// `dest` first and only moved there once its size and digest check out. Returns its SHA-256,
-/// in hex, for checking it again just before it is installed.
+/// `dest` first and only moved there once its size, digest and signature check out. Returns its
+/// SHA-256, in hex, for checking it again just before it is installed.
 pub fn download(asset: &Asset, dest: &Path, progress: Arc<AtomicU64>) -> Result<String> {
+    let key = minisign_verify::PublicKey::decode(RELEASE_KEY).map_err(|err| anyhow!("Komando's release key is unreadable: {err}"))?;
+    download_with_key(asset, dest, progress, &key)
+}
+
+fn download_with_key(asset: &Asset, dest: &Path, progress: Arc<AtomicU64>, key: &minisign_verify::PublicKey) -> Result<String> {
     // Without a digest, nothing but the size would show the file is the one released: fail
     // closed rather than install it unchecked. Every release asset since mid-2025 has one.
     let expected = asset
@@ -428,6 +454,9 @@ pub fn download(asset: &Asset, dest: &Path, progress: Arc<AtomicU64>) -> Result<
         .filter(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| anyhow!("GitHub lists no SHA-256 checksum for {}, so it can't be checked and isn't downloaded.", asset.name))?
         .to_string();
+    let signature = fetch_signature(asset)?;
+    let not_official = || anyhow!("{} isn't signed with Komando's release key, so it isn't installed.", asset.name);
+    let mut verifier = key.verify_stream(&signature).map_err(|_| not_official())?;
     let response = get(&asset.browser_download_url, None).map_err(|err| anyhow!("Couldn't download {}: {err}", asset.name))?;
     let partial = dest.with_extension("part");
     if let Some(dir) = dest.parent() {
@@ -452,6 +481,7 @@ pub fn download(asset: &Asset, dest: &Path, progress: Arc<AtomicU64>) -> Result<
             }
             file.write_all(&buffer[..read]).with_context(saving)?;
             hasher.update(&buffer[..read]);
+            verifier.update(&buffer[..read]);
             total += read as u64;
             progress.store(total, Ordering::Relaxed);
         }
@@ -464,6 +494,11 @@ pub fn download(asset: &Asset, dest: &Path, progress: Arc<AtomicU64>) -> Result<
         if !actual.eq_ignore_ascii_case(&expected) {
             bail!("The download doesn't match the checksum GitHub lists for it.");
         }
+        verifier.finalize().map_err(|_| not_official())?;
+        // Only now is the comment known to be the signer's.
+        if !signs_file(signature.trusted_comment(), &asset.name) {
+            bail!("The signature attached to {} was made for another file, so it isn't installed.", asset.name);
+        }
         crate::model::rename_with_retries(&partial, dest).with_context(|| format!("Couldn't put the download at {}", dest.display()))?;
         Ok(actual)
     })();
@@ -471,6 +506,29 @@ pub fn download(asset: &Asset, dest: &Path, progress: Arc<AtomicU64>) -> Result<
         let _ = fs::remove_file(&partial);
     }
     result
+}
+
+/// The `.minisig` attached for `asset`, not yet checked.
+fn fetch_signature(asset: &Asset) -> Result<minisign_verify::Signature> {
+    let unsigned = || anyhow!("{} has no signature attached, so it can't be checked and isn't downloaded.", asset.name);
+    let file = asset.signature.as_deref().filter(|sig| sig.is_ready()).ok_or_else(unsigned)?;
+    if file.size > MAX_SIGNATURE_SIZE {
+        bail!("The signature attached to {} is too large to be one.", asset.name);
+    }
+    let response = get(&file.browser_download_url, None).map_err(|err| anyhow!("Couldn't download the signature for {}: {err}", asset.name))?;
+    let mut text = String::new();
+    response
+        .into_reader()
+        .take(MAX_SIGNATURE_SIZE)
+        .read_to_string(&mut text)
+        .with_context(|| format!("Couldn't download the signature for {}", asset.name))?;
+    minisign_verify::Signature::decode(&text).map_err(|err| anyhow!("The signature attached to {} is unreadable: {err}", asset.name))
+}
+
+/// Whether a signature's trusted comment, `timestamp:…<TAB>file:<name><TAB>hashed` as minisign
+/// writes it, names `name`.
+fn signs_file(trusted_comment: &str, name: &str) -> bool {
+    trusted_comment.split('\t').any(|field| field.strip_prefix("file:") == Some(name))
 }
 
 /// How this copy of Komando gets updated.
@@ -738,35 +796,108 @@ mod tests {
         }
     }
 
-    /// Serve one download without depending on a release or an internet connection.
-    fn download_fixture(body: &'static [u8]) -> (Asset, std::thread::JoinHandle<()>) {
+    /// A key made for these tests only, and signatures of `INSTALLER` made with it (minisign
+    /// 0.12, `minisign -S -s test.key -m Komando-9.0.1-x64.msi Komando-9.0.1-x64.exe`).
+    const TEST_KEY: &str = "untrusted comment: minisign public key 5B42557B5DD86DDD\nRWTdbdhde1VCWzbxj0SIbehn+auqyR1wIY9DSrjcCs/8lGaUFgeDJnV5\n";
+    const INSTALLER: &[u8] = b"new installer";
+    const MSI_SIGNATURE: &str = "untrusted comment: signature from minisign secret key
+RUTdbdhde1VCWxnNLWUevBWMcI2tvSuQlND3NxtqTiA107c+NBOqDhvq/fBW/C5jacImnqJIMFvY6Jl4Vie29nYWvRmccCaTXg0=
+trusted comment: timestamp:1796038968\tfile:Komando-9.0.1-x64.msi\thashed
+XO7Sf9ZPsQJddyqek+N0RiJ38ndlzaJYW/BxEmegRn6XlnIh0I7pqHnsa4yKTtN6z7meiOul5ZPyWJDp05jICQ==
+";
+    /// The same bytes, signed under the EXE's name.
+    const EXE_SIGNATURE: &str = "untrusted comment: signature from minisign secret key
+RUTdbdhde1VCWxnNLWUevBWMcI2tvSuQlND3NxtqTiA107c+NBOqDhvq/fBW/C5jacImnqJIMFvY6Jl4Vie29nYWvRmccCaTXg0=
+trusted comment: timestamp:1796038968\tfile:Komando-9.0.1-x64.exe\thashed
+Pt/gIXCnzKs3mMFOLwP1V6j8e0QbEEH+knMWhpnfnkXiRooiTsXwg85SgrrMVhhb1TdSOcLVqtgzXRrQ4Q7DAA==
+";
+    /// The MSI signed with another key.
+    const OTHER_KEY_SIGNATURE: &str = "untrusted comment: signature from minisign secret key
+RURpeISNjbLFRuMCG33QfyCHpOtgh2tBaTYU/afZSBX9RDr9pufAlifjPcjGKHRUMQwCTwEGEac1okpclOzdcvq9rcmj0w6o/QU=
+trusted comment: timestamp:1796038968\tfile:Komando-9.0.1-x64.msi\thashed
+jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11W8CLBQ==
+";
+    const MSI: &str = "Komando-9.0.1-x64.msi";
+
+    fn test_key() -> minisign_verify::PublicKey {
+        minisign_verify::PublicKey::decode(TEST_KEY).unwrap()
+    }
+
+    /// Serve `body` as `MSI` and `signature` as its `.minisig` (`None`: not attached), without
+    /// depending on a release or an internet connection. `listed` is the content the asset's
+    /// size and digest describe.
+    fn download_fixture(body: &'static [u8], listed: &'static [u8], signature: Option<&'static str>) -> (Asset, Server) {
         use std::io::BufRead;
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/installer.msi", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut request = std::io::BufReader::new(&stream);
-            loop {
-                let mut line = String::new();
-                assert_ne!(request.read_line(&mut line).unwrap(), 0);
-                if line == "\r\n" {
-                    break;
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = done.clone();
+        let handle = std::thread::spawn(move || {
+            // One connection for each file asked for. A refused download may stop before
+            // asking for the file, so serve until the test is done.
+            listener.set_nonblocking(true).unwrap();
+            let started = std::time::Instant::now();
+            while !stop.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(10) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(err) => panic!("{err}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut request = std::io::BufReader::new(&stream);
+                let mut first = String::new();
+                request.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(request.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let content: &[u8] = if first.contains(".minisig ") { signature.unwrap().as_bytes() } else { body };
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", content.len()).unwrap();
+                stream.write_all(content).unwrap();
+                if !first.contains(".minisig ") {
+                    return;
                 }
             }
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-            stream.write_all(body).unwrap();
         });
-        let digest = format!("sha256:{}", crate::text::hex(&Sha256::digest(body)));
-        (Asset { name: "installer.msi".into(), browser_download_url: url, size: body.len() as u64, digest: Some(digest) }, server)
+        let digest = format!("sha256:{}", crate::text::hex(&Sha256::digest(listed)));
+        let signature = signature.map(|sig| {
+            Box::new(Asset {
+                name: format!("{MSI}.minisig"),
+                browser_download_url: format!("{base}/{MSI}.minisig"),
+                size: sig.len() as u64,
+                digest: None,
+                signature: None,
+            })
+        });
+        let asset = Asset { name: MSI.into(), browser_download_url: format!("{base}/{MSI}"), size: listed.len() as u64, digest: Some(digest), signature };
+        (asset, Server { done, handle })
+    }
+
+    struct Server {
+        done: Arc<std::sync::atomic::AtomicBool>,
+        handle: std::thread::JoinHandle<()>,
+    }
+
+    impl Server {
+        fn finish(self) {
+            self.done.store(true, Ordering::Relaxed);
+            self.handle.join().unwrap();
+        }
     }
 
     #[test]
     fn retrying_a_download_leaves_an_open_installer_alone() {
-        let release = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.msi"])).unwrap();
+        let release = parse_release(api("v9.0.1", &[MSI, "Komando-9.0.1-x64.msi.minisig"])).unwrap();
         // Keep the fixture out of the real updater's directory.
         let dir = TestDir::new();
         let kind = InstallKind::Installer { all_users: true };
@@ -783,15 +914,50 @@ mod tests {
         let open_installer = options.open(&first).unwrap();
 
         let next = dir.0.join(download_path(&kind, &release).file_name().unwrap());
-        let (asset, server) = download_fixture(b"new installer");
+        let (asset, server) = download_fixture(INSTALLER, INSTALLER, Some(MSI_SIGNATURE));
         let progress = Arc::new(AtomicU64::new(0));
-        let result = download(&asset, &next, progress.clone());
-        server.join().unwrap();
-        result.unwrap();
+        let result = download_with_key(&asset, &next, progress.clone(), &test_key());
+        server.finish();
+        assert_eq!(result.unwrap(), crate::text::hex(&Sha256::digest(INSTALLER)));
         assert_eq!(fs::read(&first).unwrap(), b"previous installer");
-        assert_eq!(fs::read(&next).unwrap(), b"new installer");
+        assert_eq!(fs::read(&next).unwrap(), INSTALLER);
         assert_eq!(progress.load(Ordering::Relaxed), asset.size);
         drop(open_installer);
+    }
+
+    /// A download that fails its checks leaves nothing behind to install.
+    fn refused(body: &'static [u8], listed: &'static [u8], signature: Option<&'static str>) -> String {
+        let dir = TestDir::new();
+        let dest = dir.0.join("Komando-9.0.1-x64.msi");
+        let (asset, server) = download_fixture(body, listed, signature);
+        let result = download_with_key(&asset, &dest, Arc::new(AtomicU64::new(0)), &test_key());
+        server.finish();
+        assert!(!dest.exists());
+        assert!(!dest.with_extension("part").exists());
+        format!("{:#}", result.unwrap_err())
+    }
+
+    #[test]
+    fn a_download_needs_the_release_signature_for_that_file() {
+        // Replaced together with the digest GitHub lists, as whoever controls the account could.
+        assert!(refused(b"bad installer", b"bad installer", Some(MSI_SIGNATURE)).contains("isn't signed with Komando's release key"));
+        // Signed, but not with the release key.
+        assert!(refused(INSTALLER, INSTALLER, Some(OTHER_KEY_SIGNATURE)).contains("isn't signed with Komando's release key"));
+        // Signed with it, but for another file: the EXE can't stand in for the MSI.
+        assert!(refused(INSTALLER, INSTALLER, Some(EXE_SIGNATURE)).contains("made for another file"));
+        assert!(refused(INSTALLER, INSTALLER, Some("not a signature")).contains("unreadable"));
+        assert!(refused(INSTALLER, INSTALLER, None).contains("no signature attached"));
+        // The digest is still checked first.
+        assert!(refused(b"bad installer", INSTALLER, Some(MSI_SIGNATURE)).contains("checksum"));
+    }
+
+    #[test]
+    fn the_release_key_is_readable() {
+        minisign_verify::PublicKey::decode(RELEASE_KEY).unwrap();
+        assert!(signs_file("timestamp:1796038968\tfile:Komando-9.0.1-x64.msi\thashed", MSI));
+        assert!(!signs_file("timestamp:1796038968\tfile:Komando-9.0.1-x64.msi.old\thashed", MSI));
+        assert!(!signs_file("file:Komando-9.0.1-x64.msi extra", MSI));
+        assert!(!signs_file("", MSI));
     }
 
     #[test]
@@ -870,6 +1036,7 @@ mod tests {
                     browser_download_url: format!("https://example.invalid/{name}"),
                     size: 1,
                     digest: None,
+                    signature: None,
                 })
                 .collect(),
         }
@@ -877,17 +1044,22 @@ mod tests {
 
     #[test]
     fn releases_pick_their_files() {
-        let release =
-            parse_release(api("v9.0.1", &["Komando-x64.msi", "Komando-9.0.1-x64.exe", "Komando-9.0.1-x64.msi", "Komando-x64.exe"]))
-                .unwrap();
+        let release = parse_release(api(
+            "v9.0.1",
+            &["Komando-x64.msi", "Komando-9.0.1-x64.exe", "Komando-9.0.1-x64.msi", "Komando-x64.exe", "Komando-9.0.1-x64.msi.minisig"],
+        ))
+        .unwrap();
         assert_eq!(release.version, (9, 0, 1));
         assert!(release.is_newer());
-        assert_eq!(release.exe.unwrap().name, "Komando-9.0.1-x64.exe");
-        assert_eq!(release.msi.unwrap().name, "Komando-9.0.1-x64.msi");
-        // Older releases only had the unversioned copies.
-        let release = parse_release(api("v9.0.2", &["Komando-x64.msi"])).unwrap();
-        assert!(release.exe.is_none());
-        assert_eq!(release.msi.unwrap().name, "Komando-x64.msi");
+        let exe = release.exe.unwrap();
+        assert_eq!(exe.name, "Komando-9.0.1-x64.exe");
+        assert!(exe.signature.is_none());
+        let msi = release.msi.unwrap();
+        assert_eq!(msi.name, "Komando-9.0.1-x64.msi");
+        assert_eq!(msi.signature.unwrap().name, "Komando-9.0.1-x64.msi.minisig");
+        // The unversioned copies older releases had are never picked.
+        let release = parse_release(api("v9.0.2", &["Komando-x64.msi", "Komando-x64.msi.minisig"])).unwrap();
+        assert!(release.exe.is_none() && release.msi.is_none());
         assert!(!parse_release(api("v0.0.1", &[])).unwrap().is_newer());
         assert!(parse_release(api("nightly", &[])).is_err());
 
@@ -900,6 +1072,8 @@ mod tests {
         assert_eq!(release.dmg.unwrap().name, "Komando-9.0.1-macos-arm64.dmg");
         assert!(release.exe.is_none() && release.msi.is_none());
     }
+
+    const SIGNED_WINDOWS: [&str; 4] = ["Komando-9.0.1-x64.exe", "Komando-9.0.1-x64.exe.minisig", "Komando-9.0.1-x64.msi", "Komando-9.0.1-x64.msi.minisig"];
 
     #[test]
     fn updates_wait_for_the_download_for_each_install_type() {
@@ -917,8 +1091,18 @@ mod tests {
             assert!(release.asset_for(kind).is_none());
         }
 
+        // Built but not signed yet: the release key's holder signs after the build.
+        let release = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.exe", "Komando-9.0.1-x64.msi"])).unwrap();
+        for kind in kinds {
+            assert!(!release.is_available_for(kind), "{kind:?}");
+            assert!(release.asset_for(kind).is_none());
+        }
+        // A signature doesn't make an update without its file.
+        let release = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.exe.minisig"])).unwrap();
+        assert!(!release.is_available_for(&portable));
+
         // The files can appear separately. An EXE cannot update an MSI installation.
-        let release = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.exe"])).unwrap();
+        let release = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.exe", "Komando-9.0.1-x64.exe.minisig", "Komando-9.0.1-x64.msi"])).unwrap();
         assert!(release.is_available_for(&portable));
         assert!(!release.is_available_for(&per_user));
         assert!(!release.is_available_for(&all_users));
@@ -926,18 +1110,18 @@ mod tests {
         assert!(!release.is_available_for(&InstallKind::Unsupported));
         assert_eq!(release.asset_for(&portable).unwrap().name, "Komando-9.0.1-x64.exe");
 
-        let release = parse_release(api("v9.0.1", &["Komando-x64.msi"])).unwrap();
+        let release = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.msi", "Komando-9.0.1-x64.msi.minisig"])).unwrap();
         assert!(!release.is_available_for(&portable));
         assert!(release.is_available_for(&per_user));
         assert!(release.is_available_for(&all_users));
-        assert_eq!(release.asset_for(&per_user).unwrap().name, "Komando-x64.msi");
+        assert_eq!(release.asset_for(&per_user).unwrap().name, "Komando-9.0.1-x64.msi");
 
-        let release = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.exe", "Komando-9.0.1-x64.msi"])).unwrap();
+        let release = parse_release(api("v9.0.1", &SIGNED_WINDOWS)).unwrap();
         for kind in windows {
             assert!(release.is_available_for(kind), "{kind:?}");
         }
 
-        let old = parse_release(api("v0.0.1", &["Komando-x64.exe", "Komando-x64.msi"])).unwrap();
+        let old = parse_release(api("v0.0.1", &["Komando-0.0.1-x64.exe", "Komando-0.0.1-x64.exe.minisig", "Komando-0.0.1-x64.msi", "Komando-0.0.1-x64.msi.minisig"])).unwrap();
         for kind in kinds {
             assert!(!old.is_available_for(kind), "{kind:?}");
         }
@@ -998,13 +1182,19 @@ mod tests {
             assert!(!unrelated.is_available_for(kind));
         }
 
-        let mut release = parse_release(api("v9.0.1", &["Komando-x64.exe", "Komando-x64.msi"])).unwrap();
+        let mut release = parse_release(api("v9.0.1", &SIGNED_WINDOWS)).unwrap();
         release.exe.as_mut().unwrap().size = 0;
         release.msi.as_mut().unwrap().browser_download_url.clear();
         for kind in [&portable, &installer, &InstallKind::Unsupported] {
             assert!(!release.is_available_for(kind));
             assert!(release.asset_for(kind).is_none());
         }
+
+        // A signature still uploading doesn't count either.
+        let mut release = parse_release(api("v9.0.1", &SIGNED_WINDOWS)).unwrap();
+        release.exe.as_mut().unwrap().signature.as_mut().unwrap().size = 0;
+        assert!(!release.is_available_for(&portable));
+        assert!(release.is_available_for(&installer));
     }
 
     #[test]
@@ -1082,11 +1272,11 @@ mod tests {
     fn a_download_lands_in_a_folder_that_does_not_exist_yet() {
         let dir = TestDir::new();
         let dest = dir.0.join("new folder").join("installer.msi");
-        let (asset, server) = download_fixture(b"installer");
-        let result = download(&asset, &dest, Arc::new(AtomicU64::new(0)));
-        server.join().unwrap();
+        let (asset, server) = download_fixture(INSTALLER, INSTALLER, Some(MSI_SIGNATURE));
+        let result = download_with_key(&asset, &dest, Arc::new(AtomicU64::new(0)), &test_key());
+        server.finish();
         result.unwrap();
-        assert_eq!(fs::read(&dest).unwrap(), b"installer");
+        assert_eq!(fs::read(&dest).unwrap(), INSTALLER);
         assert!(!dest.with_extension("part").exists());
     }
 
@@ -1094,10 +1284,10 @@ mod tests {
     fn a_download_stops_once_it_passes_the_listed_size() {
         let dir = TestDir::new();
         let dest = dir.0.join("installer.msi");
-        let (mut asset, server) = download_fixture(b"installer");
+        let (mut asset, server) = download_fixture(INSTALLER, INSTALLER, Some(MSI_SIGNATURE));
         asset.size = 4;
-        let result = download(&asset, &dest, Arc::new(AtomicU64::new(0)));
-        server.join().unwrap();
+        let result = download_with_key(&asset, &dest, Arc::new(AtomicU64::new(0)), &test_key());
+        server.finish();
         let error = result.unwrap_err().to_string();
         assert!(error.contains("larger than the 4 bytes"), "{error}");
         assert!(!dest.exists());
@@ -1116,6 +1306,7 @@ mod tests {
                 browser_download_url: "https://example.invalid/installer.msi".into(),
                 size: 1,
                 digest: digest.clone(),
+                signature: None,
             };
             let error = download(&asset, &dest, Arc::new(AtomicU64::new(0))).unwrap_err().to_string();
             assert!(error.contains("no SHA-256 checksum"), "{digest:?}: {error}");
@@ -1129,14 +1320,14 @@ mod tests {
         let dir = TestDir::new();
         for wrong_size in [true, false] {
             let dest = dir.0.join("installer.msi");
-            let (mut asset, server) = download_fixture(b"installer");
+            let (mut asset, server) = download_fixture(INSTALLER, INSTALLER, Some(MSI_SIGNATURE));
             if wrong_size {
                 asset.size += 1;
             } else {
                 asset.digest = Some(format!("sha256:{}", "0".repeat(64)));
             }
-            let result = download(&asset, &dest, Arc::new(AtomicU64::new(0)));
-            server.join().unwrap();
+            let result = download_with_key(&asset, &dest, Arc::new(AtomicU64::new(0)), &test_key());
+            server.finish();
             let error = result.unwrap_err().to_string();
             assert!(error.contains(if wrong_size { "incomplete" } else { "checksum" }), "{error}");
             assert!(!dest.exists());
@@ -1150,9 +1341,9 @@ mod tests {
         let dest = dir.0.join("installer.msi");
         // A directory cannot be replaced by the downloaded file.
         fs::create_dir(&dest).unwrap();
-        let (asset, server) = download_fixture(b"installer");
-        let result = download(&asset, &dest, Arc::new(AtomicU64::new(0)));
-        server.join().unwrap();
+        let (asset, server) = download_fixture(INSTALLER, INSTALLER, Some(MSI_SIGNATURE));
+        let result = download_with_key(&asset, &dest, Arc::new(AtomicU64::new(0)), &test_key());
+        server.finish();
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains(&format!("Couldn't put the download at {}:", dest.display())), "{error}");
     }
@@ -1192,7 +1383,8 @@ mod tests {
         assert!(!new.exists());
     }
 
-    /// Downloads the latest release's program from GitHub and checks it (size and SHA-256).
+    /// Downloads the latest release's program from GitHub and checks it (size, SHA-256 and
+    /// signature). Releases from 0.9.7 on are signed.
     #[test]
     #[ignore]
     fn the_latest_release_downloads_and_checks_out() {

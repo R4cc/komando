@@ -71,6 +71,27 @@ Komando on Windows, Linux and macOS in parallel and attaches `Komando-0.2.0-x64.
 README links to the latest release's assets. Each platform's job can be rerun on its own. To rebuild an existing release, run the workflow
 manually with its tag.
 
+Once all four files are attached, sign them on your own computer:
+
+```sh
+packaging/sign-release.sh v0.2.0
+```
+
+It downloads the four files, signs them with the release key in one go (minisign asks for the
+key's password once) and attaches a `<file>.minisig` for each. The updater installs the EXE or
+MSI only with a valid signature for that exact file, so Windows copies aren't offered a release
+until it is signed. Rebuilding a release replaces its files: sign it again afterwards. The script
+needs [minisign](https://jedisct1.github.io/minisign/) and `gh`, and reads the secret key from
+`$KOMANDO_RELEASE_KEY` (default `~/.minisign/komando-release.key`).
+
+The secret key never goes to GitHub, not even as an Actions secret. Whoever controls the
+repository or its workflows could use a secret stored there, and the signature is meant to
+stop exactly them. Keep a backup of the key and its password offline. The public half,
+[packaging/release-key.pub](../packaging/release-key.pub), is built into Komando, so a copy
+only accepts updates signed with that key. A lost key can't be replaced through an update:
+everyone would have to download the next version by hand. A new key pair is made with
+`minisign -G -p packaging/release-key.pub -s ~/.minisign/komando-release.key`.
+
 Publishing a release queues a second Release workflow run on the default branch (`main`).
 That run checks out `refs/tags/<tag>` and verifies its Cargo version before building. Running
 the workflow on `main` lets successive releases update and reuse the same Rust dependency
@@ -307,7 +328,7 @@ kept as `komando.exe.old` until the next start), an MSI install runs the new ins
 for all users is the one under Program Files; one for a single user is in a writable folder too
 (`%LOCALAPPDATA%\Programs\Komando`), and is recognised by the `installed-with-msi.txt` file the
 MSI puts next to `komando.exe`. Downloads are checked against the size and SHA-256 digest GitHub
-lists.
+lists, and against their minisign signature (see [Versions and releases](#versions-and-releases)).
 
 On Linux and macOS the check is the same, but the update button only opens the release page, and
 nothing is installed. An update is offered only once that platform's own file
