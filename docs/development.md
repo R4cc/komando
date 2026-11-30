@@ -17,8 +17,7 @@ builds a minute or two.
    The Build Tools bring the Microsoft C++ compiler and the Windows SDK, which Rust needs.
    Open a **new** PowerShell window afterwards so the tools are on the PATH.
 
-2. Get the code. The repository is private, so Git asks you to sign in to GitHub the first
-   time:
+2. Get the code:
 
    ```powershell
    git clone https://github.com/R4cc/komando.git

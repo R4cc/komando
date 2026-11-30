@@ -16,9 +16,11 @@ sessions and Ctrl+, for Settings.
 | Copy the whole output as text / as a .txt file | Ctrl+Shift+A / Ctrl+Shift+S |
 | Search the output; then older / newer match | Ctrl+Shift+F; Enter or ↑ / Shift+Enter or ↓ |
 | Search: match case / regular expression | Alt+C / Alt+R |
+| Scroll the output a page up / down | Shift+PageUp / Shift+PageDown |
 | Show / hide the SFTP browser | Ctrl+Shift+E |
 | Show / hide the sidebar | Ctrl+Shift+B |
 | Lock the vault | Ctrl+Shift+L |
+| Presentation mode on / off | Ctrl+Shift+P |
 | Settings | Ctrl+, |
 
 ### Sidebar

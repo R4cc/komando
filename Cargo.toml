@@ -2,7 +2,7 @@
 name = "komando"
 version = "0.9.7"
 edition = "2024"
-description = "A fast terminal for system engineers who SSH into Linux machines."
+description = "A fast SSH, SFTP, RDP and VNC client."
 license-file = "LICENSE"
 publish = false
 

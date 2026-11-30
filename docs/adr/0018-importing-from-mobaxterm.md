@@ -42,9 +42,6 @@ Windows-1252; it is read as UTF-8 only when it is valid UTF-8.
 
 ## Consequences
 
-- The MobaXterm import is marked experimental in Settings → Import until it has been tried on
-  more MobaXterm versions.
-
 - An installed MobaXterm that keeps its sessions in the registry instead of the ini isn't read;
   the user exports the sessions to a file and picks it.
 - If a MobaXterm version moves fields, a session may come over with a wrong value; it is shown
