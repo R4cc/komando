@@ -66,14 +66,14 @@ pub fn set_window_dark_mode(window: &gpui::Window, dark: bool) {
 #[cfg(not(windows))]
 pub fn set_window_dark_mode(_window: &gpui::Window, _dark: bool) {}
 
-/// The app canvas (0xRRGGBB) the native caption takes when it can't stay Mica's.
+/// The color (0xRRGGBB) the native caption takes when it can't stay Mica's.
 #[cfg(windows)]
 static CAPTION_CANVAS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Match the native caption to the app canvas (0xRRGGBB). With Mica (`backdrop`) the caption
-/// keeps Windows' default, which is Mica, unless "Show accent color on title bars" is on:
-/// then Windows fills the caption strip with the accent color, a solid band behind Komando's
-/// translucent title bar, so it takes the canvas instead.
+/// Match the native caption to the app (`canvas`, 0xRRGGBB). With Mica (`backdrop`) the
+/// caption keeps Windows' default, which is Mica, unless "Show accent color on title bars" is
+/// on: then Windows fills the caption strip with a solid color, the accent unless told
+/// otherwise, behind Komando's translucent title bar, so it takes `canvas` instead.
 #[cfg(windows)]
 pub fn set_native_caption_color(window: &gpui::Window, canvas: u32, backdrop: bool) {
     CAPTION_CANVAS.store(canvas, std::sync::atomic::Ordering::Relaxed);

@@ -46,7 +46,18 @@ impl Workspace {
             None => {}
         }
         let opaque = AppPalette::from_theme(self.theme_for(app_dark));
-        crate::platform::set_native_caption_color(window, crate::theme::packed(opaque.canvas), mica);
+        // With Mica, the caption strip only gets a color when Windows would paint the accent
+        // there (see `platform::set_native_caption_color`). A solid canvas would stand out
+        // against the see-through title bar, so take what it looks like over Mica instead:
+        // the translucent canvas over Mica's base tone.
+        let caption = if mica {
+            let t = self.settings.background_blur_intensity as f32 / 100.;
+            let canvas = opaque.translucent(t, Backdrop::Mica).canvas;
+            crate::theme::packed(crate::theme::mica_base(app_dark).blend(canvas))
+        } else {
+            crate::theme::packed(opaque.canvas)
+        };
+        crate::platform::set_native_caption_color(window, caption, mica);
         backdrop
     }
 

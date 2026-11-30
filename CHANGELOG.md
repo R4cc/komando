@@ -8,6 +8,9 @@ All notable changes to Komando are listed here. The format follows
 
 ### Fixed
 
+- With Mica and "Show accent color on title bars and window borders" on, the title bar no
+  longer shows a dark band in the theme's background color. It now matches the rest of the
+  window, following the Transparency slider.
 - On Linux and macOS, opening Komando while it's already running brings the open window
   forward. Before, a second copy started, and the two could save over each other's settings,
   hosts and open tabs.

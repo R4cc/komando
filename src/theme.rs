@@ -226,6 +226,13 @@ pub enum Backdrop {
     Desktop,
 }
 
+/// Roughly what Windows' Mica looks like with nothing over it: its dark or light base tone.
+/// The real thing takes a little of the wallpaper's color too.
+pub fn mica_base(dark: bool) -> Hsla {
+    // Dark Mica measured on a Windows 11 desktop; light is its documented base.
+    hex(if dark { 0x1a1a1b } else { 0xf3f3f3 })
+}
+
 /// How much of each surface lets the backdrop through at full transparency.
 struct Reach {
     canvas: f32,
