@@ -464,9 +464,8 @@ impl TerminalView {
 
     pub(super) fn render_disconnected(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let Status::Disconnected(reason) = &self.status else { return None };
-        // The route page shows where and why the connection failed; the output itself says
-        // that a connected SSH Session ended (see `ssh::ConnectLog::ended`).
-        if self.route.is_some() || (self.tells_end && self.was_connected) {
+        // The route page shows where and why the connection failed.
+        if self.route.is_some() {
             return None;
         }
         let p = cx.global::<Appearance>().app;
@@ -517,7 +516,7 @@ impl TerminalView {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::EditHost { hop: THE_HOST }))),
                 )
             })
-            .child(div().ml(px(6.)).flex().items_center().gap(px(6.)).text_color(p.text_muted).child(enter).child("to retry"));
+            .child(div().ml(px(6.)).flex().items_center().gap(px(6.)).text_color(p.text_muted).child(enter).child(if failed { "to retry" } else { "to reconnect" }));
         // No card: a coloured bar down its left edge ties it to the output above, as a margin
         // note would.
         let notice = div()

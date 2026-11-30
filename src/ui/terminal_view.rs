@@ -267,8 +267,8 @@ pub struct TerminalView {
     focus_reported: Option<bool>,
     /// While connecting through Jump Hosts: the route page.
     route: Option<ConnectRoute>,
-    /// The backend writes why the connection ended into the output once its shell was open
-    /// (an SSH Session's log), so the reconnect banner isn't needed then.
+    /// The backend writes why the connection ended into the output (an SSH Session's log), so
+    /// the banner can point there and offer to edit the Host.
     tells_end: bool,
     /// The Session connected since `begin_connect`.
     was_connected: bool,

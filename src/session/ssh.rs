@@ -128,8 +128,8 @@ impl ConnectLog {
         self.shell_open.load(Ordering::Relaxed)
     }
 
-    /// The connection of an open shell ended: say so on a line of its own below the output,
-    /// with how to reconnect, so the last prompt and the cursor no longer look ready for
+    /// The connection of an open shell ended: say so on a line of its own below the output
+    /// (the terminal's banner under it offers to reconnect), so the last prompt and the cursor no longer look ready for
     /// input. A program that was running can't undo what it switched on any more, so the
     /// terminal leaves an editor's alternate screen and drops mouse reporting and the like;
     /// the next shell starts from plain settings. The lines are part of the log, so the next
@@ -150,7 +150,6 @@ impl ConnectLog {
             }
         }
         self.line(kind, &format!("Disconnected: {reason}"));
-        self.line(LogKind::Step, "Press Enter to reconnect");
     }
 
     pub(crate) fn line(&self, kind: LogKind, text: &str) {
@@ -1937,7 +1936,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "ana@web01:~$ vim");
         assert_eq!(lines[1], "SSH ✕ Disconnected: Connection reset by peer");
-        assert_eq!(lines[2], "SSH · Press Enter to reconnect");
+        assert!(!text.contains("Press Enter"), "the banner offers to reconnect");
         assert_eq!(term.grid().cursor.point.column.0, 0);
     }
 
