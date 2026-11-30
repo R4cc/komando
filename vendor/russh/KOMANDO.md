@@ -2,6 +2,8 @@
 
 This is russh 0.65.1 from crates.io with two changes, used through `[patch.crates-io]` in
 Komando's `Cargo.toml`. `komando.patch` holds the changes as a diff against the published crate.
+`LICENSE.txt` is upstream's Apache 2.0 licence from the `v0.65.1` tag, which the published crate
+leaves out.
 
 ## The change: a receive window per channel
 

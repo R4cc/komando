@@ -2,11 +2,16 @@
 # Wraps a macOS build in Komando.app and packs it into a disk image with an Applications
 # shortcut to drag it onto. The app is ad-hoc signed, not notarized: Gatekeeper asks the
 # user to confirm the first start (see the README).
-# Usage: packaging/build-macos.sh <version> <path to komando> <out.dmg>
+# Usage: packaging/build-macos.sh <version> <path to komando> <out.dmg> <THIRD-PARTY-NOTICES.txt>
+# The notices come from packaging/third-party-notices.sh.
 # Runs on macOS (sips, iconutil, codesign, hdiutil). MACOSX_DEPLOYMENT_TARGET should match
 # the one the binary was built with.
 set -euo pipefail
-version=$1 binary=$2 out=$3
+if [ $# -ne 4 ]; then
+    echo "usage: $0 <version> <path to komando> <out.dmg> <THIRD-PARTY-NOTICES.txt>" >&2
+    exit 2
+fi
+version=$1 binary=$2 out=$3 notices=$4
 min_macos=${MACOSX_DEPLOYMENT_TARGET:-12.0}
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -17,6 +22,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m755 "$binary" "$app/Contents/MacOS/komando"
 sed -e "s/@VERSION@/$version/g" -e "s/@MIN_MACOS@/$min_macos/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
+install -m644 "$root/LICENSE" "$app/Contents/Resources/LICENSE"
+install -m644 "$notices" "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 
 iconset="$work/Komando.iconset"
 mkdir "$iconset"

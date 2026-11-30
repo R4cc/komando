@@ -31,6 +31,11 @@
         <Component Id="MainExecutable">
           <File Id="KomandoExe" Source="$(BinDir)\komando.exe" KeyPath="yes" />
         </Component>
+        <!-- Komando's licence and those of the open source software built into it. -->
+        <Component Id="Licences">
+          <File Id="LicenseFile" Source="LICENSE" Name="LICENSE.txt" KeyPath="yes" />
+          <File Id="ThirdPartyNotices" Source="$(Notices)" Name="THIRD-PARTY-NOTICES.txt" />
+        </Component>
         <!-- Tells Komando's updater that this copy came from the MSI, so an install for one
              user (in a folder the user can write to) is still updated by the installer. -->
         <Component Id="InstallerMarker">

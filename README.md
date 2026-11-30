@@ -201,4 +201,5 @@ the [full list](docs/features.md#windows-only-for-now).
 
 Komando's own code is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE).
 Third-party dependencies keep their own licenses. Vendored code, fonts and icons do too, with
-their license files next to them in `vendor/` and `assets/`.
+their license files next to them in `vendor/` and `assets/`. Every download includes
+`THIRD-PARTY-NOTICES.txt` with all of them, and each release lists it among its files.

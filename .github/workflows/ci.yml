@@ -55,9 +55,12 @@ jobs:
       # here catches mistakes in packaging/ before then.
       - name: Install WiX
         run: dotnet tool install --global wix --version 5.0.2
+      # The real notices are checked by the notices job; any file does for the package.
       - name: Build installer
         shell: pwsh
-        run: ./packaging/build-msi.ps1 -Version 0.0.0 -BinDir target\ci -Out Komando-ci.msi
+        run: |
+          Set-Content THIRD-PARTY-NOTICES.txt 'Placeholder for a CI build.'
+          ./packaging/build-msi.ps1 -Version 0.0.0 -BinDir target\ci -Notices THIRD-PARTY-NOTICES.txt -Out Komando-ci.msi
       - name: Save build timings
         if: always()
         uses: actions/upload-artifact@v7
@@ -98,8 +101,12 @@ jobs:
       - name: Test
         run: cargo test --profile ci --locked --lib --test sign_in --test agent --test forwards --test latency
       # Packaging is otherwise only exercised by a release.
+      # The real notices are checked by the notices job; any file does for the package.
       - name: Package
-        run: ./packaging/build-linux.sh 0.0.0 target/ci/komando Komando-ci-linux.tar.gz && tar -tzf Komando-ci-linux.tar.gz
+        run: |
+          echo 'Placeholder for a CI build.' > THIRD-PARTY-NOTICES.txt
+          ./packaging/build-linux.sh 0.0.0 target/ci/komando Komando-ci-linux.tar.gz THIRD-PARTY-NOTICES.txt
+          tar -tzf Komando-ci-linux.tar.gz
       # Installs the tarball the way a user does, into a HOME with a space in its path and an
       # empty XDG_DATA_HOME, then uninstalls it again.
       - name: Install and uninstall the package
@@ -141,3 +148,18 @@ jobs:
       # The same suites as on Linux.
       - name: Test
         run: cargo test --profile ci --locked --lib --test sign_in --test agent --test forwards --test latency
+
+  # A crate whose licence can't be listed would otherwise first fail the release.
+  notices:
+    name: Third-party notices
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Write notices
+        run: ./packaging/third-party-notices.sh THIRD-PARTY-NOTICES.txt

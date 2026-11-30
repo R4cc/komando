@@ -3,8 +3,10 @@ run-name: Release ${{ github.event.release.tag_name || inputs.tag }}
 
 # Publishing a GitHub release (tag like v0.2.0) builds Komando and attaches, each with the
 # release version in its filename: the Windows MSI installer and portable .exe, a Linux
-# .tar.gz and a macOS .dmg (Apple Silicon). They are signed afterwards, off GitHub, with
-# packaging/sign-release.sh; the updater offers Windows copies a release only once it is signed.
+# .tar.gz and a macOS .dmg (Apple Silicon). THIRD-PARTY-NOTICES.txt is attached too, and is
+# inside every download but the portable .exe. The four downloads are signed afterwards, off
+# GitHub, with packaging/sign-release.sh; the updater offers Windows copies a release only once
+# it is signed.
 on:
   release:
     types: [published]
@@ -61,8 +63,48 @@ jobs:
           if [[ "$cargo" != "$version" ]]; then echo "::error::Tag '$TAG' does not match the version in Cargo.toml ($cargo). Bump Cargo.toml or fix the tag."; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  msi:
+  # The licences of everything built into Komando, for every download (see
+  # packaging/third-party-notices.sh). Written once, as it lists all platforms' crates.
+  notices:
     needs: version
+    name: Third-party notices
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-build-${{ inputs.tag }}-notices
+      cancel-in-progress: false
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          # Nothing here uses git after checkout: leave no token in .git/config for later steps.
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Write notices
+        run: ./packaging/third-party-notices.sh THIRD-PARTY-NOTICES.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: third-party-notices
+          path: THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" THIRD-PARTY-NOTICES.txt --clobber
+
+  msi:
+    needs: [version, notices]
     name: Build release (Windows)
     runs-on: windows-latest
     permissions:
@@ -92,11 +134,15 @@ jobs:
       - name: Install WiX
         run: dotnet tool install --global wix --version 5.0.2
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: third-party-notices
+
       - name: Build MSI
         shell: pwsh
         run: |
           $v = $env:VERSION
-          ./packaging/build-msi.ps1 -Version $v -BinDir target\release -Out "Komando-$v-x64.msi"
+          ./packaging/build-msi.ps1 -Version $v -BinDir target\release -Notices THIRD-PARTY-NOTICES.txt -Out "Komando-$v-x64.msi"
           Copy-Item target\release\komando.exe "Komando-$v-x64.exe"
 
       - name: Attach to release
@@ -117,7 +163,7 @@ jobs:
           retention-days: 7
 
   linux:
-    needs: version
+    needs: [version, notices]
     name: Build release (Linux)
     # The oldest supported runner, so the program runs on distributions with an older glibc
     # (2.35: Ubuntu 22.04, Debian 12, Fedora 36 and later).
@@ -150,8 +196,12 @@ jobs:
       - name: Build
         run: cargo build --release --locked --timings
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: third-party-notices
+
       - name: Package
-        run: ./packaging/build-linux.sh "$VERSION" target/release/komando "Komando-$VERSION-linux-x86_64.tar.gz"
+        run: ./packaging/build-linux.sh "$VERSION" target/release/komando "Komando-$VERSION-linux-x86_64.tar.gz" THIRD-PARTY-NOTICES.txt
 
       - name: Attach to release
         env:
@@ -168,7 +218,7 @@ jobs:
           retention-days: 7
 
   macos:
-    needs: version
+    needs: [version, notices]
     name: Build release (macOS)
     # Apple Silicon. Intel Macs are not built.
     runs-on: macos-latest
@@ -203,8 +253,12 @@ jobs:
       - name: Build
         run: cargo build --release --locked --timings
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: third-party-notices
+
       - name: Package
-        run: ./packaging/build-macos.sh "$VERSION" target/release/komando "Komando-$VERSION-macos-arm64.dmg"
+        run: ./packaging/build-macos.sh "$VERSION" target/release/komando "Komando-$VERSION-macos-arm64.dmg" THIRD-PARTY-NOTICES.txt
 
       # What a user downloads: an arm64 program for macOS 12, signed, in a disk image that opens.
       - name: Check disk image
@@ -218,6 +272,7 @@ jobs:
           test "$(lipo -archs "$app/Contents/MacOS/komando")" = arm64
           vtool -show-build "$app/Contents/MacOS/komando" | grep -q "minos $MACOSX_DEPLOYMENT_TARGET"
           codesign --verify --strict "$app"
+          test -s "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
           test "$(defaults read "$app/Contents/Info" CFBundleShortVersionString)" = "$VERSION"
 
       - name: Attach to release

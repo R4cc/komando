@@ -6,6 +6,12 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Every download includes `THIRD-PARTY-NOTICES.txt`, with the licences of the open source
+  libraries, fonts and artwork built into Komando. It is also attached to each release, for
+  the portable Windows program.
+
 ### Changed
 
 - Komando's settings, hosts, favorite folders, tabs and highlights files now record which

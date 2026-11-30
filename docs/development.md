@@ -55,8 +55,14 @@ Install Rust with [rustup](https://rustup.rs), then:
 The program is `target/release/komando`. `packaging/build-linux.sh` and
 `packaging/build-macos.sh` wrap it the way releases do. The first makes a tarball with
 `install.sh`, for example `packaging/build-linux.sh 0.7.7 target/release/komando
-Komando-0.7.7-linux-x86_64.tar.gz`. The second runs on macOS with the same arguments and makes
-a `.dmg` holding `Komando.app`.
+Komando-0.7.7-linux-x86_64.tar.gz THIRD-PARTY-NOTICES.txt`. The second runs on macOS with the
+same arguments and makes a `.dmg` holding `Komando.app`.
+
+Every package carries `THIRD-PARTY-NOTICES.txt`: the licences of the crates and of the fonts
+and artwork built into Komando. `packaging/third-party-notices.sh THIRD-PARTY-NOTICES.txt`
+writes it, with [cargo-about](https://github.com/EmbarkStudios/cargo-about) installed
+(`cargo install cargo-about --locked`). When `assets/` gains third-party work, add its
+licence file to the list in that script. Any text file does for a package you only test.
 
 ## Versions and releases
 
@@ -66,8 +72,9 @@ Follow the [versioning policy in AGENTS.md](../AGENTS.md#versioning).
 Publish a GitHub release with a tag that matches `Cargo.toml`, like `v0.2.0`. The
 [release workflow](../.github/workflows/release.yml) checks the version once, then builds
 Komando on Windows, Linux and macOS in parallel and attaches `Komando-0.2.0-x64.msi`,
-`Komando-0.2.0-x64.exe`, `Komando-0.2.0-linux-x86_64.tar.gz` and
-`Komando-0.2.0-macos-arm64.dmg`. Every download filename includes the release version; the
+`Komando-0.2.0-x64.exe`, `Komando-0.2.0-linux-x86_64.tar.gz`,
+`Komando-0.2.0-macos-arm64.dmg` and `THIRD-PARTY-NOTICES.txt`, which the portable `.exe` has
+no room for and every other download also holds. Every download filename includes the release version; the
 README links to the latest release's assets. Each platform's job can be rerun on its own. To rebuild an existing release, run the workflow
 manually with its tag.
 

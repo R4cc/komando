@@ -1,0 +1,25 @@
+Komando uses the following open source software: the Rust crates built into it, grouped by
+licence, then the fonts and artwork built into it. Each licence follows the list of what it
+covers.
+
+Rust crates by licence:
+
+{{#each overview}}
+- {{{name}}}: {{count}} {{#if (eq count 1)}}component{{else}}components{{/if}}
+{{/each}}
+
+
+Rust crates built into Komando
+==============================
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+{{{name}}}
+
+Used by:
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}
