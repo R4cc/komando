@@ -23,9 +23,13 @@ use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::model::{Unreadable, write_atomic, yes};
+use crate::model::{DataVersion, Unreadable, write_atomic, yes};
 
 pub const FILE: &str = "highlights.json";
+/// The newest layout of [`FILE`] this version reads and writes (see [`DataVersion`]). Saved as
+/// `{"version": 1, "sets": [...]}`; files from before versions were written are a bare array
+/// of sets, which counts as version 1.
+pub const VERSION: DataVersion = 1;
 const DEFAULT_SET: &str = include_str!("../assets/highlights/default.json");
 /// Kept only to recognise saved, unedited copies when upgrading the bundled rules.
 const LEGACY_DEFAULT_SET: &str = include_str!("../assets/highlights/legacy-default.json");
@@ -582,7 +586,7 @@ fn first_line(s: &str) -> String {
     s.lines().last().unwrap_or(s).trim().to_string()
 }
 
-/// Parse an imported file: one set object, or an array of sets.
+/// Parse an imported file: one set object, an array of sets, or a saved [`FILE`].
 pub fn parse(text: &str) -> Result<Vec<HighlightSet>> {
     let sets = parse_sets(text)?;
     if sets.is_empty() {
@@ -591,10 +595,40 @@ pub fn parse(text: &str) -> Result<Vec<HighlightSet>> {
     Ok(sets)
 }
 
-/// One set object, or an array of sets, which may be empty: that's the saved file once the
-/// user deletes every set.
+/// One set object, an array of sets, or a saved [`FILE`]. The list may be empty: that's the
+/// saved file once the user deletes every set.
 fn parse_sets(text: &str) -> Result<Vec<HighlightSet>> {
-    let value: Value = serde_json::from_str(text).context("not valid JSON")?;
+    let (_, sets) = parse_saved(text)?;
+    sets
+}
+
+/// The layout's version in `text` (the saved file's own, or 1 for a bare set or array) and its
+/// sets, as [`parse_sets`] takes them. The sets are a result of their own, so a file whose
+/// version is too new to know still says so when its sets can't be read.
+fn parse_saved(text: &str) -> Result<(DataVersion, Result<Vec<HighlightSet>>)> {
+    let mut value: Value = serde_json::from_str(text).context("not valid JSON")?;
+    // A saved file holds "sets"; a single set has an "id" instead.
+    if let Value::Object(file) = &mut value
+        && !file.contains_key("id")
+        && let Some(sets) = file.remove("sets")
+    {
+        let version = match file.get("version") {
+            None => 1,
+            Some(version) => version
+                .as_u64()
+                .and_then(|v| DataVersion::try_from(v).ok())
+                .filter(|v| *v >= 1)
+                .with_context(|| format!("unknown version {version}"))?,
+        };
+        if !sets.is_array() {
+            bail!("\"sets\" is not a list of highlight sets");
+        }
+        return Ok((version, sets_in(sets)));
+    }
+    Ok((1, Ok(sets_in(value)?)))
+}
+
+fn sets_in(value: Value) -> Result<Vec<HighlightSet>> {
     Ok(match value {
         Value::Array(items) => items
             .into_iter()
@@ -610,8 +644,14 @@ fn parse_sets(text: &str) -> Result<Vec<HighlightSet>> {
 pub fn load(dir: &Path) -> (Vec<HighlightSet>, Option<Unreadable>) {
     let path = dir.join(FILE);
     let err = match fs::read_to_string(&path) {
-        Ok(text) => match parse_sets(&text) {
-            Ok(mut sets) => {
+        Ok(text) => match parse_saved(&text) {
+            Ok((version, sets)) if version > VERSION => {
+                // Left as it is: a later Komando wrote it. Its sets are used if they can be read.
+                let sets = sets.unwrap_or_else(|_| parse(DEFAULT_SET).unwrap_or_default());
+                return (sets, Some(Unreadable::newer(&path, version, VERSION, "your highlights", "highlights")));
+            }
+            Ok((_, Err(err))) => err,
+            Ok((_, Ok(mut sets))) => {
                 // Compare the whole set, not just its id: toggles, renames, imported fields
                 // and edited rules all belong to the user and must survive an update.
                 if let (Ok(legacy), Ok(muted), Ok(bundled)) =
@@ -636,8 +676,13 @@ pub fn load(dir: &Path) -> (Vec<HighlightSet>, Option<Unreadable>) {
 }
 
 pub fn save(dir: &Path, sets: &[HighlightSet]) -> Result<()> {
+    #[derive(Serialize)]
+    struct Saved<'a> {
+        version: DataVersion,
+        sets: &'a [HighlightSet],
+    }
     crate::model::create_private_dir(dir)?;
-    write_atomic(&dir.join(FILE), serde_json::to_string_pretty(sets)?.as_bytes())
+    write_atomic(&dir.join(FILE), serde_json::to_string_pretty(&Saved { version: VERSION, sets })?.as_bytes())
 }
 
 /// Export one set in the exchange format (a single set object).
@@ -1040,6 +1085,42 @@ mod tests {
         save(&dir, &[]).unwrap();
         let (sets, unreadable) = load(&dir);
         assert!(sets.is_empty() && unreadable.is_none(), "deleted sets must stay deleted");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn highlights_are_saved_with_their_version_and_older_files_still_load() {
+        let dir = std::env::temp_dir().join(format!("komando-highlights-{}", uuid::Uuid::new_v4()));
+        let mut mine = parse(DEFAULT_SET).unwrap().remove(0);
+        mine.id = "mine".into();
+        save(&dir, std::slice::from_ref(&mine)).unwrap();
+        let saved: Value = serde_json::from_str(&fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(saved["version"], VERSION);
+        assert_eq!(load(&dir), (vec![mine.clone()], None));
+        // As versions before 1 wrote it: a bare array.
+        fs::write(dir.join(FILE), serde_json::to_string(&[&mine]).unwrap()).unwrap();
+        assert_eq!(load(&dir), (vec![mine.clone()], None));
+        // A saved file can be imported too.
+        assert_eq!(parse(&serde_json::to_string(&saved).unwrap()).unwrap(), vec![mine]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn highlights_from_a_newer_komando_are_used_but_not_saved_over() {
+        let dir = std::env::temp_dir().join(format!("komando-highlights-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let newer = r#"{"version": 2, "sets": [{"id": "mine", "name": "Mine", "keywords": [], "shape": "new"}]}"#;
+        fs::write(dir.join(FILE), newer).unwrap();
+        let (sets, unreadable) = load(&dir);
+        assert_eq!(sets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["mine"]);
+        assert!(unreadable.unwrap().in_place.is_some_and(|held| held.newer));
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), newer);
+
+        fs::write(dir.join(FILE), r#"{"version": 2, "sets": [{"renamed": true}]}"#).unwrap();
+        let (sets, unreadable) = load(&dir);
+        assert_eq!(sets, parse(DEFAULT_SET).unwrap(), "the bundled set stands in");
+        assert!(unreadable.unwrap().in_place.is_some_and(|held| held.newer));
+        assert!(dir.join(FILE).exists(), "not moved aside");
         fs::remove_dir_all(dir).unwrap();
     }
 

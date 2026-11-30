@@ -1004,7 +1004,7 @@ fn compat_many_projects_connections_and_downloads() {
         library.projects.push(project);
     }
     library.save(&sshd.dir).unwrap();
-    assert_eq!(Library::load(&sshd.dir).unwrap(), library);
+    assert_eq!(Library::load(&sshd.dir).0, library);
     let log: String = (0..10_000).map(|i| format!("INFO row-{i:05} café 日本語 ERROR timeout 192.168.0.20\n")).collect();
     let log_path = sshd.dir.join("output.log");
     std::fs::write(&log_path, &log).unwrap();

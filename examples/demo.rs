@@ -219,7 +219,7 @@ fn main() {
         let (projects, per_project, sessions) = (n[0], n[1], n[2]);
         let colors = ["red", "amber", "blue", "green", "violet", "cyan", "pink", "orange"];
         let icons = ["server", "database", "globe", "cpu", "network", "cloud", "router", "hard-drive"];
-        let mut library = Library::load(&dir).unwrap();
+        let mut library = Library::load(&dir).0;
         library.projects.clear();
         library.hosts.clear();
         open.clear();

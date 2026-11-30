@@ -99,8 +99,8 @@ impl Workspace {
     }
 
     pub(super) fn save_highlights(&mut self, cx: &mut Context<Self>) {
-        if self.highlights_file_locked {
-            self.show_toast(format!("Highlights aren't saved until Komando restarts: {} couldn't be read.", highlight::FILE), cx);
+        if let Some(held) = &self.highlights_read_only {
+            self.show_toast(format!("Highlights aren't saved: {} {}. {}.", highlight::FILE, held.why(), held.remedy()), cx);
         } else if let Err(err) = highlight::save(&self.data_dir, &self.highlights) {
             self.show_toast(format!("Could not save highlights: {err:#}"), cx);
         }

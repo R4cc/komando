@@ -443,13 +443,13 @@ pub struct Startup {
 pub struct Workspace {
     data_dir: PathBuf,
     library: Library,
-    /// The library file when it could be neither read nor kept aside at start: it is the
-    /// only copy of the user's Hosts and Projects, so nothing is saved over it this run.
-    library_read_only: Option<PathBuf>,
+    /// The library file when it was left as it is at start: it couldn't be read nor kept
+    /// aside, or a newer Komando saved it. Either way nothing is saved over it this run.
+    library_read_only: Option<crate::model::Held>,
     settings: Settings,
-    /// The settings file when it could be neither read nor kept aside at start, so it isn't
-    /// saved over this run.
-    settings_read_only: Option<PathBuf>,
+    /// The settings file when it was left as it is at start (as for `library_read_only`), so
+    /// it isn't saved over this run.
+    settings_read_only: Option<crate::model::Held>,
     #[cfg(windows)]
     tray: Option<crate::platform::Tray>,
     #[cfg(any(windows, unix))]
@@ -459,7 +459,7 @@ pub struct Workspace {
     completion_watches: notifications::CompletionWatches,
     highlights: Vec<HighlightSet>,
     /// The highlights file couldn't be read nor kept aside, so it isn't saved over this run.
-    highlights_file_locked: bool,
+    highlights_read_only: Option<crate::model::Held>,
     /// Rules that could not be compiled, with the reason.
     highlight_skipped: Vec<(String, String)>,
     page: Page,
@@ -619,12 +619,7 @@ impl Loaded {
         let (settings, settings_unreadable) = Settings::load(data_dir);
         crate::perf::startup("settings loaded");
         // A fresh install has no Projects; the detected local shells stand alone.
-        let mut library_unreadable = None;
-        let library = Library::load(data_dir).unwrap_or_else(|err| {
-            library_unreadable =
-                Some(Unreadable::keep(&data_dir.join(Library::FILE), &err, "your hosts", "Hosts and Projects"));
-            Library::default()
-        });
+        let (library, library_unreadable) = Library::load(data_dir);
         crate::perf::startup("library loaded");
         let (highlights, highlights_unreadable) = highlight::load(data_dir);
         crate::perf::startup("highlights loaded");
@@ -718,7 +713,7 @@ impl Workspace {
             completion_watches: Default::default(),
             settings,
             highlights,
-            highlights_file_locked: highlights_unreadable.as_ref().is_some_and(|u| u.in_place.is_some()),
+            highlights_read_only: highlights_unreadable.as_ref().and_then(|u| u.in_place.clone()),
             highlight_skipped: vec![],
             page: Page::Sessions,
             highlights_expanded: None,
@@ -1327,7 +1322,7 @@ mod library_read_only_tests {
                 workspace.update(cx, |this, _| {
                     // As if the file couldn't be read, moved or copied at start.
                     std::fs::write(&file, "the user's only copy").unwrap();
-                    this.library_read_only = Some(file.clone());
+                    this.library_read_only = Some(crate::model::Held { path: file.clone(), newer: false });
                     let mut library = this.library.clone();
                     library.hosts.push(Host::new("web01", "10.0.0.1"));
                     let err = this.commit_library(library).unwrap_err();

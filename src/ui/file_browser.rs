@@ -38,19 +38,19 @@ pub struct FavoriteStore {
     dir: PathBuf,
     /// The favorites file when it could be neither read nor kept aside at start: it is the
     /// only copy of the user's favorites, so nothing is saved over it this run.
-    in_place: Option<PathBuf>,
+    in_place: Option<crate::model::Held>,
 }
 
 impl FavoriteStore {
     /// `in_place` is [`crate::model::Unreadable::in_place`] from loading `data`.
-    pub fn new(dir: PathBuf, data: Favorites, in_place: Option<PathBuf>) -> Self {
+    pub fn new(dir: PathBuf, data: Favorites, in_place: Option<crate::model::Held>) -> Self {
         Self { data, dir, in_place }
     }
 
     pub fn change(&mut self, f: impl FnOnce(&mut Favorites), cx: &mut Context<Self>) {
         f(&mut self.data);
-        if let Some(path) = &self.in_place {
-            log::warn!("not saving favorites over {}, which couldn't be read", path.display());
+        if let Some(held) = &self.in_place {
+            log::warn!("not saving favorites over {}, which {}", held.path.display(), held.why());
         } else if let Err(err) = self.data.save(&self.dir) {
             log::error!("saving favorites: {err:#}");
         }

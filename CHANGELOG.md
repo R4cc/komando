@@ -6,6 +6,14 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Komando's settings, hosts, favorite folders, tabs and highlights files now record which
+  version of their layout they use. If a later Komando saved one of them, this version reads
+  what it can and leaves the file alone, asking you to update, instead of saving over it and
+  losing what it doesn't know. 0.9.6 and earlier can't read the new highlights file: going back
+  to one of them keeps it aside and starts with the bundled highlights.
+
 ### Fixed
 
 - With Mica and "Show accent color on title bars and window borders" on, the title bar no

@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{HostId, Unreadable, load_toml, new_id, save_toml};
+use crate::model::{DataVersion, HostId, Unreadable, load_toml, new_id, save_toml};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Favorite {
@@ -28,18 +28,18 @@ pub struct Favorites {
 
 impl Favorites {
     pub const FILE: &'static str = "favorites.toml";
+    /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
+    pub const VERSION: DataVersion = 1;
 
     /// The saved favorites, or none on first run. A file that can't be read is kept aside (see
     /// [`Unreadable`]): saving over it would lose every favorite.
     pub fn load(dir: &Path) -> (Self, Option<Unreadable>) {
-        match load_toml(dir, Self::FILE, "your favorite folders", "favorite folders") {
-            Ok(favorites) => (favorites.unwrap_or_default(), None),
-            Err(unreadable) => (Self::default(), Some(unreadable)),
-        }
+        let (favorites, unreadable) = load_toml(dir, Self::FILE, Self::VERSION, "your favorite folders", "favorite folders");
+        (favorites.unwrap_or_default(), unreadable)
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
-        save_toml(dir, Self::FILE, self)
+        save_toml(dir, Self::FILE, Self::VERSION, self)
     }
 
     /// The favorites shown on `host`: its own, then the shared ones, each in saved order. A

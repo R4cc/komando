@@ -975,21 +975,20 @@ pub struct Library {
 impl Library {
     pub const FILE: &'static str = "library.toml";
 
-    pub fn load(dir: &Path) -> Result<Self> {
-        let path = dir.join(Self::FILE);
-        // Only a file that is surely missing means a fresh start; one that can't be checked
-        // is unreadable, so it isn't saved over.
-        if !path.try_exists().with_context(|| format!("checking {}", path.display()))? {
-            return Ok(Self::default());
-        }
-        let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let mut library: Self = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
+    pub const VERSION: DataVersion = 1;
+
+    /// The saved Hosts and Projects, or none on first run. A file that can't be read is kept
+    /// aside (see [`Unreadable`]): saving over it would lose every Host.
+    pub fn load(dir: &Path) -> (Self, Option<Unreadable>) {
+        let (library, unreadable) = load_toml::<Self>(dir, Self::FILE, Self::VERSION, "your hosts", "Hosts and Projects");
+        let mut library = library.unwrap_or_default();
         library.convert_legacy_jump_hosts();
-        Ok(library)
+        (library, unreadable)
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
-        save_toml(dir, Self::FILE, self)
+        save_toml(dir, Self::FILE, Self::VERSION, self)
     }
 
     /// Local Shells outside any Project, hidden ones included.
@@ -1683,13 +1682,16 @@ impl Default for Settings {
 
 impl Settings {
     pub const FILE: &'static str = "settings.toml";
+    /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
+    pub const VERSION: DataVersion = 1;
 
     /// The saved settings, or the defaults on first run. A file that can't be read is kept
     /// aside (see [`Unreadable`]): saving the defaults over it would lose every setting made.
     pub fn load(dir: &Path) -> (Self, Option<Unreadable>) {
-        match load_toml::<Self>(dir, Self::FILE, "your settings", "settings") {
-            Ok(settings) => (settings.map_or_else(Self::default, Self::migrated), None),
-            Err(mut unreadable) => {
+        match load_toml::<Self>(dir, Self::FILE, Self::VERSION, "your settings", "settings") {
+            (Some(settings), unreadable) => (settings.migrated(), unreadable),
+            (None, None) => (Self::default(), None),
+            (None, Some(mut unreadable)) => {
                 unreadable.message.push_str(" Settings are back to their defaults, with the anonymous daily ping off.");
                 (Self::recovered(), Some(unreadable))
             }
@@ -1714,7 +1716,7 @@ impl Settings {
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
-        save_toml(dir, Self::FILE, self)
+        save_toml(dir, Self::FILE, Self::VERSION, self)
     }
 }
 
@@ -1753,18 +1755,18 @@ pub struct OpenTabs {
 
 impl OpenTabs {
     pub const FILE: &'static str = "tabs.toml";
+    /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
+    pub const VERSION: DataVersion = 1;
 
     /// The tabs last saved; none when the file is missing. A file that can't be read is kept
     /// aside (see [`Unreadable`]) rather than silently replaced by the next save.
     pub fn load(dir: &Path) -> (Self, Option<Unreadable>) {
-        match load_toml(dir, Self::FILE, "the tabs to restore", "the open tabs") {
-            Ok(tabs) => (tabs.unwrap_or_default(), None),
-            Err(unreadable) => (Self::default(), Some(unreadable)),
-        }
+        let (tabs, unreadable) = load_toml(dir, Self::FILE, Self::VERSION, "the tabs to restore", "the open tabs");
+        (tabs.unwrap_or_default(), unreadable)
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
-        save_toml(dir, Self::FILE, self)
+        save_toml(dir, Self::FILE, Self::VERSION, self)
     }
 
     /// Forget the tabs, when Restore tabs on start is switched off.
@@ -1952,32 +1954,74 @@ fn set_aside(path: &Path, rename: impl FnOnce(&Path, &Path) -> std::io::Result<(
     }
 }
 
+/// The layout of one of Komando's data files, written into it as `version`, so a later
+/// Komando can tell what it reads and an earlier one knows not to save over a file it can't
+/// fully understand. Raise a file's version when an older Komando would lose or misread
+/// something in it (a renamed field, a new enum value); new optional fields don't need it.
+/// Files from before versions were written count as version 1.
+pub type DataVersion = u32;
+
 /// Save `value` as the TOML file `file` in Komando's private folder `dir`, creating the folder
-/// when it is missing.
-pub(crate) fn save_toml(dir: &Path, file: &str, value: &impl Serialize) -> Result<()> {
+/// when it is missing. `version` comes first in the file (see [`DataVersion`]).
+pub(crate) fn save_toml(dir: &Path, file: &str, version: DataVersion, value: &impl Serialize) -> Result<()> {
     create_private_dir(dir)?;
-    write_atomic(&dir.join(file), toml::to_string_pretty(value)?.as_bytes())
+    let text = format!("version = {version}\n\n{}", toml::to_string_pretty(value)?);
+    write_atomic(&dir.join(file), text.as_bytes())
 }
 
-/// Read the TOML file `file` in `dir`: `None` when it is missing, as on first run. One that
-/// can't be read or parsed is kept aside (see [`Unreadable`]), as saving over it would lose
-/// what it holds; `what` and `changes` are as for [`Unreadable::keep`].
+/// What a data file holds, by its version.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Versioned<T> {
+    /// Written by this version of Komando or an earlier one.
+    Known(T),
+    /// Written by a later Komando (`version`): `value` is what this one could read of it,
+    /// `None` when it couldn't read it at all.
+    Newer { version: DataVersion, value: Option<T> },
+}
+
+/// Parse a TOML data file whose newest known layout is `current` (see [`DataVersion`]).
+pub(crate) fn parse_toml<T: serde::de::DeserializeOwned>(text: &str, current: DataVersion) -> Result<Versioned<T>> {
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(default)]
+        version: Option<i64>,
+    }
+    let header: Header = toml::from_str(text)?;
+    let version = match header.version {
+        None => 1,
+        Some(version) => DataVersion::try_from(version).ok().filter(|v| *v >= 1).with_context(|| format!("unknown version {version}"))?,
+    };
+    if version > current {
+        return Ok(Versioned::Newer { version, value: toml::from_str(text).ok() });
+    }
+    Ok(Versioned::Known(toml::from_str(text)?))
+}
+
+/// Read the TOML file `file` in `dir`, whose newest known layout is `current`: `None` when it is
+/// missing, as on first run. One that can't be read or parsed is kept aside, as saving over it
+/// would lose what it holds; one a later Komando wrote is read as far as possible and left as
+/// it is. Either way the [`Unreadable`] says so; `what` and `changes` are as for
+/// [`Unreadable::keep`].
 pub(crate) fn load_toml<T: serde::de::DeserializeOwned>(
     dir: &Path,
     file: &str,
+    current: DataVersion,
     what: &str,
     changes: &str,
-) -> std::result::Result<Option<T>, Unreadable> {
+) -> (Option<T>, Option<Unreadable>) {
     let path = dir.join(file);
     let err = match fs::read_to_string(&path) {
-        Ok(text) => match toml::from_str(&text) {
-            Ok(value) => return Ok(Some(value)),
-            Err(err) => anyhow::Error::from(err),
+        Ok(text) => match parse_toml(&text, current) {
+            Ok(Versioned::Known(value)) => return (Some(value), None),
+            Ok(Versioned::Newer { version, value }) => {
+                return (value, Some(Unreadable::newer(&path, version, current, what, changes)));
+            }
+            Err(err) => err,
         },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (None, None),
         Err(err) => anyhow::Error::from(err),
     };
-    Err(Unreadable::keep(&path, &err, what, changes))
+    (None, Some(Unreadable::keep(&path, &err, what, changes)))
 }
 
 /// A data file Komando couldn't read at start, so the user can be told and their file isn't
@@ -1986,12 +2030,46 @@ pub(crate) fn load_toml<T: serde::de::DeserializeOwned>(
 pub struct Unreadable {
     /// For the user: what went wrong, and where the file was kept.
     pub message: String,
-    /// The file when it could be neither moved nor copied aside: it is still the only copy of
-    /// what it holds, so nothing may be saved over it this run.
-    pub in_place: Option<PathBuf>,
+    /// The file when it is left where it is, so nothing may be saved over it this run.
+    pub in_place: Option<Held>,
+}
+
+/// A data file Komando leaves as it is this run, and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Held {
+    pub path: PathBuf,
+    /// A later Komando wrote it. Otherwise it couldn't be read, nor moved or copied aside.
+    pub newer: bool,
+}
+
+impl Held {
+    /// Why it isn't saved over, to follow its path: "couldn't be read at start".
+    pub fn why(&self) -> &'static str {
+        if self.newer { "was saved by a newer version of Komando" } else { "couldn't be read at start" }
+    }
+
+    /// What the user can do about it.
+    pub fn remedy(&self) -> &'static str {
+        if self.newer { "Update Komando to save changes again" } else { "Fix or move it, then restart Komando" }
+    }
 }
 
 impl Unreadable {
+    /// The file at `path`, `version`, was written by a later Komando than this one, which knows
+    /// up to `current`. It is left as it is: it isn't broken, and saving over it would lose what
+    /// this version can't read.
+    pub fn newer(path: &Path, version: DataVersion, current: DataVersion, what: &str, changes: &str) -> Self {
+        log::warn!("{} is version {version}; this Komando reads up to {current}", path.display());
+        Self {
+            message: format!(
+                "A newer version of Komando saved {what}. Changes to {changes} won't be saved, so {} isn't replaced. \
+                 Update Komando to save changes again.",
+                path.display()
+            ),
+            in_place: Some(Held { path: path.to_path_buf(), newer: true }),
+        }
+    }
+
     /// Keep the file at `path`, which couldn't be read (`err`), out of the next save's way: move
     /// it to a dated `.broken-…` name beside it, or copy it there. `what` names its contents for
     /// the user ("your settings"), `changes` what won't be saved when it can't be kept.
@@ -2020,7 +2098,7 @@ impl Unreadable {
                          Fix or move it, then restart Komando.",
                         path.display()
                     ),
-                    in_place: Some(path.to_path_buf()),
+                    in_place: Some(Held { path: path.to_path_buf(), newer: false }),
                 }
             }
         }
@@ -2119,6 +2197,52 @@ mod tests {
         OpenTabs::clear(&dir).unwrap();
         OpenTabs::clear(&dir).unwrap();
         assert_eq!(OpenTabs::load(&dir), (OpenTabs::default(), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn data_files_are_saved_with_their_version_first() {
+        let dir = std::env::temp_dir().join(format!("komando-version-{}", uuid::Uuid::new_v4()));
+        Settings::default().save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(Settings::FILE)).unwrap();
+        assert!(text.starts_with(&format!("version = {}\n", Settings::VERSION)), "{text}");
+        assert_eq!(Settings::load(&dir), (Settings::default(), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_from_before_versions_read_as_version_1() {
+        assert_eq!(parse_toml::<OpenTabs>("active = 2", 1).unwrap(), Versioned::Known(OpenTabs { tabs: vec![], active: Some(2) }));
+        assert_eq!(parse_toml::<OpenTabs>("version = 1\nactive = 2", 1).unwrap(), Versioned::Known(OpenTabs { tabs: vec![], active: Some(2) }));
+        for bad in ["version = 0", "version = -1", "version = \"2\"", "version = 1.5"] {
+            assert!(parse_toml::<OpenTabs>(bad, 1).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_file_from_a_newer_komando_is_read_but_never_saved_over() {
+        let dir = std::env::temp_dir().join(format!("komando-newer-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(Settings::FILE);
+        // Readable apart from what is new: what can be read is used.
+        let newer = "version = 2\nusage_ping = false\nsomething_new = \"x\"\n";
+        std::fs::write(&path, newer).unwrap();
+        let (settings, unreadable) = Settings::load(&dir);
+        assert!(!settings.usage_ping);
+        let unreadable = unreadable.expect("the user is told");
+        assert_eq!(unreadable.in_place, Some(Held { path: path.clone(), newer: true }));
+        assert!(unreadable.message.contains("newer version of Komando"), "{}", unreadable.message);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer, "left as it is");
+        assert!(kept_beside(&path).is_empty(), "not moved aside: it isn't broken");
+
+        // Not readable at all: the defaults stand in, and it is still left as it is.
+        let path = dir.join(Library::FILE);
+        let newer = "version = 7\nhosts = \"a new shape\"\n";
+        std::fs::write(&path, newer).unwrap();
+        let (library, unreadable) = Library::load(&dir);
+        assert_eq!(library, Library::default());
+        assert_eq!(unreadable.unwrap().in_place, Some(Held { path: path.clone(), newer: true }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2584,7 +2708,7 @@ mod tests {
         assert!(lib.reorder_project("p1", usize::MAX));
         let dir = std::env::temp_dir().join(format!("komando-project-order-{}", new_id()));
         lib.save(&dir).unwrap();
-        assert_eq!(Library::load(&dir).unwrap(), lib);
+        assert_eq!(Library::load(&dir), (lib.clone(), None));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2606,8 +2730,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(Library::FILE);
         fs::write(&path, "hosts = [oops").unwrap();
-        let err = Library::load(&dir).unwrap_err();
-        let unreadable = Unreadable::keep(&path, &err, "your hosts", "Hosts and Projects");
+        let (library, unreadable) = Library::load(&dir);
+        assert_eq!(library, Library::default());
+        let unreadable = unreadable.expect("reported");
         assert_eq!(unreadable.in_place, None);
         let [aside] = kept_beside(&path).try_into().unwrap();
         assert!(unreadable.message.contains(&aside.display().to_string()), "{}", unreadable.message);
@@ -2638,7 +2763,7 @@ mod tests {
         let err = anyhow::anyhow!("permission denied");
         let held = |_: &Path, _: &Path| Err(std::io::Error::other("held open"));
         let unreadable = Unreadable::keep_with(&path, &err, "your settings", "settings", held);
-        assert_eq!(unreadable.in_place, Some(path.clone()));
+        assert_eq!(unreadable.in_place, Some(Held { path: path.clone(), newer: false }));
         assert!(unreadable.message.contains("Changes to settings won't be saved"), "{}", unreadable.message);
         assert!(unreadable.message.contains(&path.display().to_string()), "{}", unreadable.message);
         assert!(kept_beside(&path).is_empty());
@@ -3249,7 +3374,7 @@ startup_commands = [\"uptime\"]
         let dir = std::env::temp_dir().join(format!("komando-test-{}", new_id()));
         let lib = Library { shells: None, projects: vec![project(Some("c"), None)], hosts: vec![host(None, Some("u"), None)] };
         lib.save(&dir).unwrap();
-        assert_eq!(Library::load(&dir).unwrap(), lib);
+        assert_eq!(Library::load(&dir), (lib.clone(), None));
         assert_eq!(lib.credential_users("c"), 1);
         fs::remove_dir_all(dir).ok();
     }

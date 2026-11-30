@@ -160,8 +160,8 @@ impl Workspace {
     /// Save `library` as the user's Hosts and Projects, unless their file couldn't be read or
     /// kept aside at start: saving would replace their only copy.
     pub(super) fn save_library(&self, library: &Library) -> anyhow::Result<()> {
-        if let Some(path) = &self.library_read_only {
-            anyhow::bail!("{} couldn't be read at start, so Komando won't save over it. Fix or move it, then restart Komando", path.display());
+        if let Some(held) = &self.library_read_only {
+            anyhow::bail!("{} {}, so Komando won't save over it. {}", held.path.display(), held.why(), held.remedy());
         }
         library.save(&self.data_dir)
     }
@@ -198,8 +198,8 @@ impl Workspace {
 
     /// Save the settings, and say so when that fails instead of dropping the change silently.
     pub(super) fn save_settings(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = &self.settings_read_only {
-            let message = format!("Settings aren't saved until Komando restarts: {} couldn't be read.", path.display());
+        if let Some(held) = &self.settings_read_only {
+            let message = format!("Settings aren't saved: {} {}. {}.", held.path.display(), held.why(), held.remedy());
             self.show_toast(message, cx);
         } else if let Err(err) = self.settings.save(&self.data_dir) {
             self.show_toast(format!("Could not save settings: {err:#}"), cx);
