@@ -504,7 +504,13 @@ pub(crate) fn compact_rows_until<T>(term: &FairMutex<Term<T>>, cols: usize, canc
         }
         drop(term);
         done = end;
-        std::thread::yield_now();
+        // No `yield_now` here, nor in `prepare_width`: `FairMutex::lock` already queues behind
+        // a thread waiting for the terminal (it holds the mutex's `next` lock while it waits),
+        // so the parser and the UI get in between two stretches. A yield added nothing, and on
+        // macOS it is costly: `sched_yield` lowers the thread's priority until something else
+        // has run, up to a scheduler quantum (10 ms) while every core is busy. This pass
+        // yielded even after its last stretch, once per resize: 500 resizes of a small terminal
+        // took over 5 s on a loaded Mac (`fuzz_terminal_output` on macOS CI).
     }
 }
 
@@ -549,8 +555,8 @@ pub fn prepare_width<T>(term: &FairMutex<Term<T>>, from: usize, cols: usize, can
         if finished {
             return true;
         }
+        // Without a yield: see `compact_rows_until`.
         done = end;
-        std::thread::yield_now();
     }
 }
 
