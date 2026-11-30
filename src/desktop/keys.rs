@@ -5,6 +5,16 @@
 //! keysym for it), so it arrives right whatever keyboard layout either side uses. A key with
 //! Ctrl or Alt, and keys without a character (Enter, arrows, F-keys), are sent as keys, so the
 //! remote side sees shortcuts as shortcuts.
+//!
+//! A shortcut on a key with a character goes to RDP as the key that types that character in
+//! this computer's keyboard layout (asked of Windows, of the X server or Wayland compositor, or
+//! of macOS), so on a remote desktop with the same layout it lands on the key it was pressed
+//! with. VNC gets the character's keysym, which the server finds a key for itself.
+
+#[cfg(any(target_os = "macos", test))]
+mod mac;
+#[cfg(target_os = "linux")]
+mod xkb;
 
 /// A key for the remote desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,11 +62,32 @@ pub fn from_keystroke(key: &str, key_char: Option<&str>, ctrl: bool, alt: bool) 
     {
         return Some(Key::Char(c));
     }
+    key_code(key, key_char).map(Key::Code)
+}
+
+/// The key gpui's `key` and `key_char` were typed with, as a shortcut sends it: what a key
+/// press became when it isn't a character, and so what its release lets go of.
+pub fn key_code(key: &str, key_char: Option<&str>) -> Option<Code> {
     if let Some(named) = named(key) {
-        return Some(Key::Code(named));
+        return Some(named);
     }
     let c = single_char(key)?.to_ascii_lowercase();
-    Some(Key::Code(Code { scancode: scancode_for_char(c)?, keysym: keysym_for_char(c) }))
+    // Linux: gpui's `key` for a key that types no ASCII (ö, or anything on a Cyrillic layout) is
+    // the US key in its place, which the layout may have elsewhere (`;` is Shift+, in German);
+    // the character it types finds the key itself. VNC keeps the keysym of `key`, which a
+    // server's layout is sure to have.
+    let typed = if cfg!(target_os = "linux") { key_char.and_then(single_char).filter(|c| !c.is_control()) } else { None };
+    let scancode = typed.and_then(layout_scancode).or_else(|| scancode_for_char(c))?;
+    Some(Code { scancode, keysym: keysym_for_char(c) })
+}
+
+/// Linux: the keyboard layout gpui reports (`cx.keyboard_layout().name()`), which says which of
+/// the display server's layouts is in use. Noted before each key event; elsewhere unused.
+pub fn note_layout(name: &str) {
+    #[cfg(target_os = "linux")]
+    xkb::note_layout(name);
+    #[cfg(not(target_os = "linux"))]
+    let _ = name;
 }
 
 /// macOS: Option typing a symbol of its own (`@` is Option+L on a German Mac, `€` Option+E,
@@ -119,17 +150,15 @@ fn function_key(key: &str) -> Option<Code> {
     Some(code(scancode, 0xffbe + u32::from(n) - 1))
 }
 
-/// The scancode of the key that types `c` on this PC's keyboard layout, so a shortcut lands on
-/// the same key on a remote desktop with the same layout (Ctrl+Z is Ctrl+Z on a German
-/// keyboard too). Falls back to the US layout.
+/// The scancode of the key that types `c` in this computer's keyboard layout, so a shortcut
+/// lands on the same key on a remote desktop with the same layout (Ctrl+Z on a German keyboard
+/// is the key labelled Z, where a US keyboard has Y). Falls back to the key's place on a US
+/// keyboard when the layout can't say.
 fn scancode_for_char(c: char) -> Option<u16> {
-    #[cfg(windows)]
-    if let Some(scancode) = layout_scancode(c) {
-        return Some(scancode);
-    }
-    us_scancode(c)
+    layout_scancode(c).or_else(|| us_scancode(c))
 }
 
+/// Windows: the layout's key for `c`, shift state aside.
 #[cfg(windows)]
 fn layout_scancode(c: char) -> Option<u16> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VkKeyScanW};
@@ -145,6 +174,23 @@ fn layout_scancode(c: char) -> Option<u16> {
     };
     // VSC_EX gives 0xE0nn for extended keys, which is how `Code` writes them.
     (scan != 0).then_some(scan as u16)
+}
+
+/// Linux: the key that types `c` in the X server's or Wayland compositor's layout.
+#[cfg(target_os = "linux")]
+fn layout_scancode(c: char) -> Option<u16> {
+    xkb::scancode(c)
+}
+
+/// macOS: the key that types `c` in the current input source's layout.
+#[cfg(target_os = "macos")]
+fn layout_scancode(c: char) -> Option<u16> {
+    mac::scancode(c)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn layout_scancode(_: char) -> Option<u16> {
+    None
 }
 
 fn us_scancode(c: char) -> Option<u16> {

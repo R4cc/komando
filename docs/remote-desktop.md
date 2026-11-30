@@ -16,6 +16,11 @@ that have no SSH.
 A desktop opens as a session under its host, with keyboard and mouse input, scaling to fit, and
 reconnect.
 
+Text you type arrives as the characters you typed, whatever keyboard layout the remote side
+uses. Shortcuts with Ctrl or Alt (Cmd or Option on a Mac) are sent over RDP as the key that
+types that character in your keyboard layout, so with the same layout on the remote side,
+Ctrl+Z on a German keyboard is Ctrl+Z there too. VNC sends the character itself.
+
 ## Direct or through SSH
 
 A desktop connects either directly or through a tunnel on the host's SSH session, which reaches

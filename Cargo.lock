@@ -4422,8 +4422,11 @@ dependencies = [
  "ureq",
  "uuid",
  "vnc-rs",
+ "wayland-client",
  "windows 0.62.2",
  "winresource",
+ "x11rb",
+ "xkbcommon",
  "zeroize",
 ]
 

@@ -654,6 +654,7 @@ impl DesktopView {
         if m.alt && !m.control && (ks.key == "f4" || ks.key == "space") {
             return;
         }
+        desktop::keys::note_layout(cx.keyboard_layout().name());
         let mac_char =
             if cfg!(target_os = "macos") { desktop::keys::mac_option_char(&ks.key, ks.key_char.as_deref(), m.control, m.alt) } else { None };
         let Some(key) = mac_char.or_else(|| desktop::keys::from_keystroke(&ks.key, ks.key_char.as_deref(), m.control, m.alt)) else {
@@ -684,12 +685,15 @@ impl DesktopView {
         cx.stop_propagation();
     }
 
-    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Characters typed went down and up at once; only keys sent as keys are held.
+        if self.held.is_empty() {
+            return;
+        }
         let ks = &event.keystroke;
-        let m = &ks.modifiers;
+        desktop::keys::note_layout(cx.keyboard_layout().name());
         // Released as the key it went down as (a shortcut), whatever the modifiers are now.
-        let as_code = desktop::keys::from_keystroke(&ks.key, None, true, m.alt);
-        if let Some(Key::Code(code)) = as_code
+        if let Some(code) = desktop::keys::key_code(&ks.key, ks.key_char.as_deref())
             && self.held.remove(&code.scancode)
         {
             self.send(DesktopInput::Key { key: Key::Code(code), down: false });

@@ -88,6 +88,11 @@ strip = true
 # only libxcb and libxkbcommon are linked.
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["x11", "wayland"] }
+# The keyboard layout, for the key a remote desktop shortcut is sent as (src/desktop/keys/xkb.rs):
+# fetched from the X server or Wayland compositor as GPUI does, with the crates it already uses.
+xkbcommon = { version = "0.8", default-features = false, features = ["x11", "wayland"] }
+x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
+wayland-client = "0.31"
 
 # macOS: without font-kit GPUI's Mac backend has no text system and draws no text at all.
 [target.'cfg(target_os = "macos")'.dependencies]
