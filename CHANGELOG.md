@@ -11,6 +11,7 @@ All notable changes to Komando are listed here. The format follows
 - The app calls the machines you save "hosts" everywhere, including the start screen, the
   sidebar and the Tabby and MobaXterm import screens. A new first project is named "My hosts".
 - Error messages are worded the same way throughout ("Couldn't …").
+- Updated dependencies.
 
 ### Fixed
 
