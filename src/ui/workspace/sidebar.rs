@@ -148,8 +148,9 @@ impl Workspace {
         let project_id = project_index.and_then(|i| self.library.projects.get(i)).map(|p| p.id.clone());
         let wrapper = div().id(("sidebar-row", ix)).mx(px(4.)).px(px(4.)).pb(px(2.)).child(element);
         let Some(project_id) = project_id else { return wrapper.into_any_element() };
-        let lit = self.drop_project(cx) == Some(project_id.as_str())
-            || matches!(&self.drop_target, Some(DropTarget::ProjectOrder { id, .. }) if id == &project_id && cx.has_active_drag());
+        // A Project dragged to reorder lights up nothing: the line between groups shows where
+        // it goes, and a lit group would look like dropping it inside.
+        let lit = self.drop_project(cx) == Some(project_id.as_str());
         let first = matches!(row, SidebarRow::Project { .. });
         let last = !matches!(
             self.sidebar_rows.get(ix + 1),
@@ -233,7 +234,8 @@ impl Workspace {
                         DraggedProject { id: project.id.clone(), label: project.name.clone().into(), icon: project.icon.clone(), color },
                         self.project_drag_preview(cx),
                     )
-                    .hover(|s| s.bg(p.hover))
+                    // Not while something is dragged over it, which would look like a drop inside.
+                    .when(!cx.has_active_drag(), |el| el.hover(|s| s.bg(p.hover)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.nav_clicked(NavTarget::Project(click_id.clone()));
                         this.set_project_collapsed(&pid, !collapsed, cx);

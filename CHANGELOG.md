@@ -6,6 +6,11 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Dragging a project to reorder it no longer highlights the project under the pointer, which
+  looked as if it would be dropped inside it. The line between projects shows where it goes.
+
 ## [0.9.5] - 2026-11-30
 
 ### Changed
