@@ -1,6 +1,30 @@
 target/
+
+# Release files built or signed locally (see packaging/).
 *.msi
+*.dmg
+*.minisig
+/Komando-*
+/THIRD-PARTY-NOTICES.txt
+
+# Secret keys never belong here; the release signing key lives in ~/.minisign.
+*.key
 
 # alacritty_terminal's reference test recordings (46 MB), copied in from the crates.io
 # source only to run its tests. See vendor/alacritty_terminal/KOMANDO.md.
 /vendor/alacritty_terminal/tests/ref/
+
+# Local agent state (Claude Code worktrees and settings).
+.claude/
+
+# Local research notes, kept out of the repository.
+/reports/
+/research_notes/
+
+# Editor, OS and Python leftovers.
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+__pycache__/
