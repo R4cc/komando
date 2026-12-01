@@ -1,5 +1,15 @@
 # Komando
 
+## Branches
+
+- `develop` is where all work lands. Commit directly onto `develop` by default, including
+  agent work; branch off `develop` only when the user asks for a separate branch or pull request,
+  and target such pull requests at `develop`.
+- `main` takes no direct commits. It changes only by a pull request from `develop`, merged with a
+  merge commit (not squash or rebase, so `develop` and `main` keep a shared history). Open that
+  pull request only when the user asks.
+- Releases are cut from `main`: tag `vX.Y.Z` on `main` after the release pull request is merged.
+
 ## Builds and CI
 
 - Monitor CI only when the user explicitly asks. Pushing changes does not authorize CI
@@ -19,8 +29,8 @@ The version lives in `Cargo.toml` (`version = "X.Y.Z"`) and is shown in the app 
   release is explicitly requested.
 - `CHANGELOG.md` follows Keep a Changelog: newest version first, sections `Added`, `Changed`,
   `Fixed`, `Removed`, `Security`. Write entries for users, not as commit messages.
-- A release is a GitHub release tagged `vX.Y.Z`, which must match `Cargo.toml`; the release
-  workflow refuses mismatches.
+- A release is a GitHub release tagged `vX.Y.Z` on `main`, which must match `Cargo.toml`; the
+  release workflow refuses mismatches.
 
 ## Agent skills
 

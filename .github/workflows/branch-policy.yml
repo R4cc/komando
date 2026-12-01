@@ -1,0 +1,26 @@
+name: Branch policy
+
+# main only changes through a pull request from develop (see AGENTS.md, "Branches"). This check
+# is required by the main branch ruleset, so a pull request from any other branch can't merge.
+# It has no path filter: a required check that never reports would block docs-only merges.
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  source:
+    name: Pull request comes from develop
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check source branch
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [[ "$HEAD_REPO" != "$BASE_REPO" || "$HEAD_REF" != "develop" ]]; then
+            echo "::error::Pull requests into main must come from develop in this repository, not $HEAD_REPO:$HEAD_REF. Retarget it at develop."
+            exit 1
+          fi

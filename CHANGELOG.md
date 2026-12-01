@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-01
+
 ### Changed
 
 - Dragging the minimap's slider or the scrollbar slowly now scrolls a line at a time, even
@@ -29,6 +31,7 @@ All notable changes to Komando are listed here. The format follows
 - Empty lists and searches are worded the same way: "No matches" when a search finds nothing,
   and a hint about what to do next where one helps, such as when no sessions are open.
 - The window's close button turns your theme's danger color on hover, instead of a fixed red.
+- Updated dependencies.
 
 ## [0.9.8] - 2026-11-30
 
@@ -2423,7 +2426,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.8...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.9...HEAD
+[0.9.9]: https://github.com/R4cc/komando/compare/v0.9.8...v0.9.9
 [0.9.8]: https://github.com/R4cc/komando/compare/v0.9.7...v0.9.8
 [0.9.7]: https://github.com/R4cc/komando/compare/v0.9.6...v0.9.7
 [0.9.6]: https://github.com/R4cc/komando/compare/v0.9.5...v0.9.6

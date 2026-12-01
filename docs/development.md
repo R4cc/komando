@@ -68,6 +68,10 @@ license file to the list in that script. Any text file does for a package you on
 The version is in `Cargo.toml` and every change is listed in [CHANGELOG.md](../CHANGELOG.md).
 Follow the [versioning policy in AGENTS.md](../AGENTS.md#versioning).
 
+Work lands on `develop`. `main` only changes through a pull request from `develop`, merged with
+a merge commit, and releases are tagged on `main`. See the [branch policy in
+AGENTS.md](../AGENTS.md#branches).
+
 Publish a GitHub release with a tag that matches `Cargo.toml`, like `v0.2.0`. The
 [release workflow](../.github/workflows/release.yml) checks the version once, then builds
 Komando on Windows, Linux and macOS in parallel and attaches `Komando-0.2.0-x64.msi`,
@@ -98,9 +102,9 @@ only accepts updates signed with that key. A lost key can't be replaced through 
 everyone would have to download the next version by hand. A new key pair is made with
 `minisign -G -p packaging/release-key.pub -s ~/.minisign/komando-release.key`.
 
-Publishing a release queues a second Release workflow run on the default branch (`main`).
-That run checks out `refs/tags/<tag>` and verifies its Cargo version before building. Running
-the workflow on `main` lets successive releases update and reuse the same Rust dependency
+Publishing a release queues a second Release workflow run on the default branch (`develop`).
+That run checks out `refs/tags/<tag>` and verifies its Cargo version before building, so it
+builds the tagged commit on `main`. Running the workflow on one branch lets successive releases update and reuse the same Rust dependency
 cache: GitHub prevents one tag from restoring another tag's cache. Manual runs on other refs
 also queue the build on the default branch. Look for the **Build release** jobs in the queued
 run; the initial **Queue build on default branch** job only dispatches it.
