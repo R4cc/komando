@@ -68,6 +68,10 @@ license file to the list in that script. Any text file does for a package you on
 The version is in `Cargo.toml` and every change is listed in [CHANGELOG.md](../CHANGELOG.md).
 Follow the [versioning policy in AGENTS.md](../AGENTS.md#versioning).
 
+Work lands on `develop`. `main` only changes through a pull request from `develop`, merged with
+a merge commit, and releases are tagged on `main`. See the [branch policy in
+AGENTS.md](../AGENTS.md#branches).
+
 Publish a GitHub release with a tag that matches `Cargo.toml`, like `v0.2.0`. The
 [release workflow](../.github/workflows/release.yml) checks the version once, then builds
 Komando on Windows, Linux and macOS in parallel and attaches `Komando-0.2.0-x64.msi`,
