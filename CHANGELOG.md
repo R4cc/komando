@@ -31,6 +31,7 @@ All notable changes to Komando are listed here. The format follows
 - Empty lists and searches are worded the same way: "No matches" when a search finds nothing,
   and a hint about what to do next where one helps, such as when no sessions are open.
 - The window's close button turns your theme's danger color on hover, instead of a fixed red.
+- Updated dependencies.
 
 ## [0.9.8] - 2026-11-30
 
