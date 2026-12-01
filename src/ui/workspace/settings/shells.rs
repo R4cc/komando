@@ -147,9 +147,6 @@ impl Workspace {
         if let (Some(old), Some(saved)) = (editing, saved) {
             let (old_key, new_key) = (ItemKey::Shell { project: None, name: old }, ItemKey::Shell { project: None, name });
             self.sessions.move_item(&old_key, &new_key, &saved.name, Some(SessionKind::Local { shell: saved.clone() }));
-            if self.collapsed_items.remove(&old_key) {
-                self.collapsed_items.insert(new_key);
-            }
         }
         self.close_overlay(window, cx);
     }

@@ -62,12 +62,15 @@ impl Workspace {
         let mut missing = 0;
         let mut active = None;
         for (index, tab) in saved.tabs.iter().enumerate() {
-            let (key, name) = match tab {
+            let (key, name, files) = match tab {
                 SavedTab::Host { project, host, name } => {
-                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name)
+                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, false)
+                }
+                SavedTab::Files { project, host, name } => {
+                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, true)
                 }
                 SavedTab::Shell { project, shell, name } => {
-                    (ItemKey::Shell { project: project.clone(), name: shell.clone() }, name)
+                    (ItemKey::Shell { project: project.clone(), name: shell.clone() }, name, false)
                 }
             };
             let Some(item) = items.iter().find(|item| item.key() == key).cloned() else {
@@ -76,7 +79,8 @@ impl Workspace {
             };
             let before = self.sessions.len();
             match item {
-                // The SSH terminal even for a Host that opens with a Remote Desktop.
+                // What it was, whatever the Host opens with now.
+                SidebarItem::Host { project, host } if files => self.open_files(&project.id, &host.id, window, cx),
                 SidebarItem::Host { project, host } => self.open_host(&project.id, &host.id, window, cx),
                 SidebarItem::Shell { project, shell } => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),
             }

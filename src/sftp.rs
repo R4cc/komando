@@ -1,8 +1,8 @@
-//! SFTP on an SSH Session's connection: listing, file operations and transfers.
+//! SFTP on an SSH connection: listing, file operations and transfers.
 //!
-//! A file browser opens an SFTP channel on the connection its terminal already has, so
-//! nothing signs in twice (see `ssh::Command::OpenSftp`). Everything here runs on the SSH
-//! runtime; the UI awaits the handles [`spawn`] returns.
+//! A Files Session's browser opens its SFTP channels on the Session's own connection, signed
+//! in without a shell (see `ssh::Command::OpenSftp` and `ssh::Target::files_only`). Everything
+//! here runs on the SSH runtime; the UI awaits the handles [`spawn`] returns.
 //!
 //! Transfers never leave a misleading file behind. A download is written to a partial file
 //! next to its destination and only renamed into place once every byte has arrived; on any

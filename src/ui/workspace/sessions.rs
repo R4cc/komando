@@ -1,7 +1,7 @@
 //! The open Sessions: which exist for which sidebar item, their numbers, labels and names,
-//! which one is shown and what is shown once it goes, Split View, which of them the sidebar
-//! lists under their item (ADR 0005), what closing one comes to, Ctrl+Tab's order, and the
-//! terminal tabs Restore tabs on start keeps.
+//! which one is shown and what is shown once it goes, Split View, the item's tabs in the title
+//! bar (ADR 0020), what closing one comes to, Ctrl+Tab's order, and the tabs Restore tabs on
+//! start keeps.
 //!
 //! Plain data with no gpui context, so its rules are tested without a window. Each Session
 //! carries a payload `P` with what only the UI needs (its view, file browser, subscriptions);
@@ -12,16 +12,16 @@ use std::collections::{HashMap, HashSet};
 use gpui::SharedString;
 
 use super::{ItemKey, SessionKind};
-use crate::model::{OpenTabs, SavedTab};
+use crate::model::{OpenTabs, Protocol, SavedTab};
 use crate::session::Status;
 
 pub(super) struct Sessions<P> {
     /// In the order they were opened.
     entries: Vec<Entry<P>>,
     next_id: usize,
-    /// The highest number given to each item's terminals (`true`) or desktops since it last
-    /// had none of them open (see `next_number`).
-    numbers: HashMap<(ItemKey, bool), usize>,
+    /// The highest number given to each item's Sessions of a kind since it last had none of
+    /// that kind open (see `next_number`).
+    numbers: HashMap<(ItemKey, Protocol), usize>,
     /// The Session shown in the main window.
     active: Option<usize>,
     /// The Session last shown for each item, so a click returns to it.
@@ -185,15 +185,42 @@ pub(super) struct Removed<P> {
     pub show: Option<usize>,
 }
 
+/// One of an item's tabs in the title bar (see `Sessions::tabs_of`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tab {
+    /// A kind of Session the item offers, or has its main Session open: it stays while that
+    /// Session is closed, and a click opens it again.
+    Main { protocol: Protocol, session: Option<usize> },
+    /// Another Session of a kind, after that kind's main tab. Closing it takes the tab away.
+    Extra { protocol: Protocol, session: usize },
+}
+
+impl Tab {
+    pub fn session(&self) -> Option<usize> {
+        match *self {
+            Tab::Main { session, .. } => session,
+            Tab::Extra { session, .. } => Some(session),
+        }
+    }
+
+    pub fn protocol(&self) -> Protocol {
+        match *self {
+            Tab::Main { protocol, .. } | Tab::Extra { protocol, .. } => protocol,
+        }
+    }
+}
+
 /// One open Session.
 pub(super) struct Entry<P> {
     id: usize,
     item: ItemKey,
     kind: SessionKind,
-    /// "web01", "web01 #2" when the same Host is open twice, or "win-build · RDP".
+    /// "web01", "web01 #2" when the same Host is open twice, "web01 · Files" or
+    /// "win-build · RDP".
     label: SharedString,
-    /// Its number among the item's terminals (or desktops): one past the highest open when it
-    /// was opened.
+    /// Its number among the item's Sessions of its kind. 1 is the kind's main Session, the
+    /// one its main tab stands for; the others are one past the highest open when they were
+    /// opened.
     number: usize,
     /// A name given with Rename session…, shown instead of the shell's title.
     name: Option<SharedString>,
@@ -233,6 +260,16 @@ impl<P> Entry<P> {
 
     pub fn is_desktop(&self) -> bool {
         matches!(self.kind, SessionKind::Desktop { .. })
+    }
+
+    /// Its kind's main Session: the one its main tab stands for.
+    pub fn is_main(&self) -> bool {
+        self.number == 1
+    }
+
+    /// Which of its item's tabs it belongs to.
+    pub fn protocol(&self) -> Protocol {
+        self.kind.protocol()
     }
 
     pub fn label(&self) -> &SharedString {
@@ -290,13 +327,8 @@ impl<P> Sessions<P> {
     /// Open a Session for `item`: it is numbered and labeled, and `make` builds its payload
     /// from its id and label (the view and its subscriptions need both). It starts connecting.
     pub fn add(&mut self, item: ItemKey, kind: SessionKind, base_label: &str, make: impl FnOnce(usize, &SharedString) -> P) -> usize {
-        let desktop = matches!(kind, SessionKind::Desktop { .. });
-        let number = self.next_number(&item, !desktop);
-        let label: SharedString = match &kind {
-            SessionKind::Desktop { protocol, .. } => format!("{base_label} · {}", protocol.label()).into(),
-            _ if number == 1 => base_label.to_string().into(),
-            _ => format!("{base_label} #{number}").into(),
-        };
+        let number = self.next_number(&item, kind.protocol());
+        let label = session_label(&kind, base_label, number);
         let id = self.next_id;
         self.next_id += 1;
         let ui = make(id, &label);
@@ -318,18 +350,24 @@ impl<P> Sessions<P> {
         id
     }
 
-    /// The number a new terminal (or Remote Desktop) of an item gets: one past the highest
-    /// given to its kind since the item last had none open, so a number is never given to
-    /// another Session while the item has Sessions of that kind, and a desktop never makes the
-    /// second terminal "#3". Back to 1 once all of them are closed.
-    fn next_number(&mut self, item: &ItemKey, terminal: bool) -> usize {
-        let open = self.of(item).filter(|s| s.is_desktop() != terminal).map(|s| s.number).max();
-        let counter = (item.clone(), terminal);
-        let number = match open {
-            None => 1,
-            Some(highest) => highest.max(self.numbers.get(&counter).copied().unwrap_or(0)) + 1,
+    /// The number a new Session of a kind gets. 1, its kind's main Session, while the item
+    /// has none; else one past the highest given to that kind since the item last had none
+    /// of it open, so a number is never given to another Session while the item has Sessions
+    /// of that kind, and a desktop never makes the second terminal "#3".
+    fn next_number(&mut self, item: &ItemKey, protocol: Protocol) -> usize {
+        let numbers: Vec<usize> = self.of(item).filter(|s| s.protocol() == protocol).map(|s| s.number).collect();
+        let counter = (item.clone(), protocol);
+        if numbers.is_empty() {
+            self.numbers.remove(&counter);
+        }
+        let number = if !numbers.contains(&1) {
+            1
+        } else {
+            let highest = numbers.iter().copied().max().unwrap_or(1);
+            highest.max(self.numbers.get(&counter).copied().unwrap_or(0)) + 1
         };
-        self.numbers.insert(counter, number);
+        let given = self.numbers.get(&counter).copied().unwrap_or(0);
+        self.numbers.insert(counter, number.max(given));
         number
     }
 
@@ -575,13 +613,13 @@ impl<P> Sessions<P> {
     /// An item's Sessions now belong to another: a Host moved to another Project, or a Local
     /// Shell renamed (`kind` is then the shell as now saved, to reconnect with). They stay
     /// open. Where `to` already has Sessions (a Host in both Projects), a moved one whose
-    /// number is taken there gets the next free one, terminals and desktops each counted on
-    /// their own, and a terminal's label shows it.
+    /// number is taken there gets the next free one, each kind counted on its own, and its
+    /// label shows it. A main Session moved where its kind has one becomes another of it.
     pub fn move_item(&mut self, from: &ItemKey, to: &ItemKey, base_label: &str, kind: Option<SessionKind>) {
-        let taken_of = |terminal: bool| -> HashSet<usize> {
-            self.of(to).filter(|s| s.is_desktop() != terminal).map(|s| s.number).collect()
-        };
-        let mut taken = [taken_of(false), taken_of(true)];
+        let mut taken: HashMap<Protocol, HashSet<usize>> = HashMap::new();
+        for s in self.of(to) {
+            taken.entry(s.protocol()).or_default().insert(s.number);
+        }
         if let Some(id) = self.last_shown.remove(from) {
             self.last_shown.entry(to.clone()).or_insert(id);
         }
@@ -591,15 +629,11 @@ impl<P> Sessions<P> {
             if let Some(kind) = &kind {
                 entry.kind = kind.clone();
             }
-            let terminal = !entry.is_desktop();
-            let taken = &mut taken[usize::from(terminal)];
+            let taken = taken.entry(entry.protocol()).or_default();
             if !taken.insert(entry.number) {
                 entry.number = taken.iter().max().map_or(1, |n| n + 1);
                 taken.insert(entry.number);
-                // A desktop's label names its protocol, not a number.
-                if terminal {
-                    entry.label = if entry.number == 1 { base_label.to_string().into() } else { format!("{base_label} #{}", entry.number).into() };
-                }
+                entry.label = session_label(&entry.kind, base_label, entry.number);
             }
         }
     }
@@ -631,12 +665,25 @@ impl<P> Sessions<P> {
     }
 }
 
-/// Naming, the sidebar's rows and Ctrl+Tab.
+/// "web01", "web01 #2", "web01 · Files", "web01 · Files 2" or "win-build · RDP": a Session's
+/// label, from its item's name and its number among the item's Sessions of its kind.
+fn session_label(kind: &SessionKind, base_label: &str, number: usize) -> SharedString {
+    match kind {
+        SessionKind::Desktop { protocol, .. } => format!("{base_label} · {}", protocol.label()).into(),
+        SessionKind::Files { .. } if number == 1 => format!("{base_label} · Files").into(),
+        SessionKind::Files { .. } => format!("{base_label} · Files {number}").into(),
+        _ if number == 1 => base_label.to_string().into(),
+        _ => format!("{base_label} #{number}").into(),
+    }
+}
+
+/// Naming, the title bar's tabs and Ctrl+Tab.
 impl<P> Sessions<P> {
-    /// How the title bar and sidebar name a Session: "web01", "web01 #2", "web01 #1" once
+    /// How notifications and split view name a Session: "web01", "web01 #2", "web01 #1" once
     /// the Host has another terminal, and the name it was given after a dot.
     pub fn display_name(&self, entry: &Entry<P>) -> SharedString {
-        let others = !entry.is_desktop() && self.of(&entry.item).any(|s| s.id != entry.id && !s.is_desktop());
+        let terminal = entry.protocol() == Protocol::Ssh;
+        let others = terminal && self.of(&entry.item).any(|s| s.id != entry.id && s.protocol() == Protocol::Ssh);
         let base = if entry.number == 1 && others { format!("{} #1", entry.label) } else { entry.label.to_string() };
         match &entry.name {
             Some(name) => format!("{base} · {name}").into(),
@@ -650,50 +697,62 @@ impl<P> Sessions<P> {
         entry.busy && Some(entry.id) != self.active && !self.shown_split().is_some_and(|split| split.contains(entry.id))
     }
 
-    /// The Sessions an item lists in rows of their own under it. A Remote Desktop always gets
-    /// one, so it never passes for the Host's terminal; the Host's row itself stays its
-    /// terminal while it has only one. With several terminals every Session is listed.
-    pub fn listed(&self, item: &ItemKey) -> Vec<&Entry<P>> {
-        let all: Vec<&Entry<P>> = self.of(item).collect();
-        let terminals = all.iter().filter(|s| !s.is_desktop()).count();
-        if terminals < all.len() && terminals <= 1 {
-            all.into_iter().filter(|s| s.is_desktop()).collect()
-        } else if all.len() > 1 {
-            all
-        } else {
-            vec![]
+    /// The main Session of a kind an item has open, if any.
+    pub fn main_of(&self, item: &ItemKey, protocol: Protocol) -> Option<usize> {
+        self.of(item).find(|s| s.protocol() == protocol && s.is_main()).map(|s| s.id)
+    }
+
+    /// An item's tabs in the title bar: for each kind in order, its main tab if the item
+    /// `offers` that kind or has its main Session open, then the kind's other Sessions in the
+    /// order they were opened.
+    pub fn tabs_of(&self, item: &ItemKey, offers: &[Protocol]) -> Vec<Tab> {
+        let mut tabs = vec![];
+        for protocol in Protocol::ALL {
+            let main = self.main_of(item, protocol);
+            if main.is_some() || offers.contains(&protocol) {
+                tabs.push(Tab::Main { protocol, session: main });
+            }
+            tabs.extend(self.of(item).filter(|s| s.protocol() == protocol && !s.is_main()).map(|s| Tab::Extra { protocol, session: s.id }));
+        }
+        tabs
+    }
+
+    /// What a tab says: the name the Session was given, else its kind ("Terminal", "Files",
+    /// "RDP") or a Local Shell's name, with its number after the main one ("Terminal 2").
+    pub fn tab_label(&self, item: &ItemKey, tab: Tab) -> SharedString {
+        let entry = tab.session().and_then(|id| self.get(id));
+        if let Some(name) = entry.and_then(|s| s.name.clone()) {
+            return name;
+        }
+        let kind = match item {
+            ItemKey::Shell { name, .. } => name.as_str(),
+            ItemKey::Host { .. } => tab.protocol().session_label(),
+        };
+        match entry.map(|s| s.number) {
+            Some(number) if number > 1 => format!("{kind} {number}").into(),
+            _ => kind.to_string().into(),
         }
     }
 
-    /// The terminal an item's own row stands for while only its Remote Desktops are listed.
-    pub fn row_terminal(&self, item: &ItemKey) -> Option<usize> {
-        let listed = self.listed(item);
-        if listed.is_empty() {
-            return None;
-        }
-        self.of(item).find(|s| !listed.iter().any(|l| l.id == s.id)).map(|s| s.id)
-    }
-
-    /// The Session a click on an item's row shows. Its menu uses the same target when
-    /// deciding whether Show session would do anything.
+    /// The Session a click on an item's sidebar row shows: the one last shown for it, else
+    /// one shown here rather than a desktop in its own window.
     pub fn item_session(&self, item: &ItemKey) -> Option<usize> {
-        self.row_terminal(item)
-            .or_else(|| self.last_shown(item))
+        self.last_shown(item)
             .filter(|&id| self.contains(id))
-            // Prefer one shown here to a desktop in its own window.
             .or_else(|| self.of(item).find(|s| !s.own_window).map(|s| s.id))
             .or_else(|| self.of(item).next().map(|s| s.id))
     }
 
-    /// Ctrl+Tab (`forward`) and Ctrl+Shift+Tab: the next Session in sidebar order, the items'
-    /// order given. A desktop in its own window isn't shown here: showing it only raises that
+    /// Ctrl+Tab (`forward`) and Ctrl+Shift+Tab: the next of the shown item's open Sessions in
+    /// tab order. A desktop in its own window isn't shown here: showing it only raises that
     /// window, so the cycle would stop on it.
-    pub fn cycle(&self, items: &[ItemKey], forward: bool) -> Option<usize> {
-        let order: Vec<usize> = items.iter().flat_map(|item| self.of(item).filter(|s| !s.own_window).map(|s| s.id)).collect();
+    pub fn cycle(&self, tabs: &[Tab], forward: bool) -> Option<usize> {
+        let order: Vec<usize> =
+            tabs.iter().filter_map(|tab| tab.session()).filter(|&id| self.get(id).is_some_and(|s| !s.own_window)).collect();
         if order.is_empty() {
             return None;
         }
-        let pos = self.active.and_then(|a| order.iter().position(|&id| id == a)).unwrap_or(0);
+        let Some(pos) = self.active.and_then(|a| order.iter().position(|&id| id == a)) else { return Some(order[0]) };
         let next = if forward { (pos + 1) % order.len() } else { (pos + order.len() - 1) % order.len() };
         Some(order[next])
     }
@@ -732,8 +791,8 @@ impl<P> Sessions<P> {
 
 /// Restore tabs on start.
 impl<P> Sessions<P> {
-    /// The terminal tabs open now, in tab order, and which was shown. Remote Desktops aren't
-    /// kept.
+    /// The terminals and Files Sessions open now, in the order they were opened, and which
+    /// was shown. Remote Desktops aren't kept.
     pub fn tabs(&self) -> OpenTabs {
         let mut tabs = OpenTabs::default();
         for entry in &self.entries {
@@ -741,6 +800,9 @@ impl<P> Sessions<P> {
             let tab = match (&entry.kind, &entry.item) {
                 (SessionKind::Ssh { .. }, ItemKey::Host { project, host }) => {
                     SavedTab::Host { project: project.clone(), host: host.clone(), name }
+                }
+                (SessionKind::Files { .. }, ItemKey::Host { project, host }) => {
+                    SavedTab::Files { project: project.clone(), host: host.clone(), name }
                 }
                 (SessionKind::Local { .. }, ItemKey::Shell { project, name: shell }) => {
                     SavedTab::Shell { project: project.clone(), shell: shell.clone(), name }
@@ -773,7 +835,6 @@ impl<'a, P> IntoIterator for &'a Sessions<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Protocol;
 
     fn host(name: &str) -> ItemKey {
         ItemKey::Host { project: "p".into(), host: name.into() }
@@ -1376,41 +1437,6 @@ mod tests {
     }
 
     #[test]
-    fn an_item_lists_its_sessions_once_it_has_several_or_a_desktop() {
-        let mut sessions = Sessions::default();
-        let web = host("web01");
-        let ids = |list: Vec<&Entry<()>>| list.iter().map(|s| s.id()).collect::<Vec<_>>();
-        let terminal = open(&mut sessions, &web, ssh("web01"));
-        assert!(sessions.listed(&web).is_empty());
-        assert_eq!(sessions.row_terminal(&web), None);
-        // The row stays the Host's terminal; the desktop gets a row of its own.
-        let desktop = open(&mut sessions, &web, rdp("web01"));
-        assert_eq!(ids(sessions.listed(&web)), vec![desktop]);
-        assert_eq!(sessions.row_terminal(&web), Some(terminal));
-        // Two terminals: every Session is listed.
-        let second = open(&mut sessions, &web, ssh("web01"));
-        assert_eq!(ids(sessions.listed(&web)), vec![terminal, desktop, second]);
-        assert_eq!(sessions.row_terminal(&web), None);
-        // A lone desktop is listed too, so it never passes for the Host's terminal.
-        let mut lone = Sessions::default();
-        let only = open(&mut lone, &web, rdp("web01"));
-        assert_eq!(ids(lone.listed(&web)), vec![only]);
-    }
-
-    #[test]
-    fn clicking_an_items_row_shows_its_terminal_or_the_session_last_shown() {
-        let mut sessions = Sessions::default();
-        let web = host("web01");
-        let terminal = open(&mut sessions, &web, ssh("web01"));
-        let desktop = open(&mut sessions, &web, rdp("web01"));
-        sessions.activate(desktop);
-        assert_eq!(sessions.item_session(&web), Some(terminal), "the row is the terminal beside its listed desktop");
-        let second = open(&mut sessions, &web, ssh("web01"));
-        sessions.activate(second);
-        assert_eq!(sessions.item_session(&web), Some(second));
-    }
-
-    #[test]
     fn a_session_failed_when_it_ends_before_connecting() {
         let mut sessions = Sessions::default();
         let id = open(&mut sessions, &host("web01"), ssh("web01"));
@@ -1428,20 +1454,6 @@ mod tests {
     }
 
     #[test]
-    fn listed_sessions_keep_their_order_while_switching_between_them() {
-        let mut sessions = Sessions::default();
-        let web = host("web01");
-        let first = open(&mut sessions, &web, ssh("web01"));
-        let second = open(&mut sessions, &web, ssh("web01"));
-        let desktop = open(&mut sessions, &web, SessionKind::Desktop { host_id: "web01".into(), protocol: crate::model::Protocol::Vnc });
-        let order = |sessions: &Sessions<()>| sessions.listed(&web).iter().map(|s| s.id()).collect::<Vec<_>>();
-        for shown in [second, desktop, first, second] {
-            sessions.activate(shown);
-            assert_eq!(order(&sessions), [first, second, desktop]);
-        }
-    }
-
-    #[test]
     fn clicking_an_items_row_prefers_a_session_shown_here_to_a_desktop_in_its_own_window() {
         let mut sessions = Sessions::default();
         let web = host("web01");
@@ -1451,22 +1463,134 @@ mod tests {
         assert_eq!(sessions.item_session(&web), Some(here));
     }
 
+    fn files(host: &str) -> SessionKind {
+        SessionKind::Files { host_id: host.into() }
+    }
+
     #[test]
-    fn ctrl_tab_follows_the_sidebar_and_skips_desktops_in_their_own_window() {
+    fn each_kind_has_a_main_session_and_numbers_the_others() {
         let mut sessions = Sessions::default();
-        let (web, db) = (host("web01"), host("db01"));
-        let db1 = open(&mut sessions, &db, ssh("db01"));
+        let web = host("web01");
+        let terminal = open(&mut sessions, &web, ssh("web01"));
+        let browse = open(&mut sessions, &web, files("web01"));
+        let second = open(&mut sessions, &web, ssh("web01"));
+        let more = open(&mut sessions, &web, files("web01"));
+        let number = |id| sessions.get(id).unwrap().number();
+        assert_eq!([number(terminal), number(browse), number(second), number(more)], [1, 1, 2, 2]);
+        assert!(sessions.get(terminal).unwrap().is_main() && !sessions.get(second).unwrap().is_main());
+        assert_eq!(label(&sessions, browse), "web01 · Files");
+        assert_eq!(label(&sessions, more), "web01 · Files 2");
+        assert_eq!(sessions.main_of(&web, Protocol::Sftp), Some(browse));
+    }
+
+    #[test]
+    fn a_kind_opened_again_after_its_main_closed_is_its_main_again() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
+        let first = open(&mut sessions, &web, ssh("web01"));
+        let second = open(&mut sessions, &web, ssh("web01"));
+        close(&mut sessions, first);
+        assert_eq!(sessions.main_of(&web, Protocol::Ssh), None);
+        let again = open(&mut sessions, &web, ssh("web01"));
+        assert_eq!(sessions.main_of(&web, Protocol::Ssh), Some(again));
+        assert_eq!(label(&sessions, again), "web01");
+        assert_eq!(sessions.get(second).unwrap().number(), 2);
+        // The next other one doesn't take a number still in use.
+        let third = open(&mut sessions, &web, ssh("web01"));
+        assert_eq!(sessions.get(third).unwrap().number(), 3);
+    }
+
+    #[test]
+    fn an_items_tabs_are_its_kinds_in_order_each_followed_by_its_others() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
+        let browse = open(&mut sessions, &web, files("web01"));
+        let terminal = open(&mut sessions, &web, ssh("web01"));
+        let second = open(&mut sessions, &web, ssh("web01"));
+        let offers = [Protocol::Ssh, Protocol::Sftp, Protocol::Rdp];
+        assert_eq!(
+            sessions.tabs_of(&web, &offers),
+            vec![
+                Tab::Main { protocol: Protocol::Ssh, session: Some(terminal) },
+                Tab::Extra { protocol: Protocol::Ssh, session: second },
+                Tab::Main { protocol: Protocol::Sftp, session: Some(browse) },
+                Tab::Main { protocol: Protocol::Rdp, session: None },
+            ]
+        );
+        // A kind the Host no longer offers keeps its tab while its main Session is open.
+        assert_eq!(sessions.tabs_of(&web, &[Protocol::Rdp]).len(), 4);
+        close(&mut sessions, browse);
+        assert_eq!(sessions.tabs_of(&web, &[Protocol::Rdp]).len(), 3);
+    }
+
+    #[test]
+    fn a_tab_is_named_by_its_kind_and_number_or_the_name_it_was_given() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
+        let terminal = open(&mut sessions, &web, ssh("web01"));
+        let second = open(&mut sessions, &web, ssh("web01"));
+        let tabs = sessions.tabs_of(&web, &[Protocol::Ssh, Protocol::Sftp]);
+        let names: Vec<String> = tabs.iter().map(|tab| sessions.tab_label(&web, *tab).to_string()).collect();
+        assert_eq!(names, ["Terminal", "Terminal 2", "Files"]);
+        sessions.set_name(second, Some("logs".into()));
+        assert_eq!(sessions.tab_label(&web, Tab::Extra { protocol: Protocol::Ssh, session: second }), "logs");
+        let shell = ItemKey::Shell { project: None, name: "pwsh".into() };
+        let local = sessions.add(shell.clone(), SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
+        let other = sessions.add(shell.clone(), SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
+        assert_eq!(sessions.tab_label(&shell, Tab::Main { protocol: Protocol::Ssh, session: Some(local) }), "pwsh");
+        assert_eq!(sessions.tab_label(&shell, Tab::Extra { protocol: Protocol::Ssh, session: other }), "pwsh 2");
+        assert_eq!(sessions.tab_label(&web, Tab::Main { protocol: Protocol::Ssh, session: Some(terminal) }), "Terminal");
+    }
+
+    #[test]
+    fn clicking_an_items_row_shows_the_session_last_shown() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
+        let terminal = open(&mut sessions, &web, ssh("web01"));
+        assert_eq!(sessions.item_session(&web), Some(terminal), "nothing shown yet: its first");
+        let desktop = open(&mut sessions, &web, rdp("web01"));
+        sessions.activate(desktop);
+        assert_eq!(sessions.item_session(&web), Some(desktop));
+        sessions.activate(terminal);
+        assert_eq!(sessions.item_session(&web), Some(terminal));
+    }
+
+    #[test]
+    fn ctrl_tab_goes_through_the_items_open_tabs_and_skips_desktops_in_their_own_window() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
         let away = open(&mut sessions, &web, rdp("web01"));
-        let web1 = open(&mut sessions, &web, ssh("web01"));
+        let browse = open(&mut sessions, &web, files("web01"));
+        let terminal = open(&mut sessions, &web, ssh("web01"));
         sessions.detach(away);
-        let order = [web.clone(), db.clone()];
-        assert_eq!(sessions.cycle(&order, true), Some(db1), "nothing shown: from the first");
-        sessions.activate(web1);
-        assert_eq!(sessions.cycle(&order, true), Some(db1));
-        assert_eq!(sessions.cycle(&order, false), Some(db1));
-        sessions.activate(db1);
-        assert_eq!(sessions.cycle(&order, true), Some(web1));
-        assert_eq!(Sessions::<()>::default().cycle(&order, true), None);
+        let tabs = sessions.tabs_of(&web, &[Protocol::Ssh, Protocol::Sftp, Protocol::Rdp, Protocol::Vnc]);
+        assert_eq!(sessions.cycle(&tabs, true), Some(terminal), "nothing shown: from the first");
+        sessions.activate(terminal);
+        assert_eq!(sessions.cycle(&tabs, true), Some(browse));
+        assert_eq!(sessions.cycle(&tabs, false), Some(browse));
+        sessions.activate(browse);
+        assert_eq!(sessions.cycle(&tabs, true), Some(terminal), "around, past the desktop in its own window");
+        assert_eq!(Sessions::<()>::default().cycle(&[Tab::Main { protocol: Protocol::Ssh, session: None }], true), None);
+    }
+
+    #[test]
+    fn a_main_session_moved_where_its_kind_has_one_becomes_another() {
+        let mut sessions = Sessions::default();
+        let (from, to) = (host("web01"), ItemKey::Host { project: "q".into(), host: "web01".into() });
+        let there = open(&mut sessions, &to, files("web01"));
+        let moved = open(&mut sessions, &from, files("web01"));
+        sessions.move_item(&from, &to, "web01", None);
+        assert_eq!(sessions.main_of(&to, Protocol::Sftp), Some(there));
+        assert_eq!(sessions.get(moved).unwrap().number(), 2);
+        assert_eq!(label(&sessions, moved), "web01 · Files 2");
+    }
+
+    #[test]
+    fn the_saved_tabs_keep_files_sessions() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
+        open(&mut sessions, &web, files("web01"));
+        assert_eq!(sessions.tabs().tabs, vec![SavedTab::Files { project: "p".into(), host: "web01".into(), name: None }]);
     }
 
     #[test]

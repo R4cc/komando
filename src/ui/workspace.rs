@@ -1,7 +1,7 @@
 //! The main window: unlock screen, Project sidebar with its Sessions, the active terminal,
 //! quick connect, and the small forms for adding Projects and Hosts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -30,7 +30,7 @@ use crate::ui::popup::item as menu_item;
 use crate::ui::terminal_view::{TerminalEvent, TerminalView};
 use crate::ui::transfers::{Activity, Transfers, TransfersChanged};
 use crate::ui::widgets::{
-    Busy, BusyPhase, ButtonKind, ISLAND_GAP, MenuTrigger, badge, busy_done, button, close_button, icon_button, icon_el, icon_text_button, island,
+    ButtonKind, ISLAND_GAP, MenuTrigger, badge, button, close_button, icon_button, icon_el, icon_text_button, island,
     connection_indicator, is_artwork, password_input, progress_ring, row_action_button, section_label, shell_icon_color, spinner, status_dot, wordmark,
 };
 use crate::vault::{Credential, Secret, Vault};
@@ -118,10 +118,6 @@ const SIDEBAR_PEEK_OUTSIDE: f32 = 200.;
 /// Leave a usable terminal beside the navigation, including at the minimum window size.
 /// Where a Host's icon sits in the sidebar, from the left of its row.
 const NESTED_INDENT: f32 = 28.;
-/// How tall a Session's row under its Host is in the sidebar.
-const SESSION_ROW_HEIGHT: f32 = 30.;
-/// How long the tree line's branch to a Session's row is.
-const SESSION_BRANCH: f32 = 10.;
 /// How far a Host row's highlight starts inside its Project row's.
 const NESTED_INSET: f32 = 14.;
 /// The width of the slots at a sidebar row's end (its state, a fold chevron), and the room
@@ -145,14 +141,6 @@ impl Render for SidebarDivider {
     }
 }
 
-/// What is dragged while resizing a Session's file browser (drawn as nothing).
-struct SftpDivider(usize);
-
-impl Render for SftpDivider {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
 /// Height of Komando's own title bar (and of its window buttons).
 const TITLE_BAR_HEIGHT: f32 = 40.;
 /// macOS draws its own close, minimize and zoom buttons (the traffic lights) at the top left
@@ -172,8 +160,29 @@ const WIDE_FORM_MIN_WINDOW: f32 = forms::WIDE_FORM_WIDTH + 60.;
 enum SessionKind {
     Ssh { host_id: String },
     Local { shell: LocalShell },
+    /// A Host's files over SFTP, on a connection of its own without a shell.
+    Files { host_id: String },
     /// A Host's Remote Desktop over RDP or VNC.
     Desktop { host_id: String, protocol: Protocol },
+}
+
+impl SessionKind {
+    /// Which of its item's tabs it belongs to: a Local Shell's are terminals.
+    fn protocol(&self) -> Protocol {
+        match self {
+            SessionKind::Ssh { .. } | SessionKind::Local { .. } => Protocol::Ssh,
+            SessionKind::Files { .. } => Protocol::Sftp,
+            SessionKind::Desktop { protocol, .. } => *protocol,
+        }
+    }
+
+    /// The Host it connects to; `None` for a Local Shell.
+    fn host_id(&self) -> Option<&str> {
+        match self {
+            SessionKind::Ssh { host_id } | SessionKind::Files { host_id } | SessionKind::Desktop { host_id, .. } => Some(host_id),
+            SessionKind::Local { .. } => None,
+        }
+    }
 }
 
 /// What a Session shows: a terminal, or a Remote Desktop.
@@ -222,17 +231,17 @@ enum ItemKey {
     Shell { project: Option<String>, name: String },
 }
 
-/// A row of the sidebar list: what it shows, by position in the Library. `sessions` (the
-/// Session rows shown under the item) is part of it because they make the row taller.
+/// A row of the sidebar list: what it shows, by position in the Library. An item's Sessions
+/// are tabs in the title bar, not rows (ADR 0020).
 #[derive(Clone, PartialEq)]
 enum SidebarRow {
-    Shell { index: usize, sessions: usize },
+    Shell { index: usize },
     ProjectsHeader,
     NoProjects,
     Project { index: usize },
     FirstHost { project: usize },
-    Host { project: usize, host: usize, sessions: usize },
-    ProjectShell { project: usize, shell: usize, sessions: usize },
+    Host { project: usize, host: usize },
+    ProjectShell { project: usize, shell: usize },
 }
 
 /// A row in the sidebar. Shared, as a row's handlers each keep a copy and a Project lists
@@ -291,22 +300,19 @@ struct PickerResult {
 /// What an item's sidebar row shows (see `Workspace::item_state`).
 struct ItemState<'a> {
     sessions: Vec<&'a SessionEntry>,
-    /// The Sessions with rows of their own under the item's.
-    listed: Vec<&'a SessionEntry>,
-    grouped: bool,
-    expanded: bool,
-    /// The Session last shown for it.
-    shown: Option<usize>,
-    /// The Session the row itself stands for, if it stands for one.
+    /// The Session the row stands for: the item's only one.
     main: Option<&'a SessionEntry>,
+    /// One of its Sessions is in the other half of the split shown.
     beside: bool,
-    /// The Session beside the row's in the remembered split, shown or not (see `split_link`).
+    /// The Session beside one of its own in the remembered split, shown or not (see
+    /// `split_link`).
     linked: Option<usize>,
     status: Option<Status>,
     live: bool,
     busy: bool,
-    /// The connection it stands for failed to connect: ringed in red.
+    /// It couldn't connect: ringed in red.
     failed: bool,
+    /// One of its Sessions is shown.
     active: bool,
 }
 
@@ -318,13 +324,8 @@ struct SessionParts {
     view: SessionView,
     /// The terminal's title (set by the shell), copied here like the status.
     title: SharedString,
-    /// The SFTP file browser beside the terminal (SSH Sessions). Kept while hidden, so it
-    /// opens again where it was.
+    /// A Files Session's file browser, shown in place of its connection log once connected.
     browser: Option<Entity<FileBrowser>>,
-    sftp_open: bool,
-    /// The browser's work under way: the title bar's SFTP button turns a loader, then shows a
-    /// check. Copied from the browser when it changes, so rendering never reads the browser.
-    sftp_busy: Busy,
     /// Opened before any terminal pane was laid out: the shell starts once one is, at its size.
     waiting_for_size: bool,
     /// SSH: the Host's address as it connected (see `history::address_label`). Commands go
@@ -335,7 +336,6 @@ struct SessionParts {
     window: Option<gpui::AnyWindowHandle>,
     _subscription: Subscription,
     _browser_subscription: Option<Subscription>,
-    _browser_observer: Option<Subscription>,
 }
 
 impl SessionParts {
@@ -346,15 +346,18 @@ impl SessionParts {
             view,
             title: label.clone(),
             browser: None,
-            sftp_open: false,
-            sftp_busy: Busy::default(),
             waiting_for_size: false,
             history_on: None,
             window: None,
             _subscription: subscription,
             _browser_subscription: None,
-            _browser_observer: None,
         }
+    }
+
+    /// A Files Session showing its files: connected. Before that, and once it drops, its
+    /// connection log shows instead, with its questions and how it ended.
+    fn browsing(&self, status: &Status) -> Option<&Entity<FileBrowser>> {
+        self.browser.as_ref().filter(|_| matches!(status, Status::Connected))
     }
 }
 
@@ -407,7 +410,8 @@ enum ConfirmAction {
 
 /// What waits for the Vault: done once the master password is entered.
 enum Pending {
-    Open { project_id: String, host_id: String },
+    /// Open a Host's terminal (`Protocol::Ssh`) or its files (`Protocol::Sftp`).
+    Open { project_id: String, host_id: String, protocol: Protocol },
     /// Reconnect a dropped SSH Session that signs in with a saved Credential.
     Reconnect { session: usize },
     /// Connect a Remote Desktop Session whose password is in the Vault.
@@ -435,7 +439,7 @@ pub struct Startup {
     pub active: Option<usize>,
     /// Open the Settings page at this section (used for screenshots).
     pub settings: Option<SettingsSection>,
-    /// Screenshot tooling: show the active Session's file browser after opening Sessions.
+    /// Screenshot tooling: show the active Host's files after opening Sessions.
     pub show_files: bool,
     /// A Local Shell to open: its Project's id (`None` when standalone) and name. Passed by the
     /// Komando that asked for this one to run the shell as administrator.
@@ -496,6 +500,10 @@ pub struct Workspace {
     presentation_slider: Option<Entity<SliderState>>,
     /// The menu behind the title bar's ☰ button.
     main_menu: crate::ui::popup::Popup,
+    /// The menu of the + after the title bar's tabs.
+    tab_menu: crate::ui::popup::Popup,
+    /// The + menu was open when the button was pressed: the click only closes it.
+    tab_menu_open_at_press: bool,
     /// The ☰ menu was open when the mouse went down on its button. The press itself closes
     /// the menu (it is a click outside it), so the click that follows must not reopen it.
     main_menu_open_at_press: bool,
@@ -549,19 +557,17 @@ pub struct Workspace {
     /// The terminal pane's size, as last laid out. A new Session's shell starts at this size
     /// instead of a guess, so it isn't resized (and repainted) straight after it starts.
     pane_size: Option<session::GridSize>,
-    /// Sidebar items whose Sessions are folded away under the item's row.
-    collapsed_items: HashSet<ItemKey>,
     overlay: Option<Overlay>,
     toast: Option<(SharedString, Instant)>,
     last_activity: SystemTime,
     /// Last activity and policy written to the Windows-protected unlock file.
     remembered_unlock: Option<(SystemTime, u32)>,
     focus: FocusHandle,
-    /// Downloads and uploads from every file browser (the sidebar's Transfers entry).
+    /// Downloads and uploads from every Files Session (the sidebar's Transfers entry).
     transfers: Entity<Transfers>,
     favorites: Entity<FavoriteStore>,
-    /// The divider between terminal and file browser is being dragged.
-    sftp_resizing: bool,
+    /// A `cd` for the next terminal connected for an item: "Terminal here" in its files.
+    cd_on_open: Option<(ItemKey, String)>,
     /// The divider between the two panes of a split is being dragged.
     split_resizing: bool,
     /// The last key handed to a jump host row in a form (see `forms::jump_hosts::JumpRow`).
@@ -734,6 +740,8 @@ impl Workspace {
             font_slider: None,
             presentation_slider: None,
             main_menu: Default::default(),
+            tab_menu: Default::default(),
+            tab_menu_open_at_press: false,
             main_menu_open_at_press: false,
             forwards_menu: Default::default(),
             forwards_menu_session: None,
@@ -759,7 +767,6 @@ impl Workspace {
             tear_off: None,
             native_drag: None,
             pane_size: None,
-            collapsed_items: HashSet::new(),
             overlay: None,
             toast: None,
             last_activity: SystemTime::now(),
@@ -768,7 +775,7 @@ impl Workspace {
             update,
             transfers,
             favorites,
-            sftp_resizing: false,
+            cd_on_open: None,
             split_resizing: false,
             next_jump_row: 0,
             import: import::ImportFlow::default(),
@@ -879,23 +886,8 @@ impl Workspace {
             self.highlights_expanded = self.highlights.first().map(|s| s.id.clone());
             self.open_settings(section, window, cx);
         }
-        if startup.show_files && let Some(id) = self.sessions.active() {
-            // The demo connection signs in asynchronously; the normal SFTP action remains
-            // unavailable until then. Wait for it instead of changing production behavior.
-            cx.spawn_in(window, async move |this, cx| {
-                for _ in 0..100 {
-                    let finished = this.update_in(cx, |this, window, cx| {
-                        let Some(entry) = this.sessions.iter().find(|entry| entry.id() == id) else { return true };
-                        match entry.status() {
-                            Status::Connected => { this.toggle_sftp(id, window, cx); true }
-                            Status::Disconnected(_) => true,
-                            Status::Connecting => false,
-                        }
-                    }).unwrap_or(true);
-                    if finished { break; }
-                    cx.background_executor().timer(Duration::from_millis(50)).await;
-                }
-            }).detach();
+        if startup.show_files {
+            self.toggle_files(window, cx);
         }
     }
 
@@ -1031,8 +1023,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CopyOutputFile, _, cx| this.copy_output_file(cx)))
             .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock_vault(cx)))
             .on_action(cx.listener(|this, _: &ToggleSftp, window, cx| {
-                if let Some(id) = this.sessions.active().filter(|_| !this.modal_open(cx)) {
-                    this.toggle_sftp(id, window, cx);
+                if !this.modal_open(cx) {
+                    this.toggle_files(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
@@ -1061,11 +1053,6 @@ impl Render for Workspace {
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, window, cx| {
                 this.finish_tear_off(window, cx);
-            }))
-            .on_drop(cx.listener(|this, _: &SftpDivider, _, cx| {
-                this.sftp_resizing = false;
-                this.save_settings(cx);
-                cx.notify();
             }))
             .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<SidebarDivider>, window, cx| {
                 if this.sidebar_resizing {
@@ -1163,31 +1150,11 @@ impl Render for Workspace {
             .children(self.render_overlay(f32::from(window.bounds().size.width) >= WIDE_FORM_MIN_WINDOW, p, cx))
             .children(self.render_prompt_modal(p, cx))
             .children(self.main_menu.render())
+            .children(self.tab_menu.render())
             .children(self.forwards_menu.render())
             .children(toast)
             .children(frame)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod session_row_label_tests {
-    use super::session_row_label;
-    use crate::model::Protocol;
-
-    #[test]
-    fn says_which_session_it_is() {
-        assert_eq!(session_row_label(None, None, 2, None), "Session 2");
-        assert_eq!(session_row_label(Some(Protocol::Vnc), None, 1, Some(5901)), "Display 1");
-        assert_eq!(session_row_label(Some(Protocol::Vnc), None, 1, Some(5900)), "Display 0");
-        assert_eq!(session_row_label(Some(Protocol::Vnc), None, 1, Some(15900)), "VNC desktop");
-        assert_eq!(session_row_label(Some(Protocol::Rdp), None, 1, Some(3389)), "RDP desktop");
-    }
-
-    #[test]
-    fn a_given_name_or_shell_title_comes_first() {
-        assert_eq!(session_row_label(Some(Protocol::Vnc), Some("Monitoring"), 1, Some(5902)), "Monitoring");
-        assert_eq!(session_row_label(None, Some("ops@web01: ~/atlas"), 2, None), "ops@web01: ~/atlas");
     }
 }
 

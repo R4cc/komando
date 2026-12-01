@@ -742,7 +742,7 @@ impl Workspace {
             .child(group(
                 p,
                 vec![
-                    step(1, "Choose a remote desktop", "Right-click the host or open its ⋯ menu. RDP and VNC are offered by default; choose Set up RDP… or Set up VNC… to enter its settings. Switch off a protocol in Edit host… → Remote desktop to hide it from the menu."),
+                    step(1, "Choose a remote desktop", "Click + beside the host's tabs at the top, or right-click the host, and choose Set up RDP… or Set up VNC… to enter its settings. Edit host… → Sessions has them too."),
                     step(
                         2,
                         "Set its port and password",
@@ -751,7 +751,7 @@ impl Workspace {
                     step(
                         3,
                         "Open it beside the terminal",
-                        "Right-click the host or open its ⋯ menu and choose Open RDP or Open VNC. The desktop gets a row under the host; click that row or the host to switch between desktop and terminal. Drag the desktop's row out of the sidebar to give it a window of its own, or choose what a click on the host opens in Edit host… → Remote desktop.",
+                        "The desktop is a tab of the host's, next to its terminal and files: click it to open it, or to switch between them. Drag the tab out of the window to give the desktop a window of its own, or choose what a click on the host opens in Edit host… → Sessions.",
                     ),
                 ],
             ))
@@ -797,10 +797,10 @@ impl Workspace {
             .flex_wrap()
             .gap(px(12.))
             .child(tip("search", "Quick connect", Some("Ctrl+Shift+K"), "Find any host or local shell by name, address, user or project. Ctrl+Enter opens another session."))
-            .child(tip("plus", "Several sessions", Some("Ctrl+Shift+T"), "Ctrl+click a host, or hover it and click +, for another terminal on it. Each gets a row under the host; right-click one to rename it."))
+            .child(tip("plus", "Several sessions", Some("Ctrl+Shift+T"), "Ctrl+click a host, or click + beside its tabs, for another terminal on it. Each gets a tab at the top; right-click one to rename it."))
             .child(tip("list-tree", "Sidebar by keyboard", Some("Ctrl+Shift+H"), "Arrows move and fold, Enter connects, Ctrl+Enter opens another session, F2 renames, Shift+F10 opens the menu, Escape goes back."))
-            .child(tip("folder-tree", "File browser", Some("Ctrl+Shift+E"), "Browse, upload and download files over SFTP beside an SSH session."))
-            .child(tip("columns-2", "Split view", None, "Drag a host onto the terminal to open it beside the session you're in."))
+            .child(tip("folder-tree", "Files", Some("Ctrl+Shift+E"), "Browse, upload and download over SFTP in the host's Files tab. Ctrl+Shift+E switches between its terminal and its files."))
+            .child(tip("columns-2", "Split view", None, "Drag a host or a tab onto the terminal to open it beside the session you're in."))
             .child(tip("highlighter", "Highlights", None, "Errors, warnings, addresses and more are colored in the output. Edit the rules in Settings → Highlights."))
             .child(tip("waypoints", "Jump hosts", None, "Reach hosts behind a bastion: add jump hosts in a host's or a project's form."))
             .child(tip("terminal", "Startup commands", None, "Lines Komando types once the shell is ready, such as sudo -i, set per project or host."))

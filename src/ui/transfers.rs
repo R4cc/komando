@@ -586,7 +586,7 @@ impl Transfers {
                     at: Local::now(),
                     error: OpError::new(
                         ErrorKind::Connection,
-                        format!("Not connected. Open the file browser on {} to retry.", t.host),
+                        format!("Not connected. Open the files of {} to retry.", t.host),
                     ),
                 };
                 cx.notify();

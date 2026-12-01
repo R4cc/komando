@@ -112,7 +112,8 @@ impl Workspace {
                 }
                 for job in pending {
                     match job {
-                        Pending::Open { project_id, host_id } => self.open_host(&project_id, &host_id, window, cx),
+                        Pending::Open { project_id, host_id, protocol: Protocol::Sftp } => self.open_files(&project_id, &host_id, window, cx),
+                        Pending::Open { project_id, host_id, .. } => self.open_host(&project_id, &host_id, window, cx),
                         Pending::Reconnect { session } => self.reconnect(session, window, cx),
                         Pending::Desktop { session } => self.connect_desktop(session, window, cx),
                         Pending::SaveDesktop { host_id, protocol, user, password } => {
@@ -140,7 +141,7 @@ impl Workspace {
         self.unlock = None;
         for job in std::mem::take(&mut self.pending) {
             match job {
-                Pending::Open { project_id, host_id } => self.open_host_session(&project_id, &host_id, window, cx),
+                Pending::Open { project_id, host_id, protocol } => self.open_host_session(&project_id, &host_id, protocol, window, cx),
                 Pending::Reconnect { session } => self.reconnect_with(session, false, window, cx),
                 // Connects without the saved password: the desktop asks for one.
                 Pending::Desktop { session } => self.connect_desktop_without_vault(session, window, cx),

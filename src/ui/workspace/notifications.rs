@@ -42,9 +42,7 @@ impl Workspace {
                                     // A notification must never reconnect or select a different
                                     // Session when its original Session has been discarded.
                                     if let Some(entry) = this.sessions.get(id) {
-                                        let (item, project) =
-                                            (entry.item().clone(), entry.project_id().map(str::to_string));
-                                        this.collapsed_items.remove(&item);
+                                        let project = entry.project_id().map(str::to_string);
                                         if let Some(project) = project {
                                             this.set_project_collapsed(&project, false, cx);
                                         }

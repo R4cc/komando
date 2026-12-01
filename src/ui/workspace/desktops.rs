@@ -52,7 +52,6 @@ impl Workspace {
     ) -> usize {
         let name = self.library.host(host_id).map(|h| h.name.clone()).unwrap_or_default();
         let target = self.desktop_target(project_id, host_id, protocol);
-        self.collapsed_items.remove(&item);
         self.set_project_collapsed(project_id, false, cx);
         let kind = SessionKind::Desktop { host_id: host_id.to_string(), protocol };
         let (project, host) = (project_id.to_string(), host_id.to_string());
@@ -161,8 +160,12 @@ impl Workspace {
             let sink = self
                 .sessions
                 .iter()
-                // The Host's SSH Session in any of its Projects: a Host can be in several.
-                .filter(|s| matches!(s.kind(), SessionKind::Ssh { host_id: h } if *h == host_id) && matches!(s.status(), Status::Connected))
+                // The Host's SSH connection in any of its Projects (a Host can be in several):
+                // its terminal's, or its files'.
+                .filter(|s| {
+                    matches!(s.kind(), SessionKind::Ssh { host_id: h } | SessionKind::Files { host_id: h } if *h == host_id)
+                        && matches!(s.status(), Status::Connected)
+                })
                 .find_map(|s| s.ui.view.terminal()?.read(cx).sink());
             match sink {
                 Some(sink) => Route::Ssh { sink, port: remote.port },
@@ -202,11 +205,14 @@ impl Workspace {
         });
     }
 
-    /// A Host's SSH Session just connected: its Remote Desktops waiting to go through it
-    /// connect now. If one was asked for from its own pane, it comes back into view.
+    /// A Host's SSH connection (its terminal's or its files') just connected: its Remote
+    /// Desktops waiting to go through it connect now. If one was asked for from its own pane,
+    /// it comes back into view.
     pub(super) fn ssh_connected(&mut self, ssh_id: usize, window: &mut Window, cx: &mut Context<Self>) {
         // By Host, not sidebar item: the desktop may be under the Host in another Project.
-        let Some(SessionKind::Ssh { host_id }) = self.sessions.get(ssh_id).map(|s| s.kind().clone()) else { return };
+        let Some(SessionKind::Ssh { host_id } | SessionKind::Files { host_id }) = self.sessions.get(ssh_id).map(|s| s.kind().clone()) else {
+            return;
+        };
         let waiting: Vec<usize> = self
             .sessions
             .iter()
@@ -224,17 +230,16 @@ impl Workspace {
         }
     }
 
-    /// Show a Host's terminal: its SSH Session, reconnecting it if it ended, or a new one.
+    /// Show a Host's SSH connection for its desktop to go through: its terminal (the last
+    /// shown, reconnecting it if it ended, or a new one), or its files when it has no terminal.
     pub(super) fn show_terminal_of(&mut self, project_id: &str, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let item = ItemKey::Host { project: project_id.to_string(), host: host_id.to_string() };
-        let ssh = self
-            .sessions
-            .last_shown(&item)
-            .filter(|id| self.sessions.get(*id).is_some_and(|s| matches!(s.kind(), SessionKind::Ssh { .. })))
-            .or_else(|| self.sessions_of(&item).find(|s| matches!(s.kind(), SessionKind::Ssh { .. })).map(|s| s.id()));
-        match ssh {
+        let terminal = self.library.host(host_id).is_none_or(|h| h.offers(Protocol::Ssh));
+        let kind = if terminal { Protocol::Ssh } else { Protocol::Sftp };
+        let last = self.sessions.last_shown(&item).filter(|id| self.sessions.get(*id).is_some_and(|s| s.protocol() == kind));
+        match last {
             Some(id) => self.show_session(id, window, cx),
-            None => self.open_host(project_id, host_id, window, cx),
+            None => self.open_kind(project_id, host_id, kind, false, window, cx),
         }
     }
 

@@ -46,43 +46,12 @@ pub(super) fn focus_ring(radius: gpui::Pixels, p: AppPalette) -> gpui::Div {
 }
 
 /// The title a terminal's shell set, when it says something: not empty, not only the item's
-/// name, and not the program's path (as Windows shells set it). Desktops have none.
+/// name, and not the program's path (as Windows shells set it). Desktops and Files Sessions
+/// have none.
 pub(super) fn useful_title(session: &SessionEntry) -> Option<&str> {
     let title = session.ui.title.trim();
     let useless = title.is_empty() || title == session.label().as_ref() || title.to_ascii_lowercase().ends_with(".exe");
-    (!useless && desktop_protocol(session).is_none()).then_some(title)
-}
-
-/// What a Session's row in the sidebar says, and its tooltip. The row: the name it was given,
-/// else `title` (its shell's, when that tells it from its siblings), else which one it is (see
-/// `session_row_label`). `port` is a desktop's. The tooltip: the name or the shell's title,
-/// with what the Session is and how to rename it.
-pub(super) fn session_row_text(session: &SessionEntry, port: Option<u16>, title: Option<&str>) -> (SharedString, SharedString) {
-    let protocol = desktop_protocol(session);
-    let kind = match protocol {
-        Some(protocol) => format!("Remote desktop ({})", protocol.label()),
-        None => format!("Terminal #{}", session.number()),
-    };
-    let which = session.name().map(|n| n.as_ref()).or(title);
-    let label: SharedString = session_row_label(protocol, which, session.number(), port).into();
-    let tip = match session.name().map(|n| n.as_ref()).or(useful_title(session)) {
-        Some(named) => format!("{named} · {kind} · F2 to rename"),
-        None => format!("{kind} · F2 to rename"),
-    };
-    (label, tip.into())
-}
-
-/// A Session row's label: which one it is, the icon beside it saying what it is. `name` (the
-/// one it was given, or its shell's title) comes first; otherwise a terminal's number
-/// ("Session 2"), a VNC desktop's display ("Display 1", from port 5901), or the protocol
-/// ("RDP desktop", "VNC desktop"), which also tells two desktops of one Host apart.
-pub(super) fn session_row_label(protocol: Option<Protocol>, name: Option<&str>, number: usize, port: Option<u16>) -> String {
-    match (name, protocol, port) {
-        (Some(name), ..) => name.to_string(),
-        (None, Some(Protocol::Vnc), Some(port @ 5900..=5999)) => format!("Display {}", port - 5900),
-        (None, Some(protocol), _) => format!("{} desktop", protocol.label()),
-        (None, None, _) => format!("Session {number}"),
-    }
+    (!useless && matches!(session.kind(), SessionKind::Ssh { .. } | SessionKind::Local { .. })).then_some(title)
 }
 
 /// A segmented control: one choice of several.
