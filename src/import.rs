@@ -353,7 +353,7 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
                 match found.protocol {
                     Protocol::Rdp => host.rdp = Some(desktop),
                     Protocol::Vnc => host.vnc = Some(desktop),
-                    Protocol::Ssh => unreachable!(),
+                    Protocol::Ssh | Protocol::Sftp => unreachable!(),
                 }
                 host.opens = found.protocol;
                 // Desktop users and passwords are independent of SSH and Project defaults.

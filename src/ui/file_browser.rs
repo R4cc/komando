@@ -59,13 +59,11 @@ impl FavoriteStore {
 }
 
 pub enum BrowserEvent {
-    /// The browser's own close button.
-    Close,
     /// "Show hidden files" changed; remembered for new browsers.
     ShowHidden(bool),
     /// Try starting SFTP again (it failed).
     Retry,
-    /// "Jump to here": change the terminal's directory to this folder.
+    /// "Terminal here": take the Host's terminal to this folder.
     JumpTo(String),
 }
 
@@ -239,6 +237,11 @@ pub struct FileBrowser {
     select_after_load: Option<String>,
     /// Optional context-menu entries, set by the workspace from Settings.
     pub menu_extras: MenuExtras,
+    /// The Host has a terminal, for the menu's "Terminal here" to take there.
+    pub terminal: bool,
+    /// Goes up with every `connect` and `disconnected`, so the answer of a connection that was
+    /// since replaced is ignored.
+    connect_seq: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -324,6 +327,8 @@ impl FileBrowser {
             width: 520.,
             select_after_load: None,
             menu_extras: MenuExtras::default(),
+            terminal: false,
+            connect_seq: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -374,6 +379,8 @@ impl FileBrowser {
 
     /// Open SFTP on the Session's connection.
     pub fn connect(&mut self, sink: Option<InputSink>, cx: &mut Context<Self>) {
+        self.connect_seq += 1;
+        let seq = self.connect_seq;
         let Some(answer) = sink.and_then(|s| s.open_sftp()) else {
             self.conn = Conn::Waiting("The session isn't connected. Reconnect it to browse files.".into());
             self.indicator.clear();
@@ -385,6 +392,9 @@ impl FileBrowser {
         cx.spawn(async move |this, cx| {
             let result = answer.await;
             let _ = this.update(cx, |this, cx| {
+                if this.connect_seq != seq {
+                    return;
+                }
                 let ok = matches!(result, Ok(Ok(_)));
                 match result {
                     Ok(Ok(remote)) => {
@@ -405,6 +415,7 @@ impl FileBrowser {
 
     /// The Session's connection ended.
     pub fn disconnected(&mut self, cx: &mut Context<Self>) {
+        self.connect_seq += 1;
         self.conn = Conn::Waiting("The session is disconnected. Reconnect it to browse files.".into());
         self.loading = false;
         self.busy = None;
@@ -1435,9 +1446,9 @@ impl FileBrowser {
         let dir_write = self.dir_access.write;
         let favorites = self.favorites.read(cx).data.clone();
         let host = self.host_id.clone();
-        let extras = self.menu_extras;
+        let (extras, terminal) = (self.menu_extras, self.terminal);
         self.open_popup(position, window, cx, move |menu, _, _| {
-            entry_menu(menu, &view, targets, dir_write, &favorites, &host, extras)
+            entry_menu(menu, &view, targets, dir_write, &favorites, &host, extras, terminal)
         });
     }
 
@@ -1803,10 +1814,6 @@ impl FileBrowser {
                 this.open_folder_menu(event.position(), window, cx);
                 cx.notify();
             })))
-            .child(
-                tool_button("sftp-close", "x", "Close file browser (Ctrl+Shift+E)", true, p)
-                    .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(BrowserEvent::Close))),
-            )
             .into_any_element()
     }
 
@@ -2256,7 +2263,7 @@ impl FileBrowser {
                     let this = browser.read(cx);
                     let targets = this.selection();
                     let favorites = this.favorites.read(cx).data.clone();
-                    entry_menu(menu, &ctx_view, targets, this.dir_access.write, &favorites, &this.host_id, this.menu_extras)
+                    entry_menu(menu, &ctx_view, targets, this.dir_access.write, &favorites, &this.host_id, this.menu_extras, this.terminal)
                 })
                 .into_any_element(),
             );
@@ -3030,6 +3037,7 @@ fn describe(paths: &[String]) -> String {
 }
 
 /// The menu for files and folders (right-click or ⋯).
+#[allow(clippy::too_many_arguments)]
 fn entry_menu(
     mut menu: PopupMenu,
     view: &WeakEntity<FileBrowser>,
@@ -3038,6 +3046,7 @@ fn entry_menu(
     favorites: &Favorites,
     host: &str,
     extras: MenuExtras,
+    terminal: bool,
 ) -> PopupMenu {
     let Some(first) = targets.first().cloned() else { return menu };
     let single = targets.len() == 1;
@@ -3079,7 +3088,9 @@ fn entry_menu(
         .item(item(view, if single { "Copy as path" } else { "Copy as paths" }, None, true, move |this, _, cx| this.copy_paths(p4.clone(), cx)));
     if single {
         let e = first.clone();
-        menu = menu.item(item(view, "Jump to here", None, !(first.is_dir() && first.locked()), move |this, _, cx| this.jump_to(&e, cx)));
+        if terminal {
+            menu = menu.item(item(view, "Terminal here", Some("terminal"), !(first.is_dir() && first.locked()), move |this, _, cx| this.jump_to(&e, cx)));
+        }
         if first.is_dir() {
             let (a, b) = (first.path.clone(), first.path.clone());
             let has_shared = favorites.items.iter().any(|f| f.path == first.path && f.host.is_none());
@@ -3218,7 +3229,7 @@ mod tests {
     #[test]
     fn tool_buttons_are_named_without_their_shortcut() {
         assert_eq!(split_shortcut("Refresh (F5)"), ("Refresh", Some("F5")));
-        assert_eq!(split_shortcut("Close file browser (Ctrl+Shift+E)"), ("Close file browser", Some("Ctrl+Shift+E")));
+        assert_eq!(split_shortcut("New folder (Ctrl+Shift+N)"), ("New folder", Some("Ctrl+Shift+N")));
         assert_eq!(split_shortcut("More"), ("More", None));
         assert_eq!(split_shortcut("Size (bytes) of it"), ("Size (bytes) of it", None));
     }

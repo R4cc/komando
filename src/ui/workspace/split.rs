@@ -26,8 +26,7 @@ use super::{ItemKey, SidebarItem, SidebarRow, Workspace};
 use crate::theme::{AppPalette, Appearance, project_color};
 use crate::ui::widgets::{ISLAND_GAP, ISLAND_RADIUS, icon_el};
 
-/// What is dragged from the sidebar: an item, or one of its Sessions (a row under an item
-/// that has several).
+/// What is dragged: a sidebar item, or one of its Sessions (a tab in the title bar).
 #[derive(Clone)]
 pub(super) struct DraggedItem {
     pub key: ItemKey,
@@ -367,7 +366,7 @@ impl Workspace {
             }
             return;
         }
-        // A Session's row only opens beside another; moving it would take its whole Host,
+        // A Session's tab only opens beside another; moving it would take its whole Host,
         // with every other Session of it, into the other Project.
         if session.is_some() {
             if matches!(&self.drop_target, Some(DropTarget::Project { .. })) {
@@ -483,9 +482,6 @@ impl Workspace {
         let old = ItemKey::Host { project: from.to_string(), host: host_id.to_string() };
         let new = ItemKey::Host { project: to.to_string(), host: host_id.to_string() };
         self.sessions.move_item(&old, &new, &name, None);
-        if self.collapsed_items.remove(&old) {
-            self.collapsed_items.insert(new);
-        }
         // Open the Project it went to, so it can be seen there.
         self.set_project_collapsed(to, false, cx);
         let project = self.library.project(to).map(|p| p.name.clone()).unwrap_or_default();

@@ -19,17 +19,28 @@ impl Workspace {
         self.open_host_form(project_id, Some(host_id), window, cx);
     }
 
-    /// Configure a Remote Desktop without changing the Host until the form is saved.
-    pub(in crate::ui::workspace) fn set_up_desktop(&mut self, project_id: String, host_id: String, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal_open(cx) || !self.library.host(&host_id).is_some_and(|host| host.desktop_enabled(protocol)) {
+    /// Set up a kind of Session the Host doesn't offer yet, without changing the Host until
+    /// the form is saved: a Remote Desktop's settings on their own, or the host form's
+    /// Sessions page with its terminal or files switched on.
+    pub(in crate::ui::workspace) fn set_up_session(&mut self, project_id: String, host_id: String, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open(cx) || self.library.host(&host_id).is_none() {
             return;
         }
         self.open_edit_host(project_id, host_id, window, cx);
         if let Some(form) = self.host_form() {
-            form.desktop_setup = Some(protocol);
-            if let Some(row) = form.desktops.iter_mut().find(|row| row.protocol == protocol) {
-                row.on = true;
-                row.password.update(cx, |field, cx| field.focus(window, cx));
+            match protocol {
+                Protocol::Ssh => form.terminal = true,
+                Protocol::Sftp => form.files = true,
+                desktop => {
+                    form.desktop_setup = Some(desktop);
+                    if let Some(row) = form.desktops.iter_mut().find(|row| row.protocol == desktop) {
+                        row.on = true;
+                        row.password.update(cx, |field, cx| field.focus(window, cx));
+                    }
+                }
+            }
+            if !protocol.is_desktop() {
+                form.tab = FormTab::Sessions;
             }
         }
         cx.notify();
@@ -85,7 +96,9 @@ impl Workspace {
         let icon_query = self.new_icon_query(window, cx);
         let desktops = [Protocol::Rdp, Protocol::Vnc].map(|protocol| {
             let mut row = self.desktop_row(protocol, h.desktop(protocol), window, cx);
-            row.on = h.desktop_enabled(protocol);
+            // On only once it is set up: a desktop switched on by default but never set up
+            // would otherwise be saved with default settings and become a tab.
+            row.on = h.offers(protocol);
             row
         });
         self.overlay = Some(Overlay::HostForm(HostForm {
@@ -110,6 +123,8 @@ impl Workspace {
             run_project_commands: h.run_project_commands,
             highlight: h.highlight,
             clipboard: h.clipboard,
+            terminal: h.terminal,
+            files: h.files,
             desktops,
             desktop_setup: None,
             opens: h.opens_with(),
@@ -205,7 +220,11 @@ impl Workspace {
             form.clipboard,
         );
         let desktop_entries =
-            form.desktops.iter().map(|row| read_desktop_row(row, cx)).collect::<Result<Vec<_>, _>>().map_err(on_tab(FormTab::RemoteDesktop))?;
+            form.desktops.iter().map(|row| read_desktop_row(row, cx)).collect::<Result<Vec<_>, _>>().map_err(on_tab(FormTab::Sessions))?;
+        if !form.terminal && !form.files && form.desktops.iter().all(|row| !row.on) {
+            return Err(on_tab(FormTab::Sessions)("Switch on at least one session: the terminal, files or a remote desktop.".into()));
+        }
+        let (terminal, files) = (form.terminal, form.files);
         let opens = form.opens;
         let desktop_setup = form.desktop_setup;
         let desktop_enabled = form.desktops.each_ref().map(|row| row.on);
@@ -238,6 +257,8 @@ impl Workspace {
         host.highlight = highlight;
         host.clipboard = clipboard;
         host.icon = Some(icon);
+        host.terminal = terminal;
+        host.files = files;
         let mut imported: Vec<CredentialId> = imported.into_iter().collect();
         // Desktop passwords that are replaced or forgotten leave the Vault once nothing uses them.
         let old_desktop_credentials: Vec<CredentialId> =
@@ -259,7 +280,7 @@ impl Workspace {
                     if let Some(password) = new_password {
                         let label = format!("{} ({})", host.name, protocol.label());
                         let locked = "Unlock the vault to save the remote desktop's password.";
-                        let id = self.add_password(label, password, locked, &mut imported).map_err(on_tab(FormTab::RemoteDesktop))?;
+                        let id = self.add_password(label, password, locked, &mut imported).map_err(on_tab(FormTab::Sessions))?;
                         desktop.credential = Some(id);
                     }
                     Some(desktop)
@@ -270,10 +291,14 @@ impl Workspace {
                 _ => host.vnc = desktop,
             }
         }
-        // Take the form's choice, then check it against the desktops just saved: `opens_with`
-        // falls back to SSH when that Remote Desktop is turned off or was removed.
+        // Take the form's choice, then check it against the Sessions just saved: `opens_with`
+        // falls back to the first one offered when that one is switched off.
         host.opens = opens;
         host.opens = host.opens_with();
+        // Setting up one desktop leaves the others as they were, which may be nothing at all.
+        if host.sessions().is_empty() {
+            return Err(on_tab(FormTab::Sessions)("Switch on at least one session: the terminal, files or a remote desktop.".into()));
+        }
         let before = std::mem::take(&mut host.jump_hosts);
 
         let result = self.commit_form(jumps, imported, before, move |library, jumps| {
@@ -332,20 +357,19 @@ impl Workspace {
             FormTab::JumpHosts => self.host_jump_pane(form, project, color, p, cx),
             FormTab::Forwards => self.host_forward_pane(form, project, p, cx),
             FormTab::Terminal => self.host_terminal_pane(form, project, p, cx),
-            FormTab::RemoteDesktop => self.host_desktop_pane(form, p, cx),
+            FormTab::Sessions => self.host_sessions_pane(form, p, cx),
         };
         // The rail says what each page holds, so it is found without opening every page.
         let project_jumps = if form.use_project_jumps { project.map_or(0, |pr| pr.jump_hosts.len()) } else { 0 };
         let project_commands = if form.run_project_commands { project.map_or(0, |pr| pr.startup_commands.len()) } else { 0 };
         let project_forwards = if form.use_project_forwards { project.map_or(0, |pr| pr.port_forwards.len()) } else { 0 };
-        let desktops: Vec<&str> = form.desktops.iter().filter(|row| row.on).map(|row| row.protocol.label()).collect();
+        let sessions = usize::from(form.terminal) + usize::from(form.files) + form.desktops.iter().filter(|row| row.on).count();
         let tabs = FormTab::HOST.map(|tab| {
             let note = match tab {
                 FormTab::JumpHosts => count_note(project_jumps + form.jumps.len()),
                 FormTab::Forwards => count_note(project_forwards + form.forwards.len()),
                 FormTab::Terminal => count_note(project_commands + form.commands.len()),
-                FormTab::RemoteDesktop if desktops.len() == 1 => Some(desktops[0].to_string()),
-                FormTab::RemoteDesktop => count_note(desktops.len()),
+                FormTab::Sessions => count_note(sessions),
                 _ => None,
             };
             (tab, note)

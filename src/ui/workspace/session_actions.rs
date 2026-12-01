@@ -55,36 +55,64 @@ impl Workspace {
             .collect()
     }
 
-    /// How many Session rows show under an item: its listed Sessions, unless folded away.
-    pub(super) fn nested_rows(&self, key: &ItemKey, sessions: usize) -> usize {
-        if sessions == 0 || self.collapsed_items.contains(key) { 0 } else { self.sessions.listed(key).len() }
-    }
-
     pub(super) fn sessions_of(&self, key: &ItemKey) -> impl Iterator<Item = &SessionEntry> {
         self.sessions.of(key)
     }
 
-    /// Clicking a sidebar item: show its Session (reconnecting it in place if it dropped,
-    /// so the earlier output stays above), or connect if it has none. `another` opens an
-    /// additional Session for the same item: for a Host always another terminal, even when a
-    /// click on it opens a Remote Desktop (a Host has one desktop per protocol, opened from
-    /// its menu).
+    /// Clicking a sidebar item: show the Session last shown for it (reconnecting it in place
+    /// if it dropped, so the earlier output stays above), or open its default Session if it
+    /// has none. `another` opens an additional Session for the same item: for a Host another
+    /// terminal, or another of its default kind when it has no terminal.
     pub(super) fn activate_item(&mut self, item: SidebarItem, another: bool, window: &mut Window, cx: &mut Context<Self>) {
         let key = item.key();
-        if !another {
-            // The row is the Host's terminal while its desktops have rows of their own.
-            if let Some(id) = self.sessions.item_session(&key) {
-                self.show_session(id, window, cx);
-                return;
-            }
+        if !another && let Some(id) = self.sessions.item_session(&key) {
+            self.show_session(id, window, cx);
+            return;
         }
         match item {
-            SidebarItem::Host { project, host } => match host.opens_with() {
-                _ if another => self.open_host(&project.id, &host.id, window, cx),
-                Protocol::Ssh => self.open_host(&project.id, &host.id, window, cx),
-                protocol => self.open_desktop(&project.id, &host.id, protocol, window, cx),
-            },
+            SidebarItem::Host { project, host } => {
+                let protocol = if another && host.offers(Protocol::Ssh) { Protocol::Ssh } else { host.opens_with() };
+                self.open_kind(&project.id, &host.id, protocol, another, window, cx)
+            }
             SidebarItem::Shell { project, shell } => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),
+        }
+    }
+
+    /// A Host's Session of one kind (a tab, or its menu): its main Session if it has one,
+    /// shown and reconnected if it dropped, else a new one. `another` opens one more beside
+    /// it, except for a Remote Desktop: a Host has one of each.
+    pub(super) fn open_kind(&mut self, project_id: &str, host_id: &str, protocol: Protocol, another: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let item = ItemKey::Host { project: project_id.to_string(), host: host_id.to_string() };
+        if (!another || protocol.is_desktop())
+            && let Some(id) = self.sessions.main_of(&item, protocol)
+        {
+            // A desktop in its own window is only raised: it reconnects from there.
+            match self.sessions.get(id).is_some_and(|s| s.own_window()) {
+                true => self.activate(id, window, cx),
+                false => self.show_session(id, window, cx),
+            }
+            return;
+        }
+        match protocol {
+            Protocol::Ssh => self.open_host(project_id, host_id, window, cx),
+            Protocol::Sftp => self.open_files(project_id, host_id, window, cx),
+            desktop => self.open_desktop(project_id, host_id, desktop, window, cx),
+        }
+    }
+
+    /// Ctrl+Shift+E: from a Host's terminal (or desktop) to its files, and from its files back
+    /// to its terminal, when the Host offers that.
+    pub(super) fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.active_entry() else { return };
+        let ItemKey::Host { project, host } = entry.item().clone() else { return };
+        let to = if matches!(entry.kind(), SessionKind::Files { .. }) { Protocol::Ssh } else { Protocol::Sftp };
+        match self.library.host(&host) {
+            Some(saved) if saved.offers(to) => self.open_kind(&project, &host, to, false, window, cx),
+            Some(saved) => {
+                let what = if to == Protocol::Sftp { "files" } else { "terminal" };
+                self.show_toast(format!("{} has no {what}. Switch it on in Edit host… → Sessions.", saved.name), cx);
+            }
+            None => {}
         }
     }
 
@@ -96,8 +124,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
-        // A new Session shows under its item even if the item's Sessions were folded away.
-        self.collapsed_items.remove(&item);
         let scrollback = self.settings.scrollback_lines;
         let pointer = self.settings.pointer.clone();
         let highlight = self.highlights_item(&item);
@@ -121,7 +147,7 @@ impl Workspace {
             self.set_project_collapsed(project_id, false, cx);
         }
         let mut made = None;
-        let id = self.sessions.add(item.clone(), kind, base_label, |id, label| {
+        let id = self.sessions.add(item.clone(), kind.clone(), base_label, |id, label| {
             let view = cx.new(|cx| {
                 let mut view = TerminalView::new(label.clone(), scrollback, window, cx);
                 view.pointer = pointer;
@@ -150,15 +176,19 @@ impl Workspace {
                     let changed = this.sessions.set_status(id, status.clone());
                     if let Some(entry) = this.sessions.get_mut(id) {
                         entry.ui.title = view.read(cx).title.clone();
-                        // The file browser follows its terminal's connection.
+                        // A Files Session's browser follows its connection, and takes the
+                        // keyboard from the connection log once it shows.
                         if changed && let Some(browser) = entry.ui.browser.clone() {
                             match status {
-                                Status::Connected if entry.ui.sftp_open => {
+                                Status::Connected => {
                                     let sink = view.read(cx).sink();
                                     browser.update(cx, |b, cx| b.connect(sink, cx));
+                                    if this.sessions.active() == Some(id) {
+                                        cx.defer_in(window, |this, window, cx| this.focus_active(window, cx));
+                                    }
                                 }
                                 Status::Disconnected(_) => browser.update(cx, |b, cx| b.disconnected(cx)),
-                                _ => {}
+                                Status::Connecting => {}
                             }
                         }
                     }
@@ -188,10 +218,9 @@ impl Workspace {
                 },
                 TerminalEvent::Reconnect => this.reconnect(id, window, cx),
                 TerminalEvent::Sized => {
-                    // A new Session opens alone and without a file browser: only a pane laid out
-                    // like that has its size. Half a split would start the next one at half width.
-                    let alone = !this.sessions.shown_split().is_some_and(|s| s.contains(id))
-                        && this.sessions.get(id).is_some_and(|s| !s.ui.sftp_open);
+                    // A new Session opens alone: only a pane laid out like that has its size. Half
+                    // a split would start the next one at half width.
+                    let alone = !this.sessions.shown_split().is_some_and(|s| s.contains(id));
                     if alone {
                         this.pane_size = view.read(cx).measured_size().or(this.pane_size);
                     }
@@ -226,7 +255,9 @@ impl Workspace {
                     // A Host's own Jump Host is edited in that Host's form.
                     Some(HopTarget::Jump(_)) => {
                         let entry = this.sessions.get(id);
-                        if let Some((Some(project_id), SessionKind::Ssh { host_id })) = entry.map(|e| (e.project_id().map(str::to_string), e.kind().clone())) {
+                        if let Some((Some(project_id), Some(host_id))) =
+                            entry.map(|e| (e.project_id().map(str::to_string), e.kind().host_id().map(str::to_string)))
+                        {
                             this.open_edit_host(project_id, host_id, window, cx);
                         }
                     }
@@ -236,6 +267,10 @@ impl Workspace {
             made = Some(view.clone());
             SessionParts::new(SessionView::Terminal(view), label, sub)
         });
+        // A Files Session's browser, shown in place of its connection log once connected.
+        if let SessionKind::Files { host_id } = &kind {
+            self.add_browser(id, host_id, window, cx);
+        }
         // Into the split waiting for it, if any (see `Sessions::add`).
         self.activate(id, window, cx);
         made.expect("Sessions::add builds the payload")
@@ -248,16 +283,25 @@ impl Workspace {
         self.start_when_sized(&view, cx);
     }
 
-    /// Open a new Session for a Host. If any Host on the way has a saved Credential, the
+    /// Open a new terminal for a Host. If any Host on the way has a saved Credential, the
     /// Vault is unlocked first (or skipped, and passwords are asked instead).
     pub(super) fn open_host(&mut self, project_id: &str, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_ssh(project_id, host_id, Protocol::Ssh, window, cx);
+    }
+
+    /// Open a new Files Session for a Host, on a connection of its own, as `open_host` does.
+    pub(super) fn open_files(&mut self, project_id: &str, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_ssh(project_id, host_id, Protocol::Sftp, window, cx);
+    }
+
+    fn open_ssh(&mut self, project_id: &str, host_id: &str, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
         if self.host_needs_unlock(project_id, host_id) {
-            self.pending.push(Pending::Open { project_id: project_id.into(), host_id: host_id.into() });
+            self.pending.push(Pending::Open { project_id: project_id.into(), host_id: host_id.into(), protocol });
             // Opening the host says why, so the popover doesn't.
             self.show_unlock("", window, cx);
             return;
         }
-        self.open_host_session(project_id, host_id, window, cx);
+        self.open_host_session(project_id, host_id, protocol, window, cx);
     }
 
     /// Connecting to the Host from this Project would read the locked Vault (see
@@ -267,11 +311,19 @@ impl Workspace {
     }
 
 
-    pub(super) fn open_host_session(&mut self, project_id: &str, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(resolved) = self.library.resolve(project_id, host_id) else { return };
+    /// A new terminal (`Protocol::Ssh`) or Files Session (`Protocol::Sftp`) for a Host, now.
+    pub(super) fn open_host_session(&mut self, project_id: &str, host_id: &str, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(resolved) = self.library.resolve(project_id, host_id) else {
+            // Nothing opens to take a waiting "Terminal here" `cd`.
+            self.cd_on_open = None;
+            return;
+        };
         let item = ItemKey::Host { project: project_id.to_string(), host: host_id.to_string() };
-        let kind = SessionKind::Ssh { host_id: host_id.to_string() };
-        let view = self.add_session(item, kind.clone(), &resolved.name, window, cx);
+        let kind = match protocol {
+            Protocol::Sftp => SessionKind::Files { host_id: host_id.to_string() },
+            _ => SessionKind::Ssh { host_id: host_id.to_string() },
+        };
+        let view = self.add_session(item, kind, &resolved.name, window, cx);
         self.start_when_sized(&view, cx);
     }
 
@@ -341,7 +393,8 @@ impl Workspace {
                     }
                 }
             }
-            SessionKind::Ssh { host_id } => {
+            SessionKind::Ssh { host_id } | SessionKind::Files { host_id } => {
+                let files_only = matches!(kind, SessionKind::Files { .. });
                 let Some(host) = project_id.and_then(|p| self.library.resolve(p, host_id)) else {
                     view.update(cx, |v, _| v.begin_connect(None, vec![], false));
                     proxy.send(session::SessionEvent::Status(Status::Disconnected("This host is no longer saved.".into())));
@@ -350,7 +403,14 @@ impl Workspace {
                 let cards = (!host.jump_hosts.is_empty()).then(|| {
                     host.jump_hosts.iter().map(|j| jump_card(&j.jump, &host.color)).chain([route_card(&host)]).collect()
                 });
-                view.update(cx, |v, _| v.begin_connect(cards, host.startup_commands.clone(), true));
+                // A terminal opened (or reconnected) by a Files Session's "Terminal here" goes to
+                // its folder once the Host's own Startup Commands have run.
+                let mut startup = if files_only { vec![] } else { host.startup_commands.clone() };
+                let item = self.sessions.iter().find(|s| s.ui.view.terminal() == Some(view)).map(|s| s.item().clone());
+                if !files_only && let Some(item) = item {
+                    startup.extend(self.cd_on_open.take_if(|(waiting, _)| *waiting == item).map(|(_, line)| model::StartupCommand::new(line)));
+                }
+                view.update(cx, |v, _| v.begin_connect(cards, startup, true));
                 let secret = |credential: Option<&str>| {
                     credential.and_then(|id| self.vault.as_ref()?.get(id)).map(|c| c.secret.clone())
                 };
@@ -366,7 +426,9 @@ impl Workspace {
                     })
                     .collect();
                 let history_on = crate::history::address_label(&host.address, host.port);
-                if let Some(entry) = self.sessions.iter_mut().find(|s| s.ui.view.terminal() == Some(view)) {
+                if let Some(entry) = self.sessions.iter_mut().find(|s| s.ui.view.terminal() == Some(view))
+                    && !files_only
+                {
                     entry.ui.history_on = Some(history_on);
                 }
                 let secret = |credential: Option<&str>| {
@@ -379,13 +441,16 @@ impl Workspace {
                     port: host.port,
                     user: host.user,
                 });
+                // Port Forwards and Agent Forwarding open with the Host's terminal (ADR 0015),
+                // not with its files.
                 let target = ssh::Target {
                     hops,
                     known_hosts: self.data_dir.join("known_hosts"),
-                    forwards: host.port_forwards,
+                    forwards: if files_only { vec![] } else { host.port_forwards },
                     agent: session::agent::Agent::from_setting(&self.settings.ssh_agent),
                     host_agent: host.agent,
-                    forward_agent: host.forward_agent,
+                    forward_agent: host.forward_agent && !files_only,
+                    files_only,
                 };
                 Some(ssh::spawn(target, size, term, proxy))
             }
@@ -416,7 +481,7 @@ impl Workspace {
             self.focus_active(window, cx);
             return;
         };
-        if let (true, SessionKind::Ssh { host_id }, Some(project_id)) = (use_vault, &kind, project_id.as_deref())
+        if let (true, SessionKind::Ssh { host_id } | SessionKind::Files { host_id }, Some(project_id)) = (use_vault, &kind, project_id.as_deref())
             && self.host_needs_unlock(project_id, host_id) {
                 // Clicked again while the prompt is up: reconnect once, not twice.
                 if !self.pending.iter().any(|job| matches!(job, Pending::Reconnect { session } if *session == id)) {
@@ -434,7 +499,7 @@ impl Workspace {
     /// What one hop of a Session's way is: one of its Jump Hosts, or the Host at its end.
     pub(super) fn hop_target(&self, session_id: usize, hop: usize) -> Option<HopTarget> {
         let entry = self.sessions.get(session_id)?;
-        let SessionKind::Ssh { host_id } = entry.kind() else { return None };
+        let (SessionKind::Ssh { host_id } | SessionKind::Files { host_id }) = entry.kind() else { return None };
         let project_id = entry.project_id()?;
         let host = self.library.resolve(project_id, host_id)?;
         match host.jump_hosts.get(hop) {
@@ -484,100 +549,69 @@ impl Workspace {
         }
     }
 
-    /// Browse files from the sidebar: show the Session with its file browser open.
-    pub(super) fn show_files(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.activate(id, window, cx);
-        if self.sessions.get(id).is_some_and(|s| !s.ui.sftp_open) {
-            self.toggle_sftp(id, window, cx);
-        }
-    }
-
-    /// Show or hide the SFTP file browser beside an SSH Session's terminal.
-    pub(super) fn toggle_sftp(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.sessions.get_mut(id) else { return };
-        let SessionKind::Ssh { host_id } = entry.kind().clone() else { return };
-        if entry.ui.sftp_open {
-            entry.ui.sftp_open = false;
-            self.focus_active(window, cx);
-            cx.notify();
-            return;
-        }
-        // Not connected (yet): nothing to browse. The title bar's button says so.
-        if !matches!(entry.status(), Status::Connected) {
-            return;
-        }
-        if entry.ui.browser.is_none() {
-            let entry = &*entry;
-            let (label, target) = match entry.project_id().and_then(|p| self.library.resolve(p, &host_id)) {
-                Some(r) => {
-                    let user = r.user.clone().map(|u| format!("{u}@")).unwrap_or_default();
-                    (r.name.clone(), format!("{user}{}:{}", r.address, r.port))
-                }
-                None => (entry.label().to_string(), String::new()),
-            };
-            let (favorites, transfers, show_hidden) = (self.favorites.clone(), self.transfers.clone(), self.settings.sftp_show_hidden);
-            let extras = self.sftp_menu_extras();
-            let browser = cx.new(|cx| {
-                let mut browser = FileBrowser::new(host_id.clone(), label.into(), target.into(), favorites, transfers, show_hidden, window, cx);
-                browser.menu_extras = extras;
-                browser
-            });
-            let sub = cx.subscribe_in(&browser, window, move |this, browser, event: &BrowserEvent, window, cx| match event {
-                BrowserEvent::Close => this.toggle_sftp(id, window, cx),
-                BrowserEvent::ShowHidden(show) => {
-                    this.settings.sftp_show_hidden = *show;
-                    this.save_settings(cx);
-                }
-                BrowserEvent::Retry => {
-                    let sink = this.sessions.get(id).and_then(|s| s.ui.view.terminal()?.read(cx).sink());
+    /// The file browser of Files Session `id`: it connects over the Session's connection once
+    /// that is up.
+    fn add_browser(&mut self, id: usize, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.sessions.get(id) else { return };
+        let (label, target) = match entry.project_id().and_then(|p| self.library.resolve(p, host_id)) {
+            Some(r) => {
+                let user = r.user.clone().map(|u| format!("{u}@")).unwrap_or_default();
+                (r.name.clone(), format!("{user}{}:{}", r.address, r.port))
+            }
+            None => (entry.label().to_string(), String::new()),
+        };
+        let terminal = self.library.host(host_id).is_some_and(|h| h.offers(Protocol::Ssh));
+        let (favorites, transfers, show_hidden) = (self.favorites.clone(), self.transfers.clone(), self.settings.sftp_show_hidden);
+        let extras = self.sftp_menu_extras();
+        let host_id = host_id.to_string();
+        let browser = cx.new(|cx| {
+            let mut browser = FileBrowser::new(host_id, label.into(), target.into(), favorites, transfers, show_hidden, window, cx);
+            browser.menu_extras = extras;
+            browser.terminal = terminal;
+            browser
+        });
+        let sub = cx.subscribe_in(&browser, window, move |this, browser, event: &BrowserEvent, window, cx| match event {
+            BrowserEvent::ShowHidden(show) => {
+                this.settings.sftp_show_hidden = *show;
+                this.save_settings(cx);
+            }
+            BrowserEvent::Retry => match this.sessions.get(id) {
+                Some(entry) if entry.is_live() => {
+                    let sink = entry.ui.view.terminal().and_then(|v| v.read(cx).sink());
                     browser.update(cx, |b, cx| b.connect(sink, cx));
                 }
-                BrowserEvent::JumpTo(dir) => {
-                    let Some(view) = this.sessions.get(id).and_then(|s| s.ui.view.terminal().cloned()) else { return };
-                    let line = file_browser::cd_command(dir);
-                    if view.update(cx, |v, cx| v.run_line(&line, cx)) {
-                        view.update(cx, |v, cx| v.focus_prompt(window, cx));
-                    } else {
-                        browser.update(cx, |b, cx| b.jump_refused(cx));
-                    }
-                }
-            });
-            let observer = cx.observe(&browser, move |this, browser, cx| {
-                let busy = browser.read(cx).indicator();
-                let Some(entry) = this.sessions.get_mut(id) else { return };
-                if entry.ui.sftp_busy != busy {
-                    entry.ui.sftp_busy = busy;
-                    busy.schedule_redraws(cx);
-                    cx.notify();
-                }
-            });
-            let Some(entry) = self.sessions.get_mut(id) else { return };
-            entry.ui.browser = Some(browser);
-            entry.ui._browser_subscription = Some(sub);
-            entry.ui._browser_observer = Some(observer);
-        }
+                Some(_) => this.reconnect(id, window, cx),
+                None => {}
+            },
+            BrowserEvent::JumpTo(dir) => this.terminal_here(id, dir, browser, window, cx),
+        });
         let Some(entry) = self.sessions.get_mut(id) else { return };
-        entry.ui.sftp_open = true;
-        let browser = entry.ui.browser.clone().expect("browser");
-        if matches!(entry.status(), Status::Connected) && !browser.read(cx).is_connected() {
-            let sink = entry.ui.view.terminal().and_then(|v| v.read(cx).sink());
-            browser.update(cx, |b, cx| b.connect(sink, cx));
-        }
-        let handle = browser.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
-        cx.notify();
+        entry.ui.browser = Some(browser);
+        entry.ui._browser_subscription = Some(sub);
     }
 
-    /// Drag the divider between terminal and file browser: the browser takes what is right
-    /// of the pointer, up to the right edge of its pane (`pane`).
-    pub(super) fn resize_sftp(&mut self, x: f32, pane: gpui::Bounds<gpui::Pixels>, cx: &mut Context<Self>) {
-        // The pointer is on the middle of the gap left of the browser card.
-        let right_edge = f32::from(pane.right()) - ISLAND_GAP / 2.;
-        let max = (f32::from(pane.size.width) - 300.).max(320.);
-        let width = (right_edge - x).clamp(320., max);
-        if (width - self.settings.sftp_width).abs() >= 1. {
-            self.settings.sftp_width = width;
-            cx.notify();
+    /// "Terminal here" in Files Session `id`: its Host's terminal goes to `dir`. A terminal
+    /// at its prompt is sent `cd`; without one, a new terminal goes there once signed in.
+    fn terminal_here(&mut self, id: usize, dir: &str, browser: &Entity<FileBrowser>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.sessions.get(id).map(|s| s.item().clone()) else { return };
+        let ItemKey::Host { project, host } = item.clone() else { return };
+        if !self.library.host(&host).is_some_and(|h| h.offers(Protocol::Ssh)) {
+            self.show_toast("This host has no terminal. Switch it on in Edit host… → Sessions.", cx);
+            return;
+        }
+        let line = file_browser::cd_command(dir);
+        let terminal = self.sessions.main_of(&item, Protocol::Ssh).filter(|&t| self.sessions.get(t).is_some_and(|s| s.is_live()));
+        let Some(terminal) = terminal else {
+            // Connecting a terminal first: the line waits for its sign-in (see `start_backend`).
+            self.cd_on_open = Some((item, line));
+            self.open_kind(&project, &host, Protocol::Ssh, false, window, cx);
+            return;
+        };
+        let Some(view) = self.sessions.get(terminal).and_then(|s| s.ui.view.terminal().cloned()) else { return };
+        if view.update(cx, |v, cx| v.run_line(&line, cx)) {
+            self.show_session(terminal, window, cx);
+        } else {
+            browser.update(cx, |b, cx| b.jump_refused(cx));
         }
     }
 
@@ -649,6 +683,12 @@ impl Workspace {
             return;
         }
         if let Some(entry) = self.active_entry() {
+            // A Files Session's browser once connected; before that, its connection log.
+            if let Some(browser) = entry.ui.browsing(entry.status()).cloned() {
+                let handle = browser.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+                return;
+            }
             // The open question's field if it has one, else the terminal or desktop.
             match &entry.ui.view {
                 SessionView::Terminal(view) => view.update(cx, |view, cx| view.focus_prompt(window, cx)),
@@ -1071,9 +1111,12 @@ impl Workspace {
         )
     }
 
+    /// Ctrl+Tab and Ctrl+Shift+Tab: the next (or previous) of the shown item's open Sessions,
+    /// in tab order.
     pub(super) fn cycle(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let items: Vec<ItemKey> = self.sidebar_items().iter().map(|item| item.key()).collect();
-        if let Some(next) = self.sessions.cycle(&items, forward) {
+        let Some(item) = self.active_entry().map(|e| e.item().clone()) else { return };
+        let tabs = self.item_tabs(&item);
+        if let Some(next) = self.sessions.cycle(&tabs, forward) {
             self.activate(next, window, cx);
         }
     }

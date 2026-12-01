@@ -3,25 +3,14 @@
 use super::*;
 
 impl Workspace {
-    /// The sidebar's rows, in order. Kept small (indices, counts) so working it out on every
-    /// frame is cheap; only the rows in view are built into elements.
+    /// The sidebar's rows, in order. Kept small (indices) so working it out on every frame is
+    /// cheap; only the rows in view are built into elements.
     pub(super) fn sidebar_rows(&self) -> Vec<SidebarRow> {
-        // Each item's Sessions, found by borrowed ids: most items have none, and need no key.
-        let mut counts: HashMap<(bool, Option<&str>, &str), (&ItemKey, usize)> = HashMap::new();
-        for s in &self.sessions {
-            let id = match &s.item() {
-                ItemKey::Host { project, host } => (true, Some(project.as_str()), host.as_str()),
-                ItemKey::Shell { project, name } => (false, project.as_deref(), name.as_str()),
-            };
-            counts.entry(id).or_insert((s.item(), 0)).1 += 1;
-        }
-        let nested = |id| counts.get(&id).map_or(0, |&(key, count)| self.nested_rows(key, count));
         let hosts = self.library.host_indices();
         let mut rows = vec![];
         let shells = self.sidebar_shells();
-        for (index, shell) in shells.iter().enumerate() {
-            let sessions = nested((false, None, &shell.name));
-            rows.push(SidebarRow::Shell { index, sessions });
+        for index in 0..shells.len() {
+            rows.push(SidebarRow::Shell { index });
         }
         rows.push(SidebarRow::ProjectsHeader);
         if self.library.projects.is_empty() {
@@ -35,12 +24,10 @@ impl Workspace {
             let start = rows.len();
             for id in &project.hosts {
                 let Some(&host) = hosts.get(id.as_str()) else { continue };
-                let sessions = nested((true, Some(&project.id), id));
-                rows.push(SidebarRow::Host { project: pi, host, sessions });
+                rows.push(SidebarRow::Host { project: pi, host });
             }
-            for (shell, sh) in project.shells.iter().enumerate() {
-                let sessions = nested((false, Some(&project.id), &sh.name));
-                rows.push(SidebarRow::ProjectShell { project: pi, shell, sessions });
+            for shell in 0..project.shells.len() {
+                rows.push(SidebarRow::ProjectShell { project: pi, shell });
             }
             if rows.len() == start {
                 rows.push(SidebarRow::FirstHost { project: pi });
@@ -59,7 +46,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .children(self.render_item(&SidebarItem::Shell { project: None, shell }, p.brand, 8., p, cx))
+                    .child(self.render_item(&SidebarItem::Shell { project: None, shell }, p.brand, 8., p, cx))
                     .into_any_element(),
                 None => div().into_any_element(),
             },
@@ -125,7 +112,7 @@ impl Workspace {
                 let color = project_color(&project.color);
                 let item = SidebarItem::Host { project: Arc::new(project.clone()), host: Arc::new(host.clone()) };
                 div().flex().flex_col().gap(px(2.))
-                    .children(self.render_item(&item, color, NESTED_INDENT, p, cx)).into_any_element()
+                    .child(self.render_item(&item, color, NESTED_INDENT, p, cx)).into_any_element()
             }
             SidebarRow::ProjectShell { project, shell, .. } => {
                 let Some(project) = self.library.projects.get(project) else { return div().into_any_element() };
@@ -133,7 +120,7 @@ impl Workspace {
                 let color = project_color(&project.color);
                 let item = SidebarItem::Shell { project: Some(Arc::new(project.clone())), shell: shell.clone() };
                 div().flex().flex_col().gap(px(2.))
-                    .children(self.render_item(&item, color, NESTED_INDENT, p, cx)).into_any_element()
+                    .child(self.render_item(&item, color, NESTED_INDENT, p, cx)).into_any_element()
             }
         };
         // Every row of a Project's group takes a Host dropped on it (moved to that Project);

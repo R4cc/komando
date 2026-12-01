@@ -90,11 +90,11 @@ pub(super) enum FormTab {
     JumpHosts,
     Forwards,
     Terminal,
-    RemoteDesktop,
+    Sessions,
 }
 
 impl FormTab {
-    const HOST: [FormTab; 6] = [Self::General, Self::SignIn, Self::JumpHosts, Self::Forwards, Self::Terminal, Self::RemoteDesktop];
+    const HOST: [FormTab; 6] = [Self::General, Self::SignIn, Self::JumpHosts, Self::Forwards, Self::Terminal, Self::Sessions];
     const PROJECT: [FormTab; 5] = [Self::General, Self::SignIn, Self::JumpHosts, Self::Forwards, Self::Terminal];
 
     fn label(self) -> &'static str {
@@ -104,7 +104,7 @@ impl FormTab {
             Self::JumpHosts => "Jump hosts",
             Self::Forwards => "Port forwards",
             Self::Terminal => "Terminal",
-            Self::RemoteDesktop => "Remote desktop",
+            Self::Sessions => "Sessions",
         }
     }
 
@@ -115,7 +115,7 @@ impl FormTab {
             Self::JumpHosts => "waypoints",
             Self::Forwards => "arrow-right-left",
             Self::Terminal => "square-terminal",
-            Self::RemoteDesktop => "monitor",
+            Self::Sessions => "layers",
         }
     }
 
@@ -124,7 +124,7 @@ impl FormTab {
         match (self, project) {
             (Self::SignIn, true) => Some("Defaults for its hosts. Each host can set its own instead."),
             (Self::Forwards, false) => Some("Ports carried through its SSH connection while a session is connected."),
-            (Self::RemoteDesktop, _) => Some("RDP and VNC desktops."),
+            (Self::Sessions, _) => Some("What the host opens: its terminal, its files and its remote desktops, each in a tab."),
             _ => None,
         }
     }
@@ -168,11 +168,15 @@ pub(super) struct HostForm {
     highlight: bool,
     /// Programs on it may copy to the clipboard: always, never, or as Settings say (`None`).
     clipboard: Option<bool>,
+    /// Whether it offers a terminal over SSH.
+    terminal: bool,
+    /// Whether it offers its files over SFTP.
+    files: bool,
     /// Its Remote Desktops: RDP, then VNC.
     desktops: [DesktopRow; 2],
     /// Opened from an unconfigured desktop's menu entry: show just that protocol's settings.
     desktop_setup: Option<Protocol>,
-    /// What a click on the Host opens.
+    /// Its default Session: what a click on the Host opens.
     opens: Protocol,
     icon: String,
     icon_query: Entity<InputState>,
@@ -252,7 +256,7 @@ impl UnsavedForm for HostForm {
         let desktops: Vec<_> =
             self.desktops.iter().map(|d| (d.on, &d.saved, d.forget_saved, d.through_ssh)).collect();
         let choices = format!(
-            "{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{desktops:?}|{:?}|{}|{}",
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{desktops:?}|{:?}|{}|{}",
             self.user_source,
             self.sign_in,
             self.agent,
@@ -263,6 +267,8 @@ impl UnsavedForm for HostForm {
             self.run_project_commands,
             self.highlight,
             self.clipboard,
+            self.terminal,
+            self.files,
             self.opens,
             self.icon,
             row_choices(&self.commands, &self.jumps, &self.forwards),

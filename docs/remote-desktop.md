@@ -2,19 +2,19 @@
 
 ## Set one up
 
-A host's right-click and ⋯ menus offer RDP and VNC. Choose a protocol you haven't set up yet to
-set its port, account and vault password. Once it's saved, open it from the same menu.
+Click **+** beside a host's tabs, or right-click the host, and choose **Set up RDP…** or
+**Set up VNC…** to set its port, account and vault password. Once it's saved, the desktop is one
+of the host's tabs.
 
-To change a protocol later, or switch it off to hide it from the menu, edit the host and go to
-**Remote desktop**.
-
-You can also choose what a click on the host opens, for example a desktop for Windows hosts
-that have no SSH.
+To change a protocol later, or switch it off, edit the host and go to **Sessions**. There you can
+also choose what a click on the host opens, and switch off the terminal of Windows hosts that
+have no SSH.
 
 ## Inside Komando
 
-A desktop opens as a session under its host, with keyboard and mouse input, scaling to fit, and
-reconnect.
+A desktop opens as a tab of its host, beside its terminal and files, with keyboard and mouse
+input, scaling to fit, and reconnect. Drag the tab out of the window to give the desktop a
+window of its own.
 
 Text you type arrives as the characters you typed, whatever keyboard layout the remote side
 uses. Shortcuts with Ctrl or Alt (Cmd or Option on a Mac) are sent over RDP as the key that
@@ -23,10 +23,11 @@ Ctrl+Z on a German keyboard is Ctrl+Z there too. VNC sends the character itself.
 
 ## Direct or through SSH
 
-A desktop connects either directly or through a tunnel on the host's SSH session, which reaches
-the desktop port on that same machine. VNC uses the tunnel by default, because classic VNC sends
-screen traffic unencrypted. Connect the SSH session first; a desktop that's waiting for it then
-connects automatically.
+A desktop connects either directly or through a tunnel on the host's SSH connection, which
+reaches the desktop port on that same machine: its terminal's, or its files' if it has no
+terminal. VNC uses the tunnel by default, because classic VNC sends screen traffic unencrypted.
+Connect the terminal (or files) first; a desktop that's waiting for it then connects
+automatically.
 
 ## Shared clipboard
 

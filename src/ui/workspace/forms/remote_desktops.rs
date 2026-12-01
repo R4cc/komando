@@ -1,4 +1,5 @@
-//! The host form's remote desktop cards (RDP and VNC).
+//! The host form's Sessions page: its terminal and files switched on or off, its remote
+//! desktop cards (RDP and VNC), and which of them a click on the Host opens.
 
 use super::*;
 
@@ -48,6 +49,26 @@ pub(super) fn read_desktop_row(row: &DesktopRow, cx: &App) -> Result<Option<(Des
     Ok(Some((desktop, (!password.is_empty()).then_some(password))))
 }
 
+/// The kinds of Session switched on in the host form, in tab order.
+fn form_sessions(form: &HostForm) -> Vec<Protocol> {
+    Protocol::ALL
+        .into_iter()
+        .filter(|protocol| match protocol {
+            Protocol::Ssh => form.terminal,
+            Protocol::Sftp => form.files,
+            desktop => form.desktops.iter().any(|row| row.protocol == *desktop && row.on),
+        })
+        .collect()
+}
+
+/// A Host can't open with a Session it no longer has: the first one left instead.
+fn keep_default_offered(form: &mut HostForm) {
+    let offered = form_sessions(form);
+    if !offered.contains(&form.opens) {
+        form.opens = offered.first().copied().unwrap_or(Protocol::Ssh);
+    }
+}
+
 impl Workspace {
     // ---- remote desktops in the host form ----------------------------------------------
 
@@ -85,33 +106,56 @@ impl Workspace {
         if let Some(form) = self.host_form() {
             change(&mut form.desktops[index]);
             form.error = None;
-            // A Host can't open with a desktop it no longer has.
-            if form.desktops.iter().all(|row| row.protocol != form.opens || !row.on) {
-                form.opens = Protocol::Ssh;
-            }
+            keep_default_offered(form);
         }
     }
 
-    pub(super) fn host_desktop_pane(&self, form: &HostForm, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    /// Switch the Host's terminal (`Protocol::Ssh`) or files on or off in the form.
+    fn toggle_form_session(&mut self, protocol: Protocol) {
+        if let Some(form) = self.host_form() {
+            match protocol {
+                Protocol::Ssh => form.terminal = !form.terminal,
+                _ => form.files = !form.files,
+            }
+            form.error = None;
+            keep_default_offered(form);
+        }
+    }
+
+    pub(super) fn host_sessions_pane(&self, form: &HostForm, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let ssh_card = |protocol: Protocol, on: bool, about: &'static str| {
+            let name = protocol.session_label();
+            let toggle = switch(format!("hf-session-{protocol:?}").into(), name, on, p).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_form_session(protocol);
+                cx.notify();
+            }));
+            group(p, vec![setting_row(p, name, about, toggle.into_any_element())])
+        };
+        let terminal = ssh_card(Protocol::Ssh, form.terminal, "A shell over SSH, with its startup commands and port forwards.");
+        let files = ssh_card(Protocol::Sftp, form.files, "Its files over SFTP, on a connection of their own: also for servers that allow SFTP only.");
         let cards = form.desktops.iter().enumerate().map(|(i, row)| self.desktop_card(i, row, p, cx)).collect::<Vec<_>>();
-        let offered: Vec<Protocol> = form.desktops.iter().filter(|row| row.on).map(|row| row.protocol).collect();
-        let opens = if offered.is_empty() {
-            hint_text("Switch on RDP or VNC to open the host's desktop from its right-click or ⋯ menu.".into(), p)
+        let offered = form_sessions(form);
+        let opens = if offered.len() < 2 {
+            hint_text("Each session switched on is a tab of the host's. With more than one, choose which a click on the host opens.".into(), p)
         } else {
-            let choices: Vec<Protocol> = std::iter::once(Protocol::Ssh).chain(offered).collect();
-            let labels: Vec<(&'static str, bool)> = choices
-                .iter()
-                .map(|protocol| (if protocol.is_ssh() { "Terminal" } else { protocol.label() }, *protocol == form.opens))
-                .collect();
+            let labels: Vec<(&'static str, bool)> = offered.iter().map(|protocol| (protocol.session_label(), *protocol == form.opens)).collect();
             let choice = segmented("hf-opens", &labels, p, cx, move |this, i, _, cx| {
                 if let Some(form) = this.host_form() {
-                    form.opens = choices[i];
+                    form.opens = offered[i];
                 }
                 cx.notify();
             });
-            group(p, vec![setting_row(p, "A click on the host opens", "The others are in its right-click and ⋯ menu.", choice)])
+            group(p, vec![setting_row(p, "A click on the host opens", "The others are tabs beside it, and in its right-click and ⋯ menu.", choice)])
         };
-        div().flex().flex_col().gap(px(14.)).children(cards).child(div().pt(px(6.)).child(opens)).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(terminal)
+            .child(files)
+            .children(cards)
+            .child(div().pt(px(6.)).child(opens))
+            .into_any_element()
     }
 
     /// A Remote Desktop's card: switched on or off in its first row, its settings below.

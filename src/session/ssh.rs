@@ -69,6 +69,9 @@ pub struct Target {
     pub host_agent: AgentUse,
     /// Agent Forwarding to the Host itself. Never to its Jump Hosts.
     pub forward_agent: bool,
+    /// No shell once signed in (a Files Session): the connection only carries SFTP and
+    /// Remote Desktop tunnels, so a server that refuses shells still works.
+    pub files_only: bool,
 }
 
 /// One Host on the way.
@@ -908,8 +911,11 @@ async fn run(
         proxy.send(SessionEvent::Hop { index, step: HopStep::Done });
         handles.push(handle);
     }
-    // Signed in everywhere: the shell starts where the log began.
-    log.clear();
+    // Signed in everywhere: the shell starts where the log began. Without one, the log stays:
+    // it is what a Files Session shows while it isn't browsing.
+    if !target.files_only {
+        log.clear();
+    }
     // Shared with SFTP channels opened on the same connection.
     let handles: Vec<_> = handles.into_iter().map(Arc::new).collect();
     let handle = handles.last().ok_or_else(|| anyhow!("Nothing to connect to."))?;
@@ -929,15 +935,20 @@ async fn run(
             }
         }, move |latency| proxy.send(SessionEvent::Latency(latency))));
     }
-    // Dropped with the Session, which closes every listener and connection.
-    let forwards = start_forwards(handle, &target.forwards, &remote_forwards, &proxy);
-    if target.forward_agent && target.agent.is_none() {
-        log::info!("agent forwarding is on, but there is no SSH agent to forward");
-    }
-    let forward_agent = target.forward_agent && target.agent.is_some();
-    let host = target.hops.last().map(|hop| format!("{}:{}", hop.address, hop.port)).unwrap_or_default();
-    let result = shell(handle, &host, &mut size, &term, &proxy, &log, &mut commands, sudo, host_window, forward_agent).await;
-    drop(forwards);
+    let result = if !target.files_only {
+        // Dropped with the Session, which closes every listener and connection.
+        let forwards = start_forwards(handle, &target.forwards, &remote_forwards, &proxy);
+        if target.forward_agent && target.agent.is_none() {
+            log::info!("agent forwarding is on, but there is no SSH agent to forward");
+        }
+        let forward_agent = target.forward_agent && target.agent.is_some();
+        let host = target.hops.last().map(|hop| format!("{}:{}", hop.address, hop.port)).unwrap_or_default();
+        let result = shell(handle, &host, &mut size, &term, &proxy, &log, &mut commands, sudo, host_window, forward_agent).await;
+        drop(forwards);
+        result
+    } else {
+        without_shell(handle, &proxy, &mut commands).await
+    };
     monitors.shutdown().await;
     // Always end the connection with the terminal, so SFTP channels opened on it end too.
     // A server that stopped answering doesn't hold the tab: the connections drop with `handles`.
@@ -1120,6 +1131,41 @@ async fn shell(
         }
     };
     Ok(reason)
+}
+
+/// A connection without a shell (a Files Session): it serves SFTP channels and tunnels until
+/// it is closed or the server goes away.
+async fn without_shell(handle: &Arc<Handle<Client>>, proxy: &EventProxy, commands: &mut mpsc::UnboundedReceiver<Command>) -> Result<String> {
+    proxy.send(SessionEvent::Status(Status::Connected));
+    // Nothing reads from the connection here, so check now and then that it is still up.
+    let mut check = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            command = commands.recv() => match command {
+                Some(Command::OpenSftp(reply)) => {
+                    let handle = handle.clone();
+                    tokio::spawn(async move {
+                        let _ = reply.send(crate::sftp::Remote::open(handle).await);
+                    });
+                }
+                Some(Command::OpenTunnel { port, reply }) => {
+                    let handle = handle.clone();
+                    tokio::spawn(async move {
+                        let _ = reply.send(open_tunnel(&handle, port).await);
+                    });
+                }
+                // No shell to type into or to size.
+                Some(Command::Input(_)) | Some(Command::Resize(_)) => {}
+                Some(Command::Close) | None => return Ok(super::CLOSED_BY_USER.to_string()),
+                Some(Command::Replace) => return Ok(REPLACED.to_string()),
+            },
+            _ = check.tick() => {
+                if handle.is_closed() {
+                    return Ok("Connection closed.".to_string());
+                }
+            }
+        }
+    }
 }
 
 /// Start the Session's Port Forwards on the Host's connection (see `forward`).

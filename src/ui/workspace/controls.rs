@@ -46,43 +46,12 @@ pub(super) fn focus_ring(radius: gpui::Pixels, p: AppPalette) -> gpui::Div {
 }
 
 /// The title a terminal's shell set, when it says something: not empty, not only the item's
-/// name, and not the program's path (as Windows shells set it). Desktops have none.
+/// name, and not the program's path (as Windows shells set it). Desktops and Files Sessions
+/// have none.
 pub(super) fn useful_title(session: &SessionEntry) -> Option<&str> {
     let title = session.ui.title.trim();
     let useless = title.is_empty() || title == session.label().as_ref() || title.to_ascii_lowercase().ends_with(".exe");
-    (!useless && desktop_protocol(session).is_none()).then_some(title)
-}
-
-/// What a Session's row in the sidebar says, and its tooltip. The row: the name it was given,
-/// else `title` (its shell's, when that tells it from its siblings), else which one it is (see
-/// `session_row_label`). `port` is a desktop's. The tooltip: the name or the shell's title,
-/// with what the Session is and how to rename it.
-pub(super) fn session_row_text(session: &SessionEntry, port: Option<u16>, title: Option<&str>) -> (SharedString, SharedString) {
-    let protocol = desktop_protocol(session);
-    let kind = match protocol {
-        Some(protocol) => format!("Remote desktop ({})", protocol.label()),
-        None => format!("Terminal #{}", session.number()),
-    };
-    let which = session.name().map(|n| n.as_ref()).or(title);
-    let label: SharedString = session_row_label(protocol, which, session.number(), port).into();
-    let tip = match session.name().map(|n| n.as_ref()).or(useful_title(session)) {
-        Some(named) => format!("{named} · {kind} · F2 to rename"),
-        None => format!("{kind} · F2 to rename"),
-    };
-    (label, tip.into())
-}
-
-/// A Session row's label: which one it is, the icon beside it saying what it is. `name` (the
-/// one it was given, or its shell's title) comes first; otherwise a terminal's number
-/// ("Session 2"), a VNC desktop's display ("Display 1", from port 5901), or the protocol
-/// ("RDP desktop", "VNC desktop"), which also tells two desktops of one Host apart.
-pub(super) fn session_row_label(protocol: Option<Protocol>, name: Option<&str>, number: usize, port: Option<u16>) -> String {
-    match (name, protocol, port) {
-        (Some(name), ..) => name.to_string(),
-        (None, Some(Protocol::Vnc), Some(port @ 5900..=5999)) => format!("Display {}", port - 5900),
-        (None, Some(protocol), _) => format!("{} desktop", protocol.label()),
-        (None, None, _) => format!("Session {number}"),
-    }
+    (!useless && matches!(session.kind(), SessionKind::Ssh { .. } | SessionKind::Local { .. })).then_some(title)
 }
 
 /// A segmented control: one choice of several.
@@ -562,60 +531,6 @@ pub(super) fn strip_action_untipped(id: &'static str, icon: &str, label: &'stati
                 .text_color(p.text_faint)
                 .group_hover(id, move |s| s.text_color(hover_fg)),
         )
-}
-
-/// The strip's Reconnect for a Session: on a live one a quiet icon (it ends the connection
-/// first, so it shouldn't look as harmless as SFTP), on a dropped one a named button, and none
-/// while a failed connection's own notice offers it.
-pub(super) fn reconnect_action(live: bool, failed: bool, p: AppPalette) -> Option<gpui::Stateful<gpui::Div>> {
-    match (live, failed) {
-        (true, _) => Some(strip_action("session-reconnect", "refresh-cw", "Reconnect", false, p)),
-        (false, true) => None,
-        (false, false) => Some(strip_button("session-reconnect", "refresh-cw", "Reconnect", false, true, p)),
-    }
-}
-
-/// A Session's action in the strip above it, with its icon and its name: the strip's actions
-/// all look alike, so none has to be guessed from an icon. `on` marks a toggle that is on.
-pub(super) fn strip_button(id: &'static str, icon: &str, label: &'static str, on: bool, enabled: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
-    let color = if on {
-        p.active_text
-    } else if enabled {
-        p.text_muted
-    } else {
-        p.text_faint.opacity(0.55)
-    };
-    div()
-        .id(id)
-        .group(id)
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
-        .h(px(26.))
-        .px(px(8.))
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(6.))
-        .rounded(p.corner(7.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(color)
-        .when(on, |el| el.bg(p.active))
-        .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(if on { p.active } else { p.hover }).text_color(p.text)))
-        .when(!enabled, |el| el.cursor_default())
-        // Its hitbox hides the title bar's drag area: see `strip_action`.
-        .occlude()
-        .child(
-            gpui::svg()
-                .path(SharedString::from(format!("icons/{icon}.svg")))
-                .size(px(13.))
-                .flex_shrink_0()
-                .text_color(color)
-                .when(enabled, |el| el.group_hover(id, move |s| s.text_color(p.text))),
-        )
-        .child(label)
 }
 
 /// The "Switch to tab" pill on a quick connect result that already has an open Session.

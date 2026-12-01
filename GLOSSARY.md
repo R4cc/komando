@@ -9,7 +9,7 @@ A named group of Hosts that belong together, such as one application or one envi
 _Avoid_: Workspace, folder, group
 
 **Host**:
-A saved machine with an address, SSH settings, optional Remote Desktops and how it looks (icon, color). A Host can belong to more than one Project.
+A saved machine with an address, SSH settings, the Session Types it offers and how it looks (icon, color). A Host can belong to more than one Project.
 _Avoid_: Profile, server, connection, bookmark
 
 **Jump Host**:
@@ -41,18 +41,30 @@ A saved local shell, such as PowerShell or cmd on Windows or the login shell on 
 _Avoid_: Local profile
 
 **Session**:
-A terminal or Remote Desktop running for a Host, or a terminal running for a Local Shell; either can have several Sessions. A disconnected Session keeps its terminal output or last desktop picture and reconnects in place.
-_Avoid_: Connection, shell, instance, tab
+A terminal, Files or Remote Desktop running for a Host, or a terminal running for a Local Shell; either can have several Sessions. A disconnected Session keeps its terminal output, connection log or last desktop picture and reconnects in place.
+_Avoid_: Connection, shell, instance
+
+**Session Type**:
+What a Host's Session is: Terminal (SSH), Files (SFTP), RDP or VNC. A Host offers the types switched on in its Sessions settings (a Remote Desktop once it is set up), and one of them is its **Default Session**: what a click on the Host opens.
+_Avoid_: Protocol (that is how a Session Type connects), connection type
+
+**Tab**:
+A Session's place in the title bar, among the shown Host's (or Local Shell's). Each Session Type the Host offers has a main tab, there even while its Session is closed; further Sessions of a type get tabs after it ("Terminal 2"). The sidebar lists the Host once, never its Sessions.
+_Avoid_: Session row, sub-session
 
 **SSH Session**:
-A Session connected to a Host. The shell runs on the remote machine; no local shell is involved.
+A terminal Session connected to a Host. The shell runs on the remote machine; no local shell is involved.
+
+**Files Session**:
+A Session browsing a Host's files over SFTP in its File Browser, on a connection of its own signed in without a shell, so it also works on servers that allow SFTP only.
+_Avoid_: SFTP session, file manager
 
 **Local Session**:
 A Session of a Local Shell, running on this computer itself.
 
 **Remote Desktop**:
-A Host's graphical desktop reached over RDP or VNC, directly or through that Host's SSH Session. Each Remote Desktop runs in its own Session alongside the Host's terminal, listed under the Host in the sidebar. It can be shown in the main window or in a window of its own.
-_Avoid_: External viewer, remote screen, desktop tab
+A Host's graphical desktop reached over RDP or VNC, directly or through that Host's SSH connection (its terminal's or its files'). Each Remote Desktop runs in its own Session, one of the Host's tabs. It can be shown in the main window or in a window of its own.
+_Avoid_: External viewer, remote screen
 
 **Startup Commands**:
 Lines Komando types into an SSH Session's shell once it is ready, as if the user typed them. A
@@ -88,14 +100,14 @@ history it holds only what was typed in Komando, whoever else uses the server.
 _Avoid_: Log, audit log, shell history
 
 **Split View**:
-Two Sessions shown side by side, made by dragging a sidebar item onto a half of the terminal
-area. The divider between them sets how much room each gets. It comes back when either of its
+Two Sessions shown side by side, made by dragging a sidebar item or a Tab onto a half of the
+terminal area. The divider between them sets how much room each gets. It comes back when either of its
 Sessions is activated, and ends when one is discarded or it is closed.
 _Avoid_: Pane layout, tiling
 
 **File Browser**:
-The SFTP panel beside an SSH Session's terminal, browsing that Host's files over the Session's own connection. Each Session has its own.
-_Avoid_: File manager, explorer, SFTP window
+What a Files Session shows: a Host's folders and files, with uploads, downloads and Favorites. Each Files Session has its own.
+_Avoid_: File manager, explorer, SFTP window, SFTP panel
 
 **Favorite**:
 A saved remote folder in the File Browser, either for every Host or for one Host only.

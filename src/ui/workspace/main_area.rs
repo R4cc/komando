@@ -1,18 +1,36 @@
-//! The window's main area: the session strip, title bar, panes, and the empty and
-//! welcome screens.
+//! The window's main area: the title bar with the shown item's tabs, the panes, and the
+//! empty and welcome screens.
 
 use super::*;
 
 impl Workspace {
-    /// The active Session's state, name and address with its actions. Lives in the title
-    /// bar, above the terminal.
-    fn render_session_strip(&self, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The kinds of Session an item offers, which have tabs even before they are opened: a
+    /// Host's (see `Host::sessions`), a Local Shell's terminal.
+    pub(super) fn item_offers(&self, item: &ItemKey) -> Vec<Protocol> {
+        match item {
+            ItemKey::Host { host, .. } => self.library.host(host).map(|h| h.sessions()).unwrap_or_default(),
+            ItemKey::Shell { .. } => vec![Protocol::Ssh],
+        }
+    }
+
+    /// The shown item's tabs, in order (see `Sessions::tabs_of`).
+    pub(super) fn item_tabs(&self, item: &ItemKey) -> Vec<sessions::Tab> {
+        self.sessions.tabs_of(item, &self.item_offers(item))
+    }
+
+    /// The title bar over the Sessions: the shown item's tabs, one for each kind of Session it
+    /// offers and one for each other Session it has open (ADR 0020), then the shown Session's
+    /// state and actions. In a split, the tabs are the focused pane's item's.
+    fn render_session_strip(&self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let entry = self.active_entry()?;
-        // Where you are typing: state, the session's name, then user@address and port. The
-        // name is repeated from the sidebar, which may be scrolled away from the active host.
-        let (name, which) = self.session_title(entry);
+        let item = entry.item().clone();
+        let tabs = self.item_tabs(&item);
+        // A narrow window keeps each tab to its icon (and number).
+        let compact = f32::from(window.bounds().size.width) - if self.sidebar_visible { self.sidebar_width(window) } else { 0. } < 760.;
+        let tab_elements: Vec<AnyElement> = tabs.iter().map(|tab| self.render_tab(&item, *tab, compact, p, cx)).collect();
+        let add = self.render_new_tab_button(&item, p, cx);
         let target = match entry.kind() {
-            SessionKind::Ssh { host_id } => entry
+            SessionKind::Ssh { host_id } | SessionKind::Files { host_id } => entry
                 .project_id()
                 .and_then(|id| self.library.resolve(id, host_id))
                 .map(|r| {
@@ -22,158 +40,103 @@ impl Workspace {
                 .unwrap_or_default(),
             SessionKind::Local { shell } => format!("Local · {}", shell.program),
             SessionKind::Desktop { host_id, protocol } => {
-                // The label already names the protocol ("win-build · RDP").
                 entry.project_id().map(|p| self.desktop_target(p, host_id, *protocol)).unwrap_or_default()
             }
         };
         let desktop_buttons = self.desktop_strip_buttons(entry, p, cx);
         let forwards_button = self.forwards_strip_button(entry, p, cx);
-        let (status_text, status_color) = match entry.status() {
-            Status::Connecting => ("Connecting", p.warning),
-            Status::Connected => ("Connected", p.success),
-            Status::Disconnected(_) => ("Disconnected", p.text_faint),
+        let status_text = match entry.status() {
+            Status::Connecting => "Connecting",
+            Status::Connected => "Connected",
+            Status::Disconnected(_) => "Disconnected",
         };
         let id = entry.id();
         let live = entry.is_live();
         let failed = entry.failed();
-        let is_ssh = matches!(entry.kind(), SessionKind::Ssh { .. });
+        let ssh = matches!(entry.kind(), SessionKind::Ssh { .. } | SessionKind::Files { .. });
         // The same signal bars for every connection; a Local Shell has none, only its dot.
         let indicator = match entry.kind() {
-            SessionKind::Ssh { .. } => {
+            SessionKind::Ssh { .. } | SessionKind::Files { .. } => {
                 let hops = entry.ui.view.terminal().map(|view| view.read(cx).latency.as_slice()).unwrap_or_default();
-                connection_indicator(entry.status(), Some(hops), "SSH", cx.reduce_motion(), p).into_any_element()
+                connection_indicator(entry.status(), Some(hops), "SSH", &target, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Desktop { protocol, .. } => {
-                connection_indicator(entry.status(), None, protocol.label(), cx.reduce_motion(), p).into_any_element()
+                connection_indicator(entry.status(), None, protocol.label(), &target, cx.reduce_motion(), p).into_any_element()
             }
-            SessionKind::Local { .. } => status_dot(status_color).into_any_element(),
+            SessionKind::Local { .. } => status_dot(match entry.status() {
+                Status::Connecting => p.warning,
+                Status::Connected => p.success,
+                Status::Disconnected(_) => p.text_faint,
+            })
+            .into_any_element(),
         };
-        let sftp_open = entry.ui.sftp_open;
-        let sftp_phase = if sftp_open { entry.ui.sftp_busy.phase() } else { BusyPhase::Idle };
-        // SFTP runs over the session's connection: until it is connected the button only looks
-        // like one. An open browser can still be closed.
-        let sftp_ready = matches!(entry.status(), Status::Connected);
-        let sftp_enabled = sftp_ready || sftp_open;
-        let sftp_color = if sftp_open {
-            p.active_text
-        } else if sftp_ready {
-            p.text_muted
-        } else {
-            p.text_faint.opacity(0.55)
-        };
-        let sftp_done = p.success;
-        let sftp_tip = match (entry.status(), sftp_open) {
-            (_, true) => "Close file browser (Ctrl+Shift+E)",
-            (Status::Connected, false) => "Browse files over SFTP (Ctrl+Shift+E)",
-            (Status::Connecting, false) => "File browser: available once the session is connected",
-            (Status::Disconnected(_), false) => "File browser: reconnect the session to browse its files",
-        };
+        // The state's tooltip says it in words, and where it is connected: the tabs say which
+        // Session it is. The signal bars have their own; a Local Shell's dot needs this one.
+        let local = matches!(entry.kind(), SessionKind::Local { .. });
+        let tip: SharedString = if target.is_empty() { status_text.into() } else { format!("{status_text} · {target}").into() };
         Some(
             div()
                 .id("session-strip")
                 .min_w_0()
                 .flex_1()
                 .h_full()
-                .pl(px(6.))
+                .pl(px(4.))
                 .flex()
                 .items_center()
                 .gap(px(7.))
-                .child(indicator)
+                // Too many to fit: the last tabs are cut off rather than drawn under the state,
+                // and + stays in reach after them.
                 .child(
                     div()
-                        .id("session-target")
+                        .id("session-tabs")
+                        .role(gpui::Role::TabList)
+                        .aria_label("Sessions")
                         .min_w_0()
+                        .flex_shrink_1()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .tooltip(move |window, cx| Tooltip::new(status_text).build(window, cx))
-                        // Where you are, strongest first: the Host, which Session, the address.
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .max_w(px(240.))
-                                .truncate()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text)
-                                .child(name),
-                        )
-                        .when_some(which, |el, which| {
-                            el.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .max_w(px(200.))
-                                    .truncate()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.text_muted)
-                                    .child(which),
-                            )
-                        })
-                        .child(div().min_w_0().text_size(px(12.)).text_color(p.text_faint).truncate().child(target)),
+                        .gap(px(2.))
+                        .children(tab_elements),
                 )
+                .child(div().flex_shrink_0().child(add))
                 // The empty middle stays draggable: only the controls above catch the mouse.
-                .child(div().flex_1())
+                .child(div().flex_1().min_w(px(8.)))
+                // Left of the state, so the forwards appearing as it connects don't move it:
+                // everything from the state rightwards keeps its place while a Session connects
+                // and disconnects.
                 .children(forwards_button)
-                .when(is_ssh, |el| {
-                    el.child(
-                        div()
-                            .id("sftp-toggle")
-                            // A Tab stop like the strip's other buttons.
-                            .role(gpui::Role::Button)
-                            .aria_label(if sftp_open { "Close file browser" } else { "Browse files over SFTP" })
-                            .aria_expanded(sftp_open)
-                            .when(sftp_enabled, |el| el.tab_index(0).focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus)))
-                            .h(px(26.))
-                            .px(px(8.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded(p.corner(7.))
-                            .when(sftp_open, |el| el.bg(p.active))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(sftp_color)
-                            .tooltip(move |window, cx| Tooltip::new(sftp_tip).build(window, cx))
-                            .when(sftp_enabled, |el| {
-                                el.cursor_pointer()
-                                    .hover(move |s| s.bg(if sftp_open { p.active } else { p.hover }).text_color(p.text))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_sftp(id, window, cx)))
-                            })
-                            .when(!sftp_enabled, |el| el.cursor_default())
-                            // Its hitbox hides the title bar's drag area: see `strip_action`.
-                            .occlude()
-                            .child(match sftp_phase {
-                                BusyPhase::Idle => icon_el("folder-open", 13., sftp_color),
-                                BusyPhase::Working => spinner("sftp-toggle-spinner", 13., sftp_color),
-                                // The check fades out as the folder fades back in.
-                                BusyPhase::Done => busy_done("sftp-toggle-done", move |opacity| {
-                                    let layer = |o: f32| div().absolute().top_0().left_0().size(px(13.)).opacity(o);
-                                    div()
-                                        .relative()
-                                        .size(px(13.))
-                                        .child(layer(1. - opacity).child(icon_el("folder-open", 13., sftp_color)))
-                                        .child(layer(opacity).child(icon_el("check", 13., sftp_done)))
-                                        .into_any_element()
-                                }),
-                            })
-                            .child("SFTP"),
-                    )
+                .child(
+                    div()
+                        .id("session-state")
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .when(local, |el| {
+                            el.aria_label(tip.clone()).tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        })
+                        // The state is the icon's alone; its words are in the tooltip.
+                        .child(indicator),
+                )
+                .when(ssh, |el| {
                     // End the connection, keeping the terminal and its output to reconnect later.
-                    .when(live, |el| {
-                        el.child(
-                            strip_button("session-disconnect", "unplug", "Disconnect", false, true, p)
-                                .tooltip(|window, cx| Tooltip::new("End the connection, keeping the output").build(window, cx))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx))),
-                        )
+                    // Its room stays when there is nothing to disconnect.
+                    el.child(match live {
+                        true => strip_action_untipped("session-disconnect", "unplug", "Disconnect", false, p)
+                            .tooltip(|window, cx| Tooltip::new("Disconnect, keeping the output").build(window, cx))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx)))
+                            .into_any_element(),
+                        false => div().flex_shrink_0().size(px(26.)).into_any_element(),
                     })
-                    // A new connection in the same terminal, the earlier output kept above: for a
-                    // session that dropped or hangs. A live one is closed first, so there it is
-                    // only an icon, quieter than SFTP; a dropped one shows its name. While the
-                    // notice under a failed connection offers it, the bar doesn't repeat it.
-                    .children(reconnect_action(live, failed, p).map(|el| {
-                        el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.reconnect(id, window, cx)))
-                    }))
+                    // A new connection in the same Session, the earlier output kept above: for
+                    // one that dropped or hangs. An icon in every state, lit while the Session
+                    // is down, so the bar keeps its layout.
+                    .child(
+                        strip_action_untipped("session-reconnect", "refresh-cw", "Reconnect", false, p)
+                            .tooltip(move |window, cx| Tooltip::new(if failed { "Try again" } else { "Reconnect" }).build(window, cx))
+                            .when(!live, |el| el.bg(p.hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.reconnect(id, window, cx))),
+                    )
                 })
                 .when(self.sessions.shown_split().is_some(), |el| {
                     el.child(
@@ -188,13 +151,289 @@ impl Workspace {
         )
     }
 
+    /// One of the shown item's tabs. A main tab stays while its Session is closed, dimmed: a
+    /// click opens it. × closes another Session, and disconnects a live main one, keeping its
+    /// output. Ctrl+click opens another of its kind; a right-click has the Session's menu.
+    fn render_tab(&self, item: &ItemKey, tab: sessions::Tab, compact: bool, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let session = tab.session().and_then(|id| self.sessions.get(id));
+        let id = session.map(|s| s.id());
+        let protocol = tab.protocol();
+        let main = matches!(tab, sessions::Tab::Main { .. });
+        let active = id.is_some() && id == self.sessions.active();
+        let beside = !active && id.is_some_and(|id| self.sessions.shown_split().is_some_and(|split| split.contains(id)));
+        let live = session.is_some_and(|s| s.is_live());
+        let own_window = session.is_some_and(|s| s.own_window());
+        let label = self.sessions.tab_label(item, tab);
+        let sidebar_item = self.item_for_key(item);
+        let icon: String = match (&sidebar_item, item) {
+            (Some(shell @ SidebarItem::Shell { .. }), _) => shell.icon(),
+            _ => protocol.icon().to_string(),
+        };
+        let color = match &sidebar_item {
+            Some(SidebarItem::Host { project, .. }) => project_color(&project.color),
+            _ => p.brand,
+        };
+        // Only a state that needs a look gets a mark, a dot on the icon's corner: it never
+        // changes the tab's width, so the tabs beside it stay put.
+        let mark: Option<Hsla> = session.and_then(|s| match s.status() {
+            Status::Connected if self.sessions.busy_out_of_sight(s) => Some(p.success),
+            Status::Connected => None,
+            Status::Connecting => Some(p.warning),
+            Status::Disconnected(_) if s.failed() => Some(p.danger),
+            Status::Disconnected(_) => None,
+        });
+        let text_color = if active {
+            p.active_text
+        } else if live {
+            p.text_muted
+        } else {
+            p.text_faint
+        };
+        let icon_color = match &sidebar_item {
+            Some(shell @ SidebarItem::Shell { .. }) => shell.icon_color(&icon, color, p),
+            _ if active => color,
+            _ => text_color,
+        };
+        // × on another Session, and on a main one while it is connected.
+        let close = match (main, live) {
+            (false, _) => Some((EndRequest::Close, "Close")),
+            (true, true) => Some((EndRequest::Disconnect, "Disconnect")),
+            (true, false) => None,
+        };
+        let quick_close = self.settings.quick_close;
+        let menu = id.map(|id| self.session_menu(id, cx));
+        let dragged = sidebar_item.as_ref().zip(id).map(|(sidebar_item, id)| self.dragged(sidebar_item, Some(id), color));
+        let click_item = item.clone();
+        let tab_id = SharedString::from(format!("tab-{item:?}-{protocol:?}-{}", id.unwrap_or(0)));
+        let tooltip: SharedString = match (session, own_window) {
+            (_, true) => format!("{label}: in its own window").into(),
+            (None, _) => format!("Open {label}").into(),
+            (Some(s), _) => match s.status() {
+                Status::Disconnected(reason) if !reason.is_empty() && reason != crate::session::CLOSED_BY_USER => {
+                    format!("{label}: {reason}. Click to reconnect.").into()
+                }
+                Status::Disconnected(_) => format!("{label}: disconnected. Click to reconnect.").into(),
+                // What its shell says it is doing, when that says something.
+                _ => match useful_title(s) {
+                    Some(title) => format!("{label} · {title}").into(),
+                    None => label.clone(),
+                },
+            },
+        };
+        let tab = div()
+            .id(tab_id)
+            .group(SharedString::from(format!("tab-group-{protocol:?}-{}", id.unwrap_or(0))))
+            .role(gpui::Role::Tab)
+            .aria_label(label.clone())
+            .aria_selected(active)
+            .tab_index(0)
+            .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
+            .relative()
+            .flex_shrink_0()
+            .h(px(28.))
+            .pl(px(9.))
+            .pr(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .rounded(p.corner(8.))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(text_color)
+            .cursor_pointer()
+            // Not opened yet: there, but faint.
+            .when(session.is_none(), |el| el.opacity(0.5))
+            .map(|el| {
+                if active {
+                    el.bg(p.active)
+                } else {
+                    el.when(beside, |el| el.bg(p.hover)).hover(|s| s.bg(p.hover).text_color(p.hover_text))
+                }
+            })
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            // Its hitbox hides the title bar's drag area: see `strip_action`.
+            .occlude()
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let another = event.modifiers().control && !protocol.is_desktop();
+                this.click_tab(&click_item, protocol, id, another, window, cx);
+            }))
+            .when_some(close.filter(|_| quick_close.on_middle_click()).zip(id), |el, ((request, _), id)| {
+                el.on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        cx.stop_propagation();
+                        this.end_session(id, request, window, cx);
+                    }
+                }))
+            })
+            .when_some(dragged, |el, dragged| el.on_drag(dragged, self.drag_preview(cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(icon_el(&icon, 14., icon_color))
+                    .when_some(mark, |el, color| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(-3.))
+                                .right(px(-3.))
+                                .size(px(7.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(if active { p.active } else { p.canvas })
+                                .bg(color),
+                        )
+                    }),
+            )
+            // Narrow: the icon, and the number of another Session of its kind.
+            .map(|el| match (compact, session.map(|s| s.number()).filter(|n| *n > 1)) {
+                (false, _) => el.child(div().max_w(px(160.)).truncate().child(label.clone())),
+                (true, Some(number)) => el.child(div().text_size(px(11.)).child(number.to_string())),
+                (true, None) => el,
+            })
+            .when(own_window, |el| el.child(icon_el("app-window", 12., p.text_faint)))
+            // The ×'s room is always there, empty when there's nothing to close, so a tab keeps
+            // its width as its Session connects and disconnects.
+            .child(match close.zip(id) {
+                Some(((request, tip), id)) => {
+                    let tip: SharedString = tip.into();
+                    div()
+                        .id(SharedString::from(format!("tab-close-{id}")))
+                        .group("tab-close")
+                        .role(gpui::Role::Button)
+                        .aria_label(tip.clone())
+                        .flex_shrink_0()
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(p.corner(6.))
+                        .hover(move |s| s.bg(p.danger.opacity(0.14)))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.end_session(id, request, window, cx);
+                        }))
+                        .child(
+                            gpui::svg()
+                                .path("icons/x.svg")
+                                .size(px(12.))
+                                .flex_shrink_0()
+                                .text_color(p.text_faint)
+                                .group_hover("tab-close", move |s| s.text_color(p.danger)),
+                        )
+                        .into_any_element()
+                }
+                None => div().flex_shrink_0().size(px(20.)).into_any_element(),
+            });
+        match menu {
+            Some(menu) => tab.context_menu(menu).into_any_element(),
+            None => tab.into_any_element(),
+        }
+    }
+
+    /// A click on a tab: show its Session (raising a desktop in its own window, reconnecting
+    /// one that dropped), or open it. `another`: one more of its kind.
+    fn click_tab(&mut self, item: &ItemKey, protocol: Protocol, session: Option<usize>, another: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open(cx) {
+            return;
+        }
+        match (item, session) {
+            (_, Some(id)) if !another => {
+                if self.sessions.get(id).is_some_and(|s| s.own_window()) {
+                    self.activate(id, window, cx)
+                } else {
+                    self.show_session(id, window, cx)
+                }
+            }
+            (ItemKey::Host { project, host }, _) => self.open_kind(&project.clone(), &host.clone(), protocol, another, window, cx),
+            (ItemKey::Shell { .. }, _) => {
+                if let Some(shell) = self.item_for_key(item) {
+                    self.activate_item(shell, true, window, cx);
+                }
+            }
+        }
+    }
+
+    /// The + after the tabs: a menu of the kinds of Session a Host offers (a Local Shell's opens
+    /// another at once).
+    fn render_new_tab_button(&self, item: &ItemKey, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let menu_open = self.tab_menu.is_open();
+        let item = item.clone();
+        let tip = if matches!(item, ItemKey::Host { .. }) { "New session" } else { "New session (Ctrl+Shift+T)" };
+        strip_action_untipped("tab-new", "plus", "New session", false, p)
+            .size(px(26.))
+            .when(!menu_open, |el| el.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)))
+            .aria_expanded(menu_open)
+            .when(menu_open, |el| el.bg(p.active))
+            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
+                this.tab_menu_open_at_press = this.tab_menu.is_open();
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if std::mem::take(&mut this.tab_menu_open_at_press) {
+                    this.tab_menu = crate::ui::popup::Popup::default();
+                    cx.notify();
+                    return;
+                }
+                let x = event.position().x;
+                this.open_new_tab_menu(&item, x, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The + menu: each kind of Session, in tab order. One the Host offers opens its main tab,
+    /// or another of its kind while that one is connected (a desktop only ever has its main
+    /// tab); one it doesn't offer opens its settings.
+    fn open_new_tab_menu(&mut self, item: &ItemKey, x: gpui::Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open(cx) {
+            return;
+        }
+        let ItemKey::Host { project, host } = item.clone() else {
+            if let Some(shell) = self.item_for_key(item) {
+                self.activate_item(shell, true, window, cx);
+            }
+            return;
+        };
+        let Some(saved) = self.library.host(&host).cloned() else { return };
+        // Read now: the menu's builder must not read the Workspace (see `nav::open_row_menu`).
+        let live_main: Vec<Protocol> = Protocol::ALL
+            .into_iter()
+            .filter(|&protocol| self.sessions.main_of(item, protocol).and_then(|id| self.sessions.get(id)).is_some_and(|s| s.is_live()))
+            .collect();
+        let ws = cx.entity().downgrade();
+        let position = gpui::point(x - px(12.), px(TITLE_BAR_HEIGHT - 4.));
+        self.tab_menu = crate::ui::popup::Popup::open(position, |this: &mut Workspace| &mut this.tab_menu, window, cx, move |mut menu, _, _| {
+            for protocol in Protocol::ALL {
+                let (pr, hr) = (project.clone(), host.clone());
+                let name = protocol.session_label();
+                menu = if saved.offers(protocol) {
+                    let another = live_main.contains(&protocol) && !protocol.is_desktop();
+                    let label = match (another, protocol) {
+                        (true, Protocol::Ssh) => "New terminal",
+                        (true, _) => "New files tab",
+                        (false, _) => name,
+                    };
+                    menu.item(menu_item(label, Some(protocol.icon()), &ws, move |this, window, cx| {
+                        this.open_kind(&pr, &hr, protocol, another, window, cx)
+                    }))
+                } else {
+                    menu.item(menu_item(format!("Set up {name}…"), Some(protocol.icon()), &ws, move |this, window, cx| {
+                        this.set_up_session(pr.clone(), hr.clone(), protocol, window, cx)
+                    }))
+                };
+            }
+            menu
+        });
+        cx.notify();
+    }
+
     /// The window's title bar, drawn by Komando so it matches the app: the sidebar toggle,
     /// sidebar, the active Session's strip over the terminal, and the window buttons. Its
     /// background is the canvas, so on Windows Mica shows through it like everywhere else.
     /// `minimal` (the unlock screen) shows only the window buttons.
     pub(super) fn render_title_bar(&self, minimal: bool, p: AppPalette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let strip = match (&self.page, minimal) {
-            (Page::Sessions, false) => self.render_session_strip(p, cx),
+            (Page::Sessions, false) => self.render_session_strip(p, window, cx),
             _ => None,
         };
         div()
@@ -268,8 +507,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// One Session's terminal, with its file browser when open. In a split, `share` is its
-    /// part of the width, and a press anywhere in the pane activates it.
+    /// One Session: its terminal or desktop, or a Files Session's browser once connected. In a
+    /// split, `share` is its part of the width, and a press anywhere in the pane activates it.
     pub(super) fn render_pane(&self, id: usize, share: Option<f32>, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let entry = self.sessions.get(id)?;
         let in_split = share.is_some();
@@ -286,32 +525,34 @@ impl Workspace {
         }
         let focused = self.sessions.active() == Some(id);
         let term_bg = cx.global::<Appearance>().term.background_hsla();
-        let browser = entry.ui.browser.clone().filter(|_| entry.ui.sftp_open);
-        // The browser keeps at least 300px for the terminal when the pane is narrow.
-        let window_width = f32::from(window.bounds().size.width);
-        let area = window_width - ISLAND_GAP * 2.
-            - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
-        let pane_width = match share {
-            Some(share) => (area - ISLAND_GAP) * share,
-            None => area,
+        let browser = entry.ui.browsing(entry.status()).cloned();
+        let session = match &browser {
+            Some(browser) => {
+                // Narrow panes drop columns: the browser goes by the pane's width.
+                let window_width = f32::from(window.bounds().size.width);
+                let area = window_width - ISLAND_GAP * 2. - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
+                let width = share.map_or(area, |share| (area - ISLAND_GAP) * share);
+                // "Terminal here" follows the Host's settings, edited while the files are open.
+                let terminal = entry.kind().host_id().and_then(|h| self.library.host(h)).is_some_and(|h| h.offers(Protocol::Ssh));
+                browser.update(cx, |b, _| {
+                    b.width = width;
+                    b.terminal = terminal;
+                });
+                island(p).flex_1().min_w_0().h_full().bg(p.sidebar).overflow_hidden().child(browser.clone())
+            }
+            None => island(p)
+                .when(matches!(&entry.ui.view, SessionView::Terminal(_)), |el| el.border_color(p.border.blend(p.text.opacity(0.18))))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .bg(term_bg)
+                .overflow_hidden()
+                .flex()
+                .child(div().flex_1().min_w_0().h_full().map(|el| match &entry.ui.view {
+                    SessionView::Terminal(view) => el.child(view.clone()),
+                    SessionView::Desktop(view) => el.child(view.clone()),
+                })),
         };
-        let max = (pane_width - 300.).max(280.);
-        let width = self.settings.sftp_width.min(max).max(280.);
-        if let Some(browser) = &browser {
-            browser.update(cx, |b, _| b.width = width);
-        }
-        let session = island(p)
-            .when(matches!(&entry.ui.view, SessionView::Terminal(_)), |el| el.border_color(p.border.blend(p.text.opacity(0.18))))
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .bg(term_bg)
-            .overflow_hidden()
-            .flex()
-            .child(div().flex_1().min_w_0().h_full().map(|el| match &entry.ui.view {
-                SessionView::Terminal(view) => el.child(view.clone()),
-                SessionView::Desktop(view) => el.child(view.clone()),
-            }));
         Some(
             div()
                 .id(("pane", id))
@@ -328,40 +569,7 @@ impl Workspace {
                         }
                     }))
                 })
-                .on_drag_move(cx.listener(move |this, event: &gpui::DragMoveEvent<SftpDivider>, _, cx| {
-                    if event.drag(cx).0 == id {
-                        this.sftp_resizing = true;
-                        this.drop_target = None;
-                        this.resize_sftp(f32::from(event.event.position.x), event.bounds, cx);
-                    }
-                }))
                 .child(session)
-                // The browser is a card of its own beside the session; the gap between them
-                // is the handle that resizes it.
-                .when_some(browser, |el, browser| {
-                    el.child(
-                        div()
-                            .id("sftp-divider")
-                            .group("sftp-divider")
-                            .w(px(ISLAND_GAP))
-                            .h_full()
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_center()
-                            .py(px(14.))
-                            .cursor_col_resize()
-                            .on_drag(SftpDivider(id), |d, _, _, cx| cx.new(|_| SftpDivider(d.0)))
-                            .child(
-                                div()
-                                    .w(px(2.))
-                                    .h_full()
-                                    .rounded_full()
-                                    .when(self.sftp_resizing, |el| el.bg(p.brand))
-                                    .group_hover("sftp-divider", |s| s.bg(p.brand.opacity(0.6))),
-                            ),
-                    )
-                    .child(island(p).w(px(width)).flex_shrink_0().h_full().bg(p.sidebar).overflow_hidden().child(browser))
-                })
                 .into_any_element(),
         )
     }

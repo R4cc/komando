@@ -20,8 +20,11 @@ Everything Komando does, in more detail than the [README](../README.md).
   the network.
 - **Startup commands.** `cd /srv/app`, `sudo -i` or `tmux attach`, typed for you once the shell is
   ready. A command can wait for text first, such as the root prompt after `sudo -i`.
-- **Several sessions per host.** Ctrl+click a host, or hover it and click **+**, for another
-  terminal. Each one gets a row under the host that you can rename.
+- **Tabs per host.** The title bar shows the host's sessions as tabs: its terminal, its files and
+  its remote desktops, each one click away, whether or not it is open yet. Choose which a host
+  has, and which a click on it opens, in **Edit host… → Sessions**.
+- **Several sessions per host.** Ctrl+click a host, click **+** beside its tabs, or Ctrl+click a
+  tab for another of that kind. Each one gets a tab of its own that you can rename.
 - **Reconnect in place**, with your output kept.
 - **Sidebar by keyboard.** See [Keyboard shortcuts](keyboard.md#sidebar).
 - **Resizable sidebar.** Drag the gap beside it to set its width. Komando remembers it.
@@ -31,12 +34,15 @@ Everything Komando does, in more detail than the [README](../README.md).
 
 ## Remote desktops
 
-RDP and VNC desktops open as sessions under their host, directly or through SSH, with a shared
+RDP and VNC desktops open as tabs of their host, directly or through SSH, with a shared
 clipboard and certificate checks. See [Remote desktops](remote-desktop.md).
 
 ## Files over SFTP
 
-- **A file browser beside the terminal**, over the connection you already have. No second login.
+- **Files in a tab of their own**, beside the host's terminal. Ctrl+Shift+E switches between
+  the two, and **Terminal here** in a file's or folder's right-click menu takes the terminal there.
+- **SFTP-only servers too.** Files sign in on their own, without a shell, so servers that allow
+  only SFTP work. Switch the terminal off for such a host.
 - **Upload and download** files and whole folders, or drop them in from Explorer or your file
   manager.
 - **Create, rename, copy, move and delete**, with sizes, dates and permissions.

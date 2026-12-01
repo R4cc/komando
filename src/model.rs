@@ -290,8 +290,15 @@ pub struct Host {
     /// Whether VNC is offered in the Host's menu, even before it is configured.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub vnc_enabled: bool,
-    /// What clicking the Host in the sidebar opens when it has no Session yet: its terminal,
-    /// or one of its Remote Desktops (a Windows machine without SSH).
+    /// Whether it offers a terminal over SSH. Off for a machine reached only by SFTP or a
+    /// Remote Desktop.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub terminal: bool,
+    /// Whether it offers its files over SFTP, in a Session of their own.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub files: bool,
+    /// Its default Session: what clicking the Host in the sidebar opens when it has no
+    /// Session yet (see `opens_with`).
     #[serde(default, skip_serializing_if = "Protocol::is_ssh")]
     pub opens: Protocol,
     /// Highlight Rules color its terminal output, when its Project's are on too.
@@ -315,34 +322,64 @@ pub enum RemoteClipboard {
     Never,
 }
 
-/// How Komando reaches a Host: a terminal over SSH, or a Remote Desktop over RDP or VNC.
+/// How Komando reaches a Host, which is also the kind of Session it opens: a terminal over
+/// SSH, files over SFTP, or a Remote Desktop over RDP or VNC.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     #[default]
     Ssh,
+    Sftp,
     Rdp,
     Vnc,
 }
 
 impl Protocol {
+    /// Every kind of Session a Host can offer, in the order its tabs show them.
+    pub const ALL: [Protocol; 4] = [Protocol::Ssh, Protocol::Sftp, Protocol::Rdp, Protocol::Vnc];
+
     pub fn is_ssh(&self) -> bool {
         *self == Protocol::Ssh
     }
 
-    /// "SSH", "RDP", "VNC": how the UI names it.
+    /// RDP or VNC.
+    pub fn is_desktop(self) -> bool {
+        matches!(self, Protocol::Rdp | Protocol::Vnc)
+    }
+
+    /// "SSH", "SFTP", "RDP", "VNC": how the UI names the protocol.
     pub fn label(self) -> &'static str {
         match self {
             Protocol::Ssh => "SSH",
+            Protocol::Sftp => "SFTP",
             Protocol::Rdp => "RDP",
             Protocol::Vnc => "VNC",
+        }
+    }
+
+    /// "Terminal", "Files", "RDP", "VNC": how a tab names a Session of this kind.
+    pub fn session_label(self) -> &'static str {
+        match self {
+            Protocol::Ssh => "Terminal",
+            Protocol::Sftp => "Files",
+            Protocol::Rdp => "RDP",
+            Protocol::Vnc => "VNC",
+        }
+    }
+
+    /// The icon of a Session of this kind.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Protocol::Ssh => "terminal",
+            Protocol::Sftp => "folder",
+            Protocol::Rdp | Protocol::Vnc => "monitor",
         }
     }
 
     /// The port a server of this kind listens on unless told otherwise.
     pub fn default_port(self) -> u16 {
         match self {
-            Protocol::Ssh => 22,
+            Protocol::Ssh | Protocol::Sftp => 22,
             Protocol::Rdp => 3389,
             Protocol::Vnc => 5900,
         }
@@ -506,19 +543,32 @@ impl Host {
         own.into_iter().chain(desktops).chain(jump_credential_refs(&self.jump_hosts, &self.name))
     }
 
-    /// Remote desktops are offered by default; only an explicit opt-out hides one.
-    pub fn desktop_enabled(&self, protocol: Protocol) -> bool {
+    /// Whether a kind of Session is switched on. A Remote Desktop switched on still needs its
+    /// settings before it is offered (see `offers`).
+    pub fn session_enabled(&self, protocol: Protocol) -> bool {
         match protocol {
-            Protocol::Ssh => false,
+            Protocol::Ssh => self.terminal,
+            Protocol::Sftp => self.files,
             Protocol::Rdp => self.rdp_enabled,
             Protocol::Vnc => self.vnc_enabled,
         }
     }
 
-    /// The Host's Remote Desktop over `protocol`, if it has one (never for SSH).
+    /// Whether it offers a kind of Session: switched on, and for a Remote Desktop set up.
+    /// These are the Host's tabs.
+    pub fn offers(&self, protocol: Protocol) -> bool {
+        self.session_enabled(protocol) && (!protocol.is_desktop() || self.desktop(protocol).is_some())
+    }
+
+    /// The kinds of Session it offers, in tab order.
+    pub fn sessions(&self) -> Vec<Protocol> {
+        Protocol::ALL.into_iter().filter(|p| self.offers(*p)).collect()
+    }
+
+    /// The Host's Remote Desktop over `protocol`, if it has one (never for SSH or SFTP).
     pub fn desktop(&self, protocol: Protocol) -> Option<&Desktop> {
         match protocol {
-            Protocol::Ssh => None,
+            Protocol::Ssh | Protocol::Sftp => None,
             Protocol::Rdp => self.rdp.as_ref(),
             Protocol::Vnc => self.vnc.as_ref(),
         }
@@ -526,7 +576,7 @@ impl Host {
 
     pub fn desktop_mut(&mut self, protocol: Protocol) -> Option<&mut Desktop> {
         match protocol {
-            Protocol::Ssh => None,
+            Protocol::Ssh | Protocol::Sftp => None,
             Protocol::Rdp => self.rdp.as_mut(),
             Protocol::Vnc => self.vnc.as_mut(),
         }
@@ -537,9 +587,14 @@ impl Host {
         [Protocol::Rdp, Protocol::Vnc].into_iter().filter(|p| self.desktop(*p).is_some())
     }
 
-    /// What a click opens: what `opens` says, unless that Remote Desktop was removed since.
+    /// What a click opens: what `opens` says while the Host still offers it, else the first
+    /// Session it offers, else its terminal.
     pub fn opens_with(&self) -> Protocol {
-        if self.desktop_enabled(self.opens) && self.desktop(self.opens).is_some() { self.opens } else { Protocol::Ssh }
+        if self.offers(self.opens) {
+            self.opens
+        } else {
+            self.sessions().first().copied().unwrap_or(Protocol::Ssh)
+        }
     }
 
     /// A Host with a fresh id that takes everything it can from its Project.
@@ -566,6 +621,8 @@ impl Host {
             vnc: None,
             rdp_enabled: true,
             vnc_enabled: true,
+            terminal: true,
+            files: true,
             opens: Protocol::Ssh,
             highlight: true,
             clipboard: None,
@@ -976,7 +1033,9 @@ impl Library {
     pub const FILE: &'static str = "library.toml";
 
     /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
-    pub const VERSION: DataVersion = 1;
+    /// 2: a Host's Sessions (`terminal`, `files`, and `opens = "sftp"`), which an older
+    /// Komando would misread as a Host that always has a terminal.
+    pub const VERSION: DataVersion = 2;
 
     /// The saved Hosts and Projects, or none on first run. A file that can't be read is kept
     /// aside (see [`Unreadable`]): saving over it would lose every Host.
@@ -1461,8 +1520,6 @@ pub struct Settings {
     /// usual one, `none` switches it off, `pageant` picks Pageant, anything else is a socket or
     /// pipe path.
     pub ssh_agent: String,
-    /// Width of the SFTP file browser beside the terminal, in pixels.
-    pub sftp_width: f32,
     /// Preferred sidebar width in logical pixels, adjusted by dragging its divider.
     pub sidebar_width: f32,
     /// Start with the sidebar hidden, and float it out over the Sessions while the pointer
@@ -1665,7 +1722,6 @@ impl Default for Settings {
             check_for_updates: true,
             usage_ping: false,
             ssh_agent: String::new(),
-            sftp_width: 540.,
             sidebar_width: 264.,
             sidebar_auto_hide: false,
             quick_close: QuickClose::default(),
@@ -1730,13 +1786,20 @@ impl Settings {
     }
 }
 
-/// A terminal tab remembered for Restore tabs on start: what it opened, and the name it was
-/// given with Rename session….
+/// A tab remembered for Restore tabs on start: what it opened, and the name it was given with
+/// Rename session….
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SavedTab {
     /// A Host's SSH terminal.
     Host {
+        project: ProjectId,
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// A Host's files over SFTP.
+    Files {
         project: ProjectId,
         host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1752,8 +1815,8 @@ pub enum SavedTab {
     },
 }
 
-/// The terminal tabs open in the main window, kept up to date while Restore tabs on start
-/// is on, so a crash or a closed window leaves the last set.
+/// The tabs open in the main window, kept up to date while Restore tabs on start is on, so a
+/// crash or a closed window leaves the last set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpenTabs {
@@ -1766,7 +1829,8 @@ pub struct OpenTabs {
 impl OpenTabs {
     pub const FILE: &'static str = "tabs.toml";
     /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
-    pub const VERSION: DataVersion = 1;
+    /// 2: Files tabs (`kind = "files"`), which an older Komando can't read.
+    pub const VERSION: DataVersion = 2;
 
     /// The tabs last saved; none when the file is missing. A file that can't be read is kept
     /// aside (see [`Unreadable`]) rather than silently replaced by the next save.
@@ -2509,13 +2573,48 @@ mod tests {
         let new = Host::new("web01", "web01.lan");
         let old: Host = toml::from_str("id = 'old'\nname = 'web01'\naddress = 'web01.lan'").unwrap();
         for host in [new, old] {
-            assert!(host.desktop_enabled(Protocol::Rdp));
-            assert!(host.desktop_enabled(Protocol::Vnc));
+            assert!(host.session_enabled(Protocol::Rdp));
+            assert!(host.session_enabled(Protocol::Vnc));
             // Offered in the menu, but each still needs its settings before it can open.
             assert!(host.desktop(Protocol::Rdp).is_none());
             assert!(host.desktop(Protocol::Vnc).is_none());
             assert_eq!(host.opens_with(), Protocol::Ssh);
         }
+    }
+
+    #[test]
+    fn a_host_offers_its_terminal_and_files_unless_switched_off() {
+        let old: Host = toml::from_str("id = 'old'\nname = 'web01'\naddress = 'web01.lan'").unwrap();
+        assert_eq!(old.sessions(), vec![Protocol::Ssh, Protocol::Sftp]);
+        let mut host = Host::new("backups", "backups.lan");
+        host.terminal = false;
+        host.opens = Protocol::Sftp;
+        let loaded: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
+        assert_eq!(loaded, host);
+        assert_eq!(loaded.sessions(), vec![Protocol::Sftp]);
+        assert_eq!(loaded.opens_with(), Protocol::Sftp);
+    }
+
+    #[test]
+    fn a_remote_desktop_is_offered_once_it_is_set_up() {
+        let mut host = Host::new("win-build", "10.0.4.21");
+        assert!(!host.offers(Protocol::Rdp), "switched on, but without settings");
+        host.rdp = Some(Desktop::new(Protocol::Rdp));
+        assert_eq!(host.sessions(), vec![Protocol::Ssh, Protocol::Sftp, Protocol::Rdp]);
+        host.rdp_enabled = false;
+        assert!(!host.offers(Protocol::Rdp), "switched off keeps its settings");
+    }
+
+    #[test]
+    fn a_host_opens_its_first_session_when_its_default_is_gone() {
+        let mut host = Host::new("win-build", "10.0.4.21");
+        host.terminal = false;
+        host.files = false;
+        host.rdp = Some(Desktop::new(Protocol::Rdp));
+        host.opens = Protocol::Ssh;
+        assert_eq!(host.opens_with(), Protocol::Rdp);
+        host.rdp = None;
+        assert_eq!(host.opens_with(), Protocol::Ssh, "offering nothing, it falls back to its terminal");
     }
 
     #[test]
@@ -2530,9 +2629,9 @@ mod tests {
                 _ => host.vnc_enabled = false,
             }
             let loaded: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
-            assert!(!loaded.desktop_enabled(protocol));
+            assert!(!loaded.session_enabled(protocol));
             let other = if protocol == Protocol::Rdp { Protocol::Vnc } else { Protocol::Rdp };
-            assert!(loaded.desktop_enabled(other));
+            assert!(loaded.session_enabled(other));
             assert_eq!(loaded.opens_with(), Protocol::Ssh);
             assert_eq!(loaded, host);
         }
@@ -2600,6 +2699,8 @@ mod tests {
             vnc: None,
             rdp_enabled: true,
             vnc_enabled: true,
+            terminal: true,
+            files: true,
             opens: Protocol::Ssh,
             highlight: true,
             clipboard: None,
