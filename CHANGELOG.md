@@ -6,6 +6,36 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Tabs for each host's sessions.** The title bar shows the host you're on as tabs: Terminal,
+  Files, RDP and VNC, plus any extra sessions such as "Terminal 2". A tab is there before its
+  session is open, so switching between a host's terminal, files and desktop is one click. **+**
+  opens another session or sets up a type the host doesn't have yet.
+- **Files as a session of their own.** A host's files open in their own tab and connect on their
+  own, without a shell, so servers that allow only SFTP work too. **Terminal here** takes the
+  host's terminal to the folder you're in.
+- **Sessions settings per host.** **Edit host… → Sessions** switches the terminal, files, RDP
+  and VNC on or off, and sets which a click on the host opens. A host can have only files, or
+  only a remote desktop.
+
+### Changed
+
+- The sidebar lists each host once. Its extra sessions are tabs now, and a host with several
+  sessions shows how many.
+- Ctrl+Tab and Ctrl+Shift+Tab move between the shown host's tabs. Ctrl+Shift+E switches between
+  its terminal and its files.
+- A tab's × closes an extra session, and only disconnects the host's main one, keeping its
+  output. Disconnect in the title bar is an icon next to Reconnect.
+- RDP and VNC appear on a host once they are set up. Before, both were offered in its menu
+  until switched off.
+- Komando's data files for hosts and open tabs have a new version. An older Komando opening them
+  reads what it can and doesn't save over them.
+
+### Removed
+
+- The SFTP file browser beside the terminal, replaced by the Files tab.
+
 ## [0.9.10] - 2026-12-01
 
 ### Changed

@@ -87,15 +87,16 @@ letters. Your hosts and vault stay in a [folder on your computer](docs/install.m
 
 ### Files over SFTP
 
-<img src="assets/screenshot-sftp.png" alt="The SFTP file browser beside an SSH session, listing deployment folders with sizes, dates and permissions">
+<img src="assets/screenshot-sftp.png" alt="A host's Files tab, listing deployment folders with sizes, dates and permissions">
 
-- **A file browser beside the terminal**, over the connection you already have. No second login.
+- **Files in a tab of their own**, one click from the host's terminal, also on servers that
+  allow SFTP only.
 - **Upload and download** files and folders, or drag them in from your file manager.
 - **Favorite folders** like `/var/log`, on every server or just one.
 
 ### Remote desktops
 
-- **RDP and VNC** open as sessions under their host, directly or tunneled through SSH.
+- **RDP and VNC** open as tabs of their host, directly or tunneled through SSH.
 - **Shared clipboard** for plain text between your computer and the desktop.
 - **RDP certificates are checked** before any credentials are sent.
 

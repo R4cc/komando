@@ -4,6 +4,10 @@ status: accepted
 
 # Remote Desktops are Sessions of a Host
 
+Partly superseded by [ADR 0020](0020-sessions-are-tabs-of-their-host.md): a Remote Desktop is
+one of its Host's tabs in the title bar, set up on the host form's Sessions page, rather than a
+row under the Host opened from its menu.
+
 A Host may offer RDP and VNC alongside SSH, each with its own port and Credential, on the
 Host's existing address. A Remote Desktop is a Session under that Host rather than an SFTP-like
 panel: it needs the pane's space and its own keyboard focus, lifecycle and reconnect behavior.

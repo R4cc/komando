@@ -2,7 +2,7 @@
 
 Most app shortcuts use <kbd>Ctrl</kbd>+<kbd>Shift</kbd>, so plain <kbd>Ctrl</kbd> keys (Ctrl+W,
 Ctrl+R, …) still reach the shell on your server. The exceptions are Ctrl+Tab for switching
-sessions and Ctrl+, for Settings.
+between a host's tabs and Ctrl+, for Settings.
 
 ## All shortcuts
 
@@ -11,13 +11,13 @@ sessions and Ctrl+, for Settings.
 | Quick connect | Ctrl+Shift+K |
 | Another session on the current host | Ctrl+Shift+T |
 | Disconnect (keeps the output); again to discard it | Ctrl+Shift+W |
-| Next / previous session | Ctrl+Tab / Ctrl+Shift+Tab |
+| Next / previous tab of the host | Ctrl+Tab / Ctrl+Shift+Tab |
 | Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V |
 | Copy the whole output as text / as a .txt file | Ctrl+Shift+A / Ctrl+Shift+S |
 | Search the output; then older / newer match | Ctrl+Shift+F; Enter or ↑ / Shift+Enter or ↓ |
 | Search: match case / regular expression | Alt+C / Alt+R |
 | Scroll the output a page up / down | Shift+PageUp / Shift+PageDown |
-| Show / hide the SFTP browser | Ctrl+Shift+E |
+| The host's files / back to its terminal | Ctrl+Shift+E |
 | Show / hide the sidebar | Ctrl+Shift+B |
 | Lock the vault | Ctrl+Shift+L |
 | Presentation mode on / off | Ctrl+Shift+P |
@@ -30,7 +30,7 @@ go back to the session.
 
 | Action | Keys |
 |---|---|
-| Move; fold or unfold | ↑ / ↓; ← / → |
+| Move; fold or unfold a project | ↑ / ↓; ← / → |
 | Connect; another session | Enter; Ctrl+Enter |
 | Rename the session (edit an idle host or a project) | F2 |
 | Disconnect the session (delete an idle host or a project) | Delete |
