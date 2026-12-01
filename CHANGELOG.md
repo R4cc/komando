@@ -6,6 +6,12 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Dragging the minimap's slider or the scrollbar moves the view at one steady rate again, as it
+  did before 0.9.9, so the slider always stays under the pointer. Use the scroll wheel for
+  line-by-line scrolling.
+
 ### Removed
 
 - The notice with the **Reconnect** button under a disconnected session, which could cover the

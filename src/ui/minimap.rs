@@ -222,64 +222,11 @@ struct Geometry {
     slider: Option<(f32, f32)>,
 }
 
-/// Lines a pixel of slow dragging scrolls: the minimap's own scale, a line per `LINE_H`, so
-/// careful drags stay fine-grained however long the Scrollback is.
-const FINE_RATE: f32 = 1. / LINE_H;
-/// Pointer speeds, in pixels per millisecond, below which a drag scrolls at `FINE_RATE` and
-/// above which it scrolls at the full rate that keeps the slider under the pointer.
-const SLOW_SPEED: f32 = 0.2;
-const FAST_SPEED: f32 = 1.2;
-/// How quickly the measured pointer speed follows the pointer, in milliseconds.
-const SPEED_SMOOTHING: f32 = 40.;
-
-/// A held slider or scrollbar thumb. A fast drag scrolls at the full rate, which keeps it under
-/// the pointer; with a long Scrollback that is many lines per pixel, so a slow drag scrolls at
-/// `FINE_RATE` instead. The slider then falls behind the pointer; moving on in the same
-/// direction faster catches it up, and the view never moves against the pointer.
+/// A slider being dragged: where the pointer grabbed it and the first line on screen then.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Drag {
-    /// Where the pointer picked it up and the first line on screen then: at the full rate,
-    /// the pointer at `grab_y` shows `grab_top`.
-    grab_y: f32,
-    grab_top: f32,
-    /// The pointer at the last move, and when.
     y: f32,
-    at: Instant,
-    /// Smoothed pointer speed, in pixels per millisecond.
-    speed: f32,
-    /// The first line to show, before it is kept within the Scrollback: past an end it keeps
-    /// counting, so coming back starts scrolling only once the pointer is back on the slider.
     top: f32,
-}
-
-impl Drag {
-    fn new(y: f32, top: f32, now: Instant) -> Self {
-        Drag { grab_y: y, grab_top: top, y, at: now, speed: 0., top }
-    }
-
-    /// The pointer moved to `y`. `rate`: lines per pixel at full speed. Returns the first line
-    /// to show, out of `history`.
-    fn moved(&mut self, y: f32, now: Instant, rate: f32, history: usize) -> usize {
-        let dy = y - self.y;
-        let dt = now.saturating_duration_since(self.at).as_secs_f32() * 1000.;
-        if dt > 0. {
-            let weight = 1. - (-dt / SPEED_SMOOTHING).exp();
-            self.speed += weight * (dy.abs() / dt - self.speed);
-        }
-        let t = ((self.speed - SLOW_SPEED) / (FAST_SPEED - SLOW_SPEED)).clamp(0., 1.);
-        let fast = t * t * (3. - 2. * t);
-        let fine = FINE_RATE.min(rate);
-        let mut top = self.top + dy * (fine + (rate - fine) * fast);
-        // Behind the pointer in the direction it moves: catch up, at up to the full rate again.
-        let behind = self.grab_top + (y - self.grab_y) * rate - top;
-        if behind * dy > 0. {
-            top += behind.signum() * (dy.abs() * rate * fast).min(behind.abs());
-        }
-        self.top = top;
-        self.y = y;
-        self.at = now;
-        top.round().clamp(0., history as f32) as usize
-    }
 }
 
 impl Geometry {
@@ -300,17 +247,18 @@ impl Geometry {
     /// A press at `y`. On the slider it is picked up where it is, as in VS Code; elsewhere the
     /// view first jumps so the line under the pointer is in the middle of the screen.
     /// Returns the drag and the first line to show, if it changes.
-    fn grab(&self, y: f32, viewport_top: usize, now: Instant) -> (Drag, Option<usize>) {
+    fn grab(&self, y: f32, viewport_top: usize) -> (Drag, Option<usize>) {
         if self.slider.is_some_and(|(top, bottom)| y >= top && y < bottom.max(top + LINE_H)) {
-            return (Drag::new(y, viewport_top as f32, now), None);
+            return (Drag { y, top: viewport_top as f32 }, None);
         }
         let top = (self.line_at(y) - self.screen as f32 / 2.).round().clamp(0., self.history as f32);
-        (Drag::new(y, top, now), Some(top as usize))
+        (Drag { y, top }, Some(top as usize))
     }
 
-    /// The first line to show with the slider dragged to `y` (see `Drag`).
-    fn dragged(&self, drag: &mut Drag, y: f32, now: Instant) -> usize {
-        drag.moved(y, now, self.history as f32 / self.travel(), self.history)
+    /// The first line to show with the slider dragged to `y`: it stays under the pointer.
+    fn dragged(&self, drag: Drag, y: f32) -> usize {
+        let top = drag.top + (y - drag.y) * self.history as f32 / self.travel();
+        top.round().clamp(0., self.history as f32) as usize
     }
 }
 
@@ -433,8 +381,8 @@ pub struct MinimapState {
 #[derive(Default)]
 struct ScrollbarState {
     track: Cell<Option<Bounds<Pixels>>>,
-    /// The thumb while it is held.
-    grab: Cell<Option<Drag>>,
+    /// Where the thumb was picked up, in pixels below its top.
+    grab: Cell<Option<f32>>,
     hovered: Cell<bool>,
 }
 
@@ -544,7 +492,7 @@ pub fn press(term: &SharedTerm, state: &MinimapState, y: Pixels) {
     }
     let mut term = term.lock();
     let viewport_top = viewport_top(&*term);
-    let (drag, jump) = g.grab(f32::from(y), viewport_top, Instant::now());
+    let (drag, jump) = g.grab(f32::from(y), viewport_top);
     if let Some(top) = jump {
         scroll_to(&mut *term, top);
     }
@@ -553,9 +501,8 @@ pub fn press(term: &SharedTerm, state: &MinimapState, y: Pixels) {
 
 /// The pointer moved with the slider held.
 pub fn drag(term: &SharedTerm, state: &MinimapState, y: Pixels) {
-    if let Some(mut drag) = state.drag.get() {
-        let top = state.geometry.get().dragged(&mut drag, f32::from(y), Instant::now());
-        state.drag.set(Some(drag));
+    if let Some(drag) = state.drag.get() {
+        let top = state.geometry.get().dragged(drag, f32::from(y));
         scroll_to(&mut *term.lock(), top);
     }
 }
@@ -1207,16 +1154,12 @@ fn bar_thumb(history: usize, viewport_top: usize, screen: usize, track: f32) -> 
 
 /// The first line of the view for the thumb's top at `top` pixels down the track.
 fn bar_line(history: usize, screen: usize, track: f32, top: f32) -> usize {
-    let room = bar_room(history, screen, track);
+    let (_, height) = bar_thumb(history, 0, screen, track);
+    let room = track - height;
     if room <= 0. {
         return history;
     }
     ((top / room).clamp(0., 1.) * history as f32).round() as usize
-}
-
-/// How far the thumb travels from the oldest line to the newest.
-fn bar_room(history: usize, screen: usize, track: f32) -> f32 {
-    track - bar_thumb(history, 0, screen, track).1
 }
 
 /// A press on the scrollbar at `y`: pick up the thumb, or center it there and pick it up.
@@ -1229,28 +1172,24 @@ pub fn bar_press(term: &SharedTerm, state: &MinimapState, y: Pixels) {
         return;
     }
     let length = f32::from(track.size.height);
-    let viewport_top = viewport_top(&*term);
-    let (top, height) = bar_thumb(history, viewport_top, screen, length);
+    let (top, height) = bar_thumb(history, viewport_top(&*term), screen, length);
     let at = f32::from(y - track.origin.y);
-    let line = if (top..top + height).contains(&at) {
-        viewport_top
+    let grab = if (top..top + height).contains(&at) {
+        at - top
     } else {
-        let line = bar_line(history, screen, length, at - height / 2.);
-        scroll_to(&mut *term, line);
-        line
+        scroll_to(&mut *term, bar_line(history, screen, length, at - height / 2.));
+        height / 2.
     };
-    state.bar.grab.set(Some(Drag::new(at, line as f32, Instant::now())));
+    state.bar.grab.set(Some(grab));
 }
 
-/// The pointer moved with the scrollbar's thumb held (see `Drag`).
+/// The pointer moved with the scrollbar's thumb held.
 pub fn bar_drag(term: &SharedTerm, state: &MinimapState, y: Pixels) {
-    let (Some(track), Some(mut drag)) = (state.bar.track.get(), state.bar.grab.get()) else { return };
+    let (Some(track), Some(grab)) = (state.bar.track.get(), state.bar.grab.get()) else { return };
     let mut term = term.lock();
     let grid = term.grid();
     let (history, screen) = (grid.history_size(), grid.screen_lines());
-    let rate = history as f32 / bar_room(history, screen, f32::from(track.size.height)).max(1.);
-    let line = drag.moved(f32::from(y - track.origin.y), Instant::now(), rate, history);
-    state.bar.grab.set(Some(drag));
+    let line = bar_line(history, screen, f32::from(track.size.height), f32::from(y - track.origin.y) - grab);
     scroll_to(&mut *term, line);
 }
 
@@ -1712,20 +1651,8 @@ mod tests {
         assert_eq!(state.opacity(t0), 0.);
     }
 
-    /// Moves a held slider from its last position to `to` in `steps` even moves, `ms` apart,
-    /// and returns the first line shown after each.
-    fn drag_steps(drag: &mut Drag, to: f32, steps: usize, ms: u64, now: &mut Instant, rate: f32, history: usize) -> Vec<usize> {
-        let from = drag.y;
-        (1..=steps)
-            .map(|i| {
-                *now += Duration::from_millis(ms);
-                drag.moved(from + (to - from) * i as f32 / steps as f32, *now, rate, history)
-            })
-            .collect()
-    }
-
     #[test]
-    fn a_fast_drag_keeps_the_slider_under_the_pointer() {
+    fn the_slider_stays_under_the_pointer_while_dragged() {
         let mut term = busy_log(5_000);
         let mut cache = LineCache::default();
         let (palette, rules) = (TerminalPalette::dark(), bundled_rules());
@@ -1734,65 +1661,19 @@ mod tests {
         let slider = slider.unwrap();
         let viewport_top = term.grid().history_size() - term.grid().display_offset();
         // Picked up in its middle: no jump.
-        let mut now = Instant::now();
         let grab_y = f32::from(slider.center().y);
-        let (mut drag, jump) = g.grab(grab_y, viewport_top, now);
+        let (drag, jump) = g.grab(grab_y, viewport_top);
         assert_eq!(jump, None);
-        // Dragged 100px down quickly: the slider is 100px further down too.
-        let rate = g.history as f32 / g.travel();
-        let top = *drag_steps(&mut drag, grab_y + 100., 10, 4, &mut now, rate, g.history).last().unwrap();
+        assert_eq!(g.dragged(drag, grab_y), viewport_top);
+        // Dragged 100px down: the slider is 100px further down too.
+        let top = g.dragged(drag, grab_y + 100.);
         scroll_to(&mut term, top);
         let (_, _, moved) = layout(&term, &mut cache, &palette, &rules, strip());
         let moved_by = f32::from(moved.unwrap().top() - slider.top());
         assert!((moved_by - 100.).abs() <= LINE_H, "moved {moved_by}px");
         // Dragged far past either end: it stops at the ends.
-        assert_eq!(*drag_steps(&mut drag, -10_000., 10, 4, &mut now, rate, g.history).last().unwrap(), 0);
-        assert_eq!(*drag_steps(&mut drag, 10_000., 10, 4, &mut now, rate, g.history).last().unwrap(), g.history);
-    }
-
-    #[test]
-    fn a_slow_drag_scrolls_line_by_line_in_a_long_scrollback() {
-        let term = busy_log(100_000);
-        let (g, _, _) = layout(&term, &mut LineCache::default(), &TerminalPalette::dark(), &bundled_rules(), strip());
-        let rate = g.history as f32 / g.travel();
-        assert!(rate > 100., "a pixel at full rate is {rate} lines");
-        let mut now = Instant::now();
-        let start = g.history / 2;
-        let mut drag = Drag::new(400., start as f32, now);
-        // A pixel every 20 ms, up and then down: a line every two pixels.
-        let up = drag_steps(&mut drag, 360., 40, 20, &mut now, rate, g.history);
-        assert_eq!(*up.last().unwrap(), start - 20);
-        assert!(up.windows(2).all(|w| w[0] - w[1] <= 1), "{up:?}");
-        let down = drag_steps(&mut drag, 400., 40, 20, &mut now, rate, g.history);
-        assert_eq!(*down.last().unwrap(), start);
-    }
-
-    #[test]
-    fn a_fast_drag_after_a_slow_one_catches_the_pointer_up() {
-        let (rate, history) = (150., 100_000);
-        let mut now = Instant::now();
-        let mut drag = Drag::new(400., 50_000., now);
-        // Slowly 40px down: 20 lines, where the full rate would have gone 6,000.
-        let slow = drag_steps(&mut drag, 440., 40, 20, &mut now, rate, history);
-        assert_eq!(*slow.last().unwrap(), 50_020);
-        // Back up quickly: the view follows the pointer up and never moves down.
-        let back = drag_steps(&mut drag, 300., 20, 4, &mut now, rate, history);
-        assert!(back.windows(2).all(|w| w[1] <= w[0]), "{back:?}");
-        // On down quickly: never against the pointer, and the slider is under it again.
-        let fast = drag_steps(&mut drag, 600., 30, 4, &mut now, rate, history);
-        assert!(fast.windows(2).all(|w| w[1] >= w[0]), "{fast:?}");
-        let pinned = 50_000. + 200. * rate;
-        assert!((*fast.last().unwrap() as f32 - pinned).abs() <= rate, "{} vs {pinned}", fast.last().unwrap());
-    }
-
-    #[test]
-    fn a_short_scrollback_drags_at_its_own_rate() {
-        // Fewer lines than the fine rate per pixel would give: slow and fast are the same.
-        let (rate, history) = (0.25, 100);
-        let mut now = Instant::now();
-        let mut drag = Drag::new(0., 0., now);
-        assert_eq!(*drag_steps(&mut drag, 40., 40, 20, &mut now, rate, history).last().unwrap(), 10);
-        assert_eq!(*drag_steps(&mut drag, 80., 4, 4, &mut now, rate, history).last().unwrap(), 20);
+        assert_eq!(g.dragged(drag, -10_000.), 0);
+        assert_eq!(g.dragged(drag, 10_000.), g.history);
     }
 
     #[test]
@@ -1825,7 +1706,7 @@ mod tests {
         let viewport_top = term.grid().history_size() - term.grid().display_offset();
         // Well above the slider, which is at the bottom.
         let y = f32::from(slider.top()) - 200.;
-        let (_, jump) = g.grab(y, viewport_top, Instant::now());
+        let (_, jump) = g.grab(y, viewport_top);
         let top = jump.unwrap();
         assert_eq!(top as f32, (g.line_at(y) - g.screen as f32 / 2.).round().max(0.));
         scroll_to(&mut term, top);
