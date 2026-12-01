@@ -57,7 +57,7 @@ impl ServerOp {
 }
 
 /// Run a copy, move or delete on the server, counting finished items in `progress` and
-/// stopping between items once it is cancelled.
+/// stopping between items once it is canceled.
 async fn run_on_server(
     remote: &Remote,
     op: ServerOp,
@@ -514,7 +514,7 @@ impl Transfers {
             }
             Err(error) => {
                 // Seen already if the panel is open while it fails.
-                t.seen = self.open || error.kind == ErrorKind::Cancelled;
+                t.seen = self.open || error.kind == ErrorKind::Canceled;
                 t.state = State::Failed { at, error };
             }
         }
@@ -676,7 +676,7 @@ impl Transfers {
         let (icon, color) = match &t.state {
             State::Active => (server_op.map_or(if t.is_upload() { "upload" } else { "download" }, ServerOp::icon), p.brand),
             State::Done { .. } => ("circle-check", p.success),
-            State::Failed { error, .. } if error.kind == ErrorKind::Cancelled => ("circle-x", p.text_faint),
+            State::Failed { error, .. } if error.kind == ErrorKind::Canceled => ("circle-x", p.text_faint),
             State::Failed { .. } => ("circle-alert", p.danger),
         };
         let local_exists = match &t.state {

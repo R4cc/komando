@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Importing from MobaXterm copies the way to the host, not the secrets
 
 Settings → Import reads MobaXterm's `MobaXterm.ini` (found in `Documents\MobaXterm`, the same

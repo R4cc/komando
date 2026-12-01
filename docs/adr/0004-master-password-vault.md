@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Credentials live in a master-password Vault
 
 Credentials are stored in one encrypted Vault file (key derived from the Master Password with Argon2id; contents encrypted with XChaCha20-Poly1305). The Vault stays locked until something needs it (connecting with a saved password or key, saving one, importing a key file); Komando then asks for the Master Password in a dialog that names Komando's vault, so it isn't mistaken for a server's password. Komando itself starts without asking. Host definitions refer to Credentials only by reference and never contain secrets. We chose this over Windows Credential Manager so that unlocking is an explicit, user-controlled step and the Vault can be backed up as one file. Windows Hello unlock may be added later as a convenience on top, not as a replacement.

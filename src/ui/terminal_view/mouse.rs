@@ -39,7 +39,7 @@ impl TerminalView {
     /// `grid_point` locks the terminal itself, so it has to run before the lock here is taken:
     /// `link_at(&*self.term.lock(), self.grid_point(..))` locked it twice on the UI thread, and
     /// the terminal's mutex isn't reentrant, so the window hung for good.
-    /// The rules colouring this terminal's output: none while its highlighting is off. The
+    /// The rules coloring this terminal's output: none while its highlighting is off. The
     /// empty set is shared, so the grid sees the same one from frame to frame.
     pub(super) fn highlighter(&self, cx: &App) -> Arc<highlight::Highlighter> {
         static NONE: std::sync::LazyLock<Arc<highlight::Highlighter>> = std::sync::LazyLock::new(Default::default);

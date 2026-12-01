@@ -404,7 +404,7 @@ enum Attempt<C> {
     /// Not signed in: ask again, saying why if the server did.
     Retry(Option<String>),
     /// The user closed the sign-in prompt.
-    Cancelled,
+    Canceled,
 }
 
 /// Connect with `attempt` until it signs in, up to [`ATTEMPTS`] times, then run the desktop
@@ -426,7 +426,7 @@ async fn sign_in<C>(
                 return active(connection, link).await;
             }
             Attempt::Retry(why) => error = why,
-            Attempt::Cancelled => return Ok("Sign-in cancelled.".into()),
+            Attempt::Canceled => return Ok("Sign-in canceled.".into()),
         }
     }
     Ok("Signing in failed too many times.".into())
@@ -437,7 +437,7 @@ async fn sign_in<C>(
 pub fn spawn(target: Target) -> Connection {
     let (events_tx, events_rx) = events::unbounded();
     let (input_tx, input_rx) = mpsc::unbounded_channel();
-    let (cancel, cancelled) = oneshot::channel::<()>();
+    let (cancel, canceled) = oneshot::channel::<()>();
     let picture = SharedPicture::default();
     let pending = Arc::new(AtomicBool::new(false));
     let mut link = Link { events: events_tx, input: input_rx, picture: picture.clone(), pending: pending.clone() };
@@ -449,7 +449,7 @@ pub fn spawn(target: Target) -> Connection {
         let reason = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => runtime.block_on(async {
                 tokio::select! {
-                    _ = cancelled => Ok(CLOSED_BY_USER.into()),
+                    _ = canceled => Ok(CLOSED_BY_USER.into()),
                     result = async {
                         match target.protocol {
                             Protocol::Rdp => rdp::run(target, &mut link).await,
@@ -600,7 +600,7 @@ mod tests {
         }
         socket.write_all(&[0; 4]).await.unwrap();
         assert_eq!(socket.read_u8().await.unwrap(), 1, "the viewer shares the desktop");
-        // ServerInit: 2×1 screen, 32-bit true colour, and the desktop name.
+        // ServerInit: 2×1 screen, 32-bit true color, and the desktop name.
         socket.write_all(&[0, 2, 0, 1, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]).await.unwrap();
         socket.write_all(&4u32.to_be_bytes()).await.unwrap();
         socket.write_all(b"test").await.unwrap();

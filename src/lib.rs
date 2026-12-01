@@ -178,7 +178,7 @@ pub fn run(options: Options) {
             update::clean_up();
             export::clean_up();
             init(cx);
-            perf::startup("app initialised");
+            perf::startup("app initialized");
             // Read before the window opens: opening it waits for the GPU driver, which gpui
             // started loading on another thread, and this work fills that wait.
             let loaded = ui::workspace::Loaded::load(&options.data_dir);

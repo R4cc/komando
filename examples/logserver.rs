@@ -1,4 +1,4 @@
-//! Development benchmark server: an SSH server on 127.0.0.1 that floods each shell with coloured
+//! Development benchmark server: an SSH server on 127.0.0.1 that floods each shell with colored
 //! log lines and reports how long the terminal took to show them, for measuring the whole app
 //! (rendering included) with `examples/demo.rs`.
 //!

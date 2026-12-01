@@ -6,8 +6,8 @@ for Linux logs and common Red Hat Enterprise Linux administration tools.
 The default palette uses vivid red for failures, bright amber for warnings, sage for successful states,
 blue for information, lavender for component and unit names, and slate for quiet states and
 debug output. Failures and warnings stay saturated so they stand out in the minimap as well
-as the terminal. Only serious failures use bold text. Rules colour diagnostic words and status
-values, leaving surrounding text and timestamps alone. Colours are checked at 4.5:1 contrast
+as the terminal. Only serious failures use bold text. Rules color diagnostic words and status
+values, leaving surrounding text and timestamps alone. Colors are checked at 4.5:1 contrast
 or better against all fourteen bundled Terminal Themes, including light mode.
 
 The minimap fits the full width of each terminal row into its strip, so an error later on
@@ -34,7 +34,7 @@ The set covers:
   SSH authentication, firewalld, SSSD, chronyd, Podman, Pacemaker and Corosync.
 
 Rules use word boundaries to avoid matches inside unrelated words such as `ERRATA` or
-`DEBUGGER`. Component names share one colour and do not imply a health state.
+`DEBUGGER`. Component names share one color and do not imply a health state.
 
 - **Order matters.** Rules apply top to bottom and the first match wins, so put specific rules
   (a permissive AVC denial or zero-error counter) above general severity words.
@@ -50,17 +50,17 @@ Rules use word boundaries to avoid matches inside unrelated words such as `ERRAT
   Plain `text` matches anywhere in a line. `isRegExp` rules use Rust regex syntax, which covers
   the usual JavaScript syntax except look-around and back-references; rules that can't be used
   are listed in the panel. With `isMatchGroup`, only the capture group named in `matchGroup` is
-  coloured. `background`/`backgroundColor` and `bold` work too.
+  colored. `background`/`backgroundColor` and `bold` work too.
 - **Import / export.** Import accepts one set or a list of sets. A set with the same `id`
   replaces the existing one. Export writes one set. Fields Komando doesn't use are kept, so an
   exported file matches what was imported.
 - **Where they apply.** Highlights are skipped in full-screen programs (vim, less, htop), and
-  each screen row is matched on its own. On a light terminal, very bright colours are darkened
+  each screen row is matched on its own. On a light terminal, very bright colors are darkened
   so they stay readable.
 - **Storage.** Sets are kept in `%APPDATA%\Komando\highlights.json`. Editing a rule keeps
   the fields Komando doesn't show, so an edited set still exports for Tabby.
 - **Default updates.** Saved, untouched copies of the old `ADJUSTED` set and the earlier,
-  muted `Linux & RHEL` set automatically use the new bundle. Renamed, reordered, recoloured
+  muted `Linux & RHEL` set automatically use the new bundle. Renamed, reordered, recolored
   or individually toggled sets stay as saved;
   deleted sets stay deleted. The set keeps its id, so a disabled default stays disabled.
   To replace a customized copy, import [the current bundled set](../assets/highlights/default.json).
@@ -70,14 +70,14 @@ Rules use word boundaries to avoid matches inside unrelated words such as `ERRAT
 Open a set in **Settings → Highlights** and click a rule to edit it, or **Add rule** below
 the set's rules. **New set** creates an empty set; the pencil on a set renames it.
 
-The rule editor shows a line of output coloured as the terminal will colour it, and updates
+The rule editor shows a line of output colored as the terminal will color it, and updates
 as you type. Paste a line from your own output into the field below it to try the rule on
 that line. The editor sets:
 
 - **Match:** plain text, or a regular expression, and whether case matters. For a regular
-  expression, **Colour only a group** colours just one capture group, by number or name.
-- **Text colour** and **Background:** the bundled set's colours (failure, warning, success,
-  information, component, quiet), or any hex colour. Without a background, the text colour
+  expression, **Color only a group** colors just one capture group, by number or name.
+- **Text color** and **Background:** the bundled set's colors (failure, warning, success,
+  information, component, quiet), or any hex color. Without a background, the text color
   is adjusted to read on light and dark terminals.
 - **Bold.**
 

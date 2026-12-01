@@ -72,7 +72,7 @@ pub(super) fn form_footer(id: &'static str, ok_label: &'static str, error: Optio
         .into_any_element()
 }
 
-/// Width of the tabbed forms with their rail labelled; narrower windows get
+/// Width of the tabbed forms with their rail labeled; narrower windows get
 /// `NARROW_FORM_WIDTH` and a rail of icons.
 pub(in crate::ui::workspace) const WIDE_FORM_WIDTH: f32 = 820.;
 

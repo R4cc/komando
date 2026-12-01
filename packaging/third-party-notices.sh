@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Writes THIRD-PARTY-NOTICES.txt: the licences of every Rust crate built into Komando (listed
+# Writes THIRD-PARTY-NOTICES.txt: the licenses of every Rust crate built into Komando (listed
 # by cargo-about from Cargo.lock, see packaging/about.toml), then those of the fonts and artwork
 # built into it from assets/. The release workflow ships it in every download.
 # Needs cargo-about (cargo install cargo-about --locked), and the network, as cargo-about reads
-# some crates' licences from their repositories when the published crate lacks them.
+# some crates' licenses from their repositories when the published crate lacks them.
 # Usage: packaging/third-party-notices.sh <out.txt>
 set -euo pipefail
 if [ $# -ne 1 ]; then
@@ -15,11 +15,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# --fail: a crate whose licence can't be worked out fails the build rather than going unlisted.
+# --fail: a crate whose license can't be worked out fails the build rather than going unlisted.
 cargo about generate --locked --fail --manifest-path "$root/Cargo.toml" \
     -c "$root/packaging/about.toml" "$root/packaging/about.hbs" -o "$work/crates.txt"
 
-# Name, then the licence files that cover it. Add a line when assets/ gains bundled third-party
+# Name, then the license files that cover it. Add a line when assets/ gains bundled third-party
 # work; each folder's README says where its contents come from.
 assets=(
     "Geist (interface font)|assets/fonts/Geist-LICENSE.txt"

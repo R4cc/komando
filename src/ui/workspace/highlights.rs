@@ -6,7 +6,7 @@ use gpui::{HighlightStyle, StyledText};
 
 use super::*;
 use crate::highlight::{Rgb8, RuleDraft, SWATCHES, parse_hex, tint};
-use crate::ui::widgets::labelled_checkbox;
+use crate::ui::widgets::labeled_checkbox;
 
 /// Add a Highlight Rule to a set, or edit the one at `index`.
 pub struct RuleForm {
@@ -20,7 +20,7 @@ pub struct RuleForm {
     sample: Entity<InputState>,
     regex: bool,
     case_sensitive: bool,
-    /// Fill behind the match: a tint of the text colour, or `background`'s colour.
+    /// Fill behind the match: a tint of the text color, or `background`'s color.
     fill: bool,
     bold: bool,
     /// Why the last Save was refused.
@@ -33,15 +33,15 @@ pub struct RuleForm {
 impl RuleForm {
     fn draft(&self, cx: &App) -> RuleDraft {
         let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
-        let colour = |input: &Entity<InputState>| Some(value(input)).filter(|v| !v.trim().is_empty());
+        let color = |input: &Entity<InputState>| Some(value(input)).filter(|v| !v.trim().is_empty());
         RuleDraft {
             text: value(&self.pattern),
             regex: self.regex,
             case_sensitive: self.case_sensitive,
             group: value(&self.group),
-            foreground: colour(&self.foreground),
+            foreground: color(&self.foreground),
             fill: self.fill,
-            background: colour(&self.background),
+            background: color(&self.background),
             bold: self.bold,
         }
     }
@@ -55,14 +55,14 @@ pub struct SetForm {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Which colour field of the rule form a control belongs to.
+/// Which color field of the rule form a control belongs to.
 #[derive(Clone, Copy)]
-enum ColourField {
+enum ColorField {
     Foreground,
     Background,
 }
 
-impl ColourField {
+impl ColorField {
     fn input(self, form: &RuleForm) -> &Entity<InputState> {
         match self {
             Self::Foreground => &form.foreground,
@@ -118,7 +118,7 @@ impl Workspace {
         let draft = match index.and_then(|i| highlight_set.keywords.get(i)) {
             Some(rule) => RuleDraft::from_keyword(rule),
             None if index.is_some() => return,
-            // A new rule starts with the first colour, so it shows as soon as it matches.
+            // A new rule starts with the first color, so it shows as soon as it matches.
             None => RuleDraft { foreground: Some(SWATCHES[0].0.to_string()), ..RuleDraft::default() },
         };
         let pattern = new_input(draft.text.clone(), "ERROR, or a regular expression such as \\bfail(ed)?\\b", window, cx);
@@ -327,13 +327,13 @@ impl Workspace {
                         .items_center()
                         .gap(px(12.))
                         .child(div().w(px(160.)).flex_shrink_0().child(Input::new(&form.group).font_family(p.mono_family)))
-                        .child(hint("Optional: colour only this capture group, by number or name.", p).flex_1().min_w_0())
+                        .child(hint("Optional: color only this capture group, by number or name.", p).flex_1().min_w_0())
                         .into_any_element(),
                     p,
                 ))
             })
             .child(div().h(px(1.)).bg(p.border))
-            .child(rule_row("Text", self.colour_picker(form, ColourField::Foreground, p, cx), p))
+            .child(rule_row("Text", self.color_picker(form, ColorField::Foreground, p, cx), p))
             .child(rule_row("Fill", self.fill_control(form, p, cx), p))
             .child(rule_row(
                 "Style",
@@ -380,7 +380,7 @@ impl Workspace {
         flag: fn(&mut RuleForm) -> &mut bool,
     ) -> AnyElement {
         let workspace = cx.entity().downgrade();
-        labelled_checkbox(id, label, ticked, p, move |_, _, cx| {
+        labeled_checkbox(id, label, ticked, p, move |_, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 if let Some(form) = this.rule_form() {
                     let value = flag(form);
@@ -405,7 +405,7 @@ impl Workspace {
         let (status, error): (String, Option<String>) = match draft.build(None) {
             Ok(rule) => {
                 let styles = Highlighter::new([&rule]).styles_for_background(&line, term.dark).unwrap_or_default();
-                // Neighbouring characters with the same style make one run.
+                // Neighboring characters with the same style make one run.
                 let mut start = 0;
                 for end in 1..=styles.len() {
                     if end == styles.len() || styles[end] != styles[start] {
@@ -424,13 +424,13 @@ impl Workspace {
                     }
                 }
                 let status = match highlights.len() {
-                    0 => "No match in this line. Paste a line from your output to try the rule on it.".into(),
-                    1 => "Colours 1 match in this line.".into(),
-                    n => format!("Colours {n} matches in this line."),
+                    0 => "No matches in this line. Paste a line from your output to try the rule on it.".into(),
+                    1 => "Colors 1 match in this line.".into(),
+                    n => format!("Colors {n} matches in this line."),
                 };
                 (status, None)
             }
-            Err(_) if !typed => ("Type what to match to see it coloured here.".into(), None),
+            Err(_) if !typed => ("Type what to match to see it colored here.".into(), None),
             Err(error) => (error.clone(), Some(error)),
         };
         let shown = if line.is_empty() { " ".to_string() } else { line.clone() };
@@ -438,7 +438,7 @@ impl Workspace {
         let no_match = typed && error.is_none() && highlights.is_empty();
         let count: SharedString = match highlights.len() {
             _ if error.is_some() || !typed => "".into(),
-            0 => "No match".into(),
+            0 => "No matches".into(),
             1 => "1 match".into(),
             n => format!("{n} matches").into(),
         };
@@ -525,16 +525,16 @@ impl Workspace {
                     ),
             )
             .when(form.fill, |el| {
-                el.child(self.colour_picker(form, ColourField::Background, p, cx))
-                    .child(hint("A tint follows the text colour and keeps it readable on light and dark terminals.", p))
+                el.child(self.color_picker(form, ColorField::Background, p, cx))
+                    .child(hint("A tint follows the text color and keeps it readable on light and dark terminals.", p))
             })
             .into_any_element()
     }
 
-    /// The first choice and the bundled set's colours, any other colour already chosen, and a
-    /// field for typing a hex colour. The text colour's first choice is no colour; the fill's is
-    /// a tint of the text colour, shown as it will look.
-    fn colour_picker(&self, form: &RuleForm, field: ColourField, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    /// The first choice and the bundled set's colors, any other color already chosen, and a
+    /// field for typing a hex color. The text color's first choice is no color; the fill's is
+    /// a tint of the text color, shown as it will look.
+    fn color_picker(&self, form: &RuleForm, field: ColorField, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let current_text = field.input(form).read(cx).value().to_string();
         let current = parse_hex(&current_text);
         let none = current_text.trim().is_empty();
@@ -548,8 +548,8 @@ impl Workspace {
             })
         };
         let first = match field {
-            ColourField::Foreground => swatch(SharedString::from(format!("hl-{}-none", field.id())), "No colour", None, none, p),
-            ColourField::Background => {
+            ColorField::Foreground => swatch(SharedString::from(format!("hl-{}-none", field.id())), "No color", None, none, p),
+            ColorField::Background => {
                 let dark = cx.global::<Appearance>().term.dark;
                 let text = parse_hex(&form.foreground.read(cx).value());
                 tint_swatch(tint(text, dark), none, p)
@@ -562,18 +562,18 @@ impl Workspace {
                 swatch(SharedString::from(format!("hl-{}-{hex}", field.id())), name, parse_hex(hex), selected, p).on_click(pick(hex)),
             );
         }
-        // A colour of the user's own stays in view, chosen.
+        // A color of the user's own stays in view, chosen.
         if let Some(own) = current.filter(|c| SWATCHES.iter().all(|(hex, _)| parse_hex(hex) != Some(*c))) {
-            row = row.child(swatch(SharedString::from(format!("hl-{}-own", field.id())), "Your colour", Some(own), true, p));
+            row = row.child(swatch(SharedString::from(format!("hl-{}-own", field.id())), "Your color", Some(own), true, p));
         }
         row.child(div().ml(px(6.)).w(px(116.)).child(Input::new(field.input(form)).font_family(p.mono_family))).into_any_element()
     }
 }
 
-/// The fill's "Tint" choice: the tint itself with an "A" in the text colour on it, so it shows
+/// The fill's "Tint" choice: the tint itself with an "A" in the text color on it, so it shows
 /// what the match will look like rather than naming it.
 fn tint_swatch((fill, text): (Rgb8, Option<Rgb8>), selected: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
-    let name = "Tint of the text colour";
+    let name = "Tint of the text color";
     div()
         .id("hl-bg-tint")
         .role(gpui::Role::RadioButton)
@@ -607,8 +607,8 @@ fn tint_swatch((fill, text): (Rgb8, Option<Rgb8>), selected: bool, p: AppPalette
         )
 }
 
-/// A round colour to pick, with a ring when it is the one chosen. `None` is "no colour".
-fn swatch(id: SharedString, name: &'static str, colour: Option<Rgb8>, selected: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
+/// A round color to pick, with a ring when it is the one chosen. `None` is "no color".
+fn swatch(id: SharedString, name: &'static str, color: Option<Rgb8>, selected: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .role(gpui::Role::RadioButton)
@@ -631,7 +631,7 @@ fn swatch(id: SharedString, name: &'static str, colour: Option<Rgb8>, selected: 
                 .flex()
                 .items_center()
                 .justify_center()
-                .map(|el| match colour {
+                .map(|el| match color {
                     Some(c) => el.bg(to_hsla(c)).border_1().border_color(p.text.opacity(0.12)),
                     None => el.border_1().border_color(p.border).child(icon_el("ban", 12., p.text_faint)),
                 }),

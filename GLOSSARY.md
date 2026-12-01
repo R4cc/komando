@@ -1,8 +1,8 @@
 # Komando
 
-A terminal and remote desktop client for Windows 11, Linux and macOS, organised by Project and with saved credentials.
+A terminal and remote desktop client for Windows 11, Linux and macOS, organized by Project and with saved credentials.
 
-## Organisation
+## Organization
 
 **Project**:
 A named group of Hosts that belong together, such as one application or one environment ("Atlas Production"). It sets defaults that its Hosts inherit.
@@ -159,15 +159,15 @@ calls it **Terminal**, with the choices Match app, Always dark and Always light.
 ## Highlighting
 
 **Highlight Rule**:
-A pattern (plain text or regex) and the colours or bold style given to output that matches it.
+A pattern (plain text or regex) and the colors or bold style given to output that matches it.
 _Avoid_: Keyword (the file format's field name), trigger, filter
 
 **Fill**:
-What a Highlight Rule puts behind the text it matches, like a highlighter pen: off, a Tint, or a colour of the user's own. Stored as the file format's `background` and `backgroundColor`; switching it off keeps the colour.
+What a Highlight Rule puts behind the text it matches, like a highlighter pen: off, a Tint, or a color of the user's own. Stored as the file format's `background` and `backgroundColor`; switching it off keeps the color.
 _Avoid_: Background (the file format's word, also the terminal's own), badge
 
 **Tint**:
-A Fill derived from the rule's text colour: the same hue, quiet, made for dark or light terminals, with the text kept readable on it.
+A Fill derived from the rule's text color: the same hue, quiet, made for dark or light terminals, with the text kept readable on it.
 _Avoid_: Auto background, shade
 
 **Highlight Set**:

@@ -568,9 +568,9 @@ impl FileBrowser {
                     // Going somewhere else failed: stay here and say why.
                     _ => {
                         let message = match err.kind {
-                            ErrorKind::PermissionDenied => format!("Can't open that folder. {}", err.message),
+                            ErrorKind::PermissionDenied => format!("Couldn't open that folder. {}", err.message),
                             ErrorKind::NotFound => format!("That folder doesn't exist on {}. {}", self.host_label, err.message),
-                            _ => format!("Can't open that folder: {}", err.message),
+                            _ => format!("Couldn't open that folder: {}", err.message),
                         };
                         self.notify_error(message, cx);
                     }
@@ -1116,7 +1116,7 @@ impl FileBrowser {
     }
 
     /// Start a copy, move or delete on the server as a job in Transfers, where it shows its
-    /// progress and can be cancelled.
+    /// progress and can be canceled.
     fn start_on_server(&mut self, op: ServerOp, items: Vec<(String, Option<String>)>, replace: bool, cx: &mut Context<Self>) {
         if items.is_empty() {
             return;

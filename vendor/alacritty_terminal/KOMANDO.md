@@ -59,7 +59,7 @@ alternating with the build without it:
 | 10,000 lines | 0.283 s | 0.269 s |
 | 0 | 0.249 s | 0.250 s |
 
-Over SSH (`throughput_coloured_log_lines_over_ssh`, 100,000 lines of Scrollback): 0.548 s
+Over SSH (`throughput_colored_log_lines_over_ssh`, 100,000 lines of Scrollback): 0.548 s
 before, 0.443 s after.
 
 ## The change: recycled rows swapped for blank ones
@@ -102,7 +102,7 @@ Measured with `throughput_parser_only` on Linux (4 cores, x86-64), release profi
 | 10,000 lines, accented / Cyrillic / CJK | 109.7 / 101.4 / 102.7 | 136.0 / 116.4 / 119.9 |
 | 0 | 141.1 | 145.3 (unused) |
 
-Over SSH (`throughput_coloured_log_lines_over_ssh`, 100,000 lines of Scrollback, filling
+Over SSH (`throughput_colored_log_lines_over_ssh`, 100,000 lines of Scrollback, filling
 then full): 1.095 s before, 0.991 s after.
 
 ## Tests
@@ -131,7 +131,7 @@ rm vendor/alacritty_terminal/Cargo.lock
 ## Why runs of ASCII
 
 Parsing is most of what a fast stream of output costs. `throughput_parser_only` (one million
-coloured log lines, 130 MB, fed straight into a 177 x 42 terminal) on a 4-core Linux VM, median
+colored log lines, 130 MB, fed straight into a 177 x 42 terminal) on a 4-core Linux VM, median
 of 6 interleaved runs each, with another build running alongside:
 
 | Scrollback | Before | After |
@@ -147,7 +147,7 @@ best of 5 passes, median of 3 interleaved runs), before and after:
 |---|---|---|
 | Plain ASCII lines, 100 characters | 68.7 MB/s | 135.2 MB/s |
 | `ls --color`-like lines | 68.5 MB/s | 81.8 MB/s |
-| Full-screen redraws (cursor moves, colours) | 97.7 MB/s | 202.6 MB/s |
+| Full-screen redraws (cursor moves, colors) | 97.7 MB/s | 202.6 MB/s |
 | Lines mostly of other UTF-8 (box drawing, Cyrillic, accents) | 83.2 MB/s | 92.9 MB/s |
 | CJK lines | 84.3 MB/s | 86.3 MB/s |
 
@@ -225,7 +225,7 @@ still use the upstream split/trim behavior; the emptiness predicate, retained ce
 occupancy limit are unchanged.
 
 Komando's `narrowing_rows_matches_the_original_tail_split` checks this operation against
-the original algorithm over rows containing links, coloured backgrounds, styled spaces,
+the original algorithm over rows containing links, colored backgrounds, styled spaces,
 combining characters, wide characters and wrapped text, then checks their reset behavior.
 `throughput_sftp_divider_resize` measures narrowing and widening with 56,000 log rows.
 Full text reflow still runs on the UI thread.

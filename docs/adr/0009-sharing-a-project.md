@@ -1,9 +1,13 @@
+---
+status: accepted
+---
+
 # Sharing a Project copies how to reach its Hosts, never a secret
 
 "Share project…" in a Project's menu saves a Project File (`<name>.komando`, TOML) to send to
-someone else. It holds the Project's name, colour, icon, default user, Jump Hosts and Startup
+someone else. It holds the Project's name, color, icon, default user, Jump Hosts and Startup
 Commands, and each of its Hosts with its name, address, port, user, Jump Hosts, Startup
-Commands, colour, icon and whether it takes the Project's Jump Hosts and Startup Commands.
+Commands, color, icon and whether it takes the Project's Jump Hosts and Startup Commands.
 
 It never holds a Credential: no password, key or passphrase, and not even a Credential's id.
 The file is written from types of its own (`share.rs`) that have no field a Credential could

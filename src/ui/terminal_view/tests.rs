@@ -387,7 +387,7 @@ impl Grid {
 }
 
 #[test]
-fn a_right_click_finds_the_rule_colouring_the_word() {
+fn a_right_click_finds_the_rule_coloring_the_word() {
     let mut g = Grid::new(60, 5);
     g.feed("got OOM\r\n$ cat OOM");
     let term = g.term.lock();
@@ -421,11 +421,11 @@ fn links_are_found_across_wrapped_rows_and_from_programs() {
     assert_eq!(at(3, 7), None, "an IP address alone isn't a link");
 }
 
-/// The current search match's text colour in these tests.
+/// The current search match's text color in these tests.
 const MATCH_TEXT: Rgb = Rgb { r: 0x10, g: 0x20, b: 0x30 };
 
 #[test]
-fn the_current_search_match_has_its_own_text_colour_and_is_laid_out_again_when_it_moves() {
+fn the_current_search_match_has_its_own_text_color_and_is_laid_out_again_when_it_moves() {
     let glyph_color = |g: &Grid, row: usize, col: usize| {
         let x = g.origin.x + g.font.cell_w * col as f32;
         g.cache.rows[row].glyphs.iter().find(|gl| (gl.origin.x - x).abs() < g.font.cell_w * 0.5).map(|gl| gl.color).unwrap()
@@ -436,7 +436,7 @@ fn the_current_search_match_has_its_own_text_colour_and_is_laid_out_again_when_i
     g.frame("no search");
     let red = glyph_color(&g, 0, 0);
     assert_ne!(red, rgb_to_hsla(MATCH_TEXT));
-    // The first is current: only its cells change colour.
+    // The first is current: only its cells change color.
     g.current_match = vec![(0, 0..5)];
     g.frame("first match current");
     assert_eq!(glyph_color(&g, 0, 0), rgb_to_hsla(MATCH_TEXT));
@@ -603,9 +603,9 @@ fn grid_lays_out_only_the_rows_that_change() {
     assert!(g.frame("nothing changed") <= 1);
 
     g.feed("\x1b]4;1;rgb:12/34/56\x07\x1b[31mred\x1b[0m");
-    g.frame("palette colour changed by the program");
+    g.frame("palette color changed by the program");
     g.feed("\x1b]12;rgb:ff/00/00\x07");
-    g.frame("cursor colour changed by the program");
+    g.frame("cursor color changed by the program");
 
     g.feed("\x1b[?1049h\x1b[2J\x1b[1;1Htop - 10:00 ERROR\x1b[3;1HPID USER");
     assert_eq!(g.frame("alternate screen"), 12);

@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Remote desktops take system keys with a keyboard hook
 
 Windows acts on the Windows key, Alt+Tab, Ctrl+Esc, Print Screen and the media and volume keys

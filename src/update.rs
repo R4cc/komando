@@ -1017,8 +1017,8 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
     fn installer_failures_are_reported_once_on_restart() {
         let dir = TestDir::new();
         assert!(take_install_error(&dir.0).is_none());
-        fs::write(dir.0.join("update-error.txt"), "The update was cancelled.").unwrap();
-        assert_eq!(take_install_error(&dir.0).as_deref(), Some("The update was cancelled."));
+        fs::write(dir.0.join("update-error.txt"), "The update was canceled.").unwrap();
+        assert_eq!(take_install_error(&dir.0).as_deref(), Some("The update was canceled."));
         assert!(take_install_error(&dir.0).is_none());
     }
 

@@ -3,7 +3,7 @@
 //! A running process can't gain administrator rights, so Komando starts a second copy of
 //! itself through UAC (`ShellExecuteExW` with the `runas` verb). That copy opens the shell
 //! in its own window, and every Session started there is elevated too. The window that asked
-//! keeps running as it was; cancelling the prompt changes nothing. This is how Windows
+//! keeps running as it was; canceling the prompt changes nothing. This is how Windows
 //! Terminal does it: one window never mixes elevated and normal Sessions, so a program
 //! without administrator rights can't type into an elevated shell through Komando's window.
 
@@ -55,7 +55,7 @@ fn query_elevated() -> bool {
 pub enum Outcome {
     Started,
     /// The user said no in the UAC prompt.
-    Cancelled,
+    Canceled,
 }
 
 /// Start an elevated Komando that opens `shell` (of `project`, or standalone). Blocks while
@@ -91,7 +91,7 @@ pub fn open_shell_elevated(parent: Option<isize>, project: Option<&str>, shell: 
     }
     match result {
         Ok(()) => Ok(Outcome::Started),
-        Err(err) if err.code() == ERROR_CANCELLED.to_hresult() => Ok(Outcome::Cancelled),
+        Err(err) if err.code() == ERROR_CANCELLED.to_hresult() => Ok(Outcome::Canceled),
         Err(err) => Err(anyhow::anyhow!(err.message())),
     }
 }

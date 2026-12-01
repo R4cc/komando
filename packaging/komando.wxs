@@ -1,6 +1,6 @@
 <!--
   Komando MSI (WiX Toolset v5). Built by packaging/build-msi.ps1, which the CI and Release
-  workflows run. The UpgradeCode must never change: it is how Windows recognises newer versions.
+  workflows run. The UpgradeCode must never change: it is how Windows recognizes newer versions.
 
   A dual-purpose package (Microsoft's "single package authoring"): the first page asks whether
   to install for the current user only (in %LOCALAPPDATA%\Programs, no administrator rights) or
@@ -31,7 +31,7 @@
         <Component Id="MainExecutable">
           <File Id="KomandoExe" Source="$(BinDir)\komando.exe" KeyPath="yes" />
         </Component>
-        <!-- Komando's licence and those of the open source software built into it. One file
+        <!-- Komando's license and those of the open source software built into it. One file
              per component: only then can WiX derive the component's GUID for an unversioned
              file. -->
         <Component Id="License">

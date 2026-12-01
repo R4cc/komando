@@ -121,7 +121,7 @@ pub fn check(cert: &Certificate, host: &str, authorities: &[&PublicKey], now: u6
         return Err(format!("it is for {}, not {host}", principals.join(", ")));
     }
     // OpenSSH defines none for host certificates and refuses any: they could restrict use
-    // in ways Komando wouldn't honour.
+    // in ways Komando wouldn't honor.
     if !cert.critical_options().is_empty() {
         return Err("it has critical options, which host certificates don't take".into());
     }

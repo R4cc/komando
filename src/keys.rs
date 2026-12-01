@@ -187,7 +187,7 @@ fn ss3_or_csi(final_byte: char, modifier_param: u8) -> Vec<u8> {
     }
 }
 
-/// Wrap pasted text for bracketed-paste mode and normalise newlines to carriage returns.
+/// Wrap pasted text for bracketed-paste mode and normalize newlines to carriage returns.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
     if bracketed {
@@ -474,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn paste_is_bracketed_and_sanitised() {
+    fn paste_is_bracketed_and_sanitized() {
         assert_eq!(paste_bytes("a\nb", false), b"a\rb".to_vec());
         assert_eq!(paste_bytes("x\x1b[201~y", true), b"\x1b[200~xy\x1b[201~".to_vec());
         // Removing the inner marker must not leave a new one behind.

@@ -48,7 +48,7 @@ struct Reporter {
     done: HANDLE,
 }
 
-// The event handles are only signalled and waited on, which any thread may do.
+// The event handles are only signaled and waited on, which any thread may do.
 unsafe impl Send for Reporter {}
 unsafe impl Sync for Reporter {}
 

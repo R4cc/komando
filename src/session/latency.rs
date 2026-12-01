@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(recovered.name, "target");
         task.abort();
         let _ = task.await;
-        // Cancelling a Session also drops the outstanding monitor and its event sender.
+        // Canceling a Session also drops the outstanding monitor and its event sender.
         while rx.recv().await.is_some() {}
     }
 

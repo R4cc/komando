@@ -107,7 +107,7 @@ fn output_end<T>(term: &Term<T>) -> GridPoint {
     GridPoint::new(Line(last), Column(grid.columns()))
 }
 
-/// Recognise the same prompt syntax as Command Marks. Map bytes back to grid cells so
+/// Recognize the same prompt syntax as Command Marks. Map bytes back to grid cells so
 /// Unicode prompts, wide characters and wrapped commands select the right cells.
 fn command<T>(term: &Term<T>) -> Option<(GridPoint, GridPoint)> {
     let grid = term.grid();
@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn unrecognised_and_empty_prompts_fall_back_to_all_output() {
+    fn unrecognized_and_empty_prompts_fall_back_to_all_output() {
         for line in ["custom prompt: text", "ops@host:~$ "] {
             let mut s = Shell::new(40, 4);
             s.feed(&format!("old output\r\n{line}"));

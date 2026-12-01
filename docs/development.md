@@ -57,11 +57,11 @@ The program is `target/release/komando`. `packaging/build-linux.sh` and
 Komando-0.7.7-linux-x86_64.tar.gz THIRD-PARTY-NOTICES.txt`. The second runs on macOS with the
 same arguments and makes a `.dmg` holding `Komando.app`.
 
-Every package carries `THIRD-PARTY-NOTICES.txt`: the licences of the crates and of the fonts
+Every package carries `THIRD-PARTY-NOTICES.txt`: the licenses of the crates and of the fonts
 and artwork built into Komando. `packaging/third-party-notices.sh THIRD-PARTY-NOTICES.txt`
 writes it, with [cargo-about](https://github.com/EmbarkStudios/cargo-about) installed
 (`cargo install cargo-about --locked`). When `assets/` gains third-party work, add its
-licence file to the list in that script. Any text file does for a package you only test.
+license file to the list in that script. Any text file does for a package you only test.
 
 ## Versions and releases
 
@@ -106,9 +106,9 @@ also queue the build on the default branch. Look for the **Build release** jobs 
 run; the initial **Queue build on default branch** job only dispatches it.
 
 The first release with a new compiler or dependency set can still be slow. Shipping builds
-keep thin LTO and the release profile's optimisation settings. CI uses `cargo build --profile ci`
-and `cargo test --profile ci`: Komando is unoptimised, dependencies retain the dev profile's
-optimisations, and assertions and overflow checks remain enabled. Local `cargo build` and
+keep thin LTO and the release profile's optimization settings. CI uses `cargo build --profile ci`
+and `cargo test --profile ci`: Komando is unoptimized, dependencies retain the dev profile's
+optimizations, and assertions and overflow checks remain enabled. Local `cargo build` and
 `cargo test --lib` keep their existing profiles. Besides the unit tests, CI runs the integration
 suites that bring their own SSH server: `sign_in`, `forwards` and `latency`, and on Linux also
 `agent`. The benchmark and compatibility suites (`throughput`, `compat`) and the native window
@@ -218,7 +218,7 @@ cover both the cooldown and preparation coalescing. The current grid continues r
 while a new column count waits; reflow itself is still synchronous.
 
 `tests/throughput.rs` measures how fast SSH output gets into the terminal: an SSH server in
-the test process prints 1,000,000 coloured log lines through the real Session path, while a
+the test process prints 1,000,000 colored log lines through the real Session path, while a
 stand-in for the UI copies the screen every frame. A second test feeds the same output straight
 into the parser, without SSH, and then the same lines with accented, Cyrillic and CJK messages. A third runs several busy Sessions at once while it types in a
 quiet one, and reports how long the output took and how long each typed key took to show
@@ -233,7 +233,7 @@ take: live heap bytes (counted by an allocator that only counts during this test
 process's private bytes, per row and in total, how many cells hold anything, and what widening by
 a column, halving the width and compacting the rows cost. Each case runs in a process of its own
 (`KOMANDO_THROUGHPUT_MEMORY=500000x350` runs one), since Windows' heap keeps freed memory for
-about a second before giving it back. A seventh floods a shell with coloured logs until Ctrl+C
+about a second before giving it back. A seventh floods a shell with colored logs until Ctrl+C
 arrives, directly and through the same simulated links, and reports how long the prompt took to show after Ctrl+C, how much output still arrived after
 it, and how fast the flood ran; it compares the shell's paced SSH window (`src/session/pace.rs`)
 with the fixed windows Komando used before (2 MiB, and 8 MiB). The simulated links queue
@@ -261,7 +261,7 @@ Komando builds against a patched russh in `vendor/russh` that lets a channel kee
 window of its own; `vendor/russh/KOMANDO.md` says what changed and how to carry it over to a
 new russh release. It also builds against patched vte and alacritty_terminal in `vendor/vte` and
 `vendor/alacritty_terminal`, which parse printable ASCII and write it to the grid in runs rather
-than one character at a time, and read simple CSI sequences such as colour changes in one go;
+than one character at a time, and read simple CSI sequences such as color changes in one go;
 their `KOMANDO.md` files say what changed, how to run their tests and how to carry the changes
 over to new releases.
 
@@ -314,7 +314,7 @@ A missing program is skipped with a note. Put programs unpacked elsewhere on
 
 `compat_sftp_stress` puts the SFTP transfers under load against the same throwaway `sshd`:
 a large file each way, a folder of 1000 small files each way, deleting it, several transfers at
-once, 1000 separate downloads started together, and cancelling. It runs each three times:
+once, 1000 separate downloads started together, and canceling. It runs each three times:
 directly, through a proxy that adds latency (25 ms each way), and through one that also limits
 the speed (1 MiB/s), and prints the timings. Every transferred byte is checked.
 
@@ -332,7 +332,7 @@ Settings → About checks the latest GitHub release (`/repos/R4cc/komando/releas
 installs it: a portable `komando.exe` in a writable folder is swapped in place (the old file is
 kept as `komando.exe.old` until the next start), an MSI install runs the new installer. An install
 for all users is the one under Program Files; one for a single user is in a writable folder too
-(`%LOCALAPPDATA%\Programs\Komando`), and is recognised by the `installed-with-msi.txt` file the
+(`%LOCALAPPDATA%\Programs\Komando`), and is recognized by the `installed-with-msi.txt` file the
 MSI puts next to `komando.exe`. Downloads are checked against the size and SHA-256 digest GitHub
 lists, and against their minisign signature (see [Versions and releases](#versions-and-releases)).
 
@@ -358,7 +358,7 @@ process was created, so the time Windows spends loading the executable is includ
 ```
 startup     10.5 ms  (+  10.5)  main
 startup     24.9 ms  (+  14.4)  platform ready
-startup     33.3 ms  (+   8.4)  app initialised
+startup     33.3 ms  (+   8.4)  app initialized
 startup     45.9 ms  (+  12.3)  highlights compiled
 startup    151.0 ms  (+ 105.1)  window created
 startup    175.2 ms  (+  24.2)  first frame drawn

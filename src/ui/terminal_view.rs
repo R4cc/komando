@@ -190,7 +190,7 @@ pub enum TerminalEvent {
     /// A line was entered at a prompt (prompt included), for the Command History. Sent only
     /// while `command_history` is on.
     Entered { line: String, at: chrono::DateTime<chrono::Local> },
-    /// Turn off the highlight rule that coloured a word (from the right-click menu).
+    /// Turn off the highlight rule that colored a word (from the right-click menu).
     Unhighlight { rule: highlight::RuleHit },
     /// Turn the minimap off in Settings (from its right-click menu).
     HideMinimap,
@@ -273,9 +273,9 @@ pub struct TerminalView {
     /// The Session connected since `begin_connect`.
     was_connected: bool,
     startup: StartupCommands,
-    /// Mouse and clipboard behaviour. Word separators take effect through `set_cursor`.
+    /// Mouse and clipboard behavior. Word separators take effect through `set_cursor`.
     pub pointer: crate::model::Pointer,
-    /// Highlight Rules colour this terminal's output: off when its Host or Project turned
+    /// Highlight Rules color this terminal's output: off when its Host or Project turned
     /// highlighting off (the Settings switch empties the rules for every terminal instead).
     pub highlight: bool,
     /// A plain click began on this link (`LinkClick::Click`): it opens on release, unless
@@ -348,12 +348,12 @@ struct WidthPreparation {
 struct PreparingWidth {
     cols: u16,
     ready: bool,
-    cancelled: Arc<AtomicBool>,
+    canceled: Arc<AtomicBool>,
 }
 
 impl Drop for PreparingWidth {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.canceled.store(true, Ordering::Relaxed);
     }
 }
 
@@ -364,20 +364,20 @@ impl WidthPreparation {
             return None;
         }
         // A divider often moves a column per frame. Prepare a small group together so those
-        // frames can share the worker instead of continually cancelling and restarting it.
+        // frames can share the worker instead of continually canceling and restarting it.
         let cols = (u32::from(cols).div_ceil(16) * 16).min(u32::from(u16::MAX)) as u16;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        self.pending = Some(PreparingWidth { cols, ready: false, cancelled: cancelled.clone() });
-        Some((cols, cancelled))
+        let canceled = Arc::new(AtomicBool::new(false));
+        self.pending = Some(PreparingWidth { cols, ready: false, canceled: canceled.clone() });
+        Some((cols, canceled))
     }
 
     fn ready(&self, cols: u16) -> bool {
         self.pending.as_ref().is_some_and(|p| p.cols >= cols && p.ready)
     }
 
-    fn finish(&mut self, cancelled: &Arc<AtomicBool>, prepared: bool) {
+    fn finish(&mut self, canceled: &Arc<AtomicBool>, prepared: bool) {
         if let Some(pending) = self.pending.as_mut()
-            && Arc::ptr_eq(&pending.cancelled, cancelled)
+            && Arc::ptr_eq(&pending.canceled, canceled)
         {
             if prepared {
                 pending.ready = true;
@@ -450,7 +450,7 @@ impl EntityInputHandler for TerminalView {
     }
 
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // Committing ends the composition, and so does an empty commit (a cancelled one).
+        // Committing ends the composition, and so does an empty commit (a canceled one).
         if self.marked.take().is_some() {
             cx.notify();
         }
@@ -645,35 +645,35 @@ impl TerminalView {
     /// After the width changed: once it has settled, shrink the rows' allocations to the new
     /// width, off the UI thread. A newer width replaces (and so cancels) a pending pass.
     fn compact_after_resize(&mut self, cols: u16, cx: &mut Context<Self>) {
-        if let Some(cancelled) = self.compaction_cancel.take() {
-            cancelled.store(true, Ordering::Relaxed);
+        if let Some(canceled) = self.compaction_cancel.take() {
+            canceled.store(true, Ordering::Relaxed);
         }
-        let cancelled = Arc::new(AtomicBool::new(false));
-        self.compaction_cancel = Some(cancelled.clone());
+        let canceled = Arc::new(AtomicBool::new(false));
+        self.compaction_cancel = Some(canceled.clone());
         let term = self.term.clone();
         self.compaction = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(COMPACT_DELAY).await;
-            cx.background_spawn(async move { crate::session::compact_rows_until(&term, cols as usize, &cancelled) }).await;
+            cx.background_spawn(async move { crate::session::compact_rows_until(&term, cols as usize, &canceled) }).await;
         }));
     }
 
-    fn prepare_width(&mut self, from: u16, cols: u16, cancelled: Arc<AtomicBool>, cx: &mut Context<Self>) {
-        if cancelled.load(Ordering::Relaxed) {
+    fn prepare_width(&mut self, from: u16, cols: u16, canceled: Arc<AtomicBool>, cx: &mut Context<Self>) {
+        if canceled.load(Ordering::Relaxed) {
             return;
         }
         // A compaction for the old width would undo the allocations being prepared.
-        if let Some(cancelled) = self.compaction_cancel.take() {
-            cancelled.store(true, Ordering::Relaxed);
+        if let Some(canceled) = self.compaction_cancel.take() {
+            canceled.store(true, Ordering::Relaxed);
         }
         self.compaction = None;
         let term = self.term.clone();
         self.width_task = Some(cx.spawn(async move |this, cx| {
-            let stop = cancelled.clone();
+            let stop = canceled.clone();
             let prepared = cx.background_spawn(async move {
                 crate::session::prepare_width(&term, from as usize, cols as usize, &stop)
             }).await;
             let _ = this.update(cx, |view, cx| {
-                view.width_preparation.borrow_mut().finish(&cancelled, prepared);
+                view.width_preparation.borrow_mut().finish(&canceled, prepared);
                 cx.notify();
             });
         }));
@@ -836,7 +836,7 @@ impl Render for TerminalView {
         let focused = self.focus.is_focused(window) && self.prompt.is_none() && window.is_window_active();
         // A dropped Session takes no input: no cursor waits for any.
         let cursor_visible = !self.is_disconnected() && self.cursor_visible(focused, cx);
-        // Colour queries (OSC 10/11/4) are answered with the colours on screen.
+        // Color queries (OSC 10/11/4) are answered with the colors on screen.
         self.proxy.set_palette(&palette);
         let mouse_reporting = self.mouse_mode(false).is_some();
         // The hovered link's cells, as rows of the view.
@@ -942,10 +942,10 @@ impl Render for TerminalView {
                     && term.lock().grid().history_size() >= PREPARE_WIDTH_HISTORY
                 {
                     let mut preparation = width_preparation.borrow_mut();
-                    if let Some((prepared_cols, cancelled)) = preparation.request(cols) {
+                    if let Some((prepared_cols, canceled)) = preparation.request(cols) {
                         let this = this.clone();
                         cx.defer(move |cx| {
-                            let _ = this.update(cx, |view, cx| view.prepare_width(old.cols, prepared_cols, cancelled, cx));
+                            let _ = this.update(cx, |view, cx| view.prepare_width(old.cols, prepared_cols, canceled, cx));
                         });
                     }
                     !preparation.ready(cols)
@@ -1030,8 +1030,8 @@ impl Render for TerminalView {
                 };
                 layout_grid(&term, &*text_system, &look, &mut grid_cache.borrow_mut());
                 // Search matches: over the cells' backgrounds and the selection, under the text.
-                // The current one is solid, its text recoloured to read on it; the others are a
-                // light tint with an edge, so their text keeps its own colours.
+                // The current one is solid, its text recolored to read on it; the others are a
+                // light tint with an edge, so their text keeps its own colors.
                 for (row, cols, current) in &search_marks {
                     let area = Bounds::new(
                         point(bounds.origin.x + cell_w * cols.start as f32, bounds.origin.y + line_h * *row as f32),
@@ -1105,7 +1105,7 @@ impl Render for TerminalView {
                     }
                 });
                 // A new width may wait a moment (see `Reflow`): meanwhile the grid can be wider
-                // than the pane, and must not draw over its neighbours.
+                // than the pane, and must not draw over its neighbors.
                 window.with_content_mask(Some(gpui::ContentMask { bounds: terminal_bounds }), |window| {
                     // One layer for the whole grid: everything in it shares one draw order and
                     // is drawn by kind (backgrounds, line art, underlines, then text), instead of

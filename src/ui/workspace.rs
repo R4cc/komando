@@ -125,7 +125,7 @@ const SESSION_BRANCH: f32 = 10.;
 /// How far a Host row's highlight starts inside its Project row's.
 const NESTED_INSET: f32 = 14.;
 /// The width of the slots at a sidebar row's end (its state, a fold chevron), and the room
-/// after the last one. The centre of the last slot is the column the sidebar's trailing
+/// after the last one. The center of the last slot is the column the sidebar's trailing
 /// icons line up in: rows' status dots, Project chevrons, the Projects header's button.
 const TRAILING_SLOT: f32 = 22.;
 const TRAILING_PAD: f32 = 6.;
@@ -155,8 +155,8 @@ impl Render for SftpDivider {
 }
 /// Height of Komando's own title bar (and of its window buttons).
 const TITLE_BAR_HEIGHT: f32 = 40.;
-/// macOS draws its own close, minimise and zoom buttons (the traffic lights) at the top left
-/// of a window, centred in Komando's title bar. The title bar leaves this much room for them.
+/// macOS draws its own close, minimize and zoom buttons (the traffic lights) at the top left
+/// of a window, centered in Komando's title bar. The title bar leaves this much room for them.
 const TRAFFIC_LIGHTS_WIDTH: f32 = if cfg!(target_os = "macos") { 64. } else { 0. };
 pub const TRAFFIC_LIGHT_POSITION: Option<gpui::Point<gpui::Pixels>> =
     if cfg!(target_os = "macos") { Some(gpui::Point { x: px(ISLAND_GAP + 8.), y: px((TITLE_BAR_HEIGHT - 14.) / 2.) }) } else { None };
@@ -280,7 +280,7 @@ impl SidebarItem {
 struct PickerResult {
     item: SidebarItem,
     icon: String,
-    /// A Host's colour; a shell's icon is coloured by the palette when drawn.
+    /// A Host's color; a shell's icon is colored by the palette when drawn.
     color: Option<Hsla>,
     name: SharedString,
     detail: SharedString,
@@ -482,7 +482,7 @@ pub struct Workspace {
     sidebar_resizing: bool,
     /// The hidden sidebar floated out over the Sessions (Expand sidebar on hover).
     sidebar_peek: bool,
-    /// A pending open (`true`) or close of `sidebar_peek`, cancelled by dropping it.
+    /// A pending open (`true`) or close of `sidebar_peek`, canceled by dropping it.
     sidebar_peek_timer: Option<(bool, gpui::Task<()>)>,
     /// The floated-out sidebar is sliding back; drawn until this finishes.
     sidebar_peek_closing: Option<gpui::Task<()>>,
@@ -931,7 +931,7 @@ enum HopTarget {
     Host { project_id: String, host_id: String },
 }
 
-/// How a Jump Host shows on the route page, in the colour of the Host it leads to.
+/// How a Jump Host shows on the route page, in the color of the Host it leads to.
 fn jump_card(jump: &model::JumpHost, color: &str) -> RouteCard {
     RouteCard { name: jump.address.clone(), detail: jump.label(), icon: "network".into(), color: project_color(color) }
 }

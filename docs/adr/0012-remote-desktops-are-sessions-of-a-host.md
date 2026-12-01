@@ -1,3 +1,7 @@
+---
+status: accepted
+---
+
 # Remote Desktops are Sessions of a Host
 
 A Host may offer RDP and VNC alongside SSH, each with its own port and Credential, on the

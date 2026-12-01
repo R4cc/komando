@@ -1,5 +1,5 @@
 //! The minimap: the Scrollback in miniature on the terminal's right edge, like the minimap in
-//! VS Code. Each terminal line is 2px high and each character a sliver, coloured like the text
+//! VS Code. Each terminal line is 2px high and each character a sliver, colored like the text
 //! (Highlight Rules included), so errors and long blocks of output stand out. A slider marks
 //! the lines on screen: drag it to scroll, or click anywhere else to jump there.
 //! Wide terminal rows are compressed horizontally so highlights near the end stay visible.
@@ -262,7 +262,7 @@ impl Geometry {
     }
 }
 
-/// One run of same-coloured characters on a minimap line, in columns.
+/// One run of same-colored characters on a minimap line, in columns.
 #[derive(Clone, Copy)]
 struct Run {
     from: u16,
@@ -271,7 +271,7 @@ struct Run {
     attention: u8,
 }
 
-/// Runs of recently drawn lines, keyed by a hash of the line's characters and colours. Highlight
+/// Runs of recently drawn lines, keyed by a hash of the line's characters and colors. Highlight
 /// Rules are regexes; running them on every visible line at every repaint is what made the
 /// minimap slow on long logs. With the cache a line is only worked out again when it changes.
 #[derive(Default)]
@@ -281,8 +281,8 @@ struct LineCache {
     /// aren't worked out again just because `lines` filled up. Moved back to `lines` when used.
     old: HashMap<u64, Rc<[Run]>>,
     /// What the runs depend on besides the line itself: the Highlight Rules, the Terminal
-    /// Colors and the colours programs set (OSC 4). When it changes, everything is worked out
-    /// again: a line's hash has its colours as the terminal stores them, not as they show.
+    /// Colors and the colors programs set (OSC 4). When it changes, everything is worked out
+    /// again: a line's hash has its colors as the terminal stores them, not as they show.
     /// The `Arc` itself rather than its address: a freed address can be reused by new rules.
     key: Option<(Arc<Highlighter>, TerminalPalette, Colors)>,
 }
@@ -332,7 +332,7 @@ struct Strip {
     slider: Option<Bounds<Pixels>>,
 }
 
-/// Everything the strip is worked out from. The cells, the cursor and the colours programs set
+/// Everything the strip is worked out from. The cells, the cursor and the colors programs set
 /// change only with output, which `MinimapState::output` counts; the rest is read at each paint.
 struct StripKey {
     output: u64,
@@ -529,16 +529,16 @@ fn content_lines<T>(term: &Term<T>) -> usize {
     grid.history_size() + used.min(grid.screen_lines())
 }
 
-/// Whether a cell has a background colour of its own, rather than the terminal's.
+/// Whether a cell has a background color of its own, rather than the terminal's.
 fn has_background(bg: Color) -> bool {
     !matches!(bg, Color::Named(NamedColor::Background))
 }
 
-/// What a space with a background colour of its own counts as on the minimap: not whitespace,
+/// What a space with a background color of its own counts as on the minimap: not whitespace,
 /// so it is drawn.
 const BLOCK: char = '\u{2588}';
 
-/// Rectangles to fill, and their colours.
+/// Rectangles to fill, and their colors.
 type Quads = Vec<(Bounds<Pixels>, Hsla)>;
 
 /// Use the same horizontal scale for output and search matches, including long rows.
@@ -562,7 +562,7 @@ pub struct SearchMarks {
 const MATCH_TICK_W: f32 = 4.;
 
 /// Marks for the search matches on the lines the strip shows: the matched characters in the
-/// accent colour, a tick in the right padding so the lines stand out, and a band across the
+/// accent color, a tick in the right padding so the lines stand out, and a band across the
 /// line of the match stepped to. A line whose text changed since it was searched gets none.
 fn match_quads<T>(term: &Term<T>, geometry: &Geometry, bounds: Bounds<Pixels>, marks: &SearchMarks, app: &AppPalette) -> Quads {
     let grid = term.grid();
@@ -694,9 +694,9 @@ fn collect<T>(
     let mut cells: Vec<(usize, char, Rgb)> = Vec::new();
     for abs in start..end {
         let row = &grid[Line(abs as i32 - history as i32)];
-        // Identify the line by its raw cells: characters, colours as the terminal stores them
+        // Identify the line by its raw cells: characters, colors as the terminal stores them
         // and the flags that change how they show. Cheap enough for every line at every
-        // repaint; the colours are only resolved and the rules only run when it's new.
+        // repaint; the colors are only resolved and the rules only run when it's new.
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for col in 0..cols {
             let cell = &row[Column(col)];
@@ -727,8 +727,8 @@ fn collect<T>(
                     if cell.flags.contains(Flags::INVERSE) {
                         fg = palette.resolve(cell.bg, colors);
                     } else if has_background(cell.bg) {
-                        // A coloured block, such as apt's progress bar: drawn in its background
-                        // colour, spaces and all, as it shows on screen.
+                        // A colored block, such as apt's progress bar: drawn in its background
+                        // color, spaces and all, as it shows on screen.
                         fg = palette.resolve(cell.bg, colors);
                         if ch == ' ' {
                             ch = BLOCK;
@@ -841,7 +841,7 @@ fn finish(
     (geometry, rects, slider)
 }
 
-/// The coloured runs of one line: Highlight Rules applied, plain text faint and coloured text
+/// The colored runs of one line: Highlight Rules applied, plain text faint and colored text
 /// strong, so errors and warnings stand out in the strip.
 fn line_runs(cells: &[(usize, char, Rgb)], palette: &TerminalPalette, highlighter: &Highlighter) -> Rc<[Run]> {
     let plain_alpha = if palette.dark { 0.3 } else { 0.25 };
@@ -896,7 +896,7 @@ fn line_runs(cells: &[(usize, char, Rgb)], palette: &TerminalPalette, highlighte
     runs.into()
 }
 
-/// The slider's colour, like VS Code's: faint at rest, stronger under the pointer and while held.
+/// The slider's color, like VS Code's: faint at rest, stronger under the pointer and while held.
 fn slider_color(app: &AppPalette, hovered: bool, dragging: bool) -> Hsla {
     let a = if dragging {
         0.2
@@ -1068,7 +1068,7 @@ pub fn over(
 }
 
 /// A thin scroll thumb in the terminal's right padding: where you are in the Scrollback, and
-/// where the minimap opens. It turns the accent colour and widens while the minimap is about
+/// where the minimap opens. It turns the accent color and widens while the minimap is about
 /// to open; a click opens it at once.
 #[allow(clippy::too_many_arguments)]
 fn handle(
@@ -1162,7 +1162,7 @@ fn bar_line(history: usize, screen: usize, track: f32, top: f32) -> usize {
     ((top / room).clamp(0., 1.) * history as f32).round() as usize
 }
 
-/// A press on the scrollbar at `y`: pick up the thumb, or centre it there and pick it up.
+/// A press on the scrollbar at `y`: pick up the thumb, or center it there and pick it up.
 pub fn bar_press(term: &SharedTerm, state: &MinimapState, y: Pixels) {
     let Some(track) = state.bar.track.get() else { return };
     let mut term = term.lock();
@@ -1292,7 +1292,7 @@ mod tests {
     use alacritty_terminal::term::test::TermSize;
     use alacritty_terminal::vte::ansi::Processor;
 
-    /// A terminal holding `lines` lines of coloured log output, like `journalctl` on a busy box.
+    /// A terminal holding `lines` lines of colored log output, like `journalctl` on a busy box.
     fn busy_log(lines: usize) -> Term<VoidListener> {
         let config = Config { scrolling_history: lines, ..Config::default() };
         let mut term = Term::new(config, &TermSize::new(160, 50), VoidListener);
@@ -1460,9 +1460,9 @@ mod tests {
         assert!(repaint(&term, &state, &palette, &rules, bounds), "nothing changed since");
         output("\x1b[3;1Hredrawn on screen");
         assert!(!repaint(&term, &state, &palette, &rules, bounds), "a change on screen");
-        // A program changes a colour lines already on the strip are drawn with.
+        // A program changes a color lines already on the strip are drawn with.
         output("\x1b]4;1;rgb:12/34/56\x07");
-        assert!(!repaint(&term, &state, &palette, &rules, bounds), "a colour set by a program");
+        assert!(!repaint(&term, &state, &palette, &rules, bounds), "a color set by a program");
 
         term.lock().scroll_display(Scroll::Delta(300));
         assert!(!repaint(&term, &state, &palette, &rules, bounds), "scrolled up");
@@ -1475,7 +1475,7 @@ mod tests {
 
         bounds.size.height = px(500.);
         assert!(!repaint(&term, &state, &palette, &rules, bounds), "shorter strip");
-        // Another dark theme: the lines kept in the cache are coloured by the old one.
+        // Another dark theme: the lines kept in the cache are colored by the old one.
         palette.ansi[1] = Rgb { r: 200, g: 10, b: 60 };
         palette.foreground = Rgb { r: 90, g: 200, b: 90 };
         assert!(!repaint(&term, &state, &palette, &rules, bounds), "other Terminal Colors");
@@ -1698,7 +1698,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_beside_the_slider_centres_that_line() {
+    fn a_click_beside_the_slider_centers_that_line() {
         let mut term = busy_log(300);
         let (g, _, slider) =
             layout(&term, &mut LineCache::default(), &TerminalPalette::dark(), &bundled_rules(), strip());
@@ -1731,7 +1731,7 @@ mod tests {
     }
 
     #[test]
-    fn coloured_backgrounds_show_like_a_progress_bar() {
+    fn colored_backgrounds_show_like_a_progress_bar() {
         let mut term = busy_log(60);
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, b"[42m[30mProgress: [ 44%][0m [[47m          [0m]
@@ -1744,7 +1744,7 @@ mod tests {
         let green = rgb_to_hsla(palette.resolve(Color::Named(NamedColor::Green), term.colors()));
         // "Progress: [ 44%]" is one green block, not black text, and the bar's spaces show.
         assert!(on_row.iter().any(|(b, c)| c.h == green.h && f32::from(b.size.width) >= 15. * char_width(strip(), 160)));
-        assert!(on_row.len() >= 2, "the bar's coloured spaces are drawn: {on_row:?}");
+        assert!(on_row.len() >= 2, "the bar's colored spaces are drawn: {on_row:?}");
     }
 
     #[test]

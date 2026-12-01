@@ -310,7 +310,7 @@ impl TerminalView {
                     })
                     .when_some(*remember, |el, ticked| {
                         let view = cx.entity().downgrade();
-                        el.child(crate::ui::widgets::labelled_checkbox("in-remember", "Remember for this host", ticked, p, move |clicked, window, cx| {
+                        el.child(crate::ui::widgets::labeled_checkbox("in-remember", "Remember for this host", ticked, p, move |clicked, window, cx| {
                             let _ = view.update(cx, |this, cx| this.toggle_remember(clicked, window, cx));
                         }))
                     })
@@ -508,8 +508,8 @@ impl TerminalView {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Reconnect))),
             )
             .when(failed && said, |el| {
-                // Outlined, in the text colour: a filled secondary button takes the theme's
-                // secondary colours, an accent in some themes.
+                // Outlined, in the text color: a filled secondary button takes the theme's
+                // secondary colors, an accent in some themes.
                 el.child(
                     button("reconnect-edit", "Edit host", ButtonKind::Ghost, p)
                         .border_1()
@@ -519,7 +519,7 @@ impl TerminalView {
                 )
             })
             .child(div().ml(px(6.)).flex().items_center().gap(px(6.)).text_color(p.text_muted).child(enter).child(if failed { "to retry" } else { "to reconnect" }));
-        // No card: a coloured bar down its left edge ties it to the output above, as a margin
+        // No card: a colored bar down its left edge ties it to the output above, as a margin
         // note would.
         let notice = div()
             .min_w_0()

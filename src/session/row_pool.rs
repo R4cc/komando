@@ -332,7 +332,7 @@ mod tests {
         [ours, plain]
     }
 
-    /// `count` lines of coloured output, some wider than the screen, some with wide characters.
+    /// `count` lines of colored output, some wider than the screen, some with wide characters.
     fn output(seed: &mut u64, count: usize) -> Vec<u8> {
         let mut out = Vec::new();
         for _ in 0..count {
@@ -426,7 +426,7 @@ mod tests {
         feed(&terms, &mut parsers, &output(&mut seed, 500));
         assert_same(&terms, "overflowing");
         wait_for("blank rows ready for recycling", || recycling() > 0);
-        // Lines on a coloured background: new rows take the cursor's background, whether
+        // Lines on a colored background: new rows take the cursor's background, whether
         // cleared here or swapped in blank.
         feed(&terms, &mut parsers, b"\x1b[41m\r\n\r\nred\r\n\x1b[0m");
         feed(&terms, &mut parsers, &output(&mut seed, 3_000));

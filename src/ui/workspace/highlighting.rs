@@ -24,7 +24,7 @@ pub(super) fn compile_highlights(highlights: &[HighlightSet], settings: &Setting
 impl Workspace {
     // ---- highlights -------------------------------------------------------------------
 
-    /// Whether Highlight Rules colour the Sessions of `item`: not when its Host or Project
+    /// Whether Highlight Rules color the Sessions of `item`: not when its Host or Project
     /// switched highlighting off.
     pub(super) fn highlights_item(&self, item: &ItemKey) -> bool {
         let project_on = |id: &str| self.library.project(id).is_none_or(|p| p.highlight);
@@ -136,13 +136,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Turn a rule's fill on or off. Off keeps a colour chosen for it, so on brings it back;
-    /// a rule without one is tinted with its text colour.
+    /// Turn a rule's fill on or off. Off keeps a color chosen for it, so on brings it back;
+    /// a rule without one is tinted with its text color.
     pub(super) fn toggle_highlight_fill(&mut self, set_id: &str, index: usize, cx: &mut Context<Self>) {
         if let Some(rule) = self.highlights.iter_mut().find(|s| s.id == set_id).and_then(|s| s.keywords.get_mut(index)) {
             let on = rule.fill() != highlight::Fill::Off;
             rule.background = Some(!on);
-            // Switching on a colour that can't be read (Tabby's "0") would do nothing: tint instead.
+            // Switching on a color that can't be read (Tabby's "0") would do nothing: tint instead.
             if !on && rule.fill() == highlight::Fill::Off {
                 rule.background_color = None;
             }
@@ -151,7 +151,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Turn off the rule that coloured a word right-clicked in a terminal. It stays in its
+    /// Turn off the rule that colored a word right-clicked in a terminal. It stays in its
     /// set, off, so it can be turned back on in Settings → Highlights.
     pub(super) fn unhighlight(&mut self, hit: &highlight::RuleHit, cx: &mut Context<Self>) {
         let source = &hit.source;
@@ -163,7 +163,7 @@ impl Workspace {
             return;
         }
         rule.enabled = false;
-        // A rule written for just this word, or one that also colours other text.
+        // A rule written for just this word, or one that also colors other text.
         let just_this = !rule.is_regex() && rule.text.eq_ignore_ascii_case(hit.matched.trim());
         self.save_highlights(cx);
         let word = hit.matched.trim();

@@ -61,7 +61,7 @@ pub static ICONS: [BrandIcon; 652] = [
     BrandIcon { id: "devicon:biome", search: "biome biomejs linter javascript typescript code-quality coding-style format tool", svg: include_bytes!("../../assets/devicon/biome.svg"), image: OnceLock::new() },
     BrandIcon { id: "devicon:bitbucket", search: "bitbucket atlassianbitbucket version-control", svg: include_bytes!("../../assets/devicon/bitbucket.svg"), image: OnceLock::new() },
     BrandIcon { id: "devicon:blazor", search: "blazor dotnet .net framework design ui", svg: include_bytes!("../../assets/devicon/blazor.svg"), image: OnceLock::new() },
-    BrandIcon { id: "devicon:blender", search: "blender modelling python 3d animation", svg: include_bytes!("../../assets/devicon/blender.svg"), image: OnceLock::new() },
+    BrandIcon { id: "devicon:blender", search: "blender modeling python 3d animation", svg: include_bytes!("../../assets/devicon/blender.svg"), image: OnceLock::new() },
     BrandIcon { id: "devicon:bootstrap", search: "bootstrap css framework html javascript library", svg: include_bytes!("../../assets/devicon/bootstrap.svg"), image: OnceLock::new() },
     BrandIcon { id: "devicon:bower", search: "bower package manager", svg: include_bytes!("../../assets/devicon/bower.svg"), image: OnceLock::new() },
     BrandIcon { id: "devicon:browserstack", search: "browserstack website app testing tool", svg: include_bytes!("../../assets/devicon/browserstack.svg"), image: OnceLock::new() },

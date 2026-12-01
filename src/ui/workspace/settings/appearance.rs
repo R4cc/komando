@@ -1,4 +1,4 @@
-//! Settings → Appearance: the app and terminal themes, the window, behaviour and
+//! Settings → Appearance: the app and terminal themes, the window, behavior and
 //! presentation mode.
 
 use super::*;
@@ -393,7 +393,7 @@ impl Workspace {
             ));
         }
 
-        let mut behaviour_rows = vec![setting_row(
+        let mut behavior_rows = vec![setting_row(
             p,
             "Expand sidebar on hover",
             "Slides out at the window's left edge. Ctrl+Shift+B pins it open.",
@@ -401,7 +401,7 @@ impl Workspace {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_sidebar_auto_hide(!this.settings.sidebar_auto_hide, cx)))
                 .into_any_element(),
         )];
-        behaviour_rows.push(setting_row(
+        behavior_rows.push(setting_row(
             p,
             "Restore tabs on start",
             "",
@@ -409,14 +409,14 @@ impl Workspace {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_restore_tabs(!this.settings.restore_tabs, cx)))
                 .into_any_element(),
         ));
-        behaviour_rows.push(setting_row(
+        behavior_rows.push(setting_row(
             p,
             "Close from the sidebar",
             "On hover, the status dot of a row with one session turns into ×. A middle-click on a row closes its session.",
             self.quick_close_dropdown(p, cx),
         ));
         if cfg!(windows) {
-            behaviour_rows.push(setting_row(
+            behavior_rows.push(setting_row(
                 p,
                 "Minimize to tray",
                 "Komando stays in the notification area when you minimize or close it.",
@@ -431,7 +431,7 @@ impl Workspace {
                 ),
             ));
             if self.settings.minimize_to_tray {
-                behaviour_rows.push(setting_row(
+                behavior_rows.push(setting_row(
                     p,
                     "Disconnect when closed to tray",
                     "Closing Komando's window disconnects all sessions; their output stays, to reconnect when you're back. Minimizing keeps them running.",
@@ -461,7 +461,7 @@ impl Workspace {
                     .collect()),
             ))
             .child(settings_block("Window", p, group(p, window_rows)))
-            .child(settings_block("Behaviour", p, group(p, behaviour_rows)))
+            .child(settings_block("Behavior", p, group(p, behavior_rows)))
             .child(settings_block("Presentation mode", p, self.presentation_settings(p, cx)))
             .into_any_element()
     }

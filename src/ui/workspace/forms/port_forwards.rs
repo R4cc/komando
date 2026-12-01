@@ -303,7 +303,7 @@ impl Workspace {
                     "Open to the network",
                 ),
             };
-            // Like `icon_button`, with the icon in the active colour while it is on.
+            // Like `icon_button`, with the icon in the active color while it is on.
             let network = div()
                 .id((prefix, 201 + key * 4))
                 .role(gpui::Role::Button)

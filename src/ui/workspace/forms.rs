@@ -164,7 +164,7 @@ pub(super) struct HostForm {
     use_project_forwards: bool,
     forwards: Vec<ForwardRow>,
     run_project_commands: bool,
-    /// Highlight Rules colour its output.
+    /// Highlight Rules color its output.
     highlight: bool,
     /// Programs on it may copy to the clipboard: always, never, or as Settings say (`None`).
     clipboard: Option<bool>,
@@ -330,7 +330,7 @@ pub(super) struct ProjectForm {
     jumps: Vec<JumpRow>,
     forwards: Vec<ForwardRow>,
     commands: Vec<CommandRow>,
-    /// Highlight Rules colour the output of its hosts and shells.
+    /// Highlight Rules color the output of its hosts and shells.
     highlight: bool,
     /// The page shown.
     tab: FormTab,

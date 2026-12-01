@@ -686,7 +686,7 @@ impl Workspace {
 
     /// Float the sidebar out at once (`true`), or slide it back once the pointer has been off
     /// it for a moment, so brushing past its edge doesn't close it. A pending change the
-    /// other way is cancelled; one the same way keeps its timer.
+    /// other way is canceled; one the same way keeps its timer.
     fn peek_sidebar_later(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar_peek == open {
             self.sidebar_peek_timer = None;

@@ -196,7 +196,7 @@ pub fn pointer_in_window(window: &gpui::Window) -> Option<(f32, f32)> {
 pub fn pointer_in_window(_window: &gpui::Window) -> Option<(f32, f32)> { None }
 
 /// Configure DWM directly: gpui 0.3.12's Mica path has a version probe with an
-/// uninitialised structure size, and its Opaque path never clears SYSTEMBACKDROP_TYPE.
+/// uninitialized structure size, and its Opaque path never clears SYSTEMBACKDROP_TYPE.
 /// Return whether the backdrop was enabled, so failed native calls keep our UI opaque.
 #[cfg(windows)]
 pub fn set_backdrop(window: &gpui::Window, on: bool) -> bool {
@@ -241,12 +241,12 @@ pub fn set_backdrop(window: &gpui::Window, on: bool) -> bool {
 
 /// Give the window a native caption, or take it away.
 ///
-/// Windows adds `WS_CAPTION` to every overlapped window, so DWM lays out its own minimise,
-/// maximise and close buttons at the top right even though gpui hides the title bar. With
+/// Windows adds `WS_CAPTION` to every overlapped window, so DWM lays out its own minimize,
+/// maximize and close buttons at the top right even though gpui hides the title bar. With
 /// the frame extended over the whole window for Mica, DWM paints them there, beneath
 /// Komando's translucent title bar, and they show through next to our own buttons. Without
 /// a caption there is nothing for DWM to draw. Hit testing (dragging, snap layouts on the
-/// maximise button, closing) comes from `WM_NCHITTEST` and the system menu, which stay.
+/// maximize button, closing) comes from `WM_NCHITTEST` and the system menu, which stay.
 #[cfg(windows)]
 fn set_native_caption(hwnd: windows::Win32::Foundation::HWND, caption: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{

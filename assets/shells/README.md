@@ -19,7 +19,7 @@ the shading and fine detail of a 256px illustration into the sidebar.
 | `powershell-{16,32}.png` | Windows Terminal's [Windows PowerShell profile icon](https://github.com/microsoft/terminal/tree/f6de9e0618015def1c9dda5b82f9d3abf03eb799/src/cascadia/CascadiaPackage/ProfileIcons), `{61c54bbd-c2c6-5271-96e7-009a87ff44bf}.scale-{100,200}.png` |
 
 The large ICO PNG frames and the profile PNGs are copied directly. Small ICO frames
-are decoded to PNG without resizing, recolouring or redrawing.
+are decoded to PNG without resizing, recoloring or redrawing.
 
 `linux.png` remains the 32×32 Tux artwork from Windows Terminal's profile icons.
 Windows Terminal's MIT license is retained in `LICENSE-windows-terminal.txt`.

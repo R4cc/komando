@@ -1,3 +1,7 @@
+---
+status: accepted; the login script part is superseded by ADR 0010
+---
+
 # Importing from Tabby copies where to connect, not how
 
 Settings → Import reads Tabby's `config.yaml` and adds its SSH profiles as Hosts. A profile
@@ -9,7 +13,7 @@ its group gives its profiles as its default user.
 Everything else stays in Tabby: passwords and keys (Tabby keeps passwords in its own vault or
 the Windows credential store, and importing secrets silently into the Vault is not something we
 want), Jump Hosts (Tabby points at another profile; Komando types them in, see ADR 0007), login
-scripts, port forwarding, proxies and colours. Instead of dropping them silently, the review
+scripts, port forwarding, proxies and colors. Instead of dropping them silently, the review
 before importing lists, per Host, each such setting the user changed from Tabby's defaults.
 Settings that only change Tabby's own tabs and look are not listed.
 

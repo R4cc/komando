@@ -1,4 +1,4 @@
-//! Colours: the App Theme (Komando's chrome), the Terminal Theme (terminal content), and the
+//! Colors: the App Theme (Komando's chrome), the Terminal Theme (terminal content), and the
 //! Project color presets. The two themes are independent settings.
 
 use alacritty_terminal::term::color::Colors;
@@ -323,7 +323,7 @@ pub fn luminance(v: u32) -> f32 {
     0.2126 * channel((v >> 16) & 0xff) + 0.7152 * channel((v >> 8) & 0xff) + 0.0722 * channel(v & 0xff)
 }
 
-/// WCAG contrast ratio of two `0xrrggbb` colours.
+/// WCAG contrast ratio of two `0xrrggbb` colors.
 pub fn contrast(a: u32, b: u32) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
@@ -374,7 +374,7 @@ impl TerminalPalette {
         }
     }
 
-    /// Theme-specific terminal neutrals and optional ANSI colours. Reds, greens, etc.
+    /// Theme-specific terminal neutrals and optional ANSI colors. Reds, greens, etc.
     /// retain their meaning in programs across all themes.
     pub fn from_theme(t: &ThemeSpec) -> Self {
         let c = t.colors;
@@ -429,7 +429,7 @@ impl TerminalPalette {
         c
     }
 
-    /// Resolve a cell colour, honouring palette changes the program made (OSC 4/10/11).
+    /// Resolve a cell color, honoring palette changes the program made (OSC 4/10/11).
     pub fn resolve(&self, color: Color, overrides: &Colors) -> Rgb {
         match color {
             Color::Spec(rgb) => rgb,
@@ -438,7 +438,7 @@ impl TerminalPalette {
         }
     }
 
-    /// The colour a program asks about with OSC 4 (0–255), 10 (256, text), 11 (257,
+    /// The color a program asks about with OSC 4 (0–255), 10 (256, text), 11 (257,
     /// background) or 12 (258, cursor), using alacritty's numbering.
     pub fn color_at(&self, index: usize) -> Rgb {
         match index {
@@ -573,7 +573,7 @@ pub fn rgb_to_hsla(c: Rgb) -> Hsla {
 
 #[rustfmt::skip]
 const DARK_ANSI: [Rgb; 16] = [
-    // Semantic colours are shared; from_theme replaces the neutral slots.
+    // Semantic colors are shared; from_theme replaces the neutral slots.
     rgb8(0x3f3f46), rgb8(0xf87171), rgb8(0x4ade80), rgb8(0xfacc15),
     rgb8(0x60a5fa), rgb8(0xc084fc), rgb8(0x22d3ee), rgb8(0xd4d4d8),
     rgb8(0x6b6b74), rgb8(0xfca5a5), rgb8(0x86efac), rgb8(0xfde047),

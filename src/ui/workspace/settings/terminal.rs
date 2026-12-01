@@ -98,7 +98,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Push terminal behaviour settings into every open session.
+    /// Push terminal behavior settings into every open session.
     pub(in crate::ui::workspace) fn apply_terminal_settings(&mut self, cx: &mut Context<Self>) {
         let pointer = self.settings.pointer.clone();
         let windows_selection = self.settings.windows_selection;

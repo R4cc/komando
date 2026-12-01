@@ -83,7 +83,7 @@ NAMES = {"komando": "Komando", "wt": "Windows Terminal", "tabby": "Tabby", "moba
 METRICS = [("Startup to visible window", "startup", 1, "ms", 0),
            ("Memory, 1 idle SSH Session", "idle_1", 1e6, "MB", 1),
            ("Memory, 10 idle SSH Sessions", "idle_10", 1e6, "MB", 1),
-           ("Print 1,000,000 coloured log lines", "throughput", 1, "s", 2)]
+           ("Print 1,000,000 colored log lines", "throughput", 1, "s", 2)]
 
 
 def nice_ticks(top):
@@ -172,7 +172,7 @@ def chart(summary, environment, dark):
                     f'{cy - bar / 2 + r:.2f} V{cy + bar / 2 - r:.2f} A{r:.2f},{r:.2f} 0 0 1 {end - r:.2f},'
                     f'{cy + bar / 2:.2f} H{x0:.2f} Z" fill="{c["series"][app]}"><title>{escape(tip)}</title></path>']
             if app in off_chart:
-                # A break mark: two slanted cuts in the surface colour near the bar's end.
+                # A break mark: two slanted cuts in the surface color near the bar's end.
                 out.append(f'<g stroke="{c["surface"]}" stroke-width="2.5">' + "".join(
                     f'<line x1="{bx - 3:.2f}" y1="{cy + bar / 2 + 1:.2f}" x2="{bx + 3:.2f}" '
                     f'y2="{cy - bar / 2 - 1:.2f}"/>' for bx in (x1 - 22, x1 - 15)) + '</g>')

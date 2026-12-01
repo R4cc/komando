@@ -58,7 +58,7 @@ What this does to the grid is tested in `vendor/alacritty_terminal`.
 
 ## The change: simple CSI sequences in one go
 
-Nearly every colour change is a CSI sequence of digits and `;` (`ESC [ 3 1 m`), and coloured log
+Nearly every color change is a CSI sequence of digits and `;` (`ESC [ 3 1 m`), and colored log
 lines carry several of them each. The state machine takes every byte of one through
 `change_state` and a state's `match`. When the parser is in the escape state and the next byte
 is `[`, `advance_csi_fast` looks for the end of the parameters (digits, `;` and `:`) in the bytes
@@ -70,7 +70,7 @@ through the state machine as before. `advance` and `advance_until_terminated` bo
 latter checks `terminated` after the whole sequence, where the state machine also first could:
 only the final byte's dispatch can end it.
 
-Measured with `throughput_parser_only` (1,000,000 coloured log lines, medians of 3 runs
+Measured with `throughput_parser_only` (1,000,000 colored log lines, medians of 3 runs
 alternating with the build without it): 0.750 → 0.678 s without Scrollback, 0.907 → 0.863 s
 with 10,000 lines and 1.272 → 1.233 s with 100,000, and 3–6% on log lines with accented,
 Cyrillic and CJK text.
@@ -79,7 +79,7 @@ Cyrillic and CJK text.
 
 In the ground state, `advance_ground` found the next ESC with `memchr`, checked the bytes before
 it as UTF-8, and `ground_dispatch` then split them into runs of printable ASCII: three passes,
-each a call, over text that between colour changes is mostly runs of ten or twenty bytes. When
+each a call, over text that between color changes is mostly runs of ten or twenty bytes. When
 the bytes start with printable ASCII, `advance_ground` now takes the run up to the first byte
 that isn't in one pass and hands it to `print_ascii` itself. The next call starts at that byte
 (an ESC, a control character, UTF-8 beyond ASCII), which goes the way it went before. The
@@ -90,7 +90,7 @@ so `advance_until_terminated` still stops at the same places.
 The change touches `src/lib.rs` (`advance_ground`). The tests above cover it: a planted bug that
 drops the last byte of each run fails several of vte's tests and five of alacritty_terminal's.
 
-Measured with `throughput_parser_only` (1,000,000 coloured log lines, 4-core Linux box,
+Measured with `throughput_parser_only` (1,000,000 colored log lines, 4-core Linux box,
 release profile, medians of 3 runs alternating with the build without it), MB/s:
 
 | Scrollback | Before | After |
@@ -124,7 +124,7 @@ when updating unless vte bounds the `std` buffer itself.
 ## Why
 
 See `vendor/alacritty_terminal/KOMANDO.md` for the measurements: together the two changes
-parse coloured log output about 1.4 to 1.6 times as fast as stock vte and alacritty_terminal.
+parse colored log output about 1.4 to 1.6 times as fast as stock vte and alacritty_terminal.
 
 ## Updating vte
 

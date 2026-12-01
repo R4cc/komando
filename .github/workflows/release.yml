@@ -63,7 +63,7 @@ jobs:
           if [[ "$cargo" != "$version" ]]; then echo "::error::Tag '$TAG' does not match the version in Cargo.toml ($cargo). Bump Cargo.toml or fix the tag."; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  # The licences of everything built into Komando, for every download (see
+  # The licenses of everything built into Komando, for every download (see
   # packaging/third-party-notices.sh). Written once, as it lists all platforms' crates.
   notices:
     needs: version

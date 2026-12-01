@@ -139,7 +139,7 @@ pub(super) fn switch(id: SharedString, label: impl Into<SharedString>, on: bool,
     switch_with(id, label.into(), on, false, p)
 }
 
-/// A smaller, neutral switch for long lists (single highlight rules), so the brand-coloured
+/// A smaller, neutral switch for long lists (single highlight rules), so the brand-colored
 /// switches of the settings that matter more stand out.
 pub(super) fn small_switch(id: SharedString, label: impl Into<SharedString>, on: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
     switch_with(id, label.into(), on, true, p)
@@ -434,21 +434,21 @@ pub(super) fn close_x(id: &'static str, p: AppPalette) -> gpui::Stateful<gpui::D
     icon_button(id, "x", p).aria_label("Close")
 }
 
-/// Minimise, maximise/restore and close, drawn like Windows 11's own caption buttons: flush
+/// Minimize, maximize/restore and close, drawn like Windows 11's own caption buttons: flush
 /// rectangles along the window's top edge with no gap between them, the close button in the
 /// window's corner (DWM rounds it with the window). The highlight is the system's 32 px tall,
-/// so it stays clear of the terminal island's coloured edge below the bar.
+/// so it stays clear of the terminal island's colored edge below the bar.
 ///
 /// Each button's hit area is the full height of the bar, and the close button's reaches the
-/// window's corner, so flicking the pointer to the top-right corner of a maximised window
+/// window's corner, so flicking the pointer to the top-right corner of a maximized window
 /// hits it. On Windows the buttons are hit-tested by the system (snap layouts on
-/// maximise work); elsewhere (Linux dev builds) they act on click.
+/// maximize work); elsewhere (Linux dev builds) they act on click.
 pub(super) fn window_controls(p: AppPalette, window: &Window) -> impl IntoElement {
     let maximized = window.is_maximized();
     let button = |id: &'static str, icon: &'static str, area: WindowControlArea, label: &'static str| {
         let close = area == WindowControlArea::Close;
         let (hover_bg, hover_fg, press_bg) = if close {
-            (crate::theme::hex(0xc42b1c), gpui::white(), crate::theme::hex(0xa82518))
+            (p.danger, p.on_danger, p.interactive_surface(p.danger, p.on_danger, true))
         } else {
             (p.hover, p.text, p.active)
         };
@@ -461,7 +461,7 @@ pub(super) fn window_controls(p: AppPalette, window: &Window) -> impl IntoElemen
             .flex()
             .items_start()
             // The button's hitbox hides the title bar's drag area behind it. Without this the
-            // system hit test can answer "caption" for a button (seen after maximising with a
+            // system hit test can answer "caption" for a button (seen after maximizing with a
             // dialog open): a click then does nothing and only a double click acts.
             .occlude()
             .window_control_area(area)
@@ -552,7 +552,7 @@ pub(super) fn strip_action_untipped(id: &'static str, icon: &str, label: &'stati
         .hover(move |s| s.bg(hover_bg))
         // The strip sits in the title bar, whose drag area is everywhere behind it. Without
         // this, Windows is told the button is caption: a click starts a window move and is
-        // lost, and a double click maximises the window. Blocking the area keeps it a button.
+        // lost, and a double click maximizes the window. Blocking the area keeps it a button.
         .occlude()
         .child(
             gpui::svg()

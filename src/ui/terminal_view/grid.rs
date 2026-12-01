@@ -71,7 +71,7 @@ struct RowContext<'a> {
     default_bg: Rgb,
     selection: Hsla,
     selection_foreground: Rgb,
-    /// The current search match's cells, (row, columns), and the colour of its text: it sits
+    /// The current search match's cells, (row, columns), and the color of its text: it sits
     /// on a solid accent background (see `search_colors`).
     current_match: &'a [(i32, Range<usize>)],
     match_foreground: Rgb,
@@ -87,13 +87,13 @@ struct RowScratch {
     starts: Vec<usize>,
     /// The style highlight rules give each byte of `text`.
     styles: Vec<Option<highlight::Style>>,
-    /// (first column, end column, colour)
+    /// (first column, end column, color)
     backgrounds: Vec<(usize, usize, Rgb)>,
     selected: Vec<(usize, usize)>,
     prims: Vec<Prim>,
 }
 
-/// Bytes `start..end` of a row's text, coloured by a highlight rule.
+/// Bytes `start..end` of a row's text, colored by a highlight rule.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct StyledSpan {
     start: u32,
@@ -128,7 +128,7 @@ impl HighlightCache {
         self.rows.age(HIGHLIGHT_GENERATION);
     }
 
-    /// The coloured spans of `text`, from `work_out` if it isn't cached.
+    /// The colored spans of `text`, from `work_out` if it isn't cached.
     pub(super) fn spans(&mut self, text: &str, work_out: impl FnOnce() -> Box<[StyledSpan]>) -> &[StyledSpan] {
         let Generations { current, previous } = &mut self.rows;
         if !current.contains_key(text) {
@@ -210,11 +210,11 @@ impl RowPaint {
 
 /// How Scrollback Search marks its matches in the output, from the Theme's accent.
 pub(super) struct SearchColors {
-    /// The current match's background, and the colour of its text on it.
+    /// The current match's background, and the color of its text on it.
     pub(super) current: Hsla,
     pub(super) current_text: Rgb,
-    /// Every other match: a tint light enough that coloured text stays readable on it (a
-    /// heavier one turns a dark terminal mid-grey, where red, blue and magenta all but vanish),
+    /// Every other match: a tint light enough that colored text stays readable on it (a
+    /// heavier one turns a dark terminal mid-gray, where red, blue and magenta all but vanish),
     /// and an edge that makes it easy to spot.
     pub(super) other: Hsla,
     pub(super) other_edge: Hsla,
@@ -286,7 +286,7 @@ fn layout_row(
                 text.push(cell.c);
                 text.extend(extra(cell).iter());
             }
-            // On a command line, rules see only the prompt, so the command can't colour it.
+            // On a command line, rules see only the prompt, so the command can't color it.
             let end = match input {
                 Some(InputRow::AfterPrompt) => crate::marks::prompt_end(text).unwrap_or(text.len()),
                 _ => text.len(),
@@ -310,7 +310,7 @@ fn layout_row(
     let block_cursor = ctx.focused && cursor_here.is_some_and(|k| k.shape == CursorShape::Block);
     let current_match = ctx.current_match.iter().find(|(r, _)| *r == row).map(|(_, cols)| cols);
 
-    // The last foreground converted: neighbouring cells nearly always share it, and the
+    // The last foreground converted: neighboring cells nearly always share it, and the
     // conversion to HSL is float work for every cell of every row laid out.
     let mut last_fg: Option<(Rgb, Hsla)> = None;
     for (i, cell) in cells.iter().enumerate() {
@@ -457,7 +457,7 @@ enum InputRow {
 }
 
 impl Snapshot {
-    /// Copy the cells of `rows` (rows of the view, top to bottom), colours resolved with
+    /// Copy the cells of `rows` (rows of the view, top to bottom), colors resolved with
     /// `palette`, after what is copied already.
     fn copy_rows<T: alacritty_terminal::event::EventListener>(
         &mut self,
@@ -616,7 +616,7 @@ pub(super) fn link_at<T>(term: &Term<T>, at: GridPoint) -> Option<TermLink> {
     Some(TermLink { url: text[range].to_string(), spans })
 }
 
-/// The highlight rule colouring the cell at `at`, read the way rows are drawn (`layout_row`).
+/// The highlight rule coloring the cell at `at`, read the way rows are drawn (`layout_row`).
 pub(super) fn highlighted_at<T>(term: &Term<T>, highlighter: &highlight::Highlighter, at: GridPoint) -> Option<highlight::RuleHit> {
     let grid = term.grid();
     if term.mode().contains(TermMode::ALT_SCREEN) || at.line < grid.topmost_line() || at.line > grid.bottommost_line() {
@@ -732,7 +732,7 @@ pub(super) struct GridLook<'a> {
     pub(super) highlighter: &'a Arc<highlight::Highlighter>,
     pub(super) focused: bool,
     pub(super) cursor_visible: bool,
-    /// The current search match on screen, (row, columns), and its text colour.
+    /// The current search match on screen, (row, columns), and its text color.
     pub(super) current_match: &'a [(i32, Range<usize>)],
     pub(super) match_foreground: Rgb,
 }
@@ -776,7 +776,7 @@ struct LaidOutWith {
     scale: f32,
     palette: crate::theme::TerminalPalette,
     match_foreground: Rgb,
-    /// The rules colouring output, `None` while highlighting is off; compared by identity
+    /// The rules coloring output, `None` while highlighting is off; compared by identity
     /// (and held, so the address cannot come back with other rules).
     highlighter: Option<ByAddress<highlight::Highlighter>>,
     columns: usize,
@@ -825,7 +825,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         let offset = view_offset(&*term);
         // The damage is for the terminal's own offset (see `view_offset`).
         all |= offset != content.display_offset;
-        // Highlight rules colour plain output; full-screen programs (vim, htop) only when asked.
+        // Highlight rules color plain output; full-screen programs (vim, htop) only when asked.
         let full_screen_ok = look.highlighter.full_screen || !content.mode.contains(TermMode::ALT_SCREEN);
         let highlight = (full_screen_ok && look.highlighter.rule_count() > 0)
             .then(|| look.highlighter.clone());
@@ -861,7 +861,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
                     }
                 }
             }
-            // Nor is the current search match, whose text has its own colour: its rows before and now.
+            // Nor is the current search match, whose text has its own color: its rows before and now.
             if current_match.as_slice() != look.current_match {
                 for &(row, _) in current_match.iter().chain(look.current_match) {
                     if let Some(row) = usize::try_from(row).ok().and_then(|row| dirty.get_mut(row)) {
@@ -869,7 +869,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
                     }
                 }
             }
-            // Nor is the cursor's look (shape, colour, focus): the row it was drawn on, and its row.
+            // Nor is the cursor's look (shape, color, focus): the row it was drawn on, and its row.
             for row in [*cursor_row, cursor.map(|k| k.row as usize)].into_iter().flatten() {
                 if let Some(row) = dirty.get_mut(row) {
                     *row = true;

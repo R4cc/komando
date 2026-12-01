@@ -81,7 +81,7 @@ pub struct Hop {
     pub secret: Option<Secret>,
 }
 
-/// What a connection log line reports, which sets its colour.
+/// What a connection log line reports, which sets its color.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LogKind {
     Step,
@@ -205,8 +205,8 @@ fn rows_above_cursor<T>(term: &Term<T>, lines: usize) -> usize {
     rows
 }
 
-/// One log line as terminal output: a muted "SSH" tag, a marker coloured by `kind`, and the
-/// text. Plain ANSI colours, so it follows the terminal theme.
+/// One log line as terminal output: a muted "SSH" tag, a marker colored by `kind`, and the
+/// text. Plain ANSI colors, so it follows the terminal theme.
 fn log_line(kind: LogKind, text: &str) -> String {
     let (color, mark) = match kind {
         LogKind::Step => ("2", "·"),
@@ -220,10 +220,10 @@ fn log_line(kind: LogKind, text: &str) -> String {
 }
 
 /// The error when the user closes a sign-in question (user name, password, key passphrase).
-const CANCELLED: &str = "Cancelled.";
+const CANCELED: &str = "Canceled.";
 
-fn is_cancelled(err: &anyhow::Error) -> bool {
-    err.root_cause().to_string() == CANCELLED
+fn is_canceled(err: &anyhow::Error) -> bool {
+    err.root_cause().to_string() == CANCELED
 }
 
 /// `name (address:port)`, or just `address:port` when the name is the address.
@@ -488,7 +488,7 @@ pub fn spawn(target: Target, size: GridSize, term: SharedTerm, proxy: EventProxy
                 if !log.is_shell_open() {
                     log.line(LogKind::Fail, &reason);
                     // Enter reconnects a disconnected Session: say so where the user is looking.
-                    if is_cancelled(&err) {
+                    if is_canceled(&err) {
                         log.line(LogKind::Step, "Press Enter to reconnect");
                     }
                 }
@@ -705,7 +705,7 @@ fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::
     }
     crate::model::write_atomic(path, kept.as_bytes())?;
     learn_known_host(host, port, key, path)?;
-    // An entry this could not recognise (a hashed host name) would still hold the old key.
+    // An entry this could not recognize (a hashed host name) would still hold the old key.
     match russh::keys::check_known_hosts_path(host, port, key, path) {
         Ok(true) => Ok(()),
         _ => Err(anyhow!(
@@ -875,13 +875,13 @@ async fn run(
                 log.line(LogKind::Step, "No user name saved for this host: waiting for one");
                 let answer = ask(&proxy, &clock, &format!("User name for {}", hop.name), false, Some(false), None)
                     .await
-                    .ok_or_else(|| anyhow!(CANCELLED))?;
+                    .ok_or_else(|| anyhow!(CANCELED))?;
                 (answer.value.to_string(), answer.remember)
             }
         };
         proxy.send(SessionEvent::Hop { index, step: HopStep::SigningIn });
         // Saved only once it signed in, so a mistyped user name is not remembered. Before the
-        // password, so the password's vault entry is labelled with it.
+        // password, so the password's vault entry is labeled with it.
         let agent_use = if is_host { target.host_agent.clone() } else { AgentUse::Any };
         let agent = target.agent.as_ref().filter(|_| agent_use != AgentUse::Off);
         let signed_in = clock
@@ -1398,7 +1398,7 @@ async fn authenticate(
         let decoded = match russh::keys::decode_secret_key(key, passphrase.as_deref()) {
             Ok(decoded) => Ok(decoded),
             Err(_) if passphrase.is_none() => {
-                let pass = ask(proxy, clock, "Key passphrase", true, None, None).await.ok_or_else(|| anyhow!(CANCELLED))?;
+                let pass = ask(proxy, clock, "Key passphrase", true, None, None).await.ok_or_else(|| anyhow!(CANCELED))?;
                 let pass = Zeroizing::new(pass.value);
                 russh::keys::decode_secret_key(key, Some(pass.as_str()))
             }
@@ -1716,7 +1716,7 @@ async fn keyboard_interactive(
                         let label = question_label(&prompt.prompt, user, address);
                         let answer = ask(proxy, &state.clock, &label, !prompt.echo, None, state.last_error.take())
                             .await
-                            .ok_or_else(|| anyhow!(CANCELLED))?;
+                            .ok_or_else(|| anyhow!(CANCELED))?;
                         answers.push(answer.value.to_string());
                     }
                 }
@@ -1738,7 +1738,7 @@ async fn ask_password(user: &str, address: &str, state: &mut PasswordState<'_>, 
     let label = format!("Password for {user}@{address}");
     let answer = ask(proxy, &state.clock, &label, true, Some(state.remember), state.last_error.take())
         .await
-        .ok_or_else(|| anyhow!(CANCELLED))?;
+        .ok_or_else(|| anyhow!(CANCELED))?;
     state.remember = answer.remember;
     Ok(answer.value)
 }
@@ -1760,7 +1760,7 @@ fn question_label(prompt: &str, user: &str, address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CANCELLED, ConnectLog, LogKind, Output, SudoPassword, is_cancelled, log_line, show_watching_sudo};
+    use super::{CANCELED, ConnectLog, LogKind, Output, SudoPassword, is_canceled, log_line, show_watching_sudo};
     use super::{MAX_WINDOW, WINDOW, window_for};
     use std::time::Duration;
     use anyhow::anyhow;
@@ -1889,14 +1889,14 @@ mod tests {
         let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
         parser.advance(&mut *term.lock(), b"earlier output\r\n");
 
-        // Two attempts cancelled at the password, each with a log of its own.
+        // Two attempts canceled at the password, each with a log of its own.
         for _ in 0..2 {
             let log = ConnectLog::new(term.clone(), proxy.clone());
             log.line(LogKind::Step, "Connecting to rhel-01");
             log.line(LogKind::Step, "Signing in as lxadm with a password: waiting for it");
-            log.line(LogKind::Fail, CANCELLED);
+            log.line(LogKind::Fail, CANCELED);
         }
-        assert!(scrollback_text(&*term.lock()).contains(CANCELLED), "a failed attempt keeps its log");
+        assert!(scrollback_text(&*term.lock()).contains(CANCELED), "a failed attempt keeps its log");
 
         let log = ConnectLog::new(term.clone(), proxy.clone());
         log.line(LogKind::Step, "Connecting to rhel-01");
@@ -1979,10 +1979,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_closed_question_counts_as_cancelled() {
-        assert!(is_cancelled(&anyhow!(CANCELLED)));
-        assert!(is_cancelled(&anyhow!(CANCELLED).context("Signing in to web01")));
-        assert!(!is_cancelled(&anyhow!("Connection refused")));
+    fn only_a_closed_question_counts_as_canceled() {
+        assert!(is_canceled(&anyhow!(CANCELED)));
+        assert!(is_canceled(&anyhow!(CANCELED).context("Signing in to web01")));
+        assert!(!is_canceled(&anyhow!("Connection refused")));
     }
 
     #[test]
@@ -2024,6 +2024,6 @@ mod tests {
         // A Host named with an escape sequence must not clear the screen or retitle the tab.
         let line = log_line(LogKind::Step, "Connecting to \x1b[2Jevil\x07");
         assert!(line.contains("Connecting to  [2Jevil "));
-        assert_eq!(line.matches('\x1b').count(), 6, "only the log's own colour codes: {line:?}");
+        assert_eq!(line.matches('\x1b').count(), 6, "only the log's own color codes: {line:?}");
     }
 }

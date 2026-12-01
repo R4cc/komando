@@ -69,7 +69,7 @@ change if that PR is merged.
 
 ## 4. The DirectX devices are created while the app starts
 
-Creating the Direct3D 11 device loads and initialises the GPU driver: about 120 ms on an
+Creating the Direct3D 11 device loads and initializes the GPU driver: about 120 ms on an
 RTX 5070 Ti, the longest step of startup. GPUI created it on the main thread in `run`, after
 DirectWrite, and only then let the app finish launching, so nothing else could happen meanwhile.
 A second device costs about as much as the first, so creating a throwaway device earlier (what
@@ -87,7 +87,7 @@ Highlight Rules there. Measured with Komando's startup trace, its first frame ca
   after the hand-over only the main thread uses it.
 - Starting headless, or switching to headless before the first window, drops the thread's
   devices. A later switch to windowed creates new ones, as before.
-- If DirectX can't be initialised, the app still stops with `failed to initialize DirectX`, now
+- If DirectX can't be initialized, the app still stops with `failed to initialize DirectX`, now
   when its first window opens.
 
 ## 5. The system font collection isn't refreshed at startup
