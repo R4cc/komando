@@ -219,8 +219,8 @@ pub(super) struct Entry<P> {
     /// "win-build · RDP".
     label: SharedString,
     /// Its number among the item's Sessions of its kind. 1 is the kind's main Session, the
-    /// one its main tab stands for; the others are one past the highest open when they were
-    /// opened.
+    /// one its main tab stands for; the others are one past the highest given to the kind
+    /// since the item last had none of it open (see `next_number`).
     number: usize,
     /// A name given with Rename session…, shown instead of the shell's title.
     name: Option<SharedString>,
@@ -431,9 +431,10 @@ impl<P> Sessions<P> {
 
     /// Take out every Session that `matches`, keeping the others in order. A split one of
     /// them was in is forgotten. If the shown one goes, nothing is shown, and `show` says what
-    /// to show next: the other half of its split, or else another Session of its item in the
-    /// main window.
+    /// to show next: the other half of its split, or else the tab next to it.
     pub fn remove_where(&mut self, matches: impl Fn(&Entry<P>) -> bool) -> Removed<P> {
+        // The shown item's tab order, worked out while the shown Session is still in it.
+        let order = self.active_entry().map(|shown| self.tab_order(&shown.item)).unwrap_or_default();
         let (entries, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entries).into_iter().partition(|s| matches(s));
         self.entries = kept;
         self.last_shown.retain(|_, id| !entries.iter().any(|s| s.id == *id));
@@ -442,7 +443,7 @@ impl<P> Sessions<P> {
             self.split = None;
         }
         let shown = self.active.and_then(|active| entries.iter().find(|s| s.id == active));
-        let show = shown.and_then(|shown| self.next_to_show(shown.id, &shown.item, split.and_then(|s| s.other(shown.id))));
+        let show = shown.and_then(|shown| self.next_to_show(shown.id, &shown.item, split.and_then(|s| s.other(shown.id)), &order));
         if shown.is_some() {
             self.active = None;
         }
@@ -451,11 +452,24 @@ impl<P> Sessions<P> {
     }
 
     /// What the main window shows once `id` leaves it: the other half of its split if that is
-    /// still open, or else another of `item`'s Sessions that isn't in a window of its own.
-    fn next_to_show(&self, id: usize, item: &ItemKey, split_partner: Option<usize>) -> Option<usize> {
+    /// still open, or else the open tab after it in `order` (its item's tab order, with `id`
+    /// still in it), or the one before, that isn't in a window of its own.
+    fn next_to_show(&self, id: usize, item: &ItemKey, split_partner: Option<usize>, order: &[usize]) -> Option<usize> {
+        let usable = |other: usize| other != id && self.get(other).is_some_and(|s| !s.own_window);
+        let (before, after) = match order.iter().position(|&o| o == id) {
+            Some(pos) => (&order[..pos], &order[pos + 1..]),
+            None => (&order[..0], order),
+        };
         split_partner
             .filter(|&partner| partner != id && self.contains(partner))
-            .or_else(|| self.of(item).find(|s| s.id != id && !s.own_window).map(|s| s.id))
+            .or_else(|| after.iter().copied().find(|&o| usable(o)))
+            .or_else(|| before.iter().rev().copied().find(|&o| usable(o)))
+            .or_else(|| self.of(item).find(|s| usable(s.id)).map(|s| s.id))
+    }
+
+    /// An item's open Sessions in tab order.
+    fn tab_order(&self, item: &ItemKey) -> Vec<usize> {
+        self.tabs_of(item, &[]).iter().filter_map(|tab| tab.session()).collect()
     }
 
     /// Copy a view's status in. Returns whether it changed.
@@ -551,6 +565,8 @@ impl<P> Sessions<P> {
         }
         let placed = match session {
             Some(id) if id == other => return None,
+            // A desktop in its own window: the split would show its placeholder.
+            Some(id) if self.get(id).is_some_and(|s| s.own_window) => return None,
             Some(id) => Placement::Existing(id),
             // The item's Session last shown, unless that one stays on the other side: then
             // another of its Sessions, or a new one (two shells on one server).
@@ -633,8 +649,9 @@ impl<P> Sessions<P> {
             if !taken.insert(entry.number) {
                 entry.number = taken.iter().max().map_or(1, |n| n + 1);
                 taken.insert(entry.number);
-                entry.label = session_label(&entry.kind, base_label, entry.number);
             }
+            // A renamed shell's name, too.
+            entry.label = session_label(&entry.kind, base_label, entry.number);
         }
     }
 
@@ -652,9 +669,10 @@ impl<P> Sessions<P> {
         if self.active != Some(id) {
             return None;
         }
+        let order = self.tab_order(&item);
         self.active = None;
         self.revision += 1;
-        self.next_to_show(id, &item, split_partner)
+        self.next_to_show(id, &item, split_partner, &order)
     }
 
     /// A desktop's own window closed: it belongs to the main window again (not shown yet).
@@ -752,7 +770,9 @@ impl<P> Sessions<P> {
         if order.is_empty() {
             return None;
         }
-        let Some(pos) = self.active.and_then(|a| order.iter().position(|&id| id == a)) else { return Some(order[0]) };
+        let Some(pos) = self.active.and_then(|a| order.iter().position(|&id| id == a)) else {
+            return if forward { order.first().copied() } else { order.last().copied() };
+        };
         let next = if forward { (pos + 1) % order.len() } else { (pos + order.len() - 1) % order.len() };
         Some(order[next])
     }
@@ -1583,6 +1603,53 @@ mod tests {
         assert_eq!(sessions.main_of(&to, Protocol::Sftp), Some(there));
         assert_eq!(sessions.get(moved).unwrap().number(), 2);
         assert_eq!(label(&sessions, moved), "web01 · Files 2");
+    }
+
+    #[test]
+    fn closing_the_shown_tab_shows_the_tab_after_it_or_else_before_it() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
+        let terminal = open(&mut sessions, &web, ssh("web01"));
+        let browse = open(&mut sessions, &web, files("web01"));
+        let second = open(&mut sessions, &web, ssh("web01"));
+        // Tabs: Terminal, Terminal 2, Files.
+        sessions.activate(terminal);
+        assert_eq!(close(&mut sessions, terminal).show, Some(second));
+        sessions.activate(browse);
+        assert_eq!(close(&mut sessions, browse).show, Some(second), "the last tab: the one before it");
+    }
+
+    #[test]
+    fn a_desktop_in_its_own_window_dragged_by_its_tab_is_not_put_in_a_split() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
+        let desktop = open(&mut sessions, &web, rdp("web01"));
+        let shown = open(&mut sessions, &host("db01"), ssh("db01"));
+        sessions.detach(desktop);
+        sessions.activate(shown);
+        assert!(!sessions.can_place(&web, Some(desktop), Side::Right));
+    }
+
+    #[test]
+    fn ctrl_shift_tab_from_outside_the_tabs_starts_at_the_last() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
+        let terminal = open(&mut sessions, &web, ssh("web01"));
+        let browse = open(&mut sessions, &web, files("web01"));
+        let tabs = sessions.tabs_of(&web, &[]);
+        assert_eq!(sessions.cycle(&tabs, true), Some(terminal));
+        assert_eq!(sessions.cycle(&tabs, false), Some(browse));
+    }
+
+    #[test]
+    fn a_renamed_shells_sessions_take_its_new_name() {
+        let mut sessions = Sessions::default();
+        let (old, new) = (ItemKey::Shell { project: None, name: "pwsh".into() }, ItemKey::Shell { project: None, name: "PowerShell".into() });
+        let first = sessions.add(old.clone(), SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
+        let second = sessions.add(old.clone(), SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
+        sessions.move_item(&old, &new, "PowerShell", None);
+        assert_eq!(label(&sessions, first), "PowerShell");
+        assert_eq!(label(&sessions, second), "PowerShell #2");
     }
 
     #[test]

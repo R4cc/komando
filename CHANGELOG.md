@@ -26,11 +26,19 @@ All notable changes to Komando are listed here. The format follows
 - Ctrl+Tab and Ctrl+Shift+Tab move between the shown host's tabs. Ctrl+Shift+E switches between
   its terminal and its files.
 - A tab's × closes an extra session, and only disconnects the host's main one, keeping its
-  output. Disconnect in the title bar is an icon next to Reconnect.
+  output.
+- The title bar shows a session's state by its signal bars alone, with a red ✕ once it is
+  disconnected; hover them for the state and the address. Disconnect and Reconnect are icons
+  that keep their places, and tabs keep their width, so nothing shifts as a session connects
+  or drops.
 - RDP and VNC appear on a host once they are set up. Before, both were offered in its menu
   until switched off.
 - Komando's data files for hosts and open tabs have a new version. An older Komando opening them
   reads what it can and doesn't save over them.
+
+### Fixed
+
+- Renaming a local shell now renames its open sessions too.
 
 ### Removed
 

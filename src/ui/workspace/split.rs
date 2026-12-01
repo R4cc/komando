@@ -26,8 +26,7 @@ use super::{ItemKey, SidebarItem, SidebarRow, Workspace};
 use crate::theme::{AppPalette, Appearance, project_color};
 use crate::ui::widgets::{ISLAND_GAP, ISLAND_RADIUS, icon_el};
 
-/// What is dragged from the sidebar: an item, or one of its Sessions (a row under an item
-/// that has several).
+/// What is dragged: a sidebar item, or one of its Sessions (a tab in the title bar).
 #[derive(Clone)]
 pub(super) struct DraggedItem {
     pub key: ItemKey,
@@ -367,7 +366,7 @@ impl Workspace {
             }
             return;
         }
-        // A Session's row only opens beside another; moving it would take its whole Host,
+        // A Session's tab only opens beside another; moving it would take its whole Host,
         // with every other Session of it, into the other Project.
         if session.is_some() {
             if matches!(&self.drop_target, Some(DropTarget::Project { .. })) {

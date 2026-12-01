@@ -27,7 +27,15 @@ impl Workspace {
             Some(main.map_or_else(|| Status::Disconnected(String::new()), |s| s.status().clone()))
         };
         let live = matches!(status, Some(Status::Connected | Status::Connecting));
-        let failed = !live && sessions.iter().any(|s| s.failed());
+        // What needs a look goes first, even beside a connected Session: one that couldn't
+        // connect (ringed in red), then one connecting.
+        let failed_session = sessions.iter().find(|s| s.failed());
+        let failed = failed_session.is_some();
+        let status = match failed_session {
+            Some(s) => Some(s.status().clone()),
+            None if any(|s| matches!(s, Status::Connecting)) => Some(Status::Connecting),
+            None => status,
+        };
         let busy = !active && !beside && sessions.iter().any(|s| self.sessions.busy_out_of_sight(s));
         // In a split that stays while another Session is shown: linked to the other half.
         let remembered = self.sessions.split();
@@ -211,8 +219,8 @@ impl Workspace {
         let hover_close = row_session.filter(|_| quick_close.on_hover());
         let middle_close = row_session.filter(|_| quick_close.on_middle_click());
         let close_tip: SharedString = "Close session".into();
-        // Several Sessions, all quiet: how many, in place of the dot.
-        let count = (sessions.len() > 1 && matches!(status, Some(Status::Connected)) && !busy && !failed).then_some(sessions.len());
+        // Several Sessions, none needing a look: how many, in place of the dot.
+        let count = (sessions.len() > 1 && matches!(status, Some(Status::Connected)) && !busy).then_some(sessions.len());
         // Every row keeps the state's slot at its end, empty without a Session: the status dots
         // of all rows line up in one column with the Project chevrons and the header's button.
         let trailing: f32 = TRAILING_SLOT + 4.;

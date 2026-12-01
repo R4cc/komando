@@ -533,60 +533,6 @@ pub(super) fn strip_action_untipped(id: &'static str, icon: &str, label: &'stati
         )
 }
 
-/// The strip's Reconnect for a Session: on a live one a quiet icon (it ends the connection
-/// first, so it shouldn't look as harmless as SFTP), on a dropped one a named button, and none
-/// while a failed connection's own notice offers it.
-pub(super) fn reconnect_action(live: bool, failed: bool, p: AppPalette) -> Option<gpui::Stateful<gpui::Div>> {
-    match (live, failed) {
-        (true, _) => Some(strip_action("session-reconnect", "refresh-cw", "Reconnect", false, p)),
-        (false, true) => None,
-        (false, false) => Some(strip_button("session-reconnect", "refresh-cw", "Reconnect", false, true, p)),
-    }
-}
-
-/// A Session's action in the strip above it, with its icon and its name: the strip's actions
-/// all look alike, so none has to be guessed from an icon. `on` marks a toggle that is on.
-pub(super) fn strip_button(id: &'static str, icon: &str, label: &'static str, on: bool, enabled: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
-    let color = if on {
-        p.active_text
-    } else if enabled {
-        p.text_muted
-    } else {
-        p.text_faint.opacity(0.55)
-    };
-    div()
-        .id(id)
-        .group(id)
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
-        .h(px(26.))
-        .px(px(8.))
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(6.))
-        .rounded(p.corner(7.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(color)
-        .when(on, |el| el.bg(p.active))
-        .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(if on { p.active } else { p.hover }).text_color(p.text)))
-        .when(!enabled, |el| el.cursor_default())
-        // Its hitbox hides the title bar's drag area: see `strip_action`.
-        .occlude()
-        .child(
-            gpui::svg()
-                .path(SharedString::from(format!("icons/{icon}.svg")))
-                .size(px(13.))
-                .flex_shrink_0()
-                .text_color(color)
-                .when(enabled, |el| el.group_hover(id, move |s| s.text_color(p.text))),
-        )
-        .child(label)
-}
-
 /// The "Switch to tab" pill on a quick connect result that already has an open Session.
 pub(super) fn switch_to_tab_badge(selected: bool, p: AppPalette) -> impl IntoElement {
     div()

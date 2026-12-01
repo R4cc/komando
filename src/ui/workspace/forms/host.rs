@@ -96,7 +96,9 @@ impl Workspace {
         let icon_query = self.new_icon_query(window, cx);
         let desktops = [Protocol::Rdp, Protocol::Vnc].map(|protocol| {
             let mut row = self.desktop_row(protocol, h.desktop(protocol), window, cx);
-            row.on = h.session_enabled(protocol);
+            // On only once it is set up: a desktop switched on by default but never set up
+            // would otherwise be saved with default settings and become a tab.
+            row.on = h.offers(protocol);
             row
         });
         self.overlay = Some(Overlay::HostForm(HostForm {
@@ -293,6 +295,10 @@ impl Workspace {
         // falls back to the first one offered when that one is switched off.
         host.opens = opens;
         host.opens = host.opens_with();
+        // Setting up one desktop leaves the others as they were, which may be nothing at all.
+        if host.sessions().is_empty() {
+            return Err(on_tab(FormTab::Sessions)("Switch on at least one session: the terminal, files or a remote desktop.".into()));
+        }
         let before = std::mem::take(&mut host.jump_hosts);
 
         let result = self.commit_form(jumps, imported, before, move |library, jumps| {

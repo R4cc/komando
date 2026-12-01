@@ -5,7 +5,7 @@ use gpui::{AnyElement, ClickEvent, Context, Window, prelude::*};
 use zeroize::Zeroizing;
 
 use super::sessions::EndRequest;
-use super::{ItemKey, Pending, SessionEntry, SessionKind, SessionParts, SessionView, Workspace, reconnect_action, strip_button};
+use super::{ItemKey, Pending, SessionEntry, SessionKind, SessionParts, SessionView, Workspace, strip_action_untipped};
 use crate::desktop::{self, Route, Target};
 use crate::model::Protocol;
 use crate::session::Status;
@@ -328,32 +328,30 @@ impl Workspace {
     }
 
     /// The title bar's actions on a Remote Desktop, as a terminal's: Disconnect while live, and
-    /// Reconnect (quiet while live, named once it has dropped). Its own window, keys, scaling
-    /// and quality are in the desktop's own toolbar. Moving between a Host's terminal and its
-    /// desktops is done from the sidebar, so the bar keeps its layout.
+    /// Reconnect, both icons in places of their own, so the bar keeps its layout as the desktop
+    /// connects and drops. Its own window, keys, scaling and quality are in the desktop's own
+    /// toolbar; moving between a Host's terminal and its desktops is done from its tabs.
     pub(super) fn desktop_strip_buttons(&self, entry: &SessionEntry, p: AppPalette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if desktop_protocol(entry).is_none() {
             return vec![];
         }
         let id = entry.id();
-        let mut buttons = vec![];
         let live = entry.is_live();
-        if live {
-            buttons.push(
-                strip_button("desktop-disconnect", "unplug", "Disconnect", false, true, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx)))
-                    .into_any_element(),
-            );
-        }
+        let failed = entry.failed();
+        let disconnect = match live {
+            true => strip_action_untipped("desktop-disconnect", "unplug", "Disconnect", false, p)
+                .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Disconnect").build(window, cx))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx)))
+                .into_any_element(),
+            false => gpui::div().flex_shrink_0().size(gpui::px(26.)).into_any_element(),
+        };
         // Connecting again ends a live connection first (see `DesktopView::connect`).
-        if let Some(reconnect) = reconnect_action(live, entry.failed(), p) {
-            buttons.push(
-                reconnect
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.connect_desktop(id, window, cx)))
-                    .into_any_element(),
-            );
-        }
-        buttons
+        let reconnect = strip_action_untipped("desktop-reconnect", "refresh-cw", "Reconnect", false, p)
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(if failed { "Try again" } else { "Reconnect" }).build(window, cx))
+            .when(!live, |el| el.bg(p.hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.connect_desktop(id, window, cx)))
+            .into_any_element();
+        vec![disconnect, reconnect]
     }
 }
 

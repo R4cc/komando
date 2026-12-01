@@ -58,10 +58,10 @@ impl Workspace {
         let indicator = match entry.kind() {
             SessionKind::Ssh { .. } | SessionKind::Files { .. } => {
                 let hops = entry.ui.view.terminal().map(|view| view.read(cx).latency.as_slice()).unwrap_or_default();
-                connection_indicator(entry.status(), Some(hops), "SSH", cx.reduce_motion(), p).into_any_element()
+                connection_indicator(entry.status(), Some(hops), "SSH", &target, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Desktop { protocol, .. } => {
-                connection_indicator(entry.status(), None, protocol.label(), cx.reduce_motion(), p).into_any_element()
+                connection_indicator(entry.status(), None, protocol.label(), &target, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Local { .. } => status_dot(match entry.status() {
                 Status::Connecting => p.warning,
@@ -70,7 +70,9 @@ impl Workspace {
             })
             .into_any_element(),
         };
-        // Where it is connected, for the state's tooltip: the tabs say which Session it is.
+        // The state's tooltip says it in words, and where it is connected: the tabs say which
+        // Session it is. The signal bars have their own; a Local Shell's dot needs this one.
+        let local = matches!(entry.kind(), SessionKind::Local { .. });
         let tip: SharedString = if target.is_empty() { status_text.into() } else { format!("{status_text} · {target}").into() };
         Some(
             div()
@@ -82,6 +84,8 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(px(7.))
+                // Too many to fit: the last tabs are cut off rather than drawn under the state,
+                // and + stays in reach after them.
                 .child(
                     div()
                         .id("session-tabs")
@@ -89,43 +93,50 @@ impl Workspace {
                         .aria_label("Sessions")
                         .min_w_0()
                         .flex_shrink_1()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap(px(2.))
-                        .children(tab_elements)
-                        .child(add),
+                        .children(tab_elements),
                 )
+                .child(div().flex_shrink_0().child(add))
                 // The empty middle stays draggable: only the controls above catch the mouse.
                 .child(div().flex_1().min_w(px(8.)))
+                // Left of the state, so the forwards appearing as it connects don't move it:
+                // everything from the state rightwards keeps its place while a Session connects
+                // and disconnects.
+                .children(forwards_button)
                 .child(
                     div()
                         .id("session-state")
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(7.))
-                        .aria_label(tip.clone())
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .child(indicator)
-                        .when(!compact, |el| el.child(div().text_size(px(12.)).text_color(p.text_muted).child(status_text))),
+                        .when(local, |el| {
+                            el.aria_label(tip.clone()).tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        })
+                        // The state is the icon's alone; its words are in the tooltip.
+                        .child(indicator),
                 )
-                .children(forwards_button)
                 .when(ssh, |el| {
                     // End the connection, keeping the terminal and its output to reconnect later.
-                    el.when(live, |el| {
-                        el.child(
-                            strip_action_untipped("session-disconnect", "unplug", "Disconnect", false, p)
-                                .tooltip(|window, cx| Tooltip::new("Disconnect, keeping the output").build(window, cx))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx))),
-                        )
+                    // Its room stays when there is nothing to disconnect.
+                    el.child(match live {
+                        true => strip_action_untipped("session-disconnect", "unplug", "Disconnect", false, p)
+                            .tooltip(|window, cx| Tooltip::new("Disconnect, keeping the output").build(window, cx))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx)))
+                            .into_any_element(),
+                        false => div().flex_shrink_0().size(px(26.)).into_any_element(),
                     })
                     // A new connection in the same Session, the earlier output kept above: for
-                    // one that dropped or hangs. A live one is closed first, so there it is only
-                    // an icon; a dropped one shows its name. While the notice under a failed
-                    // connection offers it, the bar doesn't repeat it.
-                    .children(reconnect_action(live, failed, p).map(|el| {
-                        el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.reconnect(id, window, cx)))
-                    }))
+                    // one that dropped or hangs. An icon in every state, lit while the Session
+                    // is down, so the bar keeps its layout.
+                    .child(
+                        strip_action_untipped("session-reconnect", "refresh-cw", "Reconnect", false, p)
+                            .tooltip(move |window, cx| Tooltip::new(if failed { "Try again" } else { "Reconnect" }).build(window, cx))
+                            .when(!live, |el| el.bg(p.hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.reconnect(id, window, cx))),
+                    )
                 })
                 .when(self.sessions.shown_split().is_some(), |el| {
                     el.child(
@@ -162,14 +173,13 @@ impl Workspace {
             Some(SidebarItem::Host { project, .. }) => project_color(&project.color),
             _ => p.brand,
         };
-        // Only a state that needs a look gets a mark: a live, quiet Session's is its plain tab.
-        let mark: Option<AnyElement> = session.and_then(|s| match s.status() {
-            Status::Connected if self.sessions.busy_out_of_sight(s) => {
-                Some(spinner(SharedString::from(format!("tab-busy-{}", s.id())), 10., p.success))
-            }
+        // Only a state that needs a look gets a mark, a dot on the icon's corner: it never
+        // changes the tab's width, so the tabs beside it stay put.
+        let mark: Option<Hsla> = session.and_then(|s| match s.status() {
+            Status::Connected if self.sessions.busy_out_of_sight(s) => Some(p.success),
             Status::Connected => None,
-            Status::Connecting => Some(status_dot(p.warning).into_any_element()),
-            Status::Disconnected(_) if s.failed() => Some(status_indicator(Some(s.status()), false, true, p)),
+            Status::Connecting => Some(p.warning),
+            Status::Disconnected(_) if s.failed() => Some(p.danger),
             Status::Disconnected(_) => None,
         });
         let text_color = if active {
@@ -222,7 +232,7 @@ impl Workspace {
             .flex_shrink_0()
             .h(px(28.))
             .pl(px(9.))
-            .pr(px(if close.is_some() { 4. } else { 10. }))
+            .pr(px(4.))
             .flex()
             .items_center()
             .gap(px(7.))
@@ -256,7 +266,25 @@ impl Workspace {
                 }))
             })
             .when_some(dragged, |el, dragged| el.on_drag(dragged, self.drag_preview(cx)))
-            .child(icon_el(&icon, 14., icon_color))
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(icon_el(&icon, 14., icon_color))
+                    .when_some(mark, |el, color| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(-3.))
+                                .right(px(-3.))
+                                .size(px(7.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(if active { p.active } else { p.canvas })
+                                .bg(color),
+                        )
+                    }),
+            )
             // Narrow: the icon, and the number of another Session of its kind.
             .map(|el| match (compact, session.map(|s| s.number()).filter(|n| *n > 1)) {
                 (false, _) => el.child(div().max_w(px(160.)).truncate().child(label.clone())),
@@ -264,10 +292,11 @@ impl Workspace {
                 (true, None) => el,
             })
             .when(own_window, |el| el.child(icon_el("app-window", 12., p.text_faint)))
-            .when_some(mark, |el, mark| el.child(div().flex_shrink_0().child(mark)))
-            .when_some(close.zip(id), |el, ((request, tip), id)| {
-                let tip: SharedString = tip.into();
-                el.child(
+            // The ×'s room is always there, empty when there's nothing to close, so a tab keeps
+            // its width as its Session connects and disconnects.
+            .child(match close.zip(id) {
+                Some(((request, tip), id)) => {
+                    let tip: SharedString = tip.into();
                     div()
                         .id(SharedString::from(format!("tab-close-{id}")))
                         .group("tab-close")
@@ -292,10 +321,11 @@ impl Workspace {
                                 .flex_shrink_0()
                                 .text_color(p.text_faint)
                                 .group_hover("tab-close", move |s| s.text_color(p.danger)),
-                        ),
-                )
-            })
-            ;
+                        )
+                        .into_any_element()
+                }
+                None => div().flex_shrink_0().size(px(20.)).into_any_element(),
+            });
         match menu {
             Some(menu) => tab.context_menu(menu).into_any_element(),
             None => tab.into_any_element(),
@@ -502,7 +532,12 @@ impl Workspace {
                 let window_width = f32::from(window.bounds().size.width);
                 let area = window_width - ISLAND_GAP * 2. - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
                 let width = share.map_or(area, |share| (area - ISLAND_GAP) * share);
-                browser.update(cx, |b, _| b.width = width);
+                // "Terminal here" follows the Host's settings, edited while the files are open.
+                let terminal = entry.kind().host_id().and_then(|h| self.library.host(h)).is_some_and(|h| h.offers(Protocol::Ssh));
+                browser.update(cx, |b, _| {
+                    b.width = width;
+                    b.terminal = terminal;
+                });
                 island(p).flex_1().min_w_0().h_full().bg(p.sidebar).overflow_hidden().child(browser.clone())
             }
             None => island(p)

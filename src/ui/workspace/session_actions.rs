@@ -109,8 +109,8 @@ impl Workspace {
         match self.library.host(&host) {
             Some(saved) if saved.offers(to) => self.open_kind(&project, &host, to, false, window, cx),
             Some(saved) => {
-                let what = if to == Protocol::Sftp { "files" } else { "a terminal" };
-                self.show_toast(format!("{} has no {what}. Switch it on in the host's Sessions settings.", saved.name), cx);
+                let what = if to == Protocol::Sftp { "files" } else { "terminal" };
+                self.show_toast(format!("{} has no {what}. Switch it on in Edit host… → Sessions.", saved.name), cx);
             }
             None => {}
         }
@@ -313,7 +313,11 @@ impl Workspace {
 
     /// A new terminal (`Protocol::Ssh`) or Files Session (`Protocol::Sftp`) for a Host, now.
     pub(super) fn open_host_session(&mut self, project_id: &str, host_id: &str, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(resolved) = self.library.resolve(project_id, host_id) else { return };
+        let Some(resolved) = self.library.resolve(project_id, host_id) else {
+            // Nothing opens to take a waiting "Terminal here" `cd`.
+            self.cd_on_open = None;
+            return;
+        };
         let item = ItemKey::Host { project: project_id.to_string(), host: host_id.to_string() };
         let kind = match protocol {
             Protocol::Sftp => SessionKind::Files { host_id: host_id.to_string() },
@@ -477,7 +481,7 @@ impl Workspace {
             self.focus_active(window, cx);
             return;
         };
-        if let (true, SessionKind::Ssh { host_id }, Some(project_id)) = (use_vault, &kind, project_id.as_deref())
+        if let (true, SessionKind::Ssh { host_id } | SessionKind::Files { host_id }, Some(project_id)) = (use_vault, &kind, project_id.as_deref())
             && self.host_needs_unlock(project_id, host_id) {
                 // Clicked again while the prompt is up: reconnect once, not twice.
                 if !self.pending.iter().any(|job| matches!(job, Pending::Reconnect { session } if *session == id)) {
@@ -592,6 +596,7 @@ impl Workspace {
         let Some(item) = self.sessions.get(id).map(|s| s.item().clone()) else { return };
         let ItemKey::Host { project, host } = item.clone() else { return };
         if !self.library.host(&host).is_some_and(|h| h.offers(Protocol::Ssh)) {
+            self.show_toast("This host has no terminal. Switch it on in Edit host… → Sessions.", cx);
             return;
         }
         let line = file_browser::cd_command(dir);

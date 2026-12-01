@@ -903,6 +903,7 @@ pub fn connection_indicator(
     status: &crate::session::Status,
     hops: Option<&[crate::session::latency::HopLatency]>,
     protocol: &str,
+    address: &str,
     reduce_motion: bool,
     p: AppPalette,
 ) -> impl IntoElement {
@@ -957,6 +958,8 @@ pub fn connection_indicator(
             None => "Latency unavailable".into(),
         },
     };
+    // Where it is connected, after its state: the bars are all the title bar says of it.
+    let tip: SharedString = if address.is_empty() { tip } else { format!("{tip} · {address}").into() };
     let label = match (status, weakest) {
         _ if timed_out => format!("{protocol} connection: timed out"),
         (Status::Connecting, _) => format!("{protocol} connection: connecting"),
@@ -980,9 +983,9 @@ pub fn connection_indicator(
             .into_any_element()
     } else if searching {
         meter.children((0..4).map(|index| bar(index).bg(p.text_muted.opacity(0.35)))).into_any_element()
-    } else if timed_out {
+    } else if matches!(status, Status::Disconnected(_)) {
         // Like a phone without service: the bars go quiet and a ✕ sits in the empty corner
-        // above the short ones, settling in from slightly smaller.
+        // above the short ones, settling in from slightly smaller: red, however it ended.
         let mark = svg()
             .data(TIMED_OUT_MARK)
             .absolute()

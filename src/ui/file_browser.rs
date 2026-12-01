@@ -239,6 +239,9 @@ pub struct FileBrowser {
     pub menu_extras: MenuExtras,
     /// The Host has a terminal, for "Terminal here" to take there.
     pub terminal: bool,
+    /// Goes up with every `connect` and `disconnected`, so the answer of a connection that was
+    /// since replaced is ignored.
+    connect_seq: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -325,6 +328,7 @@ impl FileBrowser {
             select_after_load: None,
             menu_extras: MenuExtras::default(),
             terminal: false,
+            connect_seq: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -375,6 +379,8 @@ impl FileBrowser {
 
     /// Open SFTP on the Session's connection.
     pub fn connect(&mut self, sink: Option<InputSink>, cx: &mut Context<Self>) {
+        self.connect_seq += 1;
+        let seq = self.connect_seq;
         let Some(answer) = sink.and_then(|s| s.open_sftp()) else {
             self.conn = Conn::Waiting("The session isn't connected. Reconnect it to browse files.".into());
             self.indicator.clear();
@@ -386,6 +392,9 @@ impl FileBrowser {
         cx.spawn(async move |this, cx| {
             let result = answer.await;
             let _ = this.update(cx, |this, cx| {
+                if this.connect_seq != seq {
+                    return;
+                }
                 let ok = matches!(result, Ok(Ok(_)));
                 match result {
                     Ok(Ok(remote)) => {
@@ -406,6 +415,7 @@ impl FileBrowser {
 
     /// The Session's connection ended.
     pub fn disconnected(&mut self, cx: &mut Context<Self>) {
+        self.connect_seq += 1;
         self.conn = Conn::Waiting("The session is disconnected. Reconnect it to browse files.".into());
         self.loading = false;
         self.busy = None;

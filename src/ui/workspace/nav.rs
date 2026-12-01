@@ -1,11 +1,11 @@
 //! Keyboard use of the sidebar. Ctrl+Shift+H moves the keyboard into it (and back out); a
-//! cursor then walks its rows: Up and Down move, Right unfolds (or steps into) a Project or a
-//! Host's Sessions, Left folds them (or steps out), Enter connects or shows, Ctrl+Enter opens
-//! another Session, Shift+F10 opens the row's menu, and Escape goes back to the Session.
+//! cursor then walks its rows: Up and Down move, Right unfolds (or steps into) a Project, Left
+//! folds it (or steps out), Enter connects or shows, Ctrl+Enter opens another Session,
+//! Shift+F10 opens the row's menu, and Escape goes back to the Session.
 //!
-//! F2 and Delete act on the Session a row stands for (rename, close as × does), so they mean the
-//! same on a Host's row as on its Sessions' rows; on an idle Host or a Project they edit or
-//! delete it. Shift+F2 and Shift+Delete always edit or delete the Host.
+//! F2 and Delete act on the Session a Host's row stands for (rename, close as × does): its only
+//! one, or with several the one last shown, as a click shows it. On an idle Host or a Project
+//! they edit or delete it. Shift+F2 and Shift+Delete always edit or delete the Host.
 //!
 //! Also the rows' menus, shared by the ⋯ buttons and Shift+F10 (see `open_row_menu`).
 
@@ -117,10 +117,12 @@ impl Workspace {
         self.nav.keyboard = false;
     }
 
-    /// The Session a row stands for: an item's only one.
+    /// The Session a row stands for: an item's only one, or with several the one a click on
+    /// the row shows. Never none while the item has Sessions, so F2 and Delete don't fall
+    /// through to editing or deleting the Host.
     pub(super) fn nav_session(&self, target: &NavTarget) -> Option<usize> {
         match target {
-            NavTarget::Item(key) => self.item_state(key).main.map(|s| s.id()),
+            NavTarget::Item(key) => self.item_state(key).main.map(|s| s.id()).or_else(|| self.sessions.item_session(key)),
             NavTarget::Project(_) | NavTarget::AddHost(_) => None,
         }
     }
