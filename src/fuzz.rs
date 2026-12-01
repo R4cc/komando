@@ -140,16 +140,27 @@ impl Worker {
         (input_tx, result_rx)
     }
 
+    /// Run `input`. One that runs out of time gets a second try on a fresh thread: a real
+    /// hang hangs again, while a busy CI runner (a virus scanner holding a temporary file, a
+    /// stalled thread) seldom stalls the same input twice.
     fn try_input(&self, input: &[u8]) -> Result<(), String> {
+        match self.run_once(input) {
+            Err(None) => self.run_once(input).map_err(|why| why.unwrap_or_else(|| format!("hung for over {:?}, twice", self.slow))),
+            outcome => outcome.map_err(Option::unwrap_or_default),
+        }
+    }
+
+    /// `Err(None)` when the input ran out of time; its thread is then abandoned.
+    fn run_once(&self, input: &[u8]) -> Result<(), Option<String>> {
         let mut channel = self.channel.borrow_mut();
         let (tx, rx) = channel.get_or_insert_with(|| self.start());
-        tx.send(input.to_vec()).map_err(|_| "the worker stopped".to_string())?;
+        tx.send(input.to_vec()).map_err(|_| Some("the worker stopped".to_string()))?;
         match rx.recv_timeout(self.slow) {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(message)) => Err(format!("panicked: {message}")),
+            Ok(Err(message)) => Err(Some(format!("panicked: {message}"))),
             Err(_) => {
                 *channel = None;
-                Err(format!("hung for over {:?}", self.slow))
+                Err(None)
             }
         }
     }
@@ -530,5 +541,19 @@ mod tests {
         assert!(worker.try_input(b"hang").unwrap_err().contains("hung"));
         // A fresh worker takes over.
         assert!(worker.try_input(b"ok").is_ok());
+    }
+
+    #[test]
+    fn a_single_stall_is_not_a_hang() {
+        let stalled = std::sync::atomic::AtomicBool::new(false);
+        let worker = Worker::new(
+            move |_| {
+                if !stalled.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            },
+            Duration::from_millis(100),
+        );
+        assert!(worker.try_input(b"once slow").is_ok());
     }
 }

@@ -129,7 +129,7 @@ impl ConnectLog {
     }
 
     /// The connection of an open shell ended: say so on a line of its own below the output
-    /// (the terminal's banner under it offers to reconnect), so the last prompt and the cursor no longer look ready for
+    /// (the line after it offers to reconnect), so the last prompt and the cursor no longer look ready for
     /// input. A program that was running can't undo what it switched on any more, so the
     /// terminal leaves an editor's alternate screen and drops mouse reporting and the like;
     /// the next shell starts from plain settings. The lines are part of the log, so the next
@@ -208,6 +208,12 @@ fn rows_above_cursor<T>(term: &Term<T>, lines: usize) -> usize {
 /// One log line as terminal output: a muted "SSH" tag, a marker colored by `kind`, and the
 /// text. Plain ANSI colors, so it follows the terminal theme.
 fn log_line(kind: LogKind, text: &str) -> String {
+    note_line(Some("SSH"), kind, text)
+}
+
+/// A line of Komando's own in a terminal's output, like a connection log line, tagged with
+/// `tag` when given.
+pub(crate) fn note_line(tag: Option<&str>, kind: LogKind, text: &str) -> String {
     let (color, mark) = match kind {
         LogKind::Step => ("2", "·"),
         LogKind::Good => ("32", "✓"),
@@ -216,15 +222,13 @@ fn log_line(kind: LogKind, text: &str) -> String {
     };
     // Control characters from a server or a Host's name must not drive the terminal.
     let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    format!("\x1b[0m\x1b[90mSSH\x1b[0m \x1b[{color}m{mark}\x1b[0m {text}\x1b[0m\r\n")
+    let tag = tag.map(|tag| format!("\x1b[90m{tag}\x1b[0m ")).unwrap_or_default();
+    format!("\x1b[0m{tag}\x1b[{color}m{mark}\x1b[0m {text}\x1b[0m\r\n")
 }
 
 /// The error when the user closes a sign-in question (user name, password, key passphrase).
 const CANCELED: &str = "Canceled.";
 
-fn is_canceled(err: &anyhow::Error) -> bool {
-    err.root_cause().to_string() == CANCELED
-}
 
 /// `name (address:port)`, or just `address:port` when the name is the address.
 fn describe(hop: &Hop) -> String {
@@ -487,16 +491,19 @@ pub fn spawn(target: Target, size: GridSize, term: SharedTerm, proxy: EventProxy
                 let reason = format!("{err:#}");
                 if !log.is_shell_open() {
                     log.line(LogKind::Fail, &reason);
-                    // Enter reconnects a disconnected Session: say so where the user is looking.
-                    if is_canceled(&err) {
-                        log.line(LogKind::Step, "Press Enter to reconnect");
-                    }
                 }
                 (reason, LogKind::Fail)
             }
         };
+        // Enter reconnects a disconnected Session: say so where the user is looking.
         if log.is_shell_open() {
             log.ended(kind, &reason);
+            log.line(LogKind::Step, "Press Enter to reconnect");
+        } else if kind == LogKind::Fail {
+            log.line(LogKind::Step, "Press Enter to retry");
+        } else {
+            log.line(kind, &format!("Disconnected: {reason}"));
+            log.line(LogKind::Step, "Press Enter to reconnect");
         }
         proxy.send(SessionEvent::Status(Status::Disconnected(reason)));
     });
@@ -1760,10 +1767,9 @@ fn question_label(prompt: &str, user: &str, address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CANCELED, ConnectLog, LogKind, Output, SudoPassword, is_canceled, log_line, show_watching_sudo};
+    use super::{CANCELED, ConnectLog, LogKind, Output, SudoPassword, log_line, show_watching_sudo};
     use super::{MAX_WINDOW, WINDOW, window_for};
     use std::time::Duration;
-    use anyhow::anyhow;
     use crate::session::{EventProxy, GridSize, new_term, scrollback_text};
 
     #[test]
@@ -1936,7 +1942,6 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "ana@web01:~$ vim");
         assert_eq!(lines[1], "SSH ✕ Disconnected: Connection reset by peer");
-        assert!(!text.contains("Press Enter"), "the banner offers to reconnect");
         assert_eq!(term.grid().cursor.point.column.0, 0);
     }
 
@@ -1978,12 +1983,6 @@ mod tests {
         assert!(line.ends_with("Signed in to web01 as ana\x1b[0m\r\n"));
     }
 
-    #[test]
-    fn only_a_closed_question_counts_as_canceled() {
-        assert!(is_canceled(&anyhow!(CANCELED)));
-        assert!(is_canceled(&anyhow!(CANCELED).context("Signing in to web01")));
-        assert!(!is_canceled(&anyhow!("Connection refused")));
-    }
 
     #[test]
     fn replacing_a_changed_host_key_keeps_other_hosts() {
@@ -2017,6 +2016,12 @@ mod tests {
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "only the user may read it");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn untagged_notes_start_with_their_marker() {
+        let line = super::note_line(None, LogKind::Step, "Press Enter to reconnect");
+        assert_eq!(line, "\x1b[0m\x1b[2m·\x1b[0m Press Enter to reconnect\x1b[0m\r\n");
     }
 
     #[test]

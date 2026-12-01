@@ -6,6 +6,20 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.10] - 2026-12-01
+
+### Changed
+
+- Dragging the minimap's slider or the scrollbar moves the view at one steady rate again, as it
+  did before 0.9.9, so the slider always stays under the pointer. Use the scroll wheel for
+  line-by-line scrolling.
+
+### Removed
+
+- The notice with the **Reconnect** button under a disconnected session, which could cover the
+  last lines of output. The session's own output now ends with why it disconnected and a
+  "Press Enter to reconnect" line (or "to retry" when it couldn't connect).
+
 ## [0.9.9] - 2026-12-01
 
 ### Changed
@@ -2426,7 +2440,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.9...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.10...HEAD
+[0.9.10]: https://github.com/R4cc/komando/compare/v0.9.9...v0.9.10
 [0.9.9]: https://github.com/R4cc/komando/compare/v0.9.8...v0.9.9
 [0.9.8]: https://github.com/R4cc/komando/compare/v0.9.7...v0.9.8
 [0.9.7]: https://github.com/R4cc/komando/compare/v0.9.6...v0.9.7
