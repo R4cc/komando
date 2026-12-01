@@ -2,7 +2,8 @@
 //! clipboard question and the disconnected banner.
 
 use super::*;
-use crate::ui::widgets::{dialog_card, dialog_mono, dialog_text, icon_el, keycaps};
+use crate::session::ssh::{LogKind, note_line};
+use crate::ui::widgets::{dialog_card, dialog_mono, dialog_text};
 
 impl TerminalView {
     /// Scroll so the entered line sits near the top of the view, and light it up briefly.
@@ -462,240 +463,28 @@ impl TerminalView {
         )
     }
 
-    pub(super) fn render_disconnected(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let Status::Disconnected(reason) = &self.status else { return None };
-        // The route page shows where and why the connection failed.
-        if self.route.is_some() {
-            return None;
-        }
-        let p = cx.global::<Appearance>().app;
-        // It never connected: a failure, marked in red like its row in the sidebar.
-        let failed = !self.was_connected && reason != crate::session::CLOSED_BY_USER;
-        // An SSH connection: its log above has the exact reason, and its Host can be edited.
-        let said = self.tells_end;
-        // Right under the last line of output, where the failure is read: the output moved
-        // up to make room when it was shown (see `make_room_for_notice`). Only a terminal
-        // too short for it puts it at the bottom. It scrolls with the output, and is gone
-        // while the end of the output is scrolled out of view, so it never covers the history.
-        let (_, line_h) = self.cell.get();
-        let (cursor_row, screen_lines) = {
-            let term = self.term.lock();
-            (cursor_cell(&*term).map(|(_, row)| row as f32), term.screen_lines() as f32)
-        };
-        let cursor_line = cursor_row?;
-        let under_output = (screen_lines - cursor_line) * line_h + PADDING_Y >= NOTICE_HEIGHT;
-        // What happened, in a few words, then where: the log line above keeps the exact reason.
-        let heading = match (failed, self.status.timed_out(), said) {
-            (false, ..) => "Disconnected",
-            (true, true, true) => "SSH connection timed out",
-            (true, true, false) => "Connection timed out",
-            (true, false, true) => "Couldn't connect over SSH",
-            (true, false, false) => "Couldn't connect",
-        };
-        let detail = failure_detail(reason);
-        let accent = if failed { p.danger } else { p.border };
-        // Outlines that show on the terminal's background in either theme.
-        let outline = p.border.blend(p.text.opacity(0.18));
-        let enter = keycaps("Enter", p);
-        let actions = div()
-            .mt(px(6.))
-            .text_size(px(13.))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                button("reconnect", "Reconnect", ButtonKind::Primary, p)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Reconnect))),
-            )
-            .when(failed && said, |el| {
-                // Outlined, in the text color: a filled secondary button takes the theme's
-                // secondary colors, an accent in some themes.
-                el.child(
-                    button("reconnect-edit", "Edit host", ButtonKind::Ghost, p)
-                        .border_1()
-                        .border_color(outline)
-                        .text_color(p.text)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::EditHost { hop: THE_HOST }))),
-                )
-            })
-            .child(div().ml(px(6.)).flex().items_center().gap(px(6.)).text_color(p.text_muted).child(enter).child(if failed { "to retry" } else { "to reconnect" }));
-        // No card: a colored bar down its left edge ties it to the output above, as a margin
-        // note would.
-        let notice = div()
-            .min_w_0()
-            .max_w(px(640.))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .pl(px(20.))
-            .py(px(4.))
-            .border_l_2()
-            .border_color(accent)
-            .font_family(p.font_family)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(icon_el(if failed { "triangle-alert" } else { "unplug" }, 17., if failed { p.danger } else { p.text_muted }))
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(heading)),
-            )
-            .when_some(detail, |el, detail| {
-                // A long reason (a failed key exchange lists every algorithm) ends in "…" past
-                // three lines: the output above has it in full.
-                el.child(
-                    div()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .line_clamp(3)
-                        .text_ellipsis()
-                        .text_size(px(13.5))
-                        .text_color(p.text_muted)
-                        .child(detail),
-                )
-            })
-            .child(actions);
-        Some(
-            div()
-                .absolute()
-                .left(px(PADDING_X))
-                .right(px(PADDING_X))
-                .map(|el| {
-                    if under_output {
-                        el.top(px(PADDING_Y + cursor_line * line_h + NOTICE_GAP))
-                    } else {
-                        el.bottom(px(16.))
-                    }
-                })
-                .flex()
-                .child(notice)
-                .into_any_element(),
-        )
-    }
-}
-
-/// The space from the top of the cursor's row to the notice under a dropped Session.
-const NOTICE_GAP: f32 = 14.;
-/// How much room the notice under a dropped Session takes from the top of the cursor's row:
-/// the gap, its heading, a line or two of detail and its buttons.
-const NOTICE_HEIGHT: f32 = 160.;
-
-impl TerminalView {
-    /// The notice under a dropped Session goes right under the last line of output. When
-    /// that is too close to the bottom for it, move the output up into the Scrollback, as
-    /// new lines would, so the notice never covers it.
-    pub(super) fn make_room_for_notice(&self) {
-        let (_, line_h) = self.cell.get();
-        if line_h <= 0. || self.route.is_some() {
+    /// The Session just disconnected. An SSH connection says so in its log, with how to
+    /// reconnect; for any other (a local shell that exited), say it here, below the output.
+    pub(super) fn tell_end(&self) {
+        let Status::Disconnected(reason) = &self.status else { return };
+        if self.tells_end || self.route.is_some() {
             return;
         }
-        let rows = (NOTICE_HEIGHT / line_h).ceil() as usize;
-        make_room_below_cursor(&mut *self.term.lock(), rows);
-    }
-}
-
-/// Scroll the screen up so `rows` rows, the cursor's included, are free from the cursor
-/// down, keeping the cursor on the same line of text's next row. Lines scrolled off the top
-/// go into the Scrollback; an alternate screen, which has none, is left alone.
-fn make_room_below_cursor<T: alacritty_terminal::event::EventListener>(term: &mut Term<T>, rows: usize) {
-    if term.mode().contains(TermMode::ALT_SCREEN) {
-        return;
-    }
-    let screen = term.screen_lines();
-    let cursor = term.grid().cursor.point.line.0.max(0) as usize;
-    let free = screen.saturating_sub(cursor);
-    // Never past the top: what the cursor follows stays on screen.
-    let lift = rows.saturating_sub(free).min(cursor);
-    if lift == 0 {
-        return;
-    }
-    let below = screen - 1 - cursor;
-    let mut bytes = String::new();
-    if below > 0 {
-        bytes.push_str(&format!("\x1b[{below}B"));
-    }
-    bytes.push_str(&"\n".repeat(lift));
-    bytes.push_str(&format!("\x1b[{}A", below + lift));
-    let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
-    parser.advance(term, bytes.as_bytes());
-}
-
-#[cfg(test)]
-mod notice_room_tests {
-    use super::make_room_below_cursor;
-    use crate::session::{EventProxy, GridSize, new_term};
-    use alacritty_terminal::grid::Dimensions as _;
-    use alacritty_terminal::vte::ansi::Processor;
-
-    fn term_with(rows: u16, output: &str) -> crate::session::SharedTerm {
-        let (tx, _rx) = futures::channel::mpsc::unbounded();
-        let term = new_term(GridSize { cols: 20, rows, cell_width: 8, cell_height: 18 }, 100, EventProxy::new(tx));
-        let mut parser: Processor = Processor::new();
-        parser.advance(&mut *term.lock(), output.as_bytes());
-        term
-    }
-
-    #[test]
-    fn moves_output_at_the_bottom_up_into_the_scrollback() {
-        let output: String = (0..10).map(|i| format!("line {i}\r\n")).collect();
-        let term = term_with(10, &output);
-        let mut t = term.lock();
-        // Ten lines and their newlines fill the screen: the cursor is on the last row.
-        assert_eq!(t.grid().cursor.point.line.0, 9);
-        let history = t.grid().history_size();
-        make_room_below_cursor(&mut *t, 4);
-        assert_eq!(t.grid().cursor.point.line.0, 6, "four rows free from the cursor down");
-        assert_eq!(t.grid().history_size(), history + 3);
-        let last: String = (0..6).map(|c| t.grid()[alacritty_terminal::index::Line(5)][alacritty_terminal::index::Column(c)].c).collect();
-        assert_eq!(last, "line 9", "the last line of output sits right above the cursor");
-        assert_eq!(t.grid()[alacritty_terminal::index::Line(6)][alacritty_terminal::index::Column(0)].c, ' ');
-    }
-
-    #[test]
-    fn leaves_output_with_room_under_it_alone() {
-        let term = term_with(10, "one\r\ntwo\r\n");
-        let mut t = term.lock();
-        make_room_below_cursor(&mut *t, 4);
-        assert_eq!(t.grid().cursor.point.line.0, 2);
-        assert_eq!(t.grid().history_size(), 0);
-    }
-
-    #[test]
-    fn never_moves_the_cursor_past_the_top() {
-        let term = term_with(3, "a\r\nb\r\n");
-        let mut t = term.lock();
-        make_room_below_cursor(&mut *t, 10);
-        assert_eq!(t.grid().cursor.point.line.0, 0);
-    }
-}
-
-/// The line under a dropped Session's heading: where it couldn't connect, in plain words for a
-/// timeout ("Couldn't connect to 10.0.0.1:22"), otherwise the reason itself. `None` when
-/// there is nothing to say.
-fn failure_detail(reason: &str) -> Option<String> {
-    use crate::session::{TIMED_OUT, TIMED_OUT_OPENING_SHELL, TIMED_OUT_SIGNING_IN};
-    let reason = reason.trim();
-    if let Some(at) = reason.strip_prefix(TIMED_OUT) {
-        return Some(format!("Couldn't connect to {at}"));
-    }
-    if let Some(at) = reason.strip_prefix(TIMED_OUT_SIGNING_IN) {
-        return Some(format!("{at} stopped answering while signing in"));
-    }
-    if let Some(at) = reason.strip_prefix(TIMED_OUT_OPENING_SHELL) {
-        return Some(format!("{at} didn't open the shell"));
-    }
-    (!reason.is_empty()).then(|| reason.to_string())
-}
-
-#[cfg(test)]
-mod failure_detail_tests {
-    use super::failure_detail;
-
-    #[test]
-    fn says_where_a_timeout_happened_in_plain_words() {
-        assert_eq!(failure_detail("Timed out connecting to 10.30.1.11:22").as_deref(), Some("Couldn't connect to 10.30.1.11:22"));
-        assert_eq!(failure_detail("Connection refused (os error 111)").as_deref(), Some("Connection refused (os error 111)"));
-        assert_eq!(failure_detail("  "), None);
+        let failed = !self.was_connected && reason != crate::session::CLOSED_BY_USER;
+        let (kind, enter) = if failed { (LogKind::Fail, "Press Enter to retry") } else { (LogKind::Step, "Press Enter to reconnect") };
+        let mut term = self.term.lock();
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        // A program that was running can't undo what it switched on any more.
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            parser.advance(&mut *term, b"\x1b[?1049l");
+        }
+        parser.advance(&mut *term, b"\x1b[0m\x1b[?25h");
+        if term.grid().cursor.point.column.0 > 0 {
+            parser.advance(&mut *term, b"\r\n");
+        }
+        let reason = reason.trim();
+        let said = if reason.is_empty() { "Disconnected".to_string() } else { format!("Disconnected: {reason}") };
+        parser.advance(&mut *term, note_line(None, kind, &said).as_bytes());
+        parser.advance(&mut *term, note_line(None, LogKind::Step, enter).as_bytes());
     }
 }

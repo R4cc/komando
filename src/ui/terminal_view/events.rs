@@ -51,6 +51,7 @@ impl TerminalView {
                     if matches!(status, Status::Disconnected(_)) {
                         self.forwards.clear();
                     }
+                    let was_disconnected = matches!(self.status, Status::Disconnected(_));
                     self.status = status;
                     match &self.status {
                         Status::Disconnected(reason) => {
@@ -64,7 +65,9 @@ impl TerminalView {
                                 Some(route) if !route.is_finished() => route.fail(reason.clone()),
                                 _ => self.route = None,
                             }
-                            self.make_room_for_notice();
+                            if !was_disconnected {
+                                self.tell_end();
+                            }
                         }
                         Status::Connected => {
                             self.was_connected = true;

@@ -6,11 +6,11 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
-### Fixed
+### Removed
 
-- The notice under a disconnected session no longer covers the last lines of output when they
-  reach the bottom of the terminal, such as after `sudo reboot`. The output moves up to make
-  room, and the notice sits right under it.
+- The notice with the **Reconnect** button under a disconnected session, which could cover the
+  last lines of output. The session's own output now ends with why it disconnected and a
+  "Press Enter to reconnect" line (or "to retry" when it couldn't connect).
 
 ## [0.9.9] - 2026-12-01
 

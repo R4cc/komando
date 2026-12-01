@@ -771,9 +771,10 @@ impl TerminalView {
                 self.latency.clear();
                 self.forwards.clear();
             }
+            let was_disconnected = self.is_disconnected();
             self.status = status;
-            if self.is_disconnected() {
-                self.make_room_for_notice();
+            if !was_disconnected {
+                self.tell_end();
             }
             cx.emit(TerminalEvent::Changed);
         }
@@ -1262,7 +1263,6 @@ impl Render for TerminalView {
             .children(minimap_overlay)
             .children(rail)
             .children(self.render_restore(cx))
-            .children(self.render_disconnected(cx))
             .children(self.render_clipboard_ask(cx))
             .children(self.render_route(cx))
             .context_menu({
