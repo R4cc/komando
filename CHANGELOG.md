@@ -6,6 +6,11 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The **+** on a host's row in the sidebar. Open another session with **+** beside the host's
+  tabs, Ctrl+click on the host, or Ctrl+Shift+T.
+
 ## [0.9.11] - 2026-12-01
 
 ### Added

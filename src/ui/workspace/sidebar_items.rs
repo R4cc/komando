@@ -203,9 +203,7 @@ impl Workspace {
         let item_menu = self.item_menu(item, cx);
 
         let item_for_click = item.clone();
-        let item_for_new = item.clone();
         let click_key = key.clone();
-        let is_host = matches!(item, SidebarItem::Host { .. });
         let focused = self.nav_focus_on(&NavTarget::Item(key.clone()));
         let menu_open = self.row_menu_open(&NavTarget::Item(key.clone()));
         let dragged = self.dragged(item, None, color);
@@ -225,11 +223,6 @@ impl Workspace {
         // of all rows line up in one column with the Project chevrons and the header's button.
         let trailing: f32 = TRAILING_SLOT + 4.;
         let pad_right = TRAILING_PAD;
-        let can_add = match item {
-            SidebarItem::Host { host, .. } => host.offers(Protocol::Ssh),
-            SidebarItem::Shell { .. } => true,
-        };
-        let new_tip: SharedString = if is_host { "New terminal (Ctrl+click)".into() } else { "New session (Ctrl+click)".into() };
         let more = self.menu_popover(
             SharedString::from(format!("more-{key:?}")),
             NavTarget::Item(key.clone()),
@@ -370,8 +363,9 @@ impl Workspace {
                     }),
             )
             .child(
-                // Just + and ⋯: disconnecting and the other kinds of Session are in the menu
-                // (⋯ or a right-click) and the title bar's tabs, which keeps the row calm.
+                // Just ⋯: another Session, disconnecting and the other kinds of Session are in
+                // the menu (⋯ or a right-click), the title bar's tabs and their +, and Ctrl+click,
+                // which keeps the row calm.
                 // Opaque sidebar color under the row's translucent hover color, so the
                 // buttons' backdrop matches the row and covers the end of a long label. Also
                 // shown on the keyboard cursor's row, and while its menu is open.
@@ -390,18 +384,6 @@ impl Workspace {
                             .gap(px(2.))
                             .rounded(p.corner(7.))
                             .bg(if active { p.active } else { p.hover })
-                            .when(can_add, |el| {
-                                el.child(
-                                    row_action_button(SharedString::from(format!("another-{key:?}")), "plus", p)
-                                        .aria_label(new_tip.clone())
-                                        .size(px(24.))
-                                        .tooltip(move |window, cx| Tooltip::new(new_tip.clone()).build(window, cx))
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                            cx.stop_propagation();
-                                            this.activate_item(item_for_new.clone(), true, window, cx);
-                                        })),
-                                )
-                            })
                             .child(more),
                     ),
             )
