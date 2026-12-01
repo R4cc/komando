@@ -8,6 +8,9 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- Dragging the minimap's slider or the scrollbar slowly now scrolls a line at a time, even
+  through a lot of output, instead of jumping several screens per pixel. Fast drags scroll as
+  before, and the slider catches up with the pointer again.
 - Usage statistics are off unless you switch them on. After the welcome tour, Komando asks once
   whether to share them, with the switch off; the tour itself no longer has the switch. If you
   already use Komando, your choice stays as it was, and you can change it in
