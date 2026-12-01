@@ -284,11 +284,11 @@ impl ConnectRoute {
             .into_any_element()
     }
 
-    /// The link that leads to hop `index`: green once passed, with a dot travelling along it
+    /// The link that leads to hop `index`: green once passed, with a dot traveling along it
     /// while the connection is on its way there.
     fn render_link(&self, index: usize, p: AppPalette) -> AnyElement {
         let state = self.state(index);
-        let travelling = state == CardState::Active && self.step == HopStep::Reaching;
+        let traveling = state == CardState::Active && self.step == HopStep::Reaching;
         let color = match state {
             CardState::Done | CardState::Active => p.success,
             CardState::Failed => p.danger,
@@ -300,8 +300,8 @@ impl ConnectRoute {
             .h(px(2.))
             .mx(px(6.))
             .rounded_full()
-            .bg(if travelling { p.success.opacity(0.3) } else { color })
-            .when(travelling, |el| {
+            .bg(if traveling { p.success.opacity(0.3) } else { color })
+            .when(traveling, |el| {
                 el.child(
                     div()
                         .absolute()

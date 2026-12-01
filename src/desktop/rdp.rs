@@ -46,7 +46,7 @@ pub(super) async fn run(target: Target, link: &mut Link) -> Result<String> {
     let attempt = async |link: &Link, error: Option<String>| {
         let mut remember = false;
         if user.is_none() || password.is_none() || error.is_some() {
-            let Some(answer) = link.ask_sign_in(user.clone(), true, error).await else { return Ok(Attempt::Cancelled) };
+            let Some(answer) = link.ask_sign_in(user.clone(), true, error).await else { return Ok(Attempt::Canceled) };
             user = answer.user.filter(|u| !u.is_empty());
             password = Some(answer.password);
             remember = answer.remember;

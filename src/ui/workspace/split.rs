@@ -75,7 +75,7 @@ impl Render for SplitDivider {
 /// The narrowest a pane of a split is dragged, in pixels, while the window has room for it.
 const MIN_PANE_WIDTH: f32 = 240.;
 
-/// The colour of every drop indicator: blue whatever the Theme's accent.
+/// The color of every drop indicator: blue whatever the Theme's accent.
 pub(super) fn drop_color() -> Hsla {
     project_color("blue")
 }
@@ -222,7 +222,7 @@ impl Workspace {
     /// barely shows, so a hairline runs down its middle. It is pure white (black in light
     /// themes) at low alpha, so it takes no tint from the canvas, and it stops where the
     /// islands' corners start to curve, so it spans only their straight edges. Hovered or
-    /// dragged, it takes the accent colour, as the sidebar's divider does.
+    /// dragged, it takes the accent color, as the sidebar's divider does.
     pub(super) fn render_split_divider(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let ink = if p.dark { gpui::white().opacity(0.25) } else { gpui::black().opacity(0.12) };
         let workspace = cx.entity().downgrade();

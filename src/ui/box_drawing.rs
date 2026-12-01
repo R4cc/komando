@@ -4,7 +4,7 @@
 //! Font glyphs for these are designed for the font's own line height. Komando's rows are
 //! taller than that, so borders drawn by tmux, vim splits, htop, mc or lazygit would break
 //! into dashes between rows, and fallback fonts may not line up with the grid at all. Drawn
-//! here, every piece fills its cell exactly and joins its neighbours. All edges are snapped
+//! here, every piece fills its cell exactly and joins its neighbors. All edges are snapped
 //! to device pixels so lines stay crisp at any display scale.
 
 /// A cell on screen in logical pixels, and the display's scale factor.
@@ -17,10 +17,10 @@ pub struct Cell {
     pub scale: f32,
 }
 
-/// One drawing primitive, in logical pixels, painted in the cell's text colour.
+/// One drawing primitive, in logical pixels, painted in the cell's text color.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Prim {
-    /// A filled rectangle at `alpha` times the text colour's opacity (shades use < 1).
+    /// A filled rectangle at `alpha` times the text color's opacity (shades use < 1).
     Rect { x: f32, y: f32, w: f32, h: f32, alpha: f32 },
     /// A filled triangle.
     Triangle([(f32, f32); 3]),
@@ -125,7 +125,7 @@ struct Grid {
     cy: i32,
     /// A light line's thickness.
     t: i32,
-    /// Distance from the centre to each line of a double line.
+    /// Distance from the center to each line of a double line.
     dd: i32,
 }
 
@@ -162,7 +162,7 @@ impl Grid {
         }
     }
 
-    /// The span `[start, end)` a stroke of `thickness` centred on `center` covers.
+    /// The span `[start, end)` a stroke of `thickness` centered on `center` covers.
     fn span(center: i32, thickness: i32) -> (i32, i32) {
         let start = center - thickness / 2;
         (start, start + thickness)
@@ -172,7 +172,7 @@ impl Grid {
         let (cx, cy, t, dd) = (self.cx, self.cy, self.t, self.dd);
         let h_double = left == DOUBLE || right == DOUBLE;
         let v_double = up == DOUBLE || down == DOUBLE;
-        // How far the horizontal strokes reach above and below the centre, and the vertical
+        // How far the horizontal strokes reach above and below the center, and the vertical
         // ones left and right of it, so arms meeting there overlap instead of leaving notches.
         let (h_lo, h_hi) = if h_double {
             (cy - dd - t / 2, cy + dd - t / 2 + t)
@@ -185,7 +185,7 @@ impl Grid {
             Self::span(cx, self.thickness(up).max(self.thickness(down)))
         };
         // Near edges of the two strokes of a double line: (first line's far edge, second
-        // line's near edge) around the centre.
+        // line's near edge) around the center.
         let first_end = |c: i32| c - dd - t / 2 + t;
         let second_start = |c: i32| c + dd - t / 2;
         let outer_start = |c: i32| c - dd - t / 2;
@@ -284,7 +284,7 @@ impl Grid {
     /// ╭ ╮ ╯ ╰: light lines from two edges, joined by a quarter circle.
     fn rounded(&self, c: char, out: &mut Vec<Prim>) {
         let (cx, cy) = (self.cx, self.cy);
-        // Centre of the stroke, which `span` puts half a pixel off for odd widths.
+        // Center of the stroke, which `span` puts half a pixel off for odd widths.
         let (sx0, sx1) = Self::span(cx, self.t);
         let (sy0, sy1) = Self::span(cy, self.t);
         let mid_x = (sx0 + sx1) as f32 / 2. / self.scale;
@@ -363,7 +363,7 @@ impl Grid {
 mod tests {
     use super::*;
 
-    /// A 10×20 cell at the origin, scale 1: light lines are 1px, centre (5, 10).
+    /// A 10×20 cell at the origin, scale 1: light lines are 1px, center (5, 10).
     const CELL: Cell = Cell { x: 0., y: 0., w: 10., h: 20., scale: 1. };
 
     fn rects(c: char) -> Vec<(f32, f32, f32, f32)> {
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn double_lines_have_clean_inner_and_outer_corners() {
-        // ╔: two strokes 2px either side of the centre; the outer one turns at (3, 8), the
+        // ╔: two strokes 2px either side of the center; the outer one turns at (3, 8), the
         // inner one at (7, 12).
         let b = bitmap('╔');
         assert_eq!(&b[7], "..........");

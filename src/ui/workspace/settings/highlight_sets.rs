@@ -227,7 +227,7 @@ impl Workspace {
                                 .justify_center()
                                 .rounded(p.corner(6.))
                                 .cursor_pointer()
-                                // Neutral when on: the selection colour is an accent in some themes.
+                                // Neutral when on: the selection color is an accent in some themes.
                                 .when(filled, |el| el.bg(p.text.opacity(0.12)))
                                 // Off, it waits for the pointer like the arrows; on, it stays lit.
                                 .when(!filled, |el| el.invisible().group_hover("hl-rule-row", |s| s.visible()))

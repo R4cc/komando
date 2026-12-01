@@ -16,10 +16,16 @@ All notable changes to Komando are listed here. The format follows
   the vault stays unlocked is set only by **Settings → Security → Auto-lock**. If you had
   "Stay unlocked" switched off, auto-lock is now 5 minutes. The popup also leaves out the
   "signs in with a password or key" line when you open a host or remote desktop, the note under
-  the password field, and the coloured top edge.
+  the password field, and the colored top edge.
 - The usage statistics description now says that Aptabase works out an approximate location
   (country and region) from your IP address. A new [privacy page](docs/privacy.md) lists what
   Komando sends and keeps.
+- The app uses American English throughout. For example, **Settings → Appearance → Behaviour**
+  is now **Behavior**, and highlight rules talk about "color".
+- The tray icon's menu says "Quit Komando" instead of "Exit", like the macOS menu.
+- Empty lists and searches are worded the same way: "No matches" when a search finds nothing,
+  and a hint about what to do next where one helps, such as when no sessions are open.
+- The window's close button turns your theme's danger color on hover, instead of a fixed red.
 
 ## [0.9.8] - 2026-11-30
 
@@ -43,7 +49,7 @@ All notable changes to Komando are listed here. The format follows
 
 ### Added
 
-- Every download includes `THIRD-PARTY-NOTICES.txt`, with the licences of the open source
+- Every download includes `THIRD-PARTY-NOTICES.txt`, with the licenses of the open source
   libraries, fonts and artwork built into Komando. It is also attached to each release, for
   the portable Windows program.
 
@@ -150,7 +156,7 @@ All notable changes to Komando are listed here. The format follows
   new connection starts. The Reconnect button's tooltip now just says Reconnect.
 - The minimap no longer jumps at the top while a command prints quickly, such as `apt
   upgrade`: new lines are added at the bottom.
-- Coloured blocks show on the minimap as they do on screen, so a progress bar at the bottom,
+- Colored blocks show on the minimap as they do on screen, so a progress bar at the bottom,
   such as apt's, is visible there.
 
 ## [0.9.3] - 2026-11-27
@@ -189,7 +195,7 @@ All notable changes to Komando are listed here. The format follows
   list of installed fonts is read without waiting for a check for new fonts.
 - The highlight rule editor fits without scrolling. The preview line wraps instead of being
   cut off, and the sample it's drawn from sits inside it with the match count. Match, Text,
-  Fill and Style each get a labelled row, the help text is shorter, and Delete rule is shown
+  Fill and Style each get a labeled row, the help text is shorter, and Delete rule is shown
   in red.
 - The rules in Settings → Highlights are quieter: regular expression and case-sensitive rules
   show small icons, and the move arrows and the fill button appear when you point at a rule.
@@ -197,7 +203,7 @@ All notable changes to Komando are listed here. The format follows
   updates.
 - Sessions signed in with a password take in fast output the same way as sessions signed in
   with a key.
-- Coloured output is read about 10–14% faster: text between colour changes is handed to the
+- Colored output is read about 10–14% faster: text between color changes is handed to the
   terminal in one pass instead of three.
 - Fast output into a full Scrollback is about a fifth faster: rows reused from the top of the
   Scrollback are cleared ahead on another thread instead of while the output is read. Over SSH,
@@ -260,9 +266,9 @@ All notable changes to Komando are listed here. The format follows
 
 - Highlight rules can fill behind what they match, like a highlighter pen. Switch the fill on
   for a rule in its editor, or with the highlighter button beside it in Settings → Highlights.
-  By default the fill is a tint of the rule's text colour, quiet on dark and light terminals,
-  with the text kept readable on it; you can choose a colour of your own instead, and text that
-  wouldn't read on it turns black or white. Switching the fill off keeps the colour you chose.
+  By default the fill is a tint of the rule's text color, quiet on dark and light terminals,
+  with the text kept readable on it; you can choose a color of your own instead, and text that
+  wouldn't read on it turns black or white. Switching the fill off keeps the color you chose.
 
 - When a session can't connect, a notice right under the error says what happened and where,
   such as "SSH connection timed out" and "Could not connect to 10.30.1.11:22", and offers
@@ -279,17 +285,17 @@ All notable changes to Komando are listed here. The format follows
 - Status dots in the sidebar line up in one column, whether or not a host has sessions to
   fold away.
 - The title bar names a session the same way its row in the sidebar does: the host, then
-  "Session 2", then the address. Disconnect is labelled; Reconnect is a quiet icon while the
-  session is connected, since it ends the connection first, and a labelled button once it has
+  "Session 2", then the address. Disconnect is labeled; Reconnect is a quiet icon while the
+  session is connected, since it ends the connection first, and a labeled button once it has
   dropped. Remote desktops have Reconnect too, and show the same signal bars as terminals.
 - A remote desktop fitted to the window sits just under its toolbar with a small margin,
   rounded corners and a soft shadow, instead of between dark bands. In dark themes the pane
-  matches a terminal's; in light themes the picture sits on a soft grey.
+  matches a terminal's; in light themes the picture sits on a soft gray.
 - The remote desktop toolbar says "Quality: High" rather than just "High", and a Control /
   View only switch shows which one is on.
 - The green for connected sessions is brighter in light themes, and the selected row in the
   sidebar stands out more.
-- In light terminals, highlighted words keep their colour: information is blue rather than
+- In light terminals, highlighted words keep their color: information is blue rather than
   slate, and warnings amber rather than olive.
 - Keyboard shortcuts look the same everywhere: one small chip with a segment per key.
 - × on a session always closes it. Disconnect, which keeps the output, is in the title bar and
@@ -410,7 +416,7 @@ All notable changes to Komando are listed here. The format follows
 
 - Session cards in the sidebar are taller with larger icons and text, and each card has a
   visible outline so its edges stand out from the sidebar. The session you're on is ringed
-  in the host's colour, and the cards fit more to a line as the sidebar widens.
+  in the host's color, and the cards fit more to a line as the sidebar widens.
 - Session cards always fill the sidebar's width: each line's cards stretch to share it, and
   the cards are spread evenly over the lines.
 
@@ -428,7 +434,7 @@ All notable changes to Komando are listed here. The format follows
 - Transfer progress bars move smoothly between updates, and a transfer whose size isn't known
   yet shows a moving bar instead of a fixed one.
 - In full screen, a remote desktop shows a clear "Toolbar" tab at the top instead of a faint
-  grey line, and pointing at the tab opens the toolbar.
+  gray line, and pointing at the tab opens the toolbar.
 - The SFTP file browser works from the keyboard: Tab reaches every button, the path and the
   column headers, and comes back to the file list, where the row you're on is outlined.
   Shift+F10 or the Menu key opens a file's menu. In Favorites, F2 renames, Delete removes and
@@ -515,8 +521,8 @@ All notable changes to Komando are listed here. The format follows
 
 ### Fixed
 
-- Search results in the terminal (Ctrl+Shift+F) no longer wash out coloured text. The current
-  match has a solid highlight with text drawn in a colour that stays readable on it, and the
+- Search results in the terminal (Ctrl+Shift+F) no longer wash out colored text. The current
+  match has a solid highlight with text drawn in a color that stays readable on it, and the
   other matches have a lighter tint with an outline.
 
 ## [0.8.1] - 2026-11-17
@@ -722,7 +728,7 @@ All notable changes to Komando are listed here. The format follows
 
 - A Disconnect button next to Reconnect in the title bar ends the connection and keeps the
   session's output, so you can reconnect later. Remote desktops have it too.
-- Settings → Appearance → Behaviour → Keep sessions after disconnecting brings back the old
+- Settings → Appearance → Behavior → Keep sessions after disconnecting brings back the old
   two-step ×: the first click disconnects, the second removes the session.
 
 ### Changed
@@ -827,7 +833,7 @@ All notable changes to Komando are listed here. The format follows
     mail or chat.
   - Paste text as one line.
   - Turn bracketed paste off for programs that show stray characters around pasted text.
-- Restore tabs on start (Settings → Appearance → Behaviour): Komando reopens the terminal
+- Restore tabs on start (Settings → Appearance → Behavior): Komando reopens the terminal
   tabs that were open when it closed, with the names you gave them. Hosts that sign in with
   a saved password wait for the vault to be unlocked. Remote desktops aren't reopened.
 - Font weight and Bold font weight (Settings → Terminal) set how thick terminal text and
@@ -862,7 +868,7 @@ All notable changes to Komando are listed here. The format follows
 - Heavy SSH output releases the terminal lock between smaller pieces so drawing and input
   can take their turn, while keeping UTF-8, escape sequences and synchronized updates intact.
 - VNC moves rectangles within its picture without allocating and copying a temporary image.
-- Settings → Appearance is reorganised. It shows the Theme and Terminal Colors of the mode
+- Settings → Appearance is reorganized. It shows the Theme and Terminal Colors of the mode
   in use, beside a live preview of the window and terminal; following Windows, the other
   mode's can be edited too. Mode and App icon are picked from pictures, the theme and
   terminal color menus show a miniature of each choice, and the window and sidebar
@@ -991,7 +997,7 @@ All notable changes to Komando are listed here. The format follows
 - Remote desktop toolbars now have a window button: open the desktop in its own window,
   or bring it back to Komando, without reconnecting.
 - On Windows, a dragged remote desktop row stays visible beside the pointer outside
-  Komando's window, until it is dropped or the drag is cancelled.
+  Komando's window, until it is dropped or the drag is canceled.
 - Sidebar menus put New terminal, Browse files and Open in split view first, omit Show
   session when it is already visible, and use shorter desktop labels (Open VNC, Set up RDP…).
 - Sidebar menus show keyboard shortcuts beside New terminal (Ctrl+Enter), Rename session
@@ -1054,7 +1060,7 @@ All notable changes to Komando are listed here. The format follows
 - A disconnected session's title is dimmer than a connected one's.
 - The keyboard cursor in the sidebar shows only once you use the keyboard, no longer moves
   the row's content, and shows the row's buttons. A folded project holding the session
-  you're in has a bar in its colour, instead of a highlight that looked like hovering it.
+  you're in has a bar in its color, instead of a highlight that looked like hovering it.
 
 ### Fixed
 
@@ -1073,7 +1079,7 @@ All notable changes to Komando are listed here. The format follows
   at 1 again only once all of a host's sessions are closed.
 - A host's row is lit for its terminal shown beside another session in split view, also
   while its remote desktops are listed under it.
-- The project row's + button sat on a patch of a different colour.
+- The project row's + button sat on a patch of a different color.
 
 ## [0.6.3] - 2026-11-16
 
@@ -1108,7 +1114,7 @@ All notable changes to Komando are listed here. The format follows
   OpenSSH known_hosts is replaced in Komando only, and that file is left unchanged.
 - Opening a host's remote desktop no longer moves its terminal into a row of its own. The
   host's row stays its SSH session, and the remote desktop is the only row listed under it.
-- A host row shows fewer buttons on hover: a labelled RDP or VNC button for the desktop the
+- A host row shows fewer buttons on hover: a labeled RDP or VNC button for the desktop the
   host opens first, + for a new terminal, ⋯ for the menu, and ×. The connection dot stays where
   it is, and every button has a tooltip. A narrow sidebar shows only + and ⋯.
 - Session numbers count up and are no longer reused while a host has sessions open. The title
@@ -1124,7 +1130,7 @@ All notable changes to Komando are listed here. The format follows
 - With Mica on, a maximized Komando could stay behind the Windows taskbar, for example after
   switching the taskbar from auto-hide to always shown. It now fits above the taskbar, and
   refits when the taskbar is shown, hidden or moved.
-- The remote desktop toolbar's keyboard button is now labelled "Keys" and its menu arrow no
+- The remote desktop toolbar's keyboard button is now labeled "Keys" and its menu arrow no
   longer spills out of the button.
 - On a host whose click opens a remote desktop, +, Ctrl+click, New session and Ctrl+Shift+T
   only showed the desktop again. They now open another terminal.
@@ -1184,7 +1190,7 @@ All notable changes to Komando are listed here. The format follows
   Each host remembers its choices.
 - A thin outline marks where the remote picture starts and ends.
 - Highlight rules can be edited in Settings → Highlights. Click a rule to change what it
-  matches (text or a regular expression, case, a capture group), its text colour, background
+  matches (text or a regular expression, case, a capture group), its text color, background
   and bold, with a live preview on a line of your own output. Add rules, move them up or down
   (the first match wins), delete them, and create or rename sets, without editing JSON.
 
@@ -1392,7 +1398,7 @@ All notable changes to Komando are listed here. The format follows
   or classic VNC passwords. Audio, clipboard and drive redirection, RD Gateway, Kerberos and
   VNC TLS/VeNCrypt are not supported yet; use SSH to protect classic VNC traffic.
 - Optional Windows-style keyboard selection in Settings → Terminal: Ctrl+A selects the current
-  recognised command, then all output on a second press; Ctrl+Shift+A selects all output.
+  recognized command, then all output on a second press; Ctrl+Shift+A selects all output.
   Shift+navigation selects text, Ctrl+Shift+Left/Right selects words, and Esc clears the selection.
   Off by default to preserve shell shortcuts; full-screen programs keep their keys.
 - Cursor shape and blinking controls in Settings → Terminal. The default is a blinking line;
@@ -1431,12 +1437,12 @@ All notable changes to Komando are listed here. The format follows
 - Drag a host up or down in the sidebar to change its place within its project. A blue line
   shows where it will go; drop it on the project's name to put it at the top.
 - Right-click a highlighted word in a terminal and choose Unhighlight to turn off the rule that
-  colours it. The rule is switched off, not deleted, so you can turn it back on in
+  colors it. The rule is switched off, not deleted, so you can turn it back on in
   Settings → Highlights.
 
 ### Changed
 
-- Highlight rules no longer colour the command you are typing, or commands you entered
+- Highlight rules no longer color the command you are typing, or commands you entered
   earlier. The prompt and the output are still highlighted.
 
 ## [0.4.3] - 2026-11-14
@@ -1463,8 +1469,8 @@ All notable changes to Komando are listed here. The format follows
   with added RHEL coverage for SELinux, DNF, subscriptions, NetworkManager and Red Hat
   advisories. Normal service exits and zero-error counters no longer look like failures.
   Untouched saved defaults update automatically; customized sets are preserved.
-- Coloured output is taken in faster: Komando reads a whole colour code at once instead of one
-  character at a time, up to a tenth less time for a million coloured log lines.
+- Colored output is taken in faster: Komando reads a whole color code at once instead of one
+  character at a time, up to a tenth less time for a million colored log lines.
 - Fast output fills a large Scrollback sooner: the memory for new Scrollback lines is prepared
   in the background while output arrives, instead of in between reading it. With a
   100,000-line Scrollback, the first 100,000 lines of a flood are taken in about twice as fast.
@@ -1477,7 +1483,7 @@ All notable changes to Komando are listed here. The format follows
   pointing to adding a host.
 - Fast output with a large Scrollback is taken in faster. Komando loads the oldest Scrollback
   line it is about to reuse ahead of time, and takes in all output that has already arrived at
-  once rather than a few kilobytes at a time. A million coloured log lines over SSH with a
+  once rather than a few kilobytes at a time. A million colored log lines over SSH with a
   100,000-line Scrollback arrive in about 30% less time.
 - Connections now prefer AES-GCM encryption when the server offers it: on current PCs it takes
   several times less work to decrypt than ChaCha20-Poly1305, which stays the choice for servers
@@ -1485,7 +1491,7 @@ All notable changes to Komando are listed here. The format follows
 - Highlight Rules with word boundaries (`\b`) no longer slow every frame down while lines with
   accented, Cyrillic or CJK text are on screen. A word boundary now works as in JavaScript and
   Tabby: only ASCII letters, digits and `_` count as word characters.
-- The minimap no longer holds up output while it works out the colours of new lines.
+- The minimap no longer holds up output while it works out the colors of new lines.
 
 ### Fixed
 
@@ -1502,7 +1508,7 @@ All notable changes to Komando are listed here. The format follows
 ### Changed
 
 - Output reaches the screen faster. Komando now takes in plain text a whole run at a time
-  instead of one character at a time: a million coloured log lines over SSH arrive about a
+  instead of one character at a time: a million colored log lines over SSH arrive about a
   quarter sooner, and plain or full-screen output can take in up to twice as much per second.
 - Less work for every frame. Komando lays out again only the lines that changed, so typing,
   a still screen and programs such as vim or htop that redraw a few lines take a small fraction
@@ -1540,7 +1546,7 @@ All notable changes to Komando are listed here. The format follows
   of 500,000 lines. Ctrl+F still goes to the shell.
 - Share a project with someone: right-click it in the sidebar and choose "Share project…" to
   save it as a `.komando` file. It holds the project's hosts with their host names, ports,
-  users, jump hosts, startup commands, colours and icons, and never a password or key. The
+  users, jump hosts, startup commands, colors and icons, and never a password or key. The
   person you send it to adds it under Settings → Import → Komando project, where they pick
   the hosts and review them first; Komando asks them for each password the first time they
   connect.
@@ -1576,7 +1582,7 @@ All notable changes to Komando are listed here. The format follows
   file list appears only if loading takes longer than about a third of a second, and
   "Checking…" in Settings → About stays long enough to read.
 - When you cancel signing in to an SSH Session, the connection log now says "Press Enter to
-  reconnect" under "Cancelled."
+  reconnect" under "Canceled."
 - Dragging the window's edge stays smooth with a long Scrollback. Rewrapping 500,000 lines
   to a new width used to take most of every frame; now the text rewraps a few times a second
   while you drag and catches up when you let go. Shorter Scrollbacks still rewrap every frame.
@@ -1605,7 +1611,7 @@ All notable changes to Komando are listed here. The format follows
   prompt comes back after about a tenth of a second on both. Floods are as fast as before, and
   faster on fast distant links: about 110 MB/s instead of 80 MB/s at 1 Gbit/s with 50 ms
   latency. Through Jump Hosts, output stops within about a fifth of a second too.
-- When an SSH Session signs in after earlier attempts failed or were cancelled, the
+- When an SSH Session signs in after earlier attempts failed or were canceled, the
   connection log of those attempts is now cleared too, so the shell starts on a clean screen.
 
 ## [0.3.7] - 2026-11-13
@@ -1620,7 +1626,7 @@ All notable changes to Komando are listed here. The format follows
   rest of startup runs instead of after it. On a slow dual-core the window is ready about 0.2 s
   sooner.
 - Large amounts of SSH output, such as a flood of log lines, come through up to four times
-  faster. A million coloured log lines that took about 4 seconds now take under 1 second.
+  faster. A million colored log lines that took about 4 seconds now take under 1 second.
 - Several Sessions printing at once no longer hold each other up, and typing in a quiet
   Session stays quick while others print. Eight Sessions each printing half a million log lines
   finish more than twice as fast as before on a PC with eight or more CPU threads.
@@ -1690,8 +1696,8 @@ All notable changes to Komando are listed here. The format follows
   on its own (or you choose its `config.yaml`), lets you tick the profile groups and profiles
   to bring over, and shows a review before anything is saved. Each group becomes a project;
   each profile becomes a host with its name, host name, port, user and a matching icon.
-  Profiles you already have in Komando are recognised and left unticked. Passwords, keys,
-  jump hosts, login scripts and colours are not imported; the review lists, per host, each
+  Profiles you already have in Komando are recognized and left unticked. Passwords, keys,
+  jump hosts, login scripts and colors are not imported; the review lists, per host, each
   setting you changed in Tabby that doesn't come over.
 
 ### Changed
@@ -1822,7 +1828,7 @@ All notable changes to Komando are listed here. The format follows
 
 - In-app updates reopen Komando automatically after installation, for portable copies and
   MSI installs. Installed copies keep their per-user or all-users scope; Windows asks for
-  administrator approval when needed. If installation fails or is cancelled, Komando reopens
+  administrator approval when needed. If installation fails or is canceled, Komando reopens
   with an explanation. Updating closes open sessions.
 
 ### Fixed
@@ -1830,7 +1836,7 @@ All notable changes to Komando are listed here. The format follows
 - Large Project libraries stay responsive while terminals stream output. The sidebar resolves
   Hosts once per frame and builds only the visible Host or Local Shell, avoiding repeated
   searches and copies of entire Projects.
-- Highlighted terminal output uses precomputed readable colours for both dark and light
+- Highlighted terminal output uses precomputed readable colors for both dark and light
   Themes, reducing repaint work while preserving Highlight Rule precedence and custom backgrounds.
 - Concurrent downloads with matching filenames reserve their destinations without blocking
   SSH processing. Existing files and partial downloads keep their names and contents.
@@ -1888,7 +1894,7 @@ All notable changes to Komando are listed here. The format follows
   default for new installs; existing installs keep their current setting (30 minutes unless you
   changed it), which Settings → Security can change.
 - The window buttons (minimize, maximize, close) are rounded like the rest of Komando and sit
-  inside a slightly taller title bar, with room between them and the terminal's coloured top
+  inside a slightly taller title bar, with room between them and the terminal's colored top
   edge; the close button's red no longer runs into it. The close button lines up with the
   terminal's right edge, and the window's top-right corner still closes a maximized window.
 
@@ -1978,7 +1984,7 @@ All notable changes to Komando are listed here. The format follows
   signing in.
 - Connection questions (user name, password, host key) appear in the middle of the terminal
   instead of at the bottom.
-- The "SSH" tag in front of each connection-progress line is muted grey text instead of a
+- The "SSH" tag in front of each connection-progress line is muted gray text instead of a
   bright inverted block.
 - The host and project forms no longer fill empty fields with examples ("e.g. deploy",
   "e.g. web01", …); the field labels say what goes where. The icon search reads "Search icons".
@@ -2044,7 +2050,7 @@ All notable changes to Komando are listed here. The format follows
 - The minimap no longer shows a box you can drag when there is nothing to scroll, such as a new
   session with just its prompt. It appears once output has scrolled off the screen, and stays
   out of the way of full-screen programs such as vim and htop.
-- The minimise, maximise and close buttons answer a single click again after you resize the
+- The minimize, maximize and close buttons answer a single click again after you resize the
   window with a dialog open. Before, only a double click did anything.
 - Clicking beside the username or password question shown while connecting no longer takes the
   keyboard away from it, and clicking its field puts the cursor back there. The terminal behind
@@ -2074,7 +2080,7 @@ All notable changes to Komando are listed here. The format follows
 - Favorite folders behind the star next to the path. A favorite can be for all hosts (handy for
   `/var/log` or `/etc/nginx`) or for one host only, and can be renamed and reordered.
 - Files and folders you can't open show a lock; hover it, or the permissions, to see who owns
-  them and what you may do. Actions you aren't allowed to take are greyed out, and permission
+  them and what you may do. Actions you aren't allowed to take are grayed out, and permission
   errors say so plainly.
 - A Downloads entry in the sidebar, once you have transferred something. It lists every
   download and upload from every host, with progress, and a number for transfers that are
@@ -2084,7 +2090,7 @@ All notable changes to Komando are listed here. The format follows
 ### Fixed
 
 - Downloads never leave a misleading file behind: a file you aren't allowed to read is not
-  saved as an empty file, and a download that fails or is cancelled midway is removed instead
+  saved as an empty file, and a download that fails or is canceled midway is removed instead
   of being left half-written. Existing files in Downloads are never overwritten; a second copy
   gets a name like "app (1).conf". Genuinely empty files still download.
 
@@ -2129,11 +2135,11 @@ All notable changes to Komando are listed here. The format follows
   in tmux or press htop's buttons. Hold Shift to select text as before.
 - Programs are told when Komando gains or loses focus, if they ask (vim and tmux use it, for
   example to reload files changed elsewhere).
-- Programs can ask for the terminal's colours and size. vim and neovim now pick their dark or
-  light colours to match your theme.
+- Programs can ask for the terminal's colors and size. vim and neovim now pick their dark or
+  light colors to match your theme.
 - The cursor takes the shape programs ask for: a bar in vim's insert mode, an underline in
   replace mode.
-- Strikethrough text, and underlines in their own colour (as spell checkers and language
+- Strikethrough text, and underlines in their own color (as spell checkers and language
   servers draw them).
 
 ### Changed
@@ -2167,9 +2173,9 @@ All notable changes to Komando are listed here. The format follows
 
 - Themes. **Settings → Appearance** offers seven dark themes (Ember, Midnight, Forest, Dusk,
   Rosé, Glacier, Graphite) and seven light ones (Ember, Sky, Sage, Lavender, Blossom, Paper,
-  Graphite). Each colours the app and the terminal together: the accent, greys tinted to
+  Graphite). Each colors the app and the terminal together: the accent, grays tinted to
   match, text and the terminal background. You pick a dark and a light theme separately, so
-  each mode keeps its own colours when you switch or when Windows switches for you.
+  each mode keeps its own colors when you switch or when Windows switches for you.
 - Themes are shown as bubbles with the theme's background, text and accent; click one to use
   it. The mode in use is marked **In use**.
 
@@ -2220,14 +2226,14 @@ All notable changes to Komando are listed here. The format follows
   session, disconnect, **Edit host…**, **Copy address** and **Delete host…**. On a project:
   **Add host…**, **Edit project…**, collapse or expand, and **Delete project…**. On a nested
   session: reconnect, disconnect or close it.
-- Hosts and projects can be edited (name, address, user, port, key, colour, icon) and deleted.
+- Hosts and projects can be edited (name, address, user, port, key, color, icon) and deleted.
   Deleting asks first; it closes their open sessions, and saved keys and passwords stay in the
   vault. Deleting a project also deletes the hosts that belong to no other project.
 
 - Komando draws its own title bar, so the top of the window matches the app instead of the
   standard Windows bar. The KOMANDO wordmark sits over the sidebar, the active session's name,
-  address and actions sit over the terminal, and minimise, maximise and close are at the right.
-  Dragging, double-click to maximise, snap layouts and resizing from the top edge work as
+  address and actions sit over the terminal, and minimize, maximize and close are at the right.
+  Dragging, double-click to maximize, snap layouts and resizing from the top edge work as
   before.
 
 - Icon picker with search for hosts and projects. You can choose any of the roughly 1,800
@@ -2249,12 +2255,12 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
-- Komando's accent colour is orange instead of purple: buttons, switches, selections,
+- Komando's accent color is orange instead of purple: buttons, switches, selections,
   sliders, the active settings page and the terminal's text selection. Primary buttons have
   dark text, which reads better on orange.
 - The Add host and Edit host form is laid out properly:
   - the project's badge in the header;
-  - labelled fields, with address and port side by side, and the project's default user shown
+  - labeled fields, with address and port side by side, and the project's default user shown
     in the empty User field;
   - a **Sign-in** choice (password or the project's credential, a key file with **Browse…**,
     or the host's saved key) that explains what each option does;
@@ -2264,15 +2270,15 @@ All notable changes to Komando are listed here. The format follows
 - Dialogs use the window's height, so taller forms fit. In small windows the host form's
   fields scroll, and its buttons stay in view.
 - The sidebar starts with Quick connect; the wordmark moved up into the title bar.
-- The project-coloured line on top of the terminal follows the terminal's rounded corners and
+- The project-colored line on top of the terminal follows the terminal's rounded corners and
   tapers off down their curve, instead of a straight bar that stopped short of them.
 - The session's close button shows an unplug icon, so it can't be mistaken for the window's
   close button in the same bar.
 - Dialogs leave the title bar uncovered, so the window can be moved or closed while one is
   open.
-- The dark theme is a soft deep grey instead of near-black, which is easier on the eyes in
+- The dark theme is a soft deep gray instead of near-black, which is easier on the eyes in
   long sessions. This includes the terminal background (#1a1a1e). The terminal's black and
-  bright-black colours are lighter so dimmed output stays visible on it.
+  bright-black colors are lighter so dimmed output stays visible on it.
 
 ## [0.1.9] - 2026-11-11
 
@@ -2282,14 +2288,14 @@ All notable changes to Komando are listed here. The format follows
   user@address:port, so you can always see which server you're typing into.
 - Secondary text (hints in Settings, the session address, section labels) has more contrast,
   most noticeably in the light theme.
-- The minimap dims plain text and keeps coloured text strong, so errors and warnings stand
+- The minimap dims plain text and keeps colored text strong, so errors and warnings stand
   out. The box marking what's on screen now has an outline.
 - Command rail marks are easier to see.
 - Highlights settings: single rules get smaller, neutral switches, so the set's own switch and
-  the rule colours stand out. Hover **regex** or **Aa** to see what they mean.
-- Highlight colours are adjusted to read at 4.5:1 or better on the terminal: very light
-  colours are darkened on a light terminal (previously only to 3:1), and very dark colours are
-  lightened on a dark one. Rules that set their own background keep their colours as they are.
+  the rule colors stand out. Hover **regex** or **Aa** to see what they mean.
+- Highlight colors are adjusted to read at 4.5:1 or better on the terminal: very light
+  colors are darkened on a light terminal (previously only to 3:1), and very dark colors are
+  lightened on a dark one. Rules that set their own background keep their colors as they are.
 - Highlights settings show each pattern as a small chip around its text instead of a
   full-width bar that looked like an input field.
 - Switches that are off show their track clearly, and sliders use the same purple as the
@@ -2311,7 +2317,7 @@ All notable changes to Komando are listed here. The format follows
 
 ### Added
 
-- Minimap: the whole output in miniature on the terminal's right edge, like in VS Code, coloured
+- Minimap: the whole output in miniature on the terminal's right edge, like in VS Code, colored
   like the text so errors and warnings stand out. A box marks what's on screen; click or drag to
   scroll there. Turn it off in **Settings → Terminal**.
 - Command rail: a short line at the left edge of the terminal for each command you entered.
@@ -2357,7 +2363,7 @@ All notable changes to Komando are listed here. The format follows
 ### Changed
 
 - The bar above the terminal is gone, leaving more room for output. In its place, a slim
-  line at the top left shows the connection state as a coloured dot and `user@address:port`
+  line at the top left shows the connection state as a colored dot and `user@address:port`
   (hover the line for the state in words). Copy output, Copy as .txt and close are now small
   icons at the right of that line, with tooltips.
 
@@ -2399,10 +2405,10 @@ First version.
   at most once per frame, with selection, scrollback and bracketed paste.
 - Embedded SSH client: password and key authentication (OpenSSH and PuTTY `.ppk`), host key
   trust on first connect, connections blocked when a host key changes, and keys trusted in
-  `~/.ssh/known_hosts` recognised.
+  `~/.ssh/known_hosts` recognized.
 - Local PowerShell 7, Windows PowerShell and Command Prompt sessions.
-- Projects and hosts with colours and icons; a host can belong to several projects and takes
-  each project's colour, user and password unless it sets its own.
+- Projects and hosts with colors and icons; a host can belong to several projects and takes
+  each project's color, user and password unless it sets its own.
 - Vault encrypted with a master password (Argon2id + XChaCha20-Poly1305), an offer to save a
   typed password that worked (for the host or as the project password), and auto-lock.
 - Output highlighting with rule sets in Tabby's format: import, export, and switching sets and

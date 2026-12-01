@@ -207,7 +207,7 @@ impl Workspace {
             // No cover for DWM's own caption buttons is needed: with Mica on, the window has
             // no native caption for DWM to draw them in (see `platform::set_backdrop`).
             .bg(p.canvas)
-            // Windows: the bar is the window's caption, so dragging, double-click to maximise
+            // Windows: the bar is the window's caption, so dragging, double-click to maximize
             // and snapping work as with any window. Buttons inside take their clicks.
             .window_control_area(WindowControlArea::Drag)
             .when(cfg!(not(windows)), |el| {
@@ -407,7 +407,7 @@ impl Workspace {
             .gap(px(18.))
             .bg(p.background)
             .child(wordmark(34., p.text))
-            .child(div().text_size(px(13.)).text_color(p.text_muted).child("No open sessions."))
+            .child(div().text_size(px(13.)).text_color(p.text_muted).child("No open sessions. Connect to a host, or start a new project."))
             .child(
                 div()
                     .flex()

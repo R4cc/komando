@@ -518,7 +518,7 @@ impl Workspace {
                 Self::setting_switch("tour-updates", "Check for updates", updates, p, cx, |s, on| s.check_for_updates = on, Self::save_settings_and_notify),
             ),
         ];
-        // The tray icon is Windows only (see `Settings` → Behaviour).
+        // The tray icon is Windows only (see `Settings` → Behavior).
         if cfg!(windows) {
             rows.insert(
                 4,
@@ -684,7 +684,7 @@ impl Workspace {
                     .text_size(px(12.5))
                     .line_height(px(18.))
                     .text_color(p.text_muted)
-                    .child(bullet(p, "Each line of output is a thin stripe in its own colours, highlights included, so errors and long blocks stand out."))
+                    .child(bullet(p, "Each line of output is a thin stripe in its own colors, highlights included, so errors and long blocks stand out."))
                     .child(bullet(p, "The lighter box is what's on screen: drag it to scroll, or click anywhere on the minimap to jump there."))
                     .child(bullet(p, "Search results show on it too, so you can see at a glance where every match is.")),
             )
@@ -801,7 +801,7 @@ impl Workspace {
             .child(tip("list-tree", "Sidebar by keyboard", Some("Ctrl+Shift+H"), "Arrows move and fold, Enter connects, Ctrl+Enter opens another session, F2 renames, Shift+F10 opens the menu, Escape goes back."))
             .child(tip("folder-tree", "File browser", Some("Ctrl+Shift+E"), "Browse, upload and download files over SFTP beside an SSH session."))
             .child(tip("columns-2", "Split view", None, "Drag a host onto the terminal to open it beside the session you're in."))
-            .child(tip("highlighter", "Highlights", None, "Errors, warnings, addresses and more are coloured in the output. Edit the rules in Settings → Highlights."))
+            .child(tip("highlighter", "Highlights", None, "Errors, warnings, addresses and more are colored in the output. Edit the rules in Settings → Highlights."))
             .child(tip("waypoints", "Jump hosts", None, "Reach hosts behind a bastion: add jump hosts in a host's or a project's form."))
             .child(tip("terminal", "Startup commands", None, "Lines Komando types once the shell is ready, such as sudo -i, set per project or host."))
             .child(tip("share-2", "Share a project", None, "Right-click a project and choose Share project… to hand its hosts to a colleague, without passwords."))
@@ -872,10 +872,10 @@ fn bullet(p: AppPalette, text: &str) -> gpui::Div {
 }
 
 /// Terminal output with a minimap beside it, drawn with plain shapes: lines of log output on
-/// the left, the same kind of lines as coloured stripes on the right, and the box over the part
+/// the left, the same kind of lines as colored stripes on the right, and the box over the part
 /// that's on screen.
 fn minimap_preview(p: AppPalette) -> AnyElement {
-    // (text, colour): None is ordinary output.
+    // (text, color): None is ordinary output.
     let error = Some(p.danger);
     let ok = Some(p.success);
     let lines: [(&str, Option<Hsla>); 7] = [
@@ -899,7 +899,7 @@ fn minimap_preview(p: AppPalette) -> AnyElement {
         .children(lines.iter().map(|(line, color)| {
             div().truncate().text_color(color.unwrap_or(p.text_muted)).child(line.to_string())
         }));
-    // A fixed pattern of stripe widths and colours, so it looks like real output.
+    // A fixed pattern of stripe widths and colors, so it looks like real output.
     const PATTERN: [(u8, u8); 18] = [
         (34, 1), (26, 2), (40, 0), (31, 0), (22, 3), (38, 3), (29, 0), (44, 0), (18, 0),
         (36, 2), (27, 0), (41, 0), (24, 3), (33, 0), (39, 0), (20, 1), (30, 0), (43, 0),

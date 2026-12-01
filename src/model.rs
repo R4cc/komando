@@ -62,10 +62,10 @@ pub struct Project {
     /// Hosts in this Project, in sidebar order. A Host may appear in several Projects.
     #[serde(default)]
     pub hosts: Vec<HostId>,
-    /// Local Shells that belong to this Project (shown in its group, in its colour).
+    /// Local Shells that belong to this Project (shown in its group, in its color).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shells: Vec<LocalShell>,
-    /// Highlight Rules colour the output of its Hosts and Local Shells. Off overrides the Hosts.
+    /// Highlight Rules color the output of its Hosts and Local Shells. Off overrides the Hosts.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub highlight: bool,
 }
@@ -294,7 +294,7 @@ pub struct Host {
     /// or one of its Remote Desktops (a Windows machine without SSH).
     #[serde(default, skip_serializing_if = "Protocol::is_ssh")]
     pub opens: Protocol,
-    /// Highlight Rules colour its terminal output, when its Project's are on too.
+    /// Highlight Rules color its terminal output, when its Project's are on too.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub highlight: bool,
     /// Programs on it may copy to the clipboard (OSC 52): always (`Some(true)`), never, or
@@ -1326,7 +1326,7 @@ pub enum TerminalThemeSetting {
     Dark,
 }
 
-/// The app artwork, chosen independently of the app's colour theme.
+/// The app artwork, chosen independently of the app's color theme.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum AppIcon {
@@ -1434,9 +1434,9 @@ pub struct Settings {
     pub minimap_in_split: bool,
     /// Highlight sets (by id) that are switched off.
     pub disabled_highlight_sets: Vec<String>,
-    /// Highlight Rules colour terminal output at all. Hosts and Projects can turn it off too.
+    /// Highlight Rules color terminal output at all. Hosts and Projects can turn it off too.
     pub highlighting: bool,
-    /// Highlight Rules also colour full-screen programs (the alternate screen: vim, htop).
+    /// Highlight Rules also color full-screen programs (the alternate screen: vim, htop).
     pub highlight_full_screen: bool,
     /// What shows through Komando's background, on Windows.
     pub window_background: WindowBackground,
@@ -1562,7 +1562,7 @@ pub enum LinkClick {
 /// Characters that end a word when double-clicking, besides tabs (see `Pointer::word_separators`).
 pub const DEFAULT_WORD_SEPARATORS: &str = ",│`|:\"' ()[]{}<>";
 
-/// The terminal's mouse and clipboard behaviour (Settings → Mouse & clipboard).
+/// The terminal's mouse and clipboard behavior (Settings → Mouse & clipboard).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Pointer {

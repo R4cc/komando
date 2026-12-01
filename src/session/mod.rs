@@ -255,10 +255,10 @@ pub struct EventProxy {
     dirty: Arc<AtomicBool>,
     /// Replies the terminal must send back to the program (e.g. cursor position reports).
     responder: Arc<Mutex<Option<InputSink>>>,
-    /// What programs may ask about (colours, window size), kept current by the view.
+    /// What programs may ask about (colors, window size), kept current by the view.
     ///
     /// Queries are answered here, on the parser's thread and in order with the other
-    /// replies: programs such as neovim send a colour query followed by a device-attributes
+    /// replies: programs such as neovim send a color query followed by a device-attributes
     /// query, and take the second answer arriving first as "not supported".
     reports: Arc<Mutex<Reports>>,
     /// Connection log lines on screen and not yet erased (see `ssh::ConnectLog`), over every
@@ -332,7 +332,7 @@ impl EventProxy {
         *self.responder.lock().unwrap() = Some(sink);
     }
 
-    /// The colours OSC 4/10/11/12 queries are answered with.
+    /// The colors OSC 4/10/11/12 queries are answered with.
     pub fn set_palette(&self, palette: &TerminalPalette) {
         let mut reports = self.reports.lock().unwrap();
         if reports.palette.as_ref() != Some(palette) {
@@ -470,7 +470,7 @@ pub fn compact_rows<T>(term: &FairMutex<Term<T>>, cols: usize) {
     compact_rows_until(term, cols, &AtomicBool::new(false));
 }
 
-pub(crate) fn compact_rows_until<T>(term: &FairMutex<Term<T>>, cols: usize, cancelled: &AtomicBool) {
+pub(crate) fn compact_rows_until<T>(term: &FairMutex<Term<T>>, cols: usize, canceled: &AtomicBool) {
     const STRETCH: usize = 2048;
     // Rows done, counted from the oldest. Output that arrives in between shifts the rows a
     // little; a row missed that way stays as big as it was, which is harmless.
@@ -479,7 +479,7 @@ pub(crate) fn compact_rows_until<T>(term: &FairMutex<Term<T>>, cols: usize, canc
         let mut term = term.lock();
         let grid = term.grid_mut();
         let total = grid.total_lines();
-        if cancelled.load(Ordering::Relaxed) || grid.columns() != cols {
+        if canceled.load(Ordering::Relaxed) || grid.columns() != cols {
             return;
         }
         if done >= total {
@@ -533,11 +533,11 @@ pub fn resize<T: EventListener>(term: &mut Term<T>, size: GridSize) {
 /// Prepare a wider Scrollback off the UI thread without changing its size or contents.
 /// Each batch releases the lock so drawing and output can continue. Output may rotate new
 /// rows into an already visited part of the grid; `resize` handles those remaining rows.
-pub fn prepare_width<T>(term: &FairMutex<Term<T>>, from: usize, cols: usize, cancelled: &AtomicBool) -> bool {
+pub fn prepare_width<T>(term: &FairMutex<Term<T>>, from: usize, cols: usize, canceled: &AtomicBool) -> bool {
     const BATCH: usize = 128;
     let mut done = 0;
     loop {
-        if cancelled.load(Ordering::Relaxed) {
+        if canceled.load(Ordering::Relaxed) {
             return false;
         }
         let mut term = term.lock();
@@ -575,7 +575,7 @@ fn reserve_row(row: &mut alacritty_terminal::grid::Row<alacritty_terminal::term:
     use alacritty_terminal::grid::Row;
     let len = row.len();
     // Taking all cells hands over their allocation without copying. Preserve the reset
-    // accounting used by the synchronous resize, including rows with coloured blank tails.
+    // accounting used by the synchronous resize, including rows with colored blank tails.
     let mut cells = row.front_split_off(len);
     let occupied = if cells.capacity() >= cols {
         len
@@ -601,7 +601,7 @@ fn occupied(cells: &[alacritty_terminal::term::cell::Cell], cols: usize) -> usiz
     cells.iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1)
 }
 
-/// The whole Scrollback plus screen as plain text: colours dropped, trailing blanks trimmed,
+/// The whole Scrollback plus screen as plain text: colors dropped, trailing blanks trimmed,
 /// Windows line endings. The same as [`tidy_export`] of the terminal's own `bounds_to_string`,
 /// built in one pass into one buffer, several times faster: the terminal is locked meanwhile,
 /// and a full Scrollback of 100,000 lines took 60 ms the other way. Each row's cells are read
@@ -748,7 +748,7 @@ mod tests {
         assert_eq!(tidy_export("\n\n"), "");
     }
 
-    /// Every row, oldest first, cell by cell (characters, colours, flags such as wrapping).
+    /// Every row, oldest first, cell by cell (characters, colors, flags such as wrapping).
     fn rows<T>(term: &Term<T>) -> Vec<Vec<alacritty_terminal::term::cell::Cell>> {
         let grid = term.grid();
         let top = -(grid.history_size() as i32);
@@ -765,7 +765,7 @@ mod tests {
         let mut parser: Processor = Processor::new();
         {
             let mut t = term.lock();
-            // More than the Scrollback holds, in colour, some lines long enough to wrap.
+            // More than the Scrollback holds, in color, some lines long enough to wrap.
             for i in 0..6_000 {
                 let tail = "x".repeat(i % 90);
                 parser.advance(&mut *t, format!("\x1b[3{}mline {i}\x1b[0m {tail}\x1b[1m!\x1b[0m\r\n", i % 8).as_bytes());
@@ -792,7 +792,7 @@ mod tests {
         assert!((top..grid.screen_lines() as i32).all(|line| grid[Line(line)].len() == 61));
     }
 
-    /// Output that leaves rows with every kind of tail: coloured backgrounds to the edge, underlined
+    /// Output that leaves rows with every kind of tail: colored backgrounds to the edge, underlined
     /// spaces, wide characters, wrapped lines, links, combining characters, tabs, blank lines.
     /// Links have ids: a link without one gets a new id each time it is parsed.
     fn varied_output(i: usize) -> String {
@@ -870,11 +870,11 @@ mod tests {
             parser.advance(&mut *term.lock(), varied_output(i).as_bytes());
         }
         let before = rows(&*term.lock());
-        let cancelled = AtomicBool::new(true);
-        assert!(!prepare_width(&term, 40, 80, &cancelled));
+        let canceled = AtomicBool::new(true);
+        assert!(!prepare_width(&term, 40, 80, &canceled));
         // The layout changed before the worker acquired its first batch.
         assert!(!prepare_width(&term, 39, 80, &AtomicBool::new(false)));
-        compact_rows_until(&term, 40, &cancelled);
+        compact_rows_until(&term, 40, &canceled);
         assert!(rows(&*term.lock()) == before);
     }
 
@@ -973,7 +973,7 @@ mod tests {
             "plain\r\n",
             "\r\n",
             "trailing   \r\n",
-            "\x1b[41m  coloured bg  \x1b[0m\r\n",
+            "\x1b[41m  colored bg  \x1b[0m\r\n",
             "a line long enough to wrap twice, with spaces at the wrap   x\r\n",
             "wide \u{4e16}\u{754c}\u{4e16}\u{754c}\u{4e16}\u{754c} wraps\r\n",
             "e\u{301}\u{301} combining, zero\u{200d}width\r\n",
@@ -1035,7 +1035,7 @@ mod tests {
     fn color_and_size_queries_are_answered_in_order() {
         let (term, _proxy, mut rx) = replying_term();
         let mut parser: Processor = Processor::new();
-        // What neovim sends at startup: background colour, then primary device attributes.
+        // What neovim sends at startup: background color, then primary device attributes.
         parser.advance(&mut *term.lock(), b"\x1b]11;?\x1b\\\x1b[c");
         let bg = crate::theme::TerminalPalette::dark().background;
         let want_bg = format!("\x1b]11;rgb:{0:02x}{0:02x}/{1:02x}{1:02x}/{2:02x}{2:02x}\x1b\\", bg.r, bg.g, bg.b);
@@ -1197,9 +1197,9 @@ root@web01:~# ");
                 match part {
                     [b'R', cols, rows, rest @ ..] => {
                         let size = GridSize { cols: 2 + u16::from(*cols) % 299, rows: 1 + u16::from(*rows) % 100, cell_width: 9, cell_height: 18 };
-                        let cancelled = AtomicBool::new(false);
+                        let canceled = AtomicBool::new(false);
                         let from = term.lock().columns();
-                        prepare_width(&term, from, usize::from(size.cols), &cancelled);
+                        prepare_width(&term, from, usize::from(size.cols), &canceled);
                         proxy.set_size(size);
                         resize(&mut *term.lock(), size);
                         compact_rows(&term, usize::from(size.cols));

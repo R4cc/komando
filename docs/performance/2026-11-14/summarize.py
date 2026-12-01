@@ -66,7 +66,7 @@ def chart(summary, dark):
     metrics = [("Window on screen after launch", "startup", 1, "ms", 0, "faster"),
                ("Memory with 1 SSH Session", "idle_1", 1e6, "MB", 1, "less memory"),
                ("Memory with 10 SSH Sessions", "idle_10", 1e6, "MB", 1, "less memory"),
-               ("1,000,000 coloured log lines", "throughput", 1, "s", 2, "faster")]
+               ("1,000,000 colored log lines", "throughput", 1, "s", 2, "faster")]
     alt = "; ".join(f"{label}: Komando {summary['komando'][key]['median'] / divisor:.{digits}f} {unit}, "
                     f"Windows Terminal {windows[key]:g} {unit} (historical), "
                     f"Tabby {summary['tabby'][key]['median'] / divisor:.{digits}f} {unit}"

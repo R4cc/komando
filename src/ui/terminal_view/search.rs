@@ -425,7 +425,7 @@ impl TerminalView {
             (Some(error), _) => (error.clone(), p.danger),
             _ if !has_query => (String::new(), p.text_faint),
             _ if bar.snapshot.is_none() || (bar.running && count == 0) => (String::new(), p.text_faint),
-            _ if bar.matches.total == 0 => ("No results".into(), p.text_muted),
+            _ if bar.matches.total == 0 => ("No matches".into(), p.text_muted),
             (None, Some(i)) => (format!("{} of {}", thousands(bar.matches.ordinal(i)), thousands(bar.matches.total)), p.text_muted),
             (None, None) => (format!("{} found", thousands(bar.matches.total)), p.text_muted),
         };
@@ -532,7 +532,7 @@ fn tool(id: &'static str, icon: &str, tip: &'static str, enabled: bool, p: AppPa
         .child(icon_el(icon, 15., if enabled { p.text_muted } else { p.text_faint.opacity(0.5) }))
 }
 
-/// An option that is on or off, lit in the brand colour while on.
+/// An option that is on or off, lit in the brand color while on.
 fn toggle(id: &'static str, icon: &str, tip: &'static str, on: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)

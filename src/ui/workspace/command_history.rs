@@ -130,7 +130,7 @@ impl Workspace {
     }
 
     fn history_host_name(&self, panel: &HistoryPanel) -> String {
-        self.library.host(&panel.host_id).map(|h| h.name.clone()).unwrap_or_else(|| "host".into())
+        self.library.host(&panel.host_id).map(|h| h.name.clone()).unwrap_or_else(|| "Host".into())
     }
 
     /// The shown commands as text, oldest first, with their time.
@@ -232,7 +232,7 @@ impl Workspace {
                 .child(if total == 0 {
                     format!("Commands you enter in {name}'s sessions show up here with their time. They stay on this PC, whoever else uses the server.")
                 } else {
-                    "No command matches.".to_string()
+                    "No commands match. Search for another part of a command.".to_string()
                 })
                 .into_any_element()
         } else {

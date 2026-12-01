@@ -2,7 +2,7 @@
 
 This is russh 0.65.1 from crates.io with two changes, used through `[patch.crates-io]` in
 Komando's `Cargo.toml`. `komando.patch` holds the changes as a diff against the published crate.
-`LICENSE.txt` is upstream's Apache 2.0 licence from the `v0.65.1` tag, which the published crate
+`LICENSE.txt` is upstream's Apache 2.0 license from the `v0.65.1` tag, which the published crate
 leaves out.
 
 ## The change: a receive window per channel
@@ -43,7 +43,7 @@ the registry's bookkeeping files left out.
 already arrived, and `None` otherwise, where `wait` would wait (`tokio`'s `try_recv` on the
 same queue). Komando's shell loop uses it to parse all the output that is already waiting in
 one go, under one lock of the terminal and with one Wakeup, instead of one message at a time
-(`src/session/ssh.rs`, `BATCH`). That made `throughput_coloured_log_lines_over_ssh` about 7%
+(`src/session/ssh.rs`, `BATCH`). That made `throughput_colored_log_lines_over_ssh` about 7%
 faster (0.442 s to 0.410 s, Windows 11, Ryzen 7 9800X3D).
 
 ## Why the receive window needs a patch

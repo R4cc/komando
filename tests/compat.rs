@@ -276,7 +276,7 @@ fn compat_vim_editing_mouse_resize_and_unicode() {
 
 #[test]
 #[ignore]
-fn compat_vim_reads_the_background_colour() {
+fn compat_vim_reads_the_background_color() {
     let vim = require!("vim").to_owned();
     let mut r = Running::spawn(&vim, &["-u", "NONE", "-i", "NONE", "-N", "-n"], 80, 24);
     r.wait("vim", |r| r.line(1).starts_with('~'));
@@ -376,11 +376,11 @@ fn compat_less_scrolls_with_the_wheel() {
 
 #[test]
 #[ignore]
-fn compat_shell_unicode_colours_and_queries() {
+fn compat_shell_unicode_colors_and_queries() {
     let sh = require!("bash").to_owned();
     let mut r = Running::spawn(&sh, &["--norc", "--noprofile", "-i"], 80, 24);
     r.settle();
-    // Wide, combining, emoji, box drawing, 24-bit colour.
+    // Wide, combining, emoji, box drawing, 24-bit color.
     r.text("printf '\\e[38;2;255;100;0m日本語 é ✓ 🙂 ┌─┐\\e[0m\\n'\r");
     r.wait_text("日本語 é ✓ 🙂 ┌─┐");
     // The size a program sees (stty asks the kernel; tput asks terminfo + ioctl).
@@ -758,7 +758,7 @@ fn assert_same_tree(a: &std::path::Path, b: &std::path::Path) {
 /// SFTP transfers under load against a throwaway sshd, directly, through a link with latency,
 /// and through a slow link with latency: a large file each way, a folder of many small files
 /// each way, deleting a large folder, several transfers at once on one connection, and
-/// cancelling. Prints timings; checks every byte.
+/// canceling. Prints timings; checks every byte.
 ///
 /// `KOMANDO_STRESS_MB` sets the large file's size (default 128; 8 on the slow link),
 /// `KOMANDO_STRESS_LATENCY_MS` the one-way delay (default 25) and `KOMANDO_STRESS_SLOW_KBPS`
@@ -943,7 +943,7 @@ fn compat_sftp_stress() {
             }
         }));
 
-        // Cancelling partway leaves nothing behind, and the connection keeps working.
+        // Canceling partway leaves nothing behind, and the connection keeps working.
         let (rm, l, b) = (remote.clone(), local.join("cancel"), big_s.clone());
         run(Box::pin(async move {
             let p = Arc::new(Progress::default());
@@ -956,11 +956,11 @@ fn compat_sftp_stress() {
                 Instant::now()
             });
             let err = rm.download(&b, &l, &p).await.unwrap_err();
-            let cancelled_at = cancel.await.unwrap();
-            assert_eq!(err.kind, ErrorKind::Cancelled, "{err}");
-            assert!(cancelled_at.elapsed() < Duration::from_secs(2), "cancelling is prompt: {:?}", cancelled_at.elapsed());
+            let canceled_at = cancel.await.unwrap();
+            assert_eq!(err.kind, ErrorKind::Canceled, "{err}");
+            assert!(canceled_at.elapsed() < Duration::from_secs(2), "canceling is prompt: {:?}", canceled_at.elapsed());
             let left: Vec<_> = std::fs::read_dir(&l).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
-            assert!(left.is_empty(), "nothing left after cancelling: {left:?}");
+            assert!(left.is_empty(), "nothing left after canceling: {left:?}");
             assert!(rm.list(b.rsplit_once('/').unwrap().0).await.is_ok(), "still connected");
         }));
 

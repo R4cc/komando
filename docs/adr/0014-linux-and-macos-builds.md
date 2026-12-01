@@ -1,3 +1,7 @@
+---
+status: accepted (supersedes ADR 0001)
+---
+
 # Linux and macOS builds ship alongside Windows
 
 Supersedes ADR 0001. Komando is no longer Windows-only. Nothing in its core needs Windows:
@@ -14,9 +18,9 @@ the equivalent.
 - Windows-only for now: in-place updates (Linux and macOS offer an update once their own file is
   attached, and open the release page), running a Local Shell as administrator, WSL shells,
   remembering the vault unlock (DPAPI), Mica and background blur, the tray icon and minimize to
-  tray, completion notifications, the app icon switch, copying text with its colours and styles,
-  copying a file itself to the clipboard (elsewhere its path is copied), crash minidumps, the
-  single-instance handoff and the remote desktop keyboard hook (ADR 0013).
+  tray, completion notifications, the app icon switch, copying text with its colors and styles,
+  copying a file itself to the clipboard (elsewhere its path is copied), crash minidumps and the
+  remote desktop keyboard hook (ADR 0013).
 - Code keeps the existing pattern: a `#[cfg(windows)]` implementation with a plain
   `#[cfg(not(windows))]` fallback, rather than a platform abstraction layer.
 - Linux builds on the oldest supported Ubuntu runner (glibc 2.35) with X11 and Wayland. Only

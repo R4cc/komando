@@ -94,7 +94,7 @@ pub struct DesktopView {
     pub host: SharedString,
     /// A name given with Rename session…, for the title of its own window.
     pub session_name: Option<SharedString>,
-    /// "10.0.4.21:3389", with " through SSH" when tunnelled.
+    /// "10.0.4.21:3389", with " through SSH" when tunneled.
     pub target: SharedString,
     pub status: Status,
     /// Ask an RDP server for a desktop the pane's size, and again when it changes.
@@ -917,7 +917,7 @@ impl DesktopView {
     /// ends. The pane around it is darker, so the desktop's edge reads at a glance.
     /// `framed`: fitted inside the window (not full screen), the picture floats on the pane
     /// with a margin, rounded corners and a soft shadow, like a framed image, instead of
-    /// running into bands of another colour.
+    /// running into bands of another color.
     fn render_picture(&self, outline: gpui::Hsla, framed: bool, dark: bool) -> AnyElement {
         let image = if self.is_connected() && self.image_current { self.image.clone() } else { self.blurred.clone() };
         let (w, h) = self.remote_size;
@@ -966,7 +966,7 @@ impl DesktopView {
                         )
                     }
                     // Framed, it hangs just under the toolbar, the room left over below it, so the
-                    // toolbar doesn't float over an empty band; full screen, it is centred.
+                    // toolbar doesn't float over an empty band; full screen, it is centered.
                     _ if framed => point(bounds.origin.x + (bounds.size.width - shown.width) / 2., bounds.origin.y),
                     _ => point(
                         bounds.origin.x + (bounds.size.width - shown.width) / 2.,
@@ -1053,7 +1053,7 @@ impl DesktopView {
                             .when_some(error.clone(), |el, error| el.child(div().text_size(px(12.)).text_color(p.danger).child(error)))
                             .child({
                                 let view = cx.entity().downgrade();
-                                crate::ui::widgets::labelled_checkbox("rd-remember", "Remember in vault", ticked, p, move |clicked, window, cx| {
+                                crate::ui::widgets::labeled_checkbox("rd-remember", "Remember in vault", ticked, p, move |clicked, window, cx| {
                                     let _ = view.update(cx, |this, cx| {
                                         if let Some(ActivePrompt::SignIn { remember, .. }) = this.prompt.as_mut() {
                                             *remember = !*remember;

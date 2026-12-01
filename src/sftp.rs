@@ -89,7 +89,7 @@ pub enum ErrorKind {
     Exists,
     /// The connection dropped or the server stopped answering.
     Connection,
-    Cancelled,
+    Canceled,
     /// The server doesn't support what was asked.
     Unsupported,
     /// Reading or writing on this PC failed.
@@ -117,8 +117,8 @@ impl OpError {
         Self::new(ErrorKind::NotFound, "No such file or directory (ENOENT)")
     }
 
-    pub fn cancelled() -> Self {
-        Self::new(ErrorKind::Cancelled, "Cancelled")
+    pub fn canceled() -> Self {
+        Self::new(ErrorKind::Canceled, "Canceled")
     }
 
     fn connection() -> Self {
@@ -127,7 +127,7 @@ impl OpError {
 
     /// The same error, naming the path it happened on.
     fn at(mut self, path: &str) -> Self {
-        if !matches!(self.kind, ErrorKind::Cancelled | ErrorKind::Connection) && !self.message.contains(path) {
+        if !matches!(self.kind, ErrorKind::Canceled | ErrorKind::Connection) && !self.message.contains(path) {
             self.message = format!("{}: {path}", self.message);
         }
         self
@@ -258,7 +258,7 @@ impl Identity {
 }
 
 /// Whether the user may do something: definitely yes, definitely no, or can't tell (no
-/// permission bits, or `id` didn't run). Only `No` greys anything out.
+/// permission bits, or `id` didn't run). Only `No` grays anything out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Allowed {
     Yes,
@@ -605,9 +605,9 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Stop here if the transfer was cancelled.
+    /// Stop here if the transfer was canceled.
     pub fn check(&self) -> Result<(), OpError> {
-        if self.cancel.load(Ordering::Relaxed) { Err(OpError::cancelled()) } else { Ok(()) }
+        if self.cancel.load(Ordering::Relaxed) { Err(OpError::canceled()) } else { Ok(()) }
     }
 
     fn add(&self, n: u64) {
@@ -1271,7 +1271,7 @@ impl Remote {
 
     /// Room for a file of `size` among the connection's transfers: a slot to open it and its
     /// share of the budget. Waits while others use them (shown as waiting), and gives up when
-    /// the transfer is cancelled meanwhile.
+    /// the transfer is canceled meanwhile.
     async fn take_room(&self, size: u64, progress: &Progress) -> Result<Room<'_>, OpError> {
         let kib = budget_kib(size);
         if let Ok(slot) = self.slots.try_acquire()
@@ -1741,7 +1741,7 @@ async fn create_download_file(path: &Path) -> Result<tokio::fs::File, OpError> {
 
 fn download_local_error(err: &std::io::Error, path: &Path) -> OpError {
     if err.kind() == std::io::ErrorKind::AlreadyExists {
-        OpError::new(ErrorKind::Local, format!("Remote names map to the same Windows path; download cancelled: {}", path.display()))
+        OpError::new(ErrorKind::Local, format!("Remote names map to the same Windows path; download canceled: {}", path.display()))
     } else {
         OpError::local(err, path)
     }
@@ -1871,7 +1871,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_copy_into_its_own_folder_is_recognised() {
+    fn a_copy_into_its_own_folder_is_recognized() {
         assert!(is_within("/srv/app", "/srv/app"));
         assert!(is_within("/srv/app/sub/app", "/srv/app"));
         assert!(is_within("/srv/app/sub", "/srv/app/"));

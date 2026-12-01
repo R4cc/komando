@@ -186,7 +186,7 @@ impl State {
             let setup = AppendMenuW(menu, MF_STRING, 1, w!("Show Komando"))
                 .and_then(|_| AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()))
                 .and_then(|_| AppendMenuW(menu, MF_STRING, 3, w!("Restart")))
-                .and_then(|_| AppendMenuW(menu, MF_STRING, 2, w!("Exit")))
+                .and_then(|_| AppendMenuW(menu, MF_STRING, 2, w!("Quit Komando")))
                 .and_then(|_| GetCursorPos(&mut point));
             if setup.is_ok() {
                 let _ = SetForegroundWindow(self.hwnd);

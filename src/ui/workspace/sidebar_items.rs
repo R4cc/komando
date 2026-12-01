@@ -446,8 +446,8 @@ impl Workspace {
                 )
                 .child(
                     // Just + and ⋯: disconnecting and remote desktops are in the menu (⋯ or a
-                    // right-click), which keeps the row calm. Opaque sidebar colour under the
-                    // row's translucent hover colour, so the buttons' backdrop matches the row
+                    // right-click), which keeps the row calm. Opaque sidebar color under the
+                    // row's translucent hover color, so the buttons' backdrop matches the row
                     // and covers the end of a long label. Also shown on the keyboard cursor's
                     // row, and while its menu is open.
                     div()
@@ -501,8 +501,8 @@ impl Workspace {
     ) -> AnyElement {
         // The tree line drops from the middle of the item's icon and branches off to each row.
         let guide = indent + 7.;
-        // Light themes' sidebar borders sit too close to the sidebar's own colour for a 1px line
-        // to show: those take the muted text colour, faded.
+        // Light themes' sidebar borders sit too close to the sidebar's own color for a 1px line
+        // to show: those take the muted text color, faded.
         let line = if p.dark { p.border } else { p.text_muted.opacity(0.4) };
         let branch = |row: AnyElement| {
             div()
@@ -760,7 +760,7 @@ impl Workspace {
                 Ok(crate::elevate::Outcome::Started) => {
                     this.show_toast(format!("{label} opens as administrator in a new window."), cx)
                 }
-                Ok(crate::elevate::Outcome::Cancelled) => {}
+                Ok(crate::elevate::Outcome::Canceled) => {}
                 Err(err) => {
                     log::error!("run as administrator: {err:#}");
                     this.show_toast(format!("Couldn't run {label} as administrator: {err:#}"), cx)

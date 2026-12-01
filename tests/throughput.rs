@@ -1,4 +1,4 @@
-//! Output throughput over SSH, end to end: an in-process SSH server prints coloured log lines as
+//! Output throughput over SSH, end to end: an in-process SSH server prints colored log lines as
 //! fast as the client takes them, through the real Session path (`session::ssh::spawn`: russh,
 //! decryption, the parser and the grid with a full Scrollback), while a stand-in for the UI
 //! copies the screen once per frame the way the terminal view does.
@@ -518,7 +518,7 @@ fn run_once(ports: &[u16], lines: u64, known_hosts: &std::path::Path, external: 
 
 #[test]
 #[ignore]
-fn throughput_coloured_log_lines_over_ssh() {
+fn throughput_colored_log_lines_over_ssh() {
     let lines: u64 = std::env::var("KOMANDO_THROUGHPUT_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
     let runs: usize = std::env::var("KOMANDO_THROUGHPUT_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
     // `KOMANDO_THROUGHPUT_PORT`: use a server that is already running there instead, which
@@ -1640,7 +1640,7 @@ fn ctrl_c_arrived() -> &'static std::sync::Mutex<Option<Instant>> {
     &AT
 }
 
-/// A shell that, once Enter is typed, prints coloured logs like `yes` until Ctrl+C (byte 3)
+/// A shell that, once Enter is typed, prints colored logs like `yes` until Ctrl+C (byte 3)
 /// arrives on the channel, then stops at once, the way a terminal driver drops its output queue
 /// on an interrupt, and prints a prompt. Blocks of 32 KiB, the size of one SSH packet, so at
 /// most one is under way when it stops.

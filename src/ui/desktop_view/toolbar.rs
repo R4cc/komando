@@ -177,7 +177,7 @@ impl DesktopView {
             Scaling::Actual => "scan",
             Scaling::Stretch => "expand",
         };
-        // The toolbar's buttons in the text colour, like the rest of the chrome. A ghost button
+        // The toolbar's buttons in the text color, like the rest of the chrome. A ghost button
         // takes the theme's secondary foreground, an accent (orange) in some light themes.
         let plain = ButtonCustomVariant::new(cx).foreground(p.text).hover(p.hover).active(p.active);
         let controls = div()
@@ -219,7 +219,7 @@ impl DesktopView {
                     .dropdown_menu(keys_menu),
             )
             // Input: both choices shown in one capsule, the current one raised, so it reads as
-            // a state rather than a command. Neutral in every theme (the selection colour is an
+            // a state rather than a command. Neutral in every theme (the selection color is an
             // accent in some), with concentric corners: 8 outside, 2 of padding, 6 inside.
             .child({
                 let view_only = options.view_only;
@@ -395,8 +395,8 @@ fn tag(text: &'static str, p: AppPalette) -> impl IntoElement {
         .px(px(5.))
         .rounded(p.corner(4.))
         .border_1()
-        // Neutral, not the brand pair: in themes whose selection colour is their primary
-        // colour, brand text on brand_soft is one colour and the label vanished.
+        // Neutral, not the brand pair: in themes whose selection color is their primary
+        // color, brand text on brand_soft is one color and the label vanished.
         .border_color(p.border)
         .bg(p.muted)
         .text_size(px(10.))

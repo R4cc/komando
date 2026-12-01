@@ -66,7 +66,7 @@ impl Workspace {
             SidebarRow::ProjectsHeader => {
         div()
                 .pl(px(8.))
-                // The button's icon centred on the trailing column (see `TRAILING_SLOT`).
+                // The button's icon centered on the trailing column (see `TRAILING_SLOT`).
                 .pr(px(TRAILING_PAD + (TRAILING_SLOT - 24.) / 2.))
                 .pt(px(12.))
                 .pb(px(2.))
@@ -90,7 +90,7 @@ impl Workspace {
                     .text_size(px(12.5))
                     .line_height(px(18.))
                     .text_color(p.text_faint)
-                    .child("Group your hosts into projects, each with its own colour.")
+                    .child("Group your hosts into projects, each with its own color.")
                 .into_any_element()
             }
             SidebarRow::Project { index } => self.render_project_row(index, p, cx),
@@ -240,7 +240,7 @@ impl Workspace {
                         this.nav_clicked(NavTarget::Project(click_id.clone()));
                         this.set_project_collapsed(&pid, !collapsed, cx);
                     }))
-                    // Folded away with the Session in use inside: a bar in the Project's colour
+                    // Folded away with the Session in use inside: a bar in the Project's color
                     // at its edge, where hovering can't be mistaken for it.
                     .when(holds_active, |el| {
                         el.child(div().absolute().left(px(0.)).top(px(9.)).bottom(px(9.)).w(px(3.)).rounded(px(2.)).bg(color))
@@ -273,7 +273,7 @@ impl Workspace {
                         )
                     })
                     .child(
-                        // Like a host row's buttons: the hover colour over the sidebar's, so its
+                        // Like a host row's buttons: the hover color over the sidebar's, so its
                         // backdrop matches the hovered row.
                         div()
                             .absolute()
@@ -493,7 +493,7 @@ impl Workspace {
                         footer_row("downloads", "arrow-down-up", "Transfers".into())
                             .aria_expanded(downloads_open)
                             .when_some(ring_fraction, |el, fraction| {
-                                // Around the 15px icon (8px in, centred in the 32px row):
+                                // Around the 15px icon (8px in, centered in the 32px row):
                                 // the combined progress of everything running.
                                 let label = match fraction {
                                     Some(f) => format!("Transfers, {}% done", (f * 100.).round()),
@@ -515,7 +515,7 @@ impl Workspace {
                                 el.aria_label("Transfers, new download").child(
                                     // A dot on the icon's top-right corner (the 15px icon
                                     // sits 8px in, 8.5px down), ringed in the sidebar's
-                                    // colour so it reads as cut out of the icon.
+                                    // color so it reads as cut out of the icon.
                                     div()
                                         .absolute()
                                         .left(px(17.))

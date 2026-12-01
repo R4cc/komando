@@ -78,7 +78,7 @@ impl Marks {
     }
 
     /// Enter was pressed on the line under the cursor. Call before the key reaches the shell.
-    /// Only recognisable prompts are marked; Enter in a pager or other program is ignored.
+    /// Only recognizable prompts are marked; Enter in a pager or other program is ignored.
     pub fn entered<T>(&mut self, term: &mut Term<T>) {
         if term.mode().contains(TermMode::ALT_SCREEN) {
             return;
@@ -91,7 +91,7 @@ impl Marks {
         let text = logical_text(term, start);
         let (prompt, _) = split_prompt(&text);
         // Enter also scrolls pagers and answers interactive programs. Only a line with a
-        // recognisable prompt is evidence of a command; plain output is not.
+        // recognizable prompt is evidence of a command; plain output is not.
         if prompt.is_empty() {
             return;
         }
@@ -315,7 +315,7 @@ pub fn split_prompt(line: &str) -> (&str, &str) {
 }
 
 /// Where the prompt of `line` ends (see `split_prompt`), as a byte offset just past its last
-/// character, or `None` when the line has no recognisable prompt.
+/// character, or `None` when the line has no recognizable prompt.
 pub fn prompt_end(line: &str) -> Option<usize> {
     let mut chars = line.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
@@ -509,7 +509,7 @@ mod tests {
     #[test]
     fn redrawn_lines_are_read_after_enter() {
         let mut shell = Shell::new(40, 5, 100);
-        // A shell that shows a grey suggestion, then redraws the line from column 0 on Enter.
+        // A shell that shows a gray suggestion, then redraws the line from column 0 on Enter.
         shell.print("$ git st\x1b[2matus --short\x1b[0m");
         shell.marks.entered(&mut *shell.term.lock());
         shell.print("\r$ git st\x1b[K\r\n");

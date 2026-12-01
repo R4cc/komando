@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Packs a Linux build into Komando-<version>-linux-x86_64.tar.gz: the program, a menu entry,
-# the icon, install.sh / uninstall.sh for a per-user install, and the licences.
+# the icon, install.sh / uninstall.sh for a per-user install, and the licenses.
 # Usage: packaging/build-linux.sh <version> <path to komando> <out.tar.gz> <THIRD-PARTY-NOTICES.txt>
 # The notices come from packaging/third-party-notices.sh.
 set -euo pipefail

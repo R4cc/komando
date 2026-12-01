@@ -2,7 +2,7 @@
 //! typed ("wait for `# `, then type `cd /srv`").
 //!
 //! The output is watched as it arrives, before it reaches the grid, so redraws, scrolling and
-//! a full Scrollback can't hide or repeat it. Escape sequences (colours, cursor movement,
+//! a full Scrollback can't hide or repeat it. Escape sequences (colors, cursor movement,
 //! titles) are skipped, so only the text a program prints is matched.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -132,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn text_is_found_across_chunks_and_colours() {
+    fn text_is_found_across_chunks_and_colors() {
         assert!(appears("root@web01:~# ", false, &[b"Welcome\r\n\x1b[01;31mroot\x1b[0m@web01:~", b"# "]));
         assert!(appears("ready", false, &[b"re", b"a", b"dy"]));
         assert!(!appears("ready", false, &[b"read", b"\r\ny"]), "a line break is not skipped");

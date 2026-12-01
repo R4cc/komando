@@ -287,7 +287,7 @@ impl<P> Default for Sessions<P> {
 }
 
 impl<P> Sessions<P> {
-    /// Open a Session for `item`: it is numbered and labelled, and `make` builds its payload
+    /// Open a Session for `item`: it is numbered and labeled, and `make` builds its payload
     /// from its id and label (the view and its subscriptions need both). It starts connecting.
     pub fn add(&mut self, item: ItemKey, kind: SessionKind, base_label: &str, make: impl FnOnce(usize, &SharedString) -> P) -> usize {
         let desktop = matches!(kind, SessionKind::Desktop { .. });

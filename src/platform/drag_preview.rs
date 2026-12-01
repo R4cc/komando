@@ -49,7 +49,7 @@ impl DragPreview {
             let font = CreateFontW(-pixels(12.5), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
             let previous_font = SelectObject(dc, font.into());
-            // A monitor outline keeps the chip recognisable as a desktop Session.
+            // A monitor outline keeps the chip recognizable as a desktop Session.
             let brush = CreateSolidBrush(rgb(0x4b91ff));
             let rect = RECT { left: pixels(10.), top: pixels(8.), right: pixels(26.), bottom: pixels(21.) };
             FrameRect(dc, &rect, brush);

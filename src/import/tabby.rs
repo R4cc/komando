@@ -741,7 +741,7 @@ profileDefaults:
     #[test]
     fn an_encrypted_configuration_says_how_to_read_it() {
         let err = parse("encrypted: true\nvault:\n  contents: abc\n", &any_icon).unwrap_err();
-        assert!(err.is::<Encrypted>(), "the import page recognises it");
+        assert!(err.is::<Encrypted>(), "the import page recognizes it");
         let err = err.to_string();
         assert!(err.contains("Encrypt config file"), "{err}");
     }

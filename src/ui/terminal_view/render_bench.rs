@@ -90,7 +90,7 @@ impl Harness {
     }
 }
 
-/// Log line `i`, about 96 bytes: a dim timestamp, a coloured level, a service and a message.
+/// Log line `i`, about 96 bytes: a dim timestamp, a colored level, a service and a message.
 pub(super) fn log_line(i: u64, out: &mut Vec<u8>) {
     use std::io::Write;
     let (color, level) = match i % 16 {

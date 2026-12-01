@@ -47,7 +47,7 @@ pub(super) async fn run(target: Target, link: &mut Link) -> Result<String> {
                 Ok(Attempt::Connected { connection: client, remember: remember.map(|(password, _)| (None, password)) })
             }
             Err(VncError::WrongPassword) => Ok(Attempt::Retry(Some("The password is incorrect.".to_string()))),
-            Err(VncError::General(reason)) if reason == CANCELLED => Ok(Attempt::Cancelled),
+            Err(VncError::General(reason)) if reason == CANCELED => Ok(Attempt::Canceled),
             Err(VncError::General(reason)) if reason == TIMED_OUT => Err(handshake_timed_out()),
             // RFB 3.8 servers refuse a password with a reason of their own rather than as
             // "wrong password": once one was sent, ask again, with the server's words.
@@ -70,7 +70,7 @@ pub(super) async fn run(target: Target, link: &mut Link) -> Result<String> {
     sign_in(link, attempt, active).await
 }
 
-const CANCELLED: &str = "cancelled";
+const CANCELED: &str = "canceled";
 const TIMED_OUT: &str = "timed out";
 
 fn describe(err: &VncError) -> String {
@@ -116,7 +116,7 @@ async fn connect(
                 sent.store(true, Ordering::Release);
                 Ok(password)
             }
-            None => Err(VncError::General(CANCELLED.into())),
+            None => Err(VncError::General(CANCELED.into())),
         }
     };
     let handshake = async {

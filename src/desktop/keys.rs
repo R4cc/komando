@@ -152,7 +152,7 @@ fn function_key(key: &str) -> Option<Code> {
 
 /// The scancode of the key that types `c` in this computer's keyboard layout, so a shortcut
 /// lands on the same key on a remote desktop with the same layout (Ctrl+Z on a German keyboard
-/// is the key labelled Z, where a US keyboard has Y). Falls back to the key's place on a US
+/// is the key labeled Z, where a US keyboard has Y). Falls back to the key's place on a US
 /// keyboard when the layout can't say.
 fn scancode_for_char(c: char) -> Option<u16> {
     layout_scancode(c).or_else(|| us_scancode(c))

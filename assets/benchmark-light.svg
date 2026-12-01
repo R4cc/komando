@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 480" width="860" height="480" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="title desc">
 <title id="title">Komando, Windows Terminal, Tabby and MobaXterm benchmarks</title>
-<desc id="desc">Startup to visible window: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms; Memory, 1 idle SSH Session: Komando 29.7 MB, Windows Terminal 31.5 MB, Tabby 320 MB, MobaXterm 95.9 MB; Memory, 10 idle SSH Sessions: Komando 36.5 MB, Windows Terminal 132 MB, Tabby 384 MB, MobaXterm 140 MB; Print 1,000,000 coloured log lines: Komando 0.32 s, Windows Terminal 1.41 s, Tabby 3.67 s, MobaXterm 41.0 s. Lower is better. Bars are medians, whiskers the fastest and slowest run. Each panel has its own zero-based scale; a bar far beyond the others is cut off at the end of the axis.</desc>
+<desc id="desc">Startup to visible window: Komando 154 ms, Windows Terminal 233 ms, Tabby 705 ms, MobaXterm 676 ms; Memory, 1 idle SSH Session: Komando 29.7 MB, Windows Terminal 31.5 MB, Tabby 320 MB, MobaXterm 95.9 MB; Memory, 10 idle SSH Sessions: Komando 36.5 MB, Windows Terminal 132 MB, Tabby 384 MB, MobaXterm 140 MB; Print 1,000,000 colored log lines: Komando 0.32 s, Windows Terminal 1.41 s, Tabby 3.67 s, MobaXterm 41.0 s. Lower is better. Bars are medians, whiskers the fastest and slowest run. Each panel has its own zero-based scale; a bar far beyond the others is cut off at the end of the axis.</desc>
 <rect width="860" height="480" rx="12" fill="#ffffff"/>
 <text x="24" y="38" fill="#1f2328" font-size="17" font-weight="600">SSH terminals on Windows 11, lower is better</text>
 <rect x="24" y="58" width="12" height="12" rx="3" fill="#2a78d6"/>
@@ -92,7 +92,7 @@
 <path d="M142.00,416.00 H210.65 A4.00,4.00 0 0 1 214.65,420.00 V430.00 A4.00,4.00 0 0 1 210.65,434.00 H142.00 Z" fill="#eda100"><title>MobaXterm 26.6: median 140 MB, range 140 MB to 140 MB, 15 samples</title></path>
 <g stroke="#1f2328" stroke-width="1.5" stroke-linecap="round" opacity="0.85"><line x1="214.65" y1="425.0" x2="214.83" y2="425.0"/><line x1="214.65" y1="421.0" x2="214.65" y2="429.0"/><line x1="214.83" y1="421.0" x2="214.83" y2="429.0"/></g>
 <text x="221.83" y="429.5" fill="#1f2328" font-size="12.5" font-weight="600" style="font-variant-numeric: tabular-nums">140 MB</text>
-<text x="444.0" y="306" fill="#1f2328" font-size="14" font-weight="600">Print 1,000,000 coloured log lines <tspan fill="#59636e" font-weight="400">(s)</tspan></text>
+<text x="444.0" y="306" fill="#1f2328" font-size="14" font-weight="600">Print 1,000,000 colored log lines <tspan fill="#59636e" font-weight="400">(s)</tspan></text>
 <line x1="562.0" y1="320" x2="562.0" y2="440" stroke="#c8d1da" stroke-width="1"/>
 <text x="562.0" y="456" text-anchor="middle" fill="#59636e" font-size="11" style="font-variant-numeric: tabular-nums">0</text>
 <line x1="614.0" y1="320" x2="614.0" y2="440" stroke="#eaeef2" stroke-width="1"/>

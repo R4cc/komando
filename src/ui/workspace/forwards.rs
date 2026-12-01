@@ -134,7 +134,7 @@ impl Workspace {
             (Some(project), SessionKind::Ssh { host_id }) => Some((project.to_string(), host_id.clone())),
             _ => None,
         };
-        let host_name = host.as_ref().and_then(|(_, h)| self.library.host(h)).map(|h| h.name.clone()).unwrap_or_else(|| "server".into());
+        let host_name = host.as_ref().and_then(|(_, h)| self.library.host(h)).map(|h| h.name.clone()).unwrap_or_else(|| "Server".into());
         let p = cx.global::<crate::theme::Appearance>().app;
         let ws = cx.entity().downgrade();
         // Read now: the menu's builder must not read the Workspace (see `nav::open_row_menu`).

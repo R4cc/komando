@@ -39,8 +39,8 @@ jobs:
           # Part of the cache key. Change it when the cached profile changes: an exact key hit
           # never saves a new cache, so a stale one would be rebuilt from scratch every run.
           prefix-key: v2-ci
-      # Compile Komando without optimisation for quick feedback. Dependencies retain the dev
-      # profile's optimisations, and both commands share the same profile and cache.
+      # Compile Komando without optimization for quick feedback. Dependencies retain the dev
+      # profile's optimizations, and both commands share the same profile and cache.
       - name: Build
         run: cargo build --profile ci --locked --timings
       # The integration suites that need nothing but the test process: each runs its own SSH
@@ -149,7 +149,7 @@ jobs:
       - name: Test
         run: cargo test --profile ci --locked --lib --test sign_in --test agent --test forwards --test latency
 
-  # A crate whose licence can't be listed would otherwise first fail the release.
+  # A crate whose license can't be listed would otherwise first fail the release.
   notices:
     name: Third-party notices
     runs-on: ubuntu-latest

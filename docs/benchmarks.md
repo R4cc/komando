@@ -42,7 +42,7 @@ throughput in MB/s. Ranges are the fastest and slowest single sample.
 | Memory, 10 idle SSH Sessions | **36.5 MB** | 131.6 MB | 383.8 MB | 139.7 MB |
 | Range, 15 samples | 36.2–37.1 MB | 130.3–132.4 MB | 378.3–386.0 MB | 139.7–140.1 MB |
 | Processes, 1 / 10 Sessions | **1 / 1** | 3 / 21 | 5 / 5 | 7 / 16 |
-| 1,000,000 coloured log lines, median of 10 | **0.317 s** | 1.410 s | 3.669 s | 41.01 s |
+| 1,000,000 colored log lines, median of 10 | **0.317 s** | 1.410 s | 3.669 s | 41.01 s |
 | Range | 0.294–0.411 s | 1.253–1.883 s | 3.641–3.900 s | 40.43–48.42 s |
 | Throughput, median | **318 MB/s** | 71.5 MB/s | 27.5 MB/s | 2.5 MB/s |
 
@@ -89,7 +89,7 @@ four 46.2–48.4 s.
   launch medians. Sessions are idle with just the fixture prompt, not full Scrollbacks. MB means
   **1,000,000 bytes**. Shared pages, GPU memory and the server are excluded.
 - **Throughput:** ten consecutive runs in one visible SSH Session, with a three-second pause
-  before each. Each prints the same **1,000,000 coloured log lines, 100,778,552 bytes**,
+  before each. Each prints the same **1,000,000 colored log lines, 100,778,552 bytes**,
   pre-rendered in blocks of 600 lines outside the timer. The server writes each block, waits for
   SSH flow control, then sends `CSI 6 n`; timing stops when the cursor-position reply arrives,
   which the terminal sends after reading the last line. In Windows Terminal the reply comes back
@@ -213,7 +213,7 @@ again then; the README showed its 2026-11-13 figures from the last section below
 | Warm launch to visible window, median | 203 ms | 687 ms |
 | Private working set, 1 idle SSH Session | 29.7 MB | 319.6 MB |
 | Private working set, 10 idle SSH Sessions | 36.5 MB | 380.8 MB |
-| 1,000,000 coloured log lines, median | 0.367 s | 3.729 s |
+| 1,000,000 colored log lines, median | 0.367 s | 3.729 s |
 
 The [raw trials](performance/2026-11-18/results.json),
 [environment](performance/2026-11-18/environment.json) and
@@ -230,7 +230,7 @@ figures are not directly comparable with the 0.8.4 run above.
 | Warm launch to visible window, median | 187 ms | 725 ms |
 | Private working set, 1 idle SSH Session | 23.5 MB | 318.7 MB |
 | Private working set, 10 idle SSH Sessions | 28.3 MB | 382.8 MB |
-| 1,000,000 coloured log lines, median | 0.808 s | 4.189 s |
+| 1,000,000 colored log lines, median | 0.808 s | 4.189 s |
 
 The [raw trials](performance/2026-11-14/results.json),
 [environment](performance/2026-11-14/environment.json) and
@@ -301,7 +301,7 @@ Everything is in that one file: the SSH and SFTP client, the fonts and the icons
 
 #### Throughput: where Windows Terminal is ahead
 
-The server printed 1,000,000 coloured log lines (95.6 MB) as fast as the terminal would take them,
+The server printed 1,000,000 colored log lines (95.6 MB) as fast as the terminal would take them,
 three runs each:
 
 | | Median | MB/s |

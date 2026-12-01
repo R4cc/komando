@@ -1,4 +1,4 @@
-# cargo-deny's checks of the dependency tree, run in CI (.github/workflows/ci.yml).
+# cargo-deny's checks of the dependency tree, run in CI (.github/workflows/dependencies.yml).
 # Run them locally with `cargo deny --locked check`.
 
 [graph]
@@ -22,7 +22,7 @@ ignore = [
 ]
 
 [licenses]
-# Permissive licences, and MPL-2.0 (file-level copyleft: changes to those files stay open).
+# Permissive licenses, and MPL-2.0 (file-level copyleft: changes to those files stay open).
 allow = [
     "0BSD",
     "Apache-2.0",
@@ -42,7 +42,7 @@ allow = [
 ]
 
 [licenses.private]
-# Komando itself (publish = false, under its own PolyForm licence).
+# Komando itself (publish = false, under its own PolyForm license).
 ignore = true
 
 [bans]

@@ -1,6 +1,6 @@
 name: Dependencies
 
-# cargo-deny's checks (deny.toml): known vulnerabilities, yanked crates, licences and sources.
+# cargo-deny's checks (deny.toml): known vulnerabilities, yanked crates, licenses and sources.
 # New advisories appear without any change here, so this also runs weekly rather than failing
 # unrelated pushes on the day one is published.
 on:

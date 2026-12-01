@@ -59,7 +59,7 @@ fn prompts() -> &'static [Regex] {
     })
 }
 
-/// Colour and cursor sequences, which a prompt may carry but the patterns don't expect.
+/// Color and cursor sequences, which a prompt may carry but the patterns don't expect.
 fn escapes() -> &'static Regex {
     static ESCAPES: OnceLock<Regex> = OnceLock::new();
     ESCAPES.get_or_init(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap())
@@ -158,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn recognises_sudo_prompts_for_the_signed_in_user() {
+    fn recognizes_sudo_prompts_for_the_signed_in_user() {
         for prompt in [
             "[sudo] password for ana: ",
             "[sudo] Passwort für ana: ",
@@ -180,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_prompt_split_across_chunks_and_with_colours() {
+    fn finds_a_prompt_split_across_chunks_and_with_colors() {
         let mut s = sudo();
         assert!(!s.output_shown(b"output\r\n[sudo] pass"));
         assert!(s.output_shown(b"word for ana: "));

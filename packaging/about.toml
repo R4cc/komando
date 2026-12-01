@@ -1,6 +1,6 @@
 # cargo-about's settings for THIRD-PARTY-NOTICES.txt, which ships with every release (see
-# packaging/third-party-notices.sh). The accepted licences match deny.toml's `allow`, so a crate
-# under any other licence fails CI there before it gets here.
+# packaging/third-party-notices.sh). The accepted licenses match deny.toml's `allow`, so a crate
+# under any other license fails CI there before it gets here.
 accepted = [
     "0BSD",
     "Apache-2.0",
@@ -23,5 +23,5 @@ targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-
 # Only what is built into the program.
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
-# Komando itself is under its own licence, LICENSE.
+# Komando itself is under its own license, LICENSE.
 private = { ignore = true }

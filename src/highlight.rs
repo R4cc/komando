@@ -1,4 +1,4 @@
-//! Highlighting: colour text in terminal output that matches keyword rules.
+//! Highlighting: color text in terminal output that matches keyword rules.
 //!
 //! The file format is Tabby's highlight-set format, so sets can be moved between Tabby and
 //! Komando unchanged: `{ "id", "name", "keywords": [ { "text", "isRegExp", ... } ] }`.
@@ -6,13 +6,13 @@
 //! object; import accepts a set object or an array of sets.
 //!
 //! Matching rules:
-//! - Rules apply in order and the first rule to colour a character wins, so put specific
+//! - Rules apply in order and the first rule to color a character wins, so put specific
 //!   rules ("WARNING", "Active: inactive") before general ones ("WARN", "Active").
 //! - Plain text matches anywhere in the line; `isRegExp` uses Rust regex syntax, which
 //!   covers the common JavaScript syntax but not look-around or back-references. Rules that
 //!   don't compile are skipped and reported.
 //! - With `isMatchGroup`, only the capture group named in `matchGroup` (number or name) is
-//!   coloured.
+//!   colored.
 //! - Matching is per screen row.
 
 use std::fs;
@@ -31,7 +31,7 @@ pub const FILE: &str = "highlights.json";
 /// of sets, which counts as version 1.
 pub const VERSION: DataVersion = 1;
 const DEFAULT_SET: &str = include_str!("../assets/highlights/default.json");
-/// Kept only to recognise saved, unedited copies when upgrading the bundled rules.
+/// Kept only to recognize saved, unedited copies when upgrading the bundled rules.
 const LEGACY_DEFAULT_SET: &str = include_str!("../assets/highlights/legacy-default.json");
 const MUTED_DEFAULT_SET: &str = include_str!("../assets/highlights/muted-default.json");
 
@@ -83,7 +83,7 @@ impl Keyword {
         self.is_case_sensitive.unwrap_or(false)
     }
 
-    /// The foreground colour this rule sets, if any. A colour without an explicit
+    /// The foreground color this rule sets, if any. A color without an explicit
     /// `foreground` flag counts as on.
     pub fn fg(&self) -> Option<Rgb8> {
         if self.foreground.unwrap_or(self.foreground_color.is_some()) {
@@ -93,17 +93,17 @@ impl Keyword {
         }
     }
 
-    /// The custom background colour this rule fills its match with, if it has one and the
+    /// The custom background color this rule fills its match with, if it has one and the
     /// fill is on.
     pub fn bg(&self) -> Option<Rgb8> {
         match self.fill() {
-            Fill::Colour(c) => Some(c),
+            Fill::Color(c) => Some(c),
             _ => None,
         }
     }
 
     /// What the rule puts behind its match. Stored as Tabby does, `background` and
-    /// `backgroundColor`: on with no colour is a tint of the text colour. Off keeps any colour
+    /// `backgroundColor`: on with no color is a tint of the text color. Off keeps any color
     /// chosen, so turning the fill back on brings it back.
     pub fn fill(&self) -> Fill {
         if !self.background.unwrap_or(false) {
@@ -111,21 +111,21 @@ impl Keyword {
         }
         match self.background_color.as_deref().map(str::trim) {
             None | Some("") => Fill::Tint,
-            Some(value) => parse_hex(value).map_or(Fill::Off, Fill::Colour),
+            Some(value) => parse_hex(value).map_or(Fill::Off, Fill::Color),
         }
     }
 
-    /// How the rule draws its match on a dark or light terminal. Without a fill the text colour
-    /// is made readable on the terminal (`readable_on`). A tint is the text colour's own hue,
-    /// quiet, behind text lifted or deepened until it reads on it. A colour of the user's own
-    /// is kept as chosen, under the rule's text colour if that reads on it (3:1), otherwise
+    /// How the rule draws its match on a dark or light terminal. Without a fill the text color
+    /// is made readable on the terminal (`readable_on`). A tint is the text color's own hue,
+    /// quiet, behind text lifted or deepened until it reads on it. A color of the user's own
+    /// is kept as chosen, under the rule's text color if that reads on it (3:1), otherwise
     /// black or white: red on a red fill would hide the match it marks.
     pub fn display(&self, dark: bool) -> Style {
         let fg = self.fg();
         let bold = self.bold.unwrap_or(false);
         match self.fill() {
             Fill::Off => Style { fg: fg.map(|c| readable_on(c, dark)), bg: None, bold },
-            Fill::Colour(bg) => {
+            Fill::Color(bg) => {
                 let fg = fg.filter(|c| contrast(*c, bg) >= 3.0).unwrap_or_else(|| text_on(bg));
                 Style { fg: Some(fg), bg: Some(bg), bold }
             }
@@ -141,12 +141,12 @@ impl Keyword {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fill {
     Off,
-    /// A quiet shade of the rule's text colour (see `tint`).
+    /// A quiet shade of the rule's text color (see `tint`).
     Tint,
-    Colour(Rgb8),
+    Color(Rgb8),
 }
 
-/// The colours of the bundled set, by what they mean there, offered first in the rule editor.
+/// The colors of the bundled set, by what they mean there, offered first in the rule editor.
 pub const SWATCHES: [(&str, &str); 6] = [
     ("#FF4D4F", "Failure"),
     ("#FFAA00", "Warning"),
@@ -163,13 +163,13 @@ pub struct RuleDraft {
     pub text: String,
     pub regex: bool,
     pub case_sensitive: bool,
-    /// Regex only: colour just this capture group, by number or name. Empty colours the whole match.
+    /// Regex only: color just this capture group, by number or name. Empty colors the whole match.
     pub group: String,
-    /// `#rgb` or `#rrggbb`; `None` (or empty) leaves the text colour alone.
+    /// `#rgb` or `#rrggbb`; `None` (or empty) leaves the text color alone.
     pub foreground: Option<String>,
     /// Fill behind the match.
     pub fill: bool,
-    /// The fill's colour; `None` (or empty) tints it with the text colour. Kept while the fill
+    /// The fill's color; `None` (or empty) tints it with the text color. Kept while the fill
     /// is off.
     pub background: Option<String>,
     pub bold: bool,
@@ -216,14 +216,14 @@ impl RuleDraft {
                 return Err(format!("The pattern has no group {group}. Number groups from 1, or name one with (?P<name>…)."));
             }
         }
-        let colour = |value: Option<&str>, what: &str| match value.map(str::trim).filter(|v| !v.is_empty()) {
+        let color = |value: Option<&str>, what: &str| match value.map(str::trim).filter(|v| !v.is_empty()) {
             None => Ok(None),
-            Some(v) => parse_hex(v).map(Some).ok_or_else(|| format!("{what} must be a hex colour such as #FF4D4F.")),
+            Some(v) => parse_hex(v).map(Some).ok_or_else(|| format!("{what} must be a hex color such as #FF4D4F.")),
         };
-        let fg = colour(self.foreground.as_deref(), "Text colour")?;
-        let bg = colour(self.background.as_deref(), "Fill colour")?;
+        let fg = color(self.foreground.as_deref(), "Text color")?;
+        let bg = color(self.background.as_deref(), "Fill color")?;
         if fg.is_none() && !self.fill && !self.bold {
-            return Err("Choose a text colour, a fill or bold: without one the rule colours nothing.".into());
+            return Err("Choose a text color, a fill or bold: without one the rule colors nothing.".into());
         }
 
         let mut kw = base.cloned().unwrap_or_else(|| Keyword {
@@ -257,7 +257,7 @@ impl RuleDraft {
             }
         }
         kw.background = keep(kw.background, self.fill);
-        // The colour as stored unless it changed: an unreadable one (Tabby writes "0") stays.
+        // The color as stored unless it changed: an unreadable one (Tabby writes "0") stays.
         if kw.background_color.as_deref().and_then(parse_hex) != bg {
             kw.background_color = bg.map(long_hex);
         }
@@ -286,7 +286,7 @@ pub struct Rgb8 {
     pub b: u8,
 }
 
-/// `#rgb` or `#rrggbb`. Anything else (Tabby sometimes stores "0") means no colour.
+/// `#rgb` or `#rrggbb`. Anything else (Tabby sometimes stores "0") means no color.
 pub fn parse_hex(value: &str) -> Option<Rgb8> {
     let hex = value.trim().strip_prefix('#')?;
     let expand = |c: u8| c * 17;
@@ -333,7 +333,7 @@ pub struct RuleSource {
     pub index: usize,
 }
 
-/// The rule that colours a spot of a line, and the text it colours there.
+/// The rule that colors a spot of a line, and the text it colors there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuleHit {
     pub source: RuleSource,
@@ -353,7 +353,7 @@ pub struct Highlighter {
     rules: Vec<Rule>,
     /// Rules that could not be used, with the reason (shown in the Highlights panel).
     pub skipped: Vec<(String, String)>,
-    /// Also colour full-screen programs (the alternate screen). Off, vim and htop are left alone.
+    /// Also color full-screen programs (the alternate screen). Off, vim and htop are left alone.
     pub full_screen: bool,
 }
 
@@ -425,8 +425,8 @@ impl Highlighter {
         Self::compile(keywords, true)
     }
 
-    /// The rule whose colour shows at byte `at` of `line` (the first one that covers it, as
-    /// when painting), with the text it matched there. `None` when nothing colours it, or the
+    /// The rule whose color shows at byte `at` of `line` (the first one that covers it, as
+    /// when painting), with the text it matched there. `None` when nothing colors it, or the
     /// rule came from no set.
     pub fn rule_at(&self, line: &str, at: usize) -> Option<RuleHit> {
         let set = self.set.as_ref()?;
@@ -455,8 +455,8 @@ impl Highlighter {
         self.match_styles(line, |rule| rule.style, &mut out).then_some(out)
     }
 
-    /// Colours adjusted once when rules compile, rather than for every matched character
-    /// on every repaint. Rules with their own background retain their original colours.
+    /// Colors adjusted once when rules compile, rather than for every matched character
+    /// on every repaint. Rules with their own background retain their original colors.
     pub fn styles_for_background(&self, line: &str, dark: bool) -> Option<Vec<Option<Style>>> {
         let mut out = Vec::new();
         self.styles_for_background_into(line, dark, &mut out).then_some(out)
@@ -491,7 +491,7 @@ impl Highlighter {
 }
 
 impl Rule {
-    /// Each stretch of `line` this rule colours, as byte ranges.
+    /// Each stretch of `line` this rule colors, as byte ranges.
     fn spans(&self, line: &str, mut each: impl FnMut(usize, usize)) {
         match &self.group {
             Group::Whole => {
@@ -706,13 +706,13 @@ pub fn merge(existing: &mut Vec<HighlightSet>, imported: Vec<HighlightSet>) -> (
     (added, replaced)
 }
 
-/// Rule colours are picked for some background, not necessarily ours. Each is stepped until its
-/// luminance passes a fixed threshold: on a light terminal very light colours (#00FF00,
-/// #FFD700) are darkened, on a dark one very dark colours (#0000FF) are lightened. Colours that
+/// Rule colors are picked for some background, not necessarily ours. Each is stepped until its
+/// luminance passes a fixed threshold: on a light terminal very light colors (#00FF00,
+/// #FFD700) are darkened, on a dark one very dark colors (#0000FF) are lightened. Colors that
 /// already pass are left as they are. The thresholds were chosen for the bundled backgrounds;
 /// contrast against the actual background isn't computed here.
 ///
-/// Darkening keeps the colour's hue and lifts its chroma (in OKLCH): scaling the channels
+/// Darkening keeps the color's hue and lifts its chroma (in OKLCH): scaling the channels
 /// alone turned the pale information blue into slate and amber into olive.
 pub fn readable_on(color: Rgb8, dark_background: bool) -> Rgb8 {
     let luminance = |c: Rgb8| {
@@ -727,7 +727,7 @@ pub fn readable_on(color: Rgb8, dark_background: bool) -> Rgb8 {
         if dark_background {
             // On the bundled backgrounds this gives 4.5:1 on dark Themes and Default. Brighter
             // Terminal Colors (Nord, One Half Dark, Dracula) get at least 3.75:1: more lift
-            // would wash out red and amber. default_colours_read_on_every_terminal_theme
+            // would wash out red and amber. default_colors_read_on_every_terminal_theme
             // checks the bundled rules against them.
             if luminance(c) >= 0.27 {
                 break;
@@ -744,7 +744,7 @@ pub fn readable_on(color: Rgb8, dark_background: bool) -> Rgb8 {
 }
 
 /// `color` darkened in OKLCH until `dark_enough`, its hue kept and its chroma lifted by 40%
-/// (as far as sRGB allows), so a darker colour still reads as that colour.
+/// (as far as sRGB allows), so a darker color still reads as that color.
 fn darken_vivid(color: Rgb8, dark_enough: impl Fn(Rgb8) -> bool) -> Rgb8 {
     if dark_enough(color) {
         return color;
@@ -764,8 +764,8 @@ fn darken_vivid(color: Rgb8, dark_enough: impl Fn(Rgb8) -> bool) -> Rgb8 {
 /// A tint behind a match, and the text on it: `text`'s hue at low chroma, dark on a dark
 /// terminal and pale on a light one, so the match reads as marked without shouting. The text
 /// keeps its hue and chroma, its lightness moved (lifted on dark, deepened on light) until it
-/// reads at 4.5:1 on the tint. With no text colour the tint is neutral and the terminal's own
-/// text colour, which already reads on it, is kept.
+/// reads at 4.5:1 on the tint. With no text color the tint is neutral and the terminal's own
+/// text color, which already reads on it, is kept.
 pub fn tint(text: Option<Rgb8>, dark: bool) -> (Rgb8, Option<Rgb8>) {
     let (lightness, chroma, hue) = text.map(oklch).unwrap_or((0.7, 0., 0.));
     let fill = if dark {
@@ -799,14 +799,14 @@ fn linear(v: u8) -> f32 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
-/// WCAG 2 contrast ratio of two colours.
+/// WCAG 2 contrast ratio of two colors.
 fn contrast(a: Rgb8, b: Rgb8) -> f32 {
     let luminance = |c: Rgb8| 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
     let (a, b) = (luminance(a), luminance(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// A colour as OKLCH: lightness, chroma, hue in radians.
+/// A color as OKLCH: lightness, chroma, hue in radians.
 fn oklch(color: Rgb8) -> (f32, f32, f32) {
     let (r, g, b) = (linear(color.r), linear(color.g), linear(color.b));
     let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_99 * b).cbrt();
@@ -818,7 +818,7 @@ fn oklch(color: Rgb8) -> (f32, f32, f32) {
     (lightness, (a * a + b * b).sqrt(), b.atan2(a))
 }
 
-/// The sRGB colour nearest to an OKLCH one: its chroma lowered until it fits the gamut.
+/// The sRGB color nearest to an OKLCH one: its chroma lowered until it fits the gamut.
 fn from_oklch(lightness: f32, chroma: f32, hue: f32) -> Rgb8 {
     let to_srgb = |v: f32| {
         let v = v.clamp(0.0, 1.0);
@@ -888,7 +888,7 @@ mod tests {
         }
     }
 
-    /// The rewritten bundled rules compile, use the fast engine, and colour ASCII text exactly as
+    /// The rewritten bundled rules compile, use the fast engine, and color ASCII text exactly as
     /// the rules as written do.
     #[test]
     fn ascii_word_boundaries_match_the_same_on_ascii_text() {
@@ -1031,7 +1031,7 @@ mod tests {
     }
 
     #[test]
-    fn default_colours_read_on_every_terminal_theme() {
+    fn default_colors_read_on_every_terminal_theme() {
         let sets = parse(DEFAULT_SET).unwrap();
         let themes = crate::theme::DARK_THEMES.iter().chain(crate::theme::LIGHT_THEMES.iter())
             .map(|t| (t.name, crate::theme::TerminalPalette::from_theme(t), 4.5));
@@ -1067,13 +1067,13 @@ mod tests {
             renamed.name = "My Linux rules".into();
             let mut toggled = original.clone();
             toggled.keywords[0].enabled = false;
-            let mut recoloured = original.clone();
-            recoloured.keywords[0].foreground_color = Some("#abcdef".into());
+            let mut recolored = original.clone();
+            recolored.keywords[0].foreground_color = Some("#abcdef".into());
             let mut reordered = original.clone();
             reordered.keywords.swap(0, 1);
             let mut imported = original.clone();
             imported.extra.insert("custom".into(), Value::Bool(true));
-            for modified in [renamed, toggled, recoloured, reordered, imported, bundled[0].clone()] {
+            for modified in [renamed, toggled, recolored, reordered, imported, bundled[0].clone()] {
                 save(&dir, std::slice::from_ref(&modified)).unwrap();
                 assert_eq!(load(&dir).0, vec![modified]);
             }
@@ -1156,7 +1156,7 @@ mod tests {
     }
 
     #[test]
-    fn match_group_colours_only_the_group() {
+    fn match_group_colors_only_the_group() {
         let mut k = kw(r"health:\s*(starting)", "#FFA500");
         k.is_reg_exp = Some(true);
         k.is_match_group = Some(true);
@@ -1229,7 +1229,7 @@ mod tests {
         assert_eq!(hit.source, RuleSource { set: "a".into(), index: 1 });
         assert_eq!(hit.matched, "failed");
         assert_eq!(h.rule_at(line, line.find("ok").unwrap()).unwrap().source, RuleSource { set: "b".into(), index: 1 });
-        assert_eq!(h.rule_at(line, 0), None, "nothing colours it");
+        assert_eq!(h.rule_at(line, 0), None, "nothing colors it");
         assert_eq!(Highlighter::new(&[kw("ok", "#fff")]).rule_at("ok", 0), None, "no set to point to");
     }
 
@@ -1238,7 +1238,7 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_becomes_a_rule_that_colours_what_it_describes() {
+    fn a_draft_becomes_a_rule_that_colors_what_it_describes() {
         let mut d = draft(r"status=(?P<code>\d+)");
         d.regex = true;
         d.group = "code".into();
@@ -1248,7 +1248,7 @@ mod tests {
         let h = Highlighter::new(&[rule]);
         let line = "exit status=137 now";
         let styles = h.styles(line).unwrap();
-        assert!(styles[line.find("status").unwrap()].is_none(), "only the group is coloured");
+        assert!(styles[line.find("status").unwrap()].is_none(), "only the group is colored");
         let s = styles[line.find("137").unwrap()].unwrap();
         assert_eq!(s.fg, parse_hex("#FF4D4F"));
         assert!(s.bold);
@@ -1262,9 +1262,9 @@ mod tests {
             (RuleDraft { regex: true, ..draft(r"(?<=x)y") }, "regular expression"),
             (RuleDraft { regex: true, group: "2".into(), ..draft("(a)") }, "no group 2"),
             (RuleDraft { regex: true, group: "name".into(), ..draft("(a)") }, "no group name"),
-            (RuleDraft { foreground: Some("red".into()), ..draft("x") }, "Text colour"),
-            (RuleDraft { fill: true, background: Some("#12".into()), ..draft("x") }, "Fill colour"),
-            (RuleDraft { foreground: None, ..draft("x") }, "colours nothing"),
+            (RuleDraft { foreground: Some("red".into()), ..draft("x") }, "Text color"),
+            (RuleDraft { fill: true, background: Some("#12".into()), ..draft("x") }, "Fill color"),
+            (RuleDraft { foreground: None, ..draft("x") }, "colors nothing"),
         ];
         for (d, expected) in cases {
             let err = d.build(None).unwrap_err();
@@ -1302,23 +1302,23 @@ mod tests {
         assert_eq!(edited.text, "new");
         assert!(!edited.enabled, "a switched-off rule stays off");
         assert_eq!(edited.extra.get("custom"), Some(&Value::Bool(true)));
-        assert_eq!(edited.fg(), None, "the removed text colour is off");
+        assert_eq!(edited.fg(), None, "the removed text color is off");
         assert_eq!(edited.bg(), parse_hex("#AABBCC"));
         assert_eq!(edited.background_color.as_deref(), Some("#AABBCC"), "stored in the long form");
     }
 
     #[test]
-    fn a_fill_is_off_a_tint_or_a_colour() {
+    fn a_fill_is_off_a_tint_or_a_color() {
         let mut rule = kw("x", "#FF4D4F");
         assert_eq!(rule.fill(), Fill::Off);
         rule.background = Some(true);
-        assert_eq!(rule.fill(), Fill::Tint, "on without a colour");
+        assert_eq!(rule.fill(), Fill::Tint, "on without a color");
         rule.background_color = Some("#123456".into());
-        assert_eq!(rule.fill(), Fill::Colour(parse_hex("#123456").unwrap()));
+        assert_eq!(rule.fill(), Fill::Color(parse_hex("#123456").unwrap()));
         rule.background = Some(false);
-        assert_eq!(rule.fill(), Fill::Off, "off keeps the colour for later");
+        assert_eq!(rule.fill(), Fill::Off, "off keeps the color for later");
         assert_eq!(rule.background_color.as_deref(), Some("#123456"));
-        // Tabby writes "0" for no colour; it never meant a fill.
+        // Tabby writes "0" for no color; it never meant a fill.
         rule.background = Some(true);
         rule.background_color = Some("0".into());
         assert_eq!(rule.fill(), Fill::Off);
@@ -1327,37 +1327,37 @@ mod tests {
     #[test]
     fn a_tint_reads_on_both_kinds_of_terminal() {
         for (hex, name) in SWATCHES {
-            let colour = parse_hex(hex).unwrap();
+            let color = parse_hex(hex).unwrap();
             for dark in [false, true] {
-                let (fill, text) = tint(Some(colour), dark);
+                let (fill, text) = tint(Some(color), dark);
                 let text = text.unwrap();
                 assert!(contrast(text, fill) >= 4.5, "{name}, dark={dark}: {:.2}", contrast(text, fill));
                 // Quiet: close to the terminal it sits on, so a line of matches isn't a wall.
                 let terminal = if dark { Rgb8 { r: 0x1e, g: 0x1e, b: 0x1e } } else { Rgb8 { r: 255, g: 255, b: 255 } };
                 assert!(contrast(fill, terminal) < 1.6, "{name}, dark={dark}: fill too loud");
-                // The same colour family: a chromatic swatch keeps its hue in the fill.
-                let ((_, c1, h1), (_, c2, h2)) = (oklch(colour), oklch(fill));
+                // The same color family: a chromatic swatch keeps its hue in the fill.
+                let ((_, c1, h1), (_, c2, h2)) = (oklch(color), oklch(fill));
                 if c1 > 0.05 && c2 > 0.02 {
                     let drift = (h1 - h2).abs().min(std::f32::consts::TAU - (h1 - h2).abs());
                     assert!(drift < 0.35, "{name}, dark={dark}: hue drifted {drift}");
                 }
             }
         }
-        // No text colour: a neutral fill under the terminal's own text.
+        // No text color: a neutral fill under the terminal's own text.
         let (fill, text) = tint(None, true);
         assert_eq!(text, None);
         assert!(fill.r == fill.g && fill.g == fill.b);
     }
 
     #[test]
-    fn text_on_a_colour_fill_stays_readable() {
+    fn text_on_a_color_fill_stays_readable() {
         let mut rule = kw("x", "#FF4D4F");
         rule.background = Some(true);
         rule.background_color = Some("#FF4D4F".into());
         let shown = rule.display(true);
         assert_ne!(shown.fg, rule.fg(), "red on red would hide the match");
         assert!(contrast(shown.fg.unwrap(), shown.bg.unwrap()) >= 3.0);
-        // A text colour that reads on the fill is kept as chosen.
+        // A text color that reads on the fill is kept as chosen.
         rule.background_color = Some("#123456".into());
         rule.foreground_color = Some("#00FF00".into());
         assert_eq!(rule.display(true).fg, parse_hex("#00FF00"));
@@ -1368,14 +1368,14 @@ mod tests {
         let mut rule = kw("x", "#FF4D4F");
         rule.background = Some(true);
         let d = RuleDraft::from_keyword(&rule);
-        assert!(d.fill && d.background.is_none(), "a tint has no colour of its own");
+        assert!(d.fill && d.background.is_none(), "a tint has no color of its own");
         assert_eq!(d.build(Some(&rule)).unwrap(), rule);
-        // A chosen colour survives switching the fill off and on.
-        let coloured = RuleDraft { background: Some("#123456".into()), ..d.clone() }.build(Some(&rule)).unwrap();
-        let off = RuleDraft { fill: false, ..RuleDraft::from_keyword(&coloured) }.build(Some(&coloured)).unwrap();
+        // A chosen color survives switching the fill off and on.
+        let colored = RuleDraft { background: Some("#123456".into()), ..d.clone() }.build(Some(&rule)).unwrap();
+        let off = RuleDraft { fill: false, ..RuleDraft::from_keyword(&colored) }.build(Some(&colored)).unwrap();
         assert_eq!(off.fill(), Fill::Off);
         let on = RuleDraft { fill: true, ..RuleDraft::from_keyword(&off) }.build(Some(&off)).unwrap();
-        assert_eq!(on.fill(), Fill::Colour(parse_hex("#123456").unwrap()));
+        assert_eq!(on.fill(), Fill::Color(parse_hex("#123456").unwrap()));
         // A fill alone is enough for a rule.
         assert!(RuleDraft { foreground: None, fill: true, ..draft("x") }.build(None).is_ok());
     }
@@ -1399,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    fn colours_are_adjusted_to_read_on_the_terminal() {
+    fn colors_are_adjusted_to_read_on_the_terminal() {
         let lime = parse_hex("#00FF00").unwrap();
         assert_eq!(readable_on(lime, true), lime);
         let adjusted = readable_on(lime, false);

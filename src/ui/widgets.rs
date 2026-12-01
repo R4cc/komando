@@ -79,7 +79,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Bu
     button_shell(id, kind, p).0.aria_label(label.clone()).child(label)
 }
 
-/// A text button with a leading icon, drawn in the label's colour.
+/// A text button with a leading icon, drawn in the label's color.
 pub fn icon_text_button(
     id: impl Into<ElementId>,
     icon: &str,
@@ -92,7 +92,7 @@ pub fn icon_text_button(
     el.aria_label(label.clone()).gap(px(8.)).child(icon_el(icon, 15., fg)).child(label)
 }
 
-/// A button's surface without its content, and the colour its content is drawn in.
+/// A button's surface without its content, and the color its content is drawn in.
 fn button_shell(id: impl Into<ElementId>, kind: ButtonKind, p: AppPalette) -> (Stateful<gpui::Div>, Hsla) {
     let (bg, fg, hover, border) = match kind {
         ButtonKind::Primary => (p.brand, p.on_brand, p.interactive_surface(p.brand, p.on_brand, false), None),
@@ -125,12 +125,12 @@ fn button_shell(id: impl Into<ElementId>, kind: ButtonKind, p: AppPalette) -> (S
     (el, fg)
 }
 
-/// A labelled tick box in a dialog. It is a Tab stop: Space toggles it and keeps the focus
+/// A labeled tick box in a dialog. It is a Tab stop: Space toggles it and keeps the focus
 /// there, so Tab carries on to the next control. `toggle` gets `true` when the mouse did it.
 ///
 /// gpui turns Space or Enter released on a focused element into a keyboard click, so this
 /// handles no keys itself: doing so would toggle once on key down and back on key up.
-pub fn labelled_checkbox(
+pub fn labeled_checkbox(
     id: impl Into<ElementId>, label: &'static str, ticked: bool, p: AppPalette,
     toggle: impl Fn(bool, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<gpui::Div> {
@@ -230,8 +230,8 @@ pub fn icon_button_sized(
         .child(icon_el(icon, icon_size, if enabled { p.text_muted } else { disabled_color(p) }))
 }
 
-/// A hovered sidebar row's + or ⋯. It sits on the row's hover colour, so it lights up a step
-/// further than `icon_button` would (whose hover is that same colour), and its icon brightens.
+/// A hovered sidebar row's + or ⋯. It sits on the row's hover color, so it lights up a step
+/// further than `icon_button` would (whose hover is that same color), and its icon brightens.
 pub fn row_action_button(id: impl Into<ElementId>, icon: &str, p: AppPalette) -> Stateful<gpui::Div> {
     let id: ElementId = id.into();
     let group = SharedString::from(format!("row-action-{id}"));
@@ -393,7 +393,7 @@ impl gpui::RenderOnce for ShellArtwork {
     }
 }
 
-/// Whether an icon name is full-colour artwork rather than a Lucide icon drawn in one colour.
+/// Whether an icon name is full-color artwork rather than a Lucide icon drawn in one color.
 pub fn is_artwork(name: &str) -> bool {
     name.starts_with("shell:") || crate::icons::find(name).is_some()
 }
@@ -810,7 +810,7 @@ fn tracked(text: &str, size: f32, weight: FontWeight, tracking: f32, color: Hsla
         .children(text.chars().map(|c| div().child(c.to_string())))
 }
 
-/// A coloured square with an icon: how Projects and Hosts are told apart at a glance.
+/// A colored square with an icon: how Projects and Hosts are told apart at a glance.
 pub fn badge(icon: &str, color: Hsla, size: f32) -> impl IntoElement {
     let letter = icon.strip_prefix("letter:").map(|s| s.to_string());
     div()
@@ -822,7 +822,7 @@ pub fn badge(icon: &str, color: Hsla, size: f32) -> impl IntoElement {
         .rounded(px((size * 0.28).round()))
         .bg(color.opacity(0.16))
         .text_color(color)
-        // A shell's own icon is coloured already: shown as it is, without the tinted square.
+        // A shell's own icon is colored already: shown as it is, without the tinted square.
         .when(is_artwork(icon), |el| el.bg(gpui::transparent_black()))
         .map(|el| match letter {
             None if is_artwork(icon) => el.child(icon_el(icon, (size * 0.85).round(), color)),
@@ -834,7 +834,7 @@ pub fn badge(icon: &str, color: Hsla, size: f32) -> impl IntoElement {
         })
 }
 
-/// A small status dot: green connected, amber connecting, grey disconnected.
+/// A small status dot: green connected, amber connecting, gray disconnected.
 /// A keyboard shortcut as one small outlined chip with a segment per key, split by hairlines,
 /// the same everywhere: "Ctrl Shift K" and "Ctrl+Shift+K" both give Ctrl | Shift | K.
 pub fn keycaps(keys: &str, p: AppPalette) -> AnyElement {
@@ -856,7 +856,7 @@ pub fn keycaps(keys: &str, p: AppPalette) -> AnyElement {
                 .h_full()
                 .min_w(px(14.))
                 .px(px(4.))
-                // Centred on its default line, the text rendered about a pixel above the middle
+                // Centered on its default line, the text rendered about a pixel above the middle
                 // of the chip on Windows, so the capitals touched the top border. Pin the line to
                 // the space inside the border and start it a pixel lower.
                 .pt(px(2.))
