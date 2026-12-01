@@ -237,7 +237,7 @@ pub struct FileBrowser {
     select_after_load: Option<String>,
     /// Optional context-menu entries, set by the workspace from Settings.
     pub menu_extras: MenuExtras,
-    /// The Host has a terminal, for "Terminal here" to take there.
+    /// The Host has a terminal, for the menu's "Terminal here" to take there.
     pub terminal: bool,
     /// Goes up with every `connect` and `disconnected`, so the answer of a connection that was
     /// since replaced is ignored.
@@ -1814,15 +1814,6 @@ impl FileBrowser {
                 this.open_folder_menu(event.position(), window, cx);
                 cx.notify();
             })))
-            .when(self.terminal, |el| {
-                el.child(tool_button("sftp-terminal-here", "terminal", "Terminal here", self.cwd.is_some(), p).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        if let Some(cwd) = this.cwd.clone() {
-                            cx.emit(BrowserEvent::JumpTo(cwd));
-                        }
-                    }),
-                ))
-            })
             .into_any_element()
     }
 

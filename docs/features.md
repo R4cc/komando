@@ -40,7 +40,7 @@ clipboard and certificate checks. See [Remote desktops](remote-desktop.md).
 ## Files over SFTP
 
 - **Files in a tab of their own**, beside the host's terminal. Ctrl+Shift+E switches between
-  the two, and **Terminal here** takes the terminal to the folder you're in.
+  the two, and **Terminal here** in a file's or folder's right-click menu takes the terminal there.
 - **SFTP-only servers too.** Files sign in on their own, without a shell, so servers that allow
   only SFTP work. Switch the terminal off for such a host.
 - **Upload and download** files and whole folders, or drop them in from Explorer or your file

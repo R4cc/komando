@@ -50,8 +50,8 @@ Key, passwords) and once it drops; the File Browser fills the pane while it is c
   navigation has no Session rows to step into.
 - Split View and a Remote Desktop's own window are dragged from tabs, as they were from rows.
 - The File Browser beside the terminal is gone, and with it its width setting. Ctrl+Shift+E
-  switches between a Host's terminal and its files. "Terminal here" in the files takes the
-  Host's terminal to that folder: `cd` at its prompt, or typed after sign-in when it connects.
+  switches between a Host's terminal and its files. "Terminal here" in a file's or folder's
+  menu takes the Host's terminal to that folder: `cd` at its prompt, or typed after sign-in when it connects.
 - Port Forwards, Agent Forwarding, Startup Commands and Command History belong to the terminal,
   so a Files Session opens none of them. A Remote Desktop through SSH may tunnel through either
   connection, so it works for a Host that offers Files but no terminal.

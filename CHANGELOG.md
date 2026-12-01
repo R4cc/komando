@@ -13,8 +13,8 @@ All notable changes to Komando are listed here. The format follows
   session is open, so switching between a host's terminal, files and desktop is one click. **+**
   opens another session or sets up a type the host doesn't have yet.
 - **Files as a session of their own.** A host's files open in their own tab and connect on their
-  own, without a shell, so servers that allow only SFTP work too. **Terminal here** takes the
-  host's terminal to the folder you're in.
+  own, without a shell, so servers that allow only SFTP work too. **Terminal here** in a file's
+  or folder's right-click menu takes the host's terminal there.
 - **Sessions settings per host.** **Edit host… → Sessions** switches the terminal, files, RDP
   and VNC on or off, and sets which a click on the host opens. A host can have only files, or
   only a remote desktop.
