@@ -64,6 +64,7 @@ impl TerminalView {
                                 Some(route) if !route.is_finished() => route.fail(reason.clone()),
                                 _ => self.route = None,
                             }
+                            self.make_room_for_notice();
                         }
                         Status::Connected => {
                             self.was_connected = true;

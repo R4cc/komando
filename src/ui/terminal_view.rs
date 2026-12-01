@@ -772,6 +772,9 @@ impl TerminalView {
                 self.forwards.clear();
             }
             self.status = status;
+            if self.is_disconnected() {
+                self.make_room_for_notice();
+            }
             cx.emit(TerminalEvent::Changed);
         }
         cx.notify();

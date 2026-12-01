@@ -473,8 +473,9 @@ impl TerminalView {
         let failed = !self.was_connected && reason != crate::session::CLOSED_BY_USER;
         // An SSH connection: its log above has the exact reason, and its Host can be edited.
         let said = self.tells_end;
-        // Right under the last line of output, where the failure is read, unless that is
-        // too far down to fit: then at the bottom. It scrolls with the output, and is gone
+        // Right under the last line of output, where the failure is read: the output moved
+        // up to make room when it was shown (see `make_room_for_notice`). Only a terminal
+        // too short for it puts it at the bottom. It scrolls with the output, and is gone
         // while the end of the output is scrolled out of view, so it never covers the history.
         let (_, line_h) = self.cell.get();
         let (cursor_row, screen_lines) = {
@@ -482,7 +483,7 @@ impl TerminalView {
             (cursor_cell(&*term).map(|(_, row)| row as f32), term.screen_lines() as f32)
         };
         let cursor_line = cursor_row?;
-        let under_output = cursor_line < screen_lines - 6.;
+        let under_output = (screen_lines - cursor_line) * line_h + PADDING_Y >= NOTICE_HEIGHT;
         // What happened, in a few words, then where: the log line above keeps the exact reason.
         let heading = match (failed, self.status.timed_out(), said) {
             (false, ..) => "Disconnected",
@@ -562,7 +563,7 @@ impl TerminalView {
                 .right(px(PADDING_X))
                 .map(|el| {
                     if under_output {
-                        el.top(px(PADDING_Y + cursor_line * line_h + 14.))
+                        el.top(px(PADDING_Y + cursor_line * line_h + NOTICE_GAP))
                     } else {
                         el.bottom(px(16.))
                     }
@@ -571,6 +572,101 @@ impl TerminalView {
                 .child(notice)
                 .into_any_element(),
         )
+    }
+}
+
+/// The space from the top of the cursor's row to the notice under a dropped Session.
+const NOTICE_GAP: f32 = 14.;
+/// How much room the notice under a dropped Session takes from the top of the cursor's row:
+/// the gap, its heading, a line or two of detail and its buttons.
+const NOTICE_HEIGHT: f32 = 160.;
+
+impl TerminalView {
+    /// The notice under a dropped Session goes right under the last line of output. When
+    /// that is too close to the bottom for it, move the output up into the Scrollback, as
+    /// new lines would, so the notice never covers it.
+    pub(super) fn make_room_for_notice(&self) {
+        let (_, line_h) = self.cell.get();
+        if line_h <= 0. || self.route.is_some() {
+            return;
+        }
+        let rows = (NOTICE_HEIGHT / line_h).ceil() as usize;
+        make_room_below_cursor(&mut *self.term.lock(), rows);
+    }
+}
+
+/// Scroll the screen up so `rows` rows, the cursor's included, are free from the cursor
+/// down, keeping the cursor on the same line of text's next row. Lines scrolled off the top
+/// go into the Scrollback; an alternate screen, which has none, is left alone.
+fn make_room_below_cursor<T: alacritty_terminal::event::EventListener>(term: &mut Term<T>, rows: usize) {
+    if term.mode().contains(TermMode::ALT_SCREEN) {
+        return;
+    }
+    let screen = term.screen_lines();
+    let cursor = term.grid().cursor.point.line.0.max(0) as usize;
+    let free = screen.saturating_sub(cursor);
+    // Never past the top: what the cursor follows stays on screen.
+    let lift = rows.saturating_sub(free).min(cursor);
+    if lift == 0 {
+        return;
+    }
+    let below = screen - 1 - cursor;
+    let mut bytes = String::new();
+    if below > 0 {
+        bytes.push_str(&format!("\x1b[{below}B"));
+    }
+    bytes.push_str(&"\n".repeat(lift));
+    bytes.push_str(&format!("\x1b[{}A", below + lift));
+    let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+    parser.advance(term, bytes.as_bytes());
+}
+
+#[cfg(test)]
+mod notice_room_tests {
+    use super::make_room_below_cursor;
+    use crate::session::{EventProxy, GridSize, new_term};
+    use alacritty_terminal::grid::Dimensions as _;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    fn term_with(rows: u16, output: &str) -> crate::session::SharedTerm {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let term = new_term(GridSize { cols: 20, rows, cell_width: 8, cell_height: 18 }, 100, EventProxy::new(tx));
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *term.lock(), output.as_bytes());
+        term
+    }
+
+    #[test]
+    fn moves_output_at_the_bottom_up_into_the_scrollback() {
+        let output: String = (0..10).map(|i| format!("line {i}\r\n")).collect();
+        let term = term_with(10, &output);
+        let mut t = term.lock();
+        // Ten lines and their newlines fill the screen: the cursor is on the last row.
+        assert_eq!(t.grid().cursor.point.line.0, 9);
+        let history = t.grid().history_size();
+        make_room_below_cursor(&mut *t, 4);
+        assert_eq!(t.grid().cursor.point.line.0, 6, "four rows free from the cursor down");
+        assert_eq!(t.grid().history_size(), history + 3);
+        let last: String = (0..6).map(|c| t.grid()[alacritty_terminal::index::Line(5)][alacritty_terminal::index::Column(c)].c).collect();
+        assert_eq!(last, "line 9", "the last line of output sits right above the cursor");
+        assert_eq!(t.grid()[alacritty_terminal::index::Line(6)][alacritty_terminal::index::Column(0)].c, ' ');
+    }
+
+    #[test]
+    fn leaves_output_with_room_under_it_alone() {
+        let term = term_with(10, "one\r\ntwo\r\n");
+        let mut t = term.lock();
+        make_room_below_cursor(&mut *t, 4);
+        assert_eq!(t.grid().cursor.point.line.0, 2);
+        assert_eq!(t.grid().history_size(), 0);
+    }
+
+    #[test]
+    fn never_moves_the_cursor_past_the_top() {
+        let term = term_with(3, "a\r\nb\r\n");
+        let mut t = term.lock();
+        make_room_below_cursor(&mut *t, 10);
+        assert_eq!(t.grid().cursor.point.line.0, 0);
     }
 }
 

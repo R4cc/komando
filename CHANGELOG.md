@@ -6,6 +6,12 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The notice under a disconnected session no longer covers the last lines of output when they
+  reach the bottom of the terminal, such as after `sudo reboot`. The output moves up to make
+  room, and the notice sits right under it.
+
 ## [0.9.9] - 2026-12-01
 
 ### Changed
