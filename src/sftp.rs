@@ -688,7 +688,7 @@ impl Remote {
             Backend::Sftp(sftp) => {
                 !sftp.handle.is_closed()
                     && !sftp.receive_activity.is_closed()
-                    && sftp.paced.as_ref().is_none_or(|channel| !channel.receive_activity.is_closed())
+                    && sftp.paced.get().and_then(Option::as_ref).is_none_or(|channel| !channel.receive_activity.is_closed())
             }
             Backend::Ftp(_) => true,
         }
@@ -820,9 +820,8 @@ pub struct Sftp {
     budget: tokio::sync::Semaphore,
     /// Files the transfers on this connection may have open together.
     slots: tokio::sync::Semaphore,
-    /// The channel transfers read and write through; `None` if the server wouldn't open a
-    /// second one, and transfers then go through `sftp`.
-    paced: Option<PacedChannel>,
+    /// Opened by the first transfer. Cache a refusal so later transfers use `sftp` directly.
+    paced: Arc<tokio::sync::OnceCell<Option<PacedChannel>>>,
 }
 
 /// A second SFTP channel, for transfers whose reads and writes are paced by [`flow::Flow`].
@@ -1233,37 +1232,37 @@ impl Sftp {
             .await
             .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
             .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
-        // The download channel opens while the home folder is looked up.
-        let opening_paced = tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::open(&handle));
-        let (home, paced) = tokio::join!(sftp.canonicalize("."), opening_paced);
+        // The home folder and identity are independent. Open the primary channel first so
+        // a server with only one session slot gives it to SFTP, rather than to `id`.
+        let (home, who) = tokio::join!(
+            sftp.canonicalize("."),
+            tokio::time::timeout(Duration::from_secs(10), Self::exec_on(&handle, "id")),
+        );
         let home = home.unwrap_or_else(|_| "/".into());
-        let paced = match paced {
-            Ok(Ok(paced)) => Some(paced),
-            Ok(Err(err)) => {
-                log::warn!("Transfers share the SFTP channel: a second one did not open: {err:#}");
-                None
-            }
-            Err(_) => {
-                log::warn!("Transfers share the SFTP channel: a second one did not open in time");
-                None
-            }
+        let identity = match who {
+            Ok(Ok(out)) if out.code == Some(0) => Identity::parse_id(&out.stdout),
+            _ => Identity::default(),
         };
-        let mut remote = Sftp { sftp, receive_activity, handle, identity: Identity::default(), home, uploading: Mutex::default(), budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
+        Ok(Sftp {
+            sftp,
+            receive_activity,
+            handle,
+            identity,
+            home,
+            uploading: Mutex::default(),
+            budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
             slots: tokio::sync::Semaphore::new(PARALLEL),
-            paced,
-        };
-        // Who we are decides which files look inaccessible. Without it nothing is marked.
-        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), remote.exec("id")).await
-            && out.code == Some(0)
-        {
-            remote.identity = Identity::parse_id(&out.stdout);
-        }
-        Ok(remote)
+            paced: Arc::default(),
+        })
     }
 
     /// Run a command on the server (for what SFTP can't do: copying).
     pub async fn exec(&self, command: &str) -> Result<ExecOutput, OpError> {
-        let mut channel = self.handle.channel_open_session().await.map_err(|_| OpError::connection())?;
+        Self::exec_on(&self.handle, command).await
+    }
+
+    async fn exec_on(handle: &Handle<Client>, command: &str) -> Result<ExecOutput, OpError> {
+        let mut channel = handle.channel_open_session().await.map_err(|_| OpError::connection())?;
         channel.exec(true, command).await.map_err(|_| OpError::connection())?;
         let (mut stdout, mut stderr, mut code) = (Vec::new(), Vec::new(), None);
         loop {
@@ -1300,12 +1299,15 @@ impl Sftp {
     /// List a folder. Symlinks are followed to show what they point at.
     pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
         let path = self.canonicalize(path).await?;
-        let attrs = self.sftp.metadata(path.as_str()).await.map_err(|e| OpError::from(e).at(&path))?;
+        // Both requests use the resolved path. Let READDIR finish even if STAT fails so
+        // the library can close its directory handle, then keep STAT's error precedence.
+        let (attrs, read) = tokio::join!(self.sftp.metadata(path.as_str()), self.sftp.read_dir(path.as_str()));
+        let attrs = attrs.map_err(|e| OpError::from(e).at(&path))?;
         if !is_dir_mode(attrs.permissions) && attrs.permissions.is_some() {
             return Err(OpError::new(ErrorKind::Other, format!("Not a folder: {path}")));
         }
         let dir_access = access(&self.identity, attrs.permissions, attrs.uid, attrs.gid, true);
-        let read = self.sftp.read_dir(path.as_str()).await.map_err(|e| OpError::from(e).at(&path))?;
+        let read = read.map_err(|e| OpError::from(e).at(&path))?;
         let raw: Vec<(String, FileAttributes)> = entries(read).collect();
         // Look up where symlinks lead, a few at a time.
         let lookups: Vec<(String, bool)> =
@@ -1683,9 +1685,27 @@ impl Sftp {
         state.finish(attrs.permissions, progress).await
     }
 
+    async fn open_paced_channel(handle: &Handle<Client>) -> Option<PacedChannel> {
+        match tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::open(handle)).await {
+            Ok(Ok(paced)) => Some(paced),
+            Ok(Err(err)) => {
+                log::warn!("Transfers share the SFTP channel: a second one did not open: {err:#}");
+                None
+            }
+            Err(_) => {
+                log::warn!("Transfers share the SFTP channel: a second one did not open in time");
+                None
+            }
+        }
+    }
+
+    async fn paced_channel(&self) -> Option<&PacedChannel> {
+        self.paced.get_or_init(|| Self::open_paced_channel(&self.handle)).await.as_ref()
+    }
+
     /// Create a new remote file to upload to, on the paced channel if there is one.
     async fn create_upload(&self, path: &str) -> Result<Upload<'_>, OpError> {
-        let Some(channel) = &self.paced else {
+        let Some(channel) = self.paced_channel().await else {
             return self.create_file(path).await.map(|file| Upload::Plain(Box::new(file)));
         };
         let handle = channel.open_file(path, NEW_REMOTE_FILE).await?;
@@ -1694,7 +1714,7 @@ impl Sftp {
 
     /// Open a remote file to download, on the paced channel if there is one.
     async fn open_download(&self, path: &str, size: Option<u64>) -> Result<Download<'_>, OpError> {
-        let Some(channel) = &self.paced else {
+        let Some(channel) = self.paced_channel().await else {
             return self.sftp.open(path).await.map(|file| Download::Plain(Box::new(file), &self.receive_activity)).map_err(|e| OpError::from(e).at(path));
         };
         let handle = channel.open_file(path, OpenFlags::READ).await?;

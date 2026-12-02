@@ -465,8 +465,14 @@ impl LocalSshd {
     }
 
     fn connect(&self, hops: Vec<komando::session::ssh::Hop>, size: GridSize) -> Running {
+        self.connect_target(hops, size, false)
+    }
+
+    fn connect_target(&self, hops: Vec<komando::session::ssh::Hop>, size: GridSize, files_only: bool) -> Running {
         let (term, proxy, events) = Running::term(size);
-        let target = komando::session::ssh::Target { hops, known_hosts: self.dir.join("known_hosts"), forwards: vec![], ..Default::default() };
+        let target = komando::session::ssh::Target {
+            hops, known_hosts: self.dir.join("known_hosts"), files_only, ..Default::default()
+        };
         let sink = komando::session::ssh::spawn(target, size, term.clone(), proxy.clone());
         Running { term, proxy, sink, events, size, ended: false, hops: vec![] }
     }
@@ -596,6 +602,9 @@ fn compat_sftp_on_the_sessions_connection() {
         let get = |n: &str| listing.entries.iter().find(|e| e.name == n).unwrap().clone();
         assert!(get("logs").is_dir() && !get("logs").locked());
         assert!(!get("app.conf").locked());
+        let err = rm.list(&format!("{b}/app.conf")).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Other);
+        assert!(err.message.starts_with("Not a folder:"));
         if !root {
             assert!(get("secret.log").locked(), "{:?}", get("secret.log"));
             assert!(get("storage").locked());
@@ -696,6 +705,34 @@ fn compat_sftp_on_the_sessions_connection() {
     std::fs::set_permissions(base.join("storage"), std::fs::Permissions::from_mode(0o755)).unwrap();
     r.text("exit\r");
     r.wait("the session to end", |r| r.ended);
+}
+
+/// A server with a single session slot can browse and transfer over the primary channel.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_sftp_uses_one_channel_when_the_server_refuses_another() {
+    use komando::sftp::{self, Progress};
+
+    let sshd = LocalSshd::start_with("sftp-one-channel", 9, "ed25519", "MaxSessions 1\n").expect("sshd and ssh-keygen");
+    let source = sshd.dir.join("files");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("file"), b"content").unwrap();
+    let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+    let mut r = sshd.connect_target(vec![sshd.hop("local", "127.0.0.1")], size, true);
+    r.wait("sign-in", |r| r.hops.iter().any(|(_, step)| *step == HopStep::Done));
+    let remote = futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap();
+    assert!(remote.identity.uid.is_none());
+    let local = sshd.dir.join("local");
+    futures::executor::block_on(sftp::spawn(async move {
+        let listing = remote.list(source.to_str().unwrap()).await.unwrap();
+        let file = &listing.entries[0];
+        assert_eq!(file.name, "file");
+        let saved = remote.download(&file.path, &local, &Progress::default()).await.unwrap();
+        assert_eq!(std::fs::read(saved).unwrap(), b"content");
+        let saved = remote.download(source.to_str().unwrap(), &local, &Progress::default()).await.unwrap();
+        assert_eq!(std::fs::read(saved.join("file")).unwrap(), b"content");
+    })).unwrap();
+    r.sink.close();
 }
 
 /// Deterministic bytes that don't compress, so SSH compression can't flatter the numbers.
