@@ -2083,15 +2083,31 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
                 return Err(std::io::ErrorKind::AlreadyExists.into());
             }
             let partial = partial_path(&target);
-            let file = if folder {
-                std::fs::create_dir(&partial).map(|()| None)
-            } else {
-                std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&partial).map(Some)
-            }.map_err(|error| {
-                // Windows reports AccessDenied when CREATE_NEW races with a directory
+            let create = || {
+                if folder {
+                    std::fs::create_dir(&partial).map(|()| None)
+                } else {
+                    std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&partial).map(Some)
+                }
+            };
+            let mut created = create();
+            // Windows reports AccessDenied while a just-removed partial of this name is
+            // still being deleted (another download gave the name up, and a scanner may
+            // hold it open). Give the deletion a moment instead of failing the download.
+            for _ in 0..50 {
+                match &created {
+                    Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && !partial.try_exists().unwrap_or(false) => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        created = create();
+                    }
+                    _ => break,
+                }
+            }
+            let file = created.map_err(|error| {
+                // Windows also reports AccessDenied when CREATE_NEW races with a directory
                 // claiming the partial path. Confirm the collision before choosing a new
                 // name; genuine permission errors must still reach the user.
-                if error.kind() == std::io::ErrorKind::PermissionDenied && partial.try_exists().unwrap_or(false) {
+                if error.kind() == std::io::ErrorKind::PermissionDenied && partial.try_exists().unwrap_or(true) {
                     std::io::Error::from(std::io::ErrorKind::AlreadyExists)
                 } else {
                     error
