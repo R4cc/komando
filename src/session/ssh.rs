@@ -620,7 +620,11 @@ impl client::Handler for Client {
             if !path.exists() {
                 continue;
             }
-            match russh::keys::check_known_hosts_path(&self.host, self.port, key, path) {
+            // Komando's own list, unreadable, would make every Host look new: its key would be
+            // asked about as on a first connection, though one may be trusted there already.
+            let own = path == &self.known_hosts;
+            let readable = std::fs::File::open(path).map(drop);
+            match readable.map_err(russh::keys::Error::from).and_then(|()| russh::keys::check_known_hosts_path(&self.host, self.port, key, path)) {
                 Ok(true) => {
                     self.log.line(LogKind::Good, "Host key matches the trusted one");
                     if path != &self.known_hosts {
@@ -655,6 +659,14 @@ impl client::Handler for Client {
                     replace_known_host(&self.host, self.port, key, &self.known_hosts)?;
                     self.log.line(LogKind::Warn, "Old host key replaced: the new one is trusted from now on");
                     return Ok(true);
+                }
+                Err(err) if own => {
+                    self.log.line(LogKind::Fail, &format!("Komando's known_hosts couldn't be read: {err}"));
+                    return Err(anyhow!(
+                        "Komando's list of trusted host keys couldn't be read ({err}), so the key of {} can't be checked. Fix or remove {} and connect again.",
+                        self.host,
+                        path.display()
+                    ));
                 }
                 Err(err) => log::warn!("reading {}: {err}", path.display()),
             }
@@ -738,11 +750,13 @@ fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::
         kept.push_str(line);
         kept.push('\n');
     }
+    // The old key out and the new one in, in one write: stopped halfway, the host would look
+    // new on the next connection and its first-connection question would be asked again.
+    kept.push_str(&format!("{host_port} {}\n", key.to_openssh()?));
     if let Some(dir) = path.parent() {
         crate::model::create_private_dir(dir)?;
     }
     crate::model::write_atomic(path, kept.as_bytes())?;
-    learn_known_host_locked(host, port, key, path)?;
     // An entry this could not recognize (a hashed host name) would still hold the old key.
     match russh::keys::check_known_hosts_path(host, port, key, path) {
         Ok(true) => Ok(()),
@@ -931,13 +945,14 @@ async fn run(
             .await
             .ok_or_else(|| anyhow!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port))??;
         log.line(LogKind::Good, &format!("Signed in to {} as {user}", hop.name));
+        let at = super::SignedInAt { address: hop.address.clone(), port: hop.port };
         if remember_user {
-            proxy.send(SessionEvent::Remember { hop: index, what: Remembered::User(user.clone()) });
+            proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::User(user.clone()) });
         }
         if let Some(password) = &signed_in.password
             && signed_in.remember
         {
-            proxy.send(SessionEvent::Remember { hop: index, what: Remembered::Password(password.clone()) });
+            proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::Password(password.clone()) });
         }
         sudo = signed_in.password.map(|password| SudoPassword::new(user, password));
         proxy.send(SessionEvent::Hop { index, step: HopStep::Done });

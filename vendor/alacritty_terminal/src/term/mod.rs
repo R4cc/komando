@@ -41,6 +41,11 @@ pub const MIN_SCREEN_LINES: usize = 1;
 /// Max size of the window title stack.
 const TITLE_STACK_MAX_DEPTH: usize = 4096;
 
+/// Komando patch: the most characters of a title kept. An OSC may be 4 MiB long, and each
+/// `CSI 22 t` keeps another copy of the title on the stack: 4,096 of them would hold 16 GiB.
+/// A tab shows far fewer characters than this.
+const TITLE_MAX_CHARS: usize = 1024;
+
 /// Default semantic escape characters.
 pub const SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t";
 
@@ -2304,8 +2309,13 @@ impl<T: EventListener> Handler for Term<T> {
     }
 
     #[inline]
-    fn set_title(&mut self, title: Option<String>) {
+    fn set_title(&mut self, mut title: Option<String>) {
         trace!("Setting title to '{title:?}'");
+
+        // Komando patch: see `TITLE_MAX_CHARS`.
+        if let Some((end, _)) = title.as_deref().and_then(|t| t.char_indices().nth(TITLE_MAX_CHARS)) {
+            title.as_mut().unwrap().truncate(end);
+        }
 
         self.title.clone_from(&title);
 

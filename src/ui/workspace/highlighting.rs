@@ -259,7 +259,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(()) => this.show_toast_for(
                     format!(
-                        "Saved {project_name} with {} to {}. It has no passwords or keys; import it under Settings → Import.",
+                        "Saved {project_name} with {} to {}. It has no saved passwords or keys, but its Startup Commands go as written; import it under Settings → Import.",
                         if hosts == 1 { "1 host".to_string() } else { format!("{hosts} hosts") },
                         path.display()
                     ),

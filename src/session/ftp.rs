@@ -193,11 +193,12 @@ async fn sign_in(target: &Target, proxy: &EventProxy, log: &ConnectLog) -> Resul
         match ftp::sign_in(&mut stream, &login, &features).await {
             Ok(()) => {
                 log.line(LogKind::Good, "Signed in");
+                let at = super::SignedInAt { address: target.address.clone(), port: target.port };
                 if remember && typed_user {
-                    proxy.send(SessionEvent::Remember { hop: 0, what: Remembered::User(name) });
+                    proxy.send(SessionEvent::Remember { hop: 0, at: at.clone(), what: Remembered::User(name) });
                 }
                 if remember && typed_password {
-                    proxy.send(SessionEvent::Remember { hop: 0, what: Remembered::Password(login.password.clone()) });
+                    proxy.send(SessionEvent::Remember { hop: 0, at, what: Remembered::Password(login.password.clone()) });
                 }
                 return Ok(Ftp::new(server, login, features, stream).await);
             }

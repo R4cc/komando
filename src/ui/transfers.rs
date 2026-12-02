@@ -252,6 +252,40 @@ impl Activity {
     }
 }
 
+/// Whether opening `path` with the system would run it rather than show it: a program, a
+/// script, a shortcut or installer, or (on Linux and macOS) anything executable, which macOS
+/// runs in Terminal. A double-clicked remote file like that is shown in its folder instead.
+fn runs_when_opened(path: &std::path::Path) -> bool {
+    const WINDOWS: &[&str] = &[
+        "exe", "com", "scr", "pif", "bat", "cmd", "msi", "msp", "mst", "msc", "cpl", "hta", "js", "jse", "vbs", "vbe", "wsf", "wsh",
+        "ws", "ps1", "psm1", "psd1", "lnk", "url", "scf", "reg", "inf", "jar", "appref-ms", "application", "gadget",
+        "settingcontent-ms", "library-ms", "search-ms", "searchconnector-ms", "appx", "appxbundle", "msix", "msixbundle",
+        "appinstaller", "chm", "hlp", "iso", "img", "vhd", "vhdx", "diagcab", "rdp", "website", "xll", "py", "pyw",
+    ];
+    const MAC: &[&str] =
+        &["app", "command", "tool", "terminal", "pkg", "mpkg", "dmg", "scpt", "scptd", "applescript", "workflow", "action", "jar", "sh", "fileloc", "inetloc", "webloc"];
+    const LINUX: &[&str] = &["desktop", "sh", "run", "bin", "appimage", "jar", "py", "pl"];
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let listed = if cfg!(windows) {
+        WINDOWS
+    } else if cfg!(target_os = "macos") {
+        MAC
+    } else {
+        LINUX
+    };
+    if listed.contains(&ext.as_str()) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Bytes done over bytes to transfer, as (done, total) per transfer. Transfers whose size
 /// isn't known yet are left out; `None` if no size is known at all.
 fn combined_progress(parts: impl Iterator<Item = (u64, u64)>) -> Option<f32> {
@@ -506,7 +540,12 @@ impl Transfers {
             Ok((local, remote)) => {
                 let opened = matches!(t.job, Job::Download { open_after: true, .. });
                 if let (true, Some(path)) = (opened, &local) {
-                    cx.open_with_system(path);
+                    // The server chose its name and content: a program is shown, not run.
+                    if runs_when_opened(path) {
+                        cx.reveal_path(path);
+                    } else {
+                        cx.open_with_system(path);
+                    }
                 }
                 // New, unless the panel shows it finishing or it opened right away.
                 t.seen = self.open || opened;
@@ -1027,6 +1066,29 @@ impl Render for Transfers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn downloaded_programs_are_shown_not_run() {
+        let dir = std::env::temp_dir().join(format!("komando-open-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        assert!(!runs_when_opened(&file("report.pdf")));
+        assert!(!runs_when_opened(&file("notes.txt")));
+        let program = if cfg!(windows) { "Invoice.PDF.exe" } else if cfg!(target_os = "macos") { "setup.command" } else { "app.desktop" };
+        assert!(runs_when_opened(&file(program)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = file("run");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(runs_when_opened(&script), "executable, whatever its name");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn sizes_a_server_overstates_dont_overflow_the_progress() {
         assert_eq!(combined_progress([(u64::MAX, u64::MAX), (0, u64::MAX)].into_iter()), Some(0.5));

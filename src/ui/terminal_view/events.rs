@@ -137,7 +137,7 @@ impl TerminalView {
                 }
             }
             SessionEvent::Prompt(prompt) => self.show_prompt(prompt, window, cx),
-            SessionEvent::Remember { hop, what } => cx.emit(TerminalEvent::Remember { hop, what }),
+            SessionEvent::Remember { hop, at, what } => cx.emit(TerminalEvent::Remember { hop, at, what }),
             SessionEvent::ClipboardStore(text) => self.clipboard_store(text, cx),
             SessionEvent::Appeared(id) => {
                 if self.startup.watching == Some(id) {

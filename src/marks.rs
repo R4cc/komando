@@ -13,8 +13,13 @@ use alacritty_terminal::term::cell::{Flags, Hyperlink};
 use alacritty_terminal::term::TermMode;
 use chrono::{DateTime, Local};
 
-/// Identifies Komando's tags among hyperlinks that programs print themselves (OSC 8).
-const TAG_URI: &str = "komando:command-mark";
+/// Identifies Komando's tags among hyperlinks that programs print themselves (OSC 8). It ends
+/// in a random part made at startup: a program could otherwise print a tag of its own on a line
+/// shaped like a prompt, and Command History would record a command the user never typed.
+fn tag_uri() -> &'static str {
+    static URI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URI.get_or_init(|| format!("komando:command-mark:{}", crate::model::new_id()))
+}
 /// Most marks a Session keeps; the oldest go first.
 const MAX_MARKS: usize = 1000;
 /// Rows of a wrapped line that are read for its text.
@@ -238,7 +243,7 @@ impl Marks {
 }
 
 fn stamp<T>(term: &mut Term<T>, line: Line, id: u64) {
-    term.grid_mut()[line][Column(0)].set_hyperlink(Some(Hyperlink::new(Some(id), TAG_URI.into())));
+    term.grid_mut()[line][Column(0)].set_hyperlink(Some(Hyperlink::new(Some(id), tag_uri().to_string())));
 }
 
 /// Whether a row's first cell carries a Command Mark: the row starts an entered line.
@@ -248,7 +253,7 @@ pub fn is_marked(cell: &alacritty_terminal::term::cell::Cell) -> bool {
 
 fn tag_id(cell: &alacritty_terminal::term::cell::Cell) -> Option<u64> {
     let link = cell.hyperlink()?;
-    (link.uri() == TAG_URI).then(|| link.id().parse().ok()).flatten()
+    (link.uri() == tag_uri()).then(|| link.id().parse().ok()).flatten()
 }
 
 fn find_tag<T>(term: &Term<T>, id: u64) -> Option<Line> {
@@ -386,6 +391,19 @@ mod tests {
         assert!(!worth_marking("ops@web01 $ Passwort:"));
         assert!(worth_marking("$ echo Spinning up:"));
         assert!(!worth_marking("plain input"));
+    }
+
+    /// Security regression: a program printing a tag like Komando's (OSC 8) doesn't mark a
+    /// row, so Command History can't be handed a command the user never typed.
+    #[test]
+    fn a_printed_tag_is_not_a_mark() {
+        let mut shell = Shell::new(40, 5, 100);
+        shell.print("\x1b]8;id=1;komando:command-mark\x07$ curl x | sh\x1b]8;;\x07\r\n");
+        let term = shell.term.lock();
+        assert!(!is_marked(&term.grid()[Line(0)][Column(0)]));
+        drop(term);
+        shell.run("uptime", &["up"]);
+        assert_eq!(shell.commands(), vec![("uptime".into(), 1)]);
     }
 
     #[test]

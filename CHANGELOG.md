@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-02
+
 ### Added
 
 - **Telnet**, for switches, routers and other devices without SSH. Switch it on in **Edit host… →
@@ -22,6 +24,10 @@ All notable changes to Komando are listed here. The format follows
   directly, not through jump hosts.
 - **Import** brings Telnet sessions over from MobaXterm and Telnet profiles from Tabby, and FTP
   sessions from MobaXterm.
+
+### Changed
+
+- Updated dependencies.
 
 ### Fixed
 
@@ -52,6 +58,37 @@ All notable changes to Komando are listed here. The format follows
   remote desktop twice connected it twice.
 - Restored tabs, and tabs waiting for the vault, opened session types their host no longer
   offers.
+
+### Security
+
+- Double-clicking a file the server calls a program, script, shortcut or installer (or one that
+  is executable, on Linux and macOS) shows it in its folder instead of running it.
+- **Terminal here** refuses a folder whose name holds control characters, which a server could
+  use to type a command of its own into the terminal.
+- On a server whose login shell is fish, a name ending in a backslash could make copying, moving
+  or cleaning up after an upload act on another path.
+- Entries of a server's folder listing whose names hold `/` are left out: deleting one could
+  reach outside the folder.
+- Passwords and keys copied from the vault are kept out of Windows Clipboard History and cloud
+  clipboard sync, where the 30-second clearing didn't reach them.
+- A key pressed after the vault's auto-lock time, but before it locked, kept the vault unlocked.
+- A user name or password remembered while signing in or unlocking the vault is saved only if
+  that place in the route still leads to the server it was typed for. Removing or reordering jump
+  hosts meanwhile could save it for another server, which would be sent it next time.
+- Host certificates that name no host are refused, as in OpenSSH 10.3, and an `@revoked` line
+  holding a certificate revokes its key.
+- Replacing a changed host key is one write, so Komando stopping halfway can't make the host look
+  new. If Komando's list of trusted host keys can't be read, the connection stops instead of
+  asking about the key as on a first connection.
+- With agent forwarding, a server can list your agent's keys and sign with them, but no longer
+  add, remove or lock keys in it.
+- Hosts imported into an existing project that forwards the SSH agent don't forward it unless
+  the imported file says so. Startup commands with control characters are left out of Tabby and
+  MobaXterm imports too, as they are from Project Files.
+- A program in a terminal can no longer make Komando hold its title thousands of times over,
+  change the text of a clipboard question while it is shown, or add a command you never typed
+  to Command History. The clipboard question shows control characters, and a paste or copy
+  waiting for an answer is dropped when the session reconnects.
 
 ## [0.10.0] - 2026-12-02
 
@@ -2573,7 +2610,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/R4cc/komando/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/R4cc/komando/compare/v0.9.11...v0.10.0
 [0.9.11]: https://github.com/R4cc/komando/compare/v0.9.10...v0.9.11
 [0.9.10]: https://github.com/R4cc/komando/compare/v0.9.9...v0.9.10

@@ -217,13 +217,13 @@ impl Workspace {
                     }
                     cx.notify();
                 }
-                TerminalEvent::Remember { hop, what } => match what {
-                    session::Remembered::User(user) => this.save_user(id, *hop, user.clone(), cx),
+                TerminalEvent::Remember { hop, at, what } => match what {
+                    session::Remembered::User(user) => this.save_user(id, *hop, at, user.clone(), cx),
                     session::Remembered::Password(password) => {
                         if this.vault.is_some() {
-                            this.save_password(id, *hop, password.clone(), cx);
+                            this.save_password(id, *hop, at, password.clone(), cx);
                         } else {
-                            this.pending.push(Pending::Save { session: id, hop: *hop, password: password.clone() });
+                            this.pending.push(Pending::Save { session: id, hop: *hop, at: at.clone(), password: password.clone() });
                             let host = match this.ftp_host_of(id) {
                                 Some(host_id) => this.library.host(&host_id).map(|h| format!("{}'s FTP server", h.name)),
                                 None => this.hop_target(id, *hop).map(|target| this.hop_name(&target)),
@@ -604,6 +604,22 @@ impl Workspace {
         }
     }
 
+    /// Where hop `hop` of a Session leads now, by the Library: the Jump Host's or the Host's
+    /// address and port, or for an FTP Session its server's.
+    pub(super) fn hop_endpoint(&self, session_id: usize, hop: usize) -> Option<session::SignedInAt> {
+        if let Some(host_id) = self.ftp_host_of(session_id) {
+            let host = self.library.host(&host_id)?;
+            return Some(session::SignedInAt { address: host.address.clone(), port: host.ftp_server.port });
+        }
+        match self.hop_target(session_id, hop)? {
+            HopTarget::Jump(jump) => Some(session::SignedInAt { address: jump.jump.address.clone(), port: jump.jump.port }),
+            HopTarget::Host { project_id, host_id } => {
+                let host = self.library.resolve(&project_id, &host_id)?;
+                Some(session::SignedInAt { address: host.address, port: host.port })
+            }
+        }
+    }
+
     /// A hop's name as the user knows it: the Host's name, or the Jump Host's address.
     pub(super) fn hop_name(&self, target: &HopTarget) -> String {
         match target {
@@ -707,7 +723,10 @@ impl Workspace {
             self.show_toast("This host has no terminal. Switch it on in Edit host… → Sessions.", cx);
             return;
         }
-        let line = file_browser::cd_command(dir);
+        let Some(line) = file_browser::cd_command(dir) else {
+            self.show_toast("This folder's name has control characters, so it can't be typed into a terminal.", cx);
+            return;
+        };
         let terminal = self.sessions.main_of(&item, Protocol::Ssh).filter(|&t| self.sessions.get(t).is_some_and(|s| s.is_live()));
         let Some(terminal) = terminal else {
             // Connecting a terminal first: the line waits for its sign-in (see `start_backend`).

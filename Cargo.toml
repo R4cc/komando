@@ -1,6 +1,6 @@
 [package]
 name = "komando"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 description = "A fast SSH, SFTP, RDP and VNC client."
 license-file = "LICENSE"
@@ -100,7 +100,7 @@ strip = true
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["x11", "wayland"] }
 # The keyboard layout, for the key a remote desktop shortcut is sent as (src/desktop/keys/xkb.rs):
 # fetched from the X server or Wayland compositor as GPUI does, with the crates it already uses.
-xkbcommon = { version = "0.8", default-features = false, features = ["x11", "wayland"] }
+xkbcommon = { version = "0.9", default-features = false, features = ["x11", "wayland"] }
 x11rb = { version = "0.14", features = ["allow-unsafe-code"] }
 wayland-client = "0.31"
 
