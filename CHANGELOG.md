@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-02
+
 ### Added
 
 - **Resuming downloads**: retrying an SFTP or FTP download that was interrupted picks up from
@@ -2645,7 +2647,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/R4cc/komando/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/R4cc/komando/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/R4cc/komando/compare/v0.9.11...v0.10.0
 [0.9.11]: https://github.com/R4cc/komando/compare/v0.9.10...v0.9.11
