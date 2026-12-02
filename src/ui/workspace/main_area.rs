@@ -14,7 +14,7 @@ impl Workspace {
     pub(super) fn item_offers(&self, item: &ItemKey) -> Vec<Protocol> {
         match item {
             ItemKey::Host { host, .. } => self.library.host(host).map(|h| h.sessions()).unwrap_or_default(),
-            ItemKey::Shell { .. } => vec![Protocol::Ssh],
+            ItemKey::Shell { .. } | ItemKey::Serial { .. } => vec![Protocol::Ssh],
         }
     }
 
@@ -33,7 +33,8 @@ impl Workspace {
         // A narrow window keeps each tab to its icon (and number).
         let compact = f32::from(window.bounds().size.width) - if self.sidebar_visible { self.sidebar_width(window) } else { 0. } < 760.;
         let tab_elements: Vec<AnyElement> = tabs.iter().map(|tab| self.render_tab(&item, *tab, compact, p, cx)).collect();
-        let add = self.render_new_tab_button(&item, p, cx);
+        // A Serial Port has one Session: nothing to add.
+        let add = (!matches!(item, ItemKey::Serial { .. })).then(|| self.render_new_tab_button(&item, p, cx));
         let target = match entry.kind() {
             SessionKind::Ssh { host_id } | SessionKind::Files { host_id } => entry
                 .project_id()
@@ -44,6 +45,9 @@ impl Workspace {
                 })
                 .unwrap_or_default(),
             SessionKind::Local { shell } => format!("Local · {}", shell.program),
+            SessionKind::Serial { port, cable, saved } => {
+                format!("{} · {}", crate::serial::short_name(port), self.serial_config(saved.as_deref(), cable).summary())
+            }
             SessionKind::Desktop { host_id, protocol } => {
                 entry.project_id().map(|p| self.desktop_target(p, host_id, *protocol)).unwrap_or_default()
             }
@@ -58,7 +62,7 @@ impl Workspace {
         let id = entry.id();
         let live = entry.is_live();
         let failed = entry.failed();
-        let ssh = matches!(entry.kind(), SessionKind::Ssh { .. } | SessionKind::Files { .. });
+        let ssh = matches!(entry.kind(), SessionKind::Ssh { .. } | SessionKind::Files { .. } | SessionKind::Serial { .. });
         // The same signal bars for every connection; a Local Shell has none, only its dot.
         let indicator = match entry.kind() {
             SessionKind::Ssh { .. } | SessionKind::Files { .. } => {
@@ -68,7 +72,7 @@ impl Workspace {
             SessionKind::Desktop { protocol, .. } => {
                 connection_indicator(entry.status(), None, protocol.label(), &target, cx.reduce_motion(), p).into_any_element()
             }
-            SessionKind::Local { .. } => status_dot(match entry.status() {
+            SessionKind::Local { .. } | SessionKind::Serial { .. } => status_dot(match entry.status() {
                 Status::Connecting => p.warning,
                 Status::Connected => p.success,
                 Status::Disconnected(_) => p.text_faint,
@@ -77,7 +81,40 @@ impl Workspace {
         };
         // The state's tooltip says it in words, and where it is connected: the tabs say which
         // Session it is. The signal bars have their own; a Local Shell's dot needs this one.
-        let local = matches!(entry.kind(), SessionKind::Local { .. });
+        let local = matches!(entry.kind(), SessionKind::Local { .. } | SessionKind::Serial { .. });
+        // A Serial Session's speed and framing, which a click changes.
+        let serial_settings = match entry.kind() {
+            SessionKind::Serial { port, cable, saved } => {
+                let summary = self.serial_config(saved.as_deref(), cable).summary();
+                let key = entry.item().clone();
+                let tip: SharedString = format!("{} settings", crate::serial::short_name(port)).into();
+                Some(
+                    div()
+                        .id("serial-settings")
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("{summary}, port settings"))
+                        .tab_index(0)
+                        .flex_shrink_0()
+                        .h(px(24.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(p.corner(6.))
+                        .cursor_pointer()
+                        .font_family(p.mono_family)
+                        .text_size(px(11.5))
+                        .text_color(p.text_muted)
+                        .hover(|s| s.bg(p.hover).text_color(p.text))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let item = this.serial_item(&key);
+                            this.open_serial_settings(item, super::serial_ports::SerialFocus::None, window, cx)
+                        }))
+                        .child(summary),
+                )
+            }
+            _ => None,
+        };
         let tip: SharedString = if target.is_empty() { status_text.into() } else { format!("{status_text} · {target}").into() };
         Some(
             div()
@@ -104,13 +141,14 @@ impl Workspace {
                         .gap(px(2.))
                         .children(tab_elements),
                 )
-                .child(div().flex_shrink_0().child(add))
+                .children(add.map(|add| div().flex_shrink_0().child(add)))
                 // The empty middle stays draggable: only the controls above catch the mouse.
                 .child(div().flex_1().min_w(px(8.)))
                 // Left of the state, so the forwards appearing as it connects don't move it:
                 // everything from the state rightwards keeps its place while a Session connects
                 // and disconnects.
                 .children(forwards_button)
+                .children(serial_settings)
                 .child(
                     div()
                         .id("session-state")
@@ -171,7 +209,7 @@ impl Workspace {
         let label = self.sessions.tab_label(item, tab);
         let sidebar_item = self.item_for_key(item);
         let icon: String = match (&sidebar_item, item) {
-            (Some(shell @ SidebarItem::Shell { .. }), _) => shell.icon(),
+            (Some(own @ (SidebarItem::Shell { .. } | SidebarItem::Serial(_))), _) => own.icon(),
             _ => protocol.icon().to_string(),
         };
         let color = match &sidebar_item {
@@ -355,7 +393,7 @@ impl Workspace {
                 }
             }
             (ItemKey::Host { project, host }, _) => self.open_kind(&project.clone(), &host.clone(), protocol, another, window, cx),
-            (ItemKey::Shell { .. }, _) => {
+            (ItemKey::Shell { .. } | ItemKey::Serial { .. }, _) => {
                 if let Some(shell) = self.item_for_key(item) {
                     self.activate_item(shell, true, window, cx);
                 }

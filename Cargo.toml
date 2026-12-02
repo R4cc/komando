@@ -57,13 +57,16 @@ vnc-rs = "0.6.1"
 # A desktop's picture is handed to gpui as an `image::Frame`.
 image = { version = "0.25", default-features = false }
 smallvec = "1"
+# Serial Ports (docs/adr/0021-serial-ports-are-detected-not-saved.md). Without libudev: on Linux
+# the ports and their USB details are read from /sys/class/tty, so nothing more is linked.
+serialport = { version = "4.10", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
 # Windows: also trust the Windows certificate store (Schannel); see update.rs.
 ureq = { version = "2", default-features = false, features = ["native-tls"] }
 raw-window-handle = "0.6"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_Memory", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_Devices_Communication", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_Memory", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [profile.dev]
 debug = 0
@@ -93,6 +96,10 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features =
 xkbcommon = { version = "0.8", default-features = false, features = ["x11", "wayland"] }
 x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
 wayland-client = "0.31"
+
+# Serial Ports: Mark and Space parity on Linux (src/serial.rs), which serialport doesn't set.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # macOS: without font-kit GPUI's Mac backend has no text system and draws no text at all.
 [target.'cfg(target_os = "macos")'.dependencies]

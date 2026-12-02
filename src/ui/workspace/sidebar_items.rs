@@ -70,7 +70,8 @@ impl Workspace {
         let history = self.settings.command_history;
         let completion_ids: Vec<usize> = sessions.iter().map(|s| s.id()).collect();
         let linked = linked.is_some();
-        move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+        let serial = self.serial_menu_items(&key, cx);
+        move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let item = menu_item_src.clone();
             let (open, another) = (item.clone(), item.clone());
             // Hint the sidebar's row actions, rather than global New/Close, which act on
@@ -80,6 +81,7 @@ impl Workspace {
             let terminal = match &item {
                 SidebarItem::Host { host, .. } => host.offers(Protocol::Ssh).then_some("New terminal"),
                 SidebarItem::Shell { .. } => Some("New session"),
+                SidebarItem::Serial(_) => None,
             };
             if let Some(label) = terminal {
                 menu = menu.item(
@@ -124,6 +126,9 @@ impl Workspace {
                 }
             }
             menu = notifications::completion_menu(menu, &ws, &completion_ids, cx);
+            if let Some(serial) = &serial {
+                menu = serial(menu, window, cx);
+            }
             if let SidebarItem::Host { project, host } = &item {
                 let (pa, ha) = (project.id.clone(), host.id.clone());
                 let (pb, hb) = (project.id.clone(), host.id.clone());
@@ -209,6 +214,11 @@ impl Workspace {
         let dragged = self.dragged(item, None, color);
         // Shell identities stay clear while idle; their labels and status carry activity.
         let dim = !(active || live) && is_artwork(&icon) && matches!(item, SidebarItem::Host { .. });
+        // A Serial Port's adapter, or that its cable is out: it is dimmed then.
+        let (detail, unplugged) = match item {
+            SidebarItem::Serial(port) => (port.detail().filter(|d| *d != port.name), port.unplugged && !live),
+            _ => (None, false),
+        };
         let show_status = status.is_some();
         // The Session the row stands for closes from the row: its status dot turns into × on
         // hover, and a middle-click closes it, as Settings → Close from the sidebar says.
@@ -241,9 +251,10 @@ impl Workspace {
             .id(SharedString::from(format!("item-{key:?}")))
             .group("item-row")
             .role(gpui::Role::TreeItem)
-            .aria_label(match &session_name {
-                Some(name) => format!("{}, {name}", item.label()),
-                None => item.label().to_string(),
+            .aria_label(match (&session_name, &detail) {
+                (Some(name), _) => format!("{}, {name}", item.label()),
+                (None, Some(detail)) => format!("{}, {detail}", item.label()),
+                (None, None) => item.label().to_string(),
             })
             .aria_level(if indent > 10. { 2 } else { 1 })
             .aria_selected(active)
@@ -277,6 +288,7 @@ impl Workspace {
             })
             // Drag it onto the terminal area to open it beside, or onto another Project.
             .on_drag(dragged, self.drag_preview(cx))
+            .when(unplugged, |el| el.opacity(0.6))
             .child(
                 div()
                     .flex_shrink_0()
@@ -294,11 +306,24 @@ impl Workspace {
                         div()
                             .min_w_0()
                             .flex_shrink_1()
+                            // Its name keeps its room before the port's details do.
+                            .when(detail.is_some() && session_name.is_none(), |el| el.flex_shrink_0().max_w(gpui::relative(0.7)))
                             .truncate()
                             .text_color(label_color)
                             .when(!active, |el| el.group_hover("item-row", |s| s.text_color(p.hover_text)))
                             .child(item.label().to_string()),
                     )
+                    .when_some(detail.filter(|_| session_name.is_none()), |el, detail| {
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .flex_shrink(100.)
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(if active { p.active_text.opacity(0.75) } else { p.text_faint })
+                                .child(detail),
+                        )
+                    })
                     .when_some(session_name, |el, name| {
                         el.child(
                             div()
@@ -425,7 +450,8 @@ impl Workspace {
         });
         let in_split = self.sessions.in_split(id);
         let sidebar_focus = self.nav.focus.clone();
-        move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+        let serial = session.filter(|s| matches!(s.kind(), SessionKind::Serial { .. })).and_then(|s| self.serial_menu_items(s.item(), cx));
+        move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let mut menu = menu.action_context(sidebar_focus.clone());
             if let Some((project, host)) = files.clone() {
                 menu = menu.item(menu_item("Open files", Some("folder"), &ws, move |this, window, cx| {
@@ -449,6 +475,9 @@ impl Workspace {
             } else {
                 live_session_items(menu, id, &ws)
             };
+            if let Some(serial) = &serial {
+                menu = serial(menu, window, cx);
+            }
             if desktop.is_some() {
                 menu = menu.separator().item(if own_window {
                     menu_item("Show its window", None, &ws, move |this, window, cx| this.activate(id, window, cx))

@@ -14,6 +14,7 @@ impl Workspace {
             .into_iter()
             .chain(self.orphan_shells())
             .map(|shell| SidebarItem::Shell { project: None, shell })
+            .chain(self.serial_items().into_iter().map(|port| SidebarItem::Serial(Arc::new(port))))
             .collect();
         let hosts = self.library.host_indices();
         for project in &self.library.projects {
@@ -64,6 +65,8 @@ impl Workspace {
     /// has none. `another` opens an additional Session for the same item: for a Host another
     /// terminal, or another of its default kind when it has no terminal.
     pub(super) fn activate_item(&mut self, item: SidebarItem, another: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // A Serial Port takes one program at a time, so it has one Session (ADR 0021).
+        let another = another && !matches!(item, SidebarItem::Serial(_));
         let key = item.key();
         if !another && let Some(id) = self.sessions.item_session(&key) {
             self.show_session(id, window, cx);
@@ -75,6 +78,7 @@ impl Workspace {
                 self.open_kind(&project.id, &host.id, protocol, another, window, cx)
             }
             SidebarItem::Shell { project, shell } => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),
+            SidebarItem::Serial(port) => self.open_serial(port, window, cx),
         }
     }
 
@@ -116,7 +120,7 @@ impl Workspace {
         }
     }
 
-    fn add_session(
+    pub(super) fn add_session(
         &mut self,
         item: ItemKey,
         kind: SessionKind,
@@ -142,6 +146,7 @@ impl Workspace {
         let project_id = match &item {
             ItemKey::Host { project, .. } => Some(project.clone()),
             ItemKey::Shell { project, .. } => project.clone(),
+            ItemKey::Serial { .. } => None,
         };
         if let Some(project_id) = &project_id {
             self.set_project_collapsed(project_id, false, cx);
@@ -374,7 +379,7 @@ impl Workspace {
         }
     }
 
-    fn start_backend(&mut self, view: &Entity<TerminalView>, kind: &SessionKind, project_id: Option<&str>, cx: &mut Context<Self>) {
+    pub(super) fn start_backend(&mut self, view: &Entity<TerminalView>, kind: &SessionKind, project_id: Option<&str>, cx: &mut Context<Self>) {
         let (term, proxy, size) = {
             let v = view.read(cx);
             (v.term(), v.proxy(), v.grid_size())
@@ -455,6 +460,10 @@ impl Workspace {
                 Some(ssh::spawn(target, size, term, proxy))
             }
             SessionKind::Desktop { .. } => return,
+            SessionKind::Serial { .. } => {
+                self.start_serial(view, kind, cx);
+                return;
+            }
         };
         view.update(cx, |v, cx| {
             if let Some(sink) = sink {
@@ -1142,6 +1151,7 @@ impl Workspace {
             ItemKey::Shell { project: None, name } => self.library.standalone_shells().into_iter()
                 .chain(self.orphan_shells()).find(|sh| sh.name == name)
                 .map(|shell| SidebarItem::Shell { project: None, shell }),
+            ItemKey::Serial { .. } => self.serial_item(key).map(|port| SidebarItem::Serial(Arc::new(port))),
         }
     }
 }

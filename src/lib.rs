@@ -23,6 +23,7 @@ pub mod model;
 pub mod perf;
 pub mod platform;
 pub mod search;
+pub mod serial;
 pub mod session;
 pub mod sftp;
 pub mod share;

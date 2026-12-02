@@ -246,11 +246,12 @@ impl<P> Entry<P> {
         &self.item
     }
 
-    /// The Project it was opened from; `None` for a standalone Local Shell.
+    /// The Project it was opened from; `None` for a standalone Local Shell or a Serial Port.
     pub fn project_id(&self) -> Option<&str> {
         match &self.item {
             ItemKey::Host { project, .. } => Some(project),
             ItemKey::Shell { project, .. } => project.as_deref(),
+            ItemKey::Serial { .. } => None,
         }
     }
 
@@ -303,7 +304,9 @@ impl<P> Entry<P> {
     /// Its latest attempt to connect failed (timed out, refused, turned away) rather than
     /// ending after it connected or being closed by the user.
     pub fn failed(&self) -> bool {
-        matches!(&self.status, Status::Disconnected(reason) if !self.reached && reason != crate::session::CLOSED_BY_USER)
+        // A Serial Session waiting for its cable hasn't failed: it connects once it is in.
+        matches!(&self.status, Status::Disconnected(reason)
+            if !self.reached && reason != crate::session::CLOSED_BY_USER && reason != crate::session::serial::NOT_PLUGGED_IN)
     }
 }
 
@@ -489,6 +492,14 @@ impl<P> Sessions<P> {
         if let Some(entry) = self.get_mut(id) {
             entry.busy = busy;
         }
+    }
+
+    /// An item's Sessions are labeled after its new name: a Saved Serial Port renamed.
+    pub fn relabel(&mut self, item: &ItemKey, base_label: &str) {
+        for entry in self.entries.iter_mut().filter(|s| s.item == *item) {
+            entry.label = session_label(&entry.kind, base_label, entry.number);
+        }
+        self.revision += 1;
     }
 
     /// Rename session…; `None` goes back to the shell's title.
@@ -745,6 +756,8 @@ impl<P> Sessions<P> {
         let kind = match item {
             ItemKey::Shell { name, .. } => name.as_str(),
             ItemKey::Host { .. } => tab.protocol().session_label(),
+            // Its port's or saved name, as it opened.
+            ItemKey::Serial { .. } => entry.map_or("Serial", |s| s.label.as_ref()),
         };
         match entry.map(|s| s.number) {
             Some(number) if number > 1 => format!("{kind} {number}").into(),
@@ -812,7 +825,8 @@ impl<P> Sessions<P> {
 /// Restore tabs on start.
 impl<P> Sessions<P> {
     /// The terminals and Files Sessions open now, in the order they were opened, and which
-    /// was shown. Remote Desktops aren't kept.
+    /// was shown. Remote Desktops aren't kept, nor Serial Sessions, whose cable may be gone
+    /// by the next start (ADR 0021).
     pub fn tabs(&self) -> OpenTabs {
         let mut tabs = OpenTabs::default();
         for entry in &self.entries {

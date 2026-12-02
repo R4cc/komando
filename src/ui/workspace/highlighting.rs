@@ -31,6 +31,7 @@ impl Workspace {
         match item {
             ItemKey::Host { project, host } => project_on(project) && self.library.host(host).is_none_or(|h| h.highlight),
             ItemKey::Shell { project, .. } => project.as_deref().is_none_or(project_on),
+            ItemKey::Serial { .. } => true,
         }
     }
 
@@ -55,7 +56,8 @@ impl Workspace {
     pub(super) fn clipboard_for(&self, item: &ItemKey) -> crate::model::RemoteClipboard {
         use crate::model::RemoteClipboard;
         match item {
-            ItemKey::Shell { .. } => RemoteClipboard::Allow,
+            // A device on a cable is no further away than a Local Shell.
+            ItemKey::Shell { .. } | ItemKey::Serial { .. } => RemoteClipboard::Allow,
             ItemKey::Host { host, .. } => match self.library.host(host).and_then(|h| h.clipboard) {
                 Some(true) => RemoteClipboard::Allow,
                 Some(false) => RemoteClipboard::Never,

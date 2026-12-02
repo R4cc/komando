@@ -14,6 +14,7 @@ pub mod local;
 mod pace;
 pub(crate) mod password_prompt;
 pub mod row_pool;
+pub mod serial;
 pub mod ssh;
 mod sudo;
 pub mod wait_for;
@@ -140,6 +141,7 @@ pub enum Remembered {
 pub enum InputSink {
     Local(EventLoopSender),
     Ssh(tokio::sync::mpsc::UnboundedSender<ssh::Command>),
+    Serial(std::sync::mpsc::Sender<serial::Command>),
 }
 
 impl InputSink {
@@ -150,6 +152,9 @@ impl InputSink {
             }
             InputSink::Ssh(sender) => {
                 let _ = sender.send(ssh::Command::Input(bytes));
+            }
+            InputSink::Serial(sender) => {
+                let _ = sender.send(serial::Command::Input(bytes));
             }
         }
     }
@@ -162,6 +167,8 @@ impl InputSink {
             InputSink::Ssh(sender) => {
                 let _ = sender.send(ssh::Command::Resize(size));
             }
+            // A serial line has no window size.
+            InputSink::Serial(_) => {}
         }
     }
 
@@ -169,7 +176,7 @@ impl InputSink {
     /// and for a Session whose connection has already ended.
     pub fn open_sftp(&self) -> Option<oneshot::Receiver<anyhow::Result<crate::sftp::Remote>>> {
         match self {
-            InputSink::Local(_) => None,
+            InputSink::Local(_) | InputSink::Serial(_) => None,
             InputSink::Ssh(sender) => {
                 let (reply, answer) = oneshot::channel();
                 sender.send(ssh::Command::OpenSftp(reply)).ok()?;
@@ -182,7 +189,7 @@ impl InputSink {
     /// for a Session whose connection has already ended.
     pub fn open_tunnel(&self, port: u16) -> Option<oneshot::Receiver<anyhow::Result<crate::desktop::Stream>>> {
         match self {
-            InputSink::Local(_) => None,
+            InputSink::Local(_) | InputSink::Serial(_) => None,
             InputSink::Ssh(sender) => {
                 let (reply, answer) = oneshot::channel();
                 sender.send(ssh::Command::OpenTunnel { port, reply }).ok()?;
@@ -201,6 +208,9 @@ impl InputSink {
             InputSink::Ssh(sender) => {
                 let _ = sender.send(ssh::Command::Replace);
             }
+            InputSink::Serial(sender) => {
+                let _ = sender.send(serial::Command::Replace);
+            }
         }
     }
 
@@ -212,6 +222,23 @@ impl InputSink {
             InputSink::Ssh(sender) => {
                 let _ = sender.send(ssh::Command::Close);
             }
+            InputSink::Serial(sender) => {
+                let _ = sender.send(serial::Command::Close);
+            }
+        }
+    }
+
+    /// Send a break on a Serial Session's line. Nothing for other Sessions.
+    pub fn send_break(&self) {
+        if let InputSink::Serial(sender) = self {
+            let _ = sender.send(serial::Command::Break);
+        }
+    }
+
+    /// New settings for a Serial Session's port, applied while it stays open.
+    pub fn configure_serial(&self, config: crate::serial::SerialConfig) {
+        if let InputSink::Serial(sender) = self {
+            let _ = sender.send(serial::Command::Configure(config));
         }
     }
 }

@@ -6,6 +6,20 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Serial ports**, for a switch's or router's console cable. Plugged-in ports appear in a
+  **Serial** section of the sidebar, and one click opens a terminal on the port. Komando
+  remembers each cable's settings, even when Windows gives it another COM number. The first time,
+  it uses 9600 baud, 8N1 and no flow control.
+- PuTTY's serial settings in **Port settings…**: speed, data bits, parity, stop bits and flow
+  control, what Enter and Backspace send, adding a CR to each LF, local echo and a pause after
+  each pasted line. A port's right-click menu has **Send break** and **Speed**, which takes effect
+  at once.
+- **Save to sidebar…** keeps a port in the sidebar under a name you choose, dimmed while its cable
+  is unplugged. When you plug the cable back in, its session reconnects by itself.
+- Type a port such as `COM5` or `/dev/ttyS0` into quick connect to open one that isn't listed.
+
 ### Changed
 
 - **Import** shows each app's own logo: Tabby's, MobaXterm's, and OpenSSH's for SSH config. The

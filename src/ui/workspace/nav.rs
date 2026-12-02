@@ -14,7 +14,7 @@ use gpui_component::menu::PopupMenu;
 use gpui_component::popover::Popover;
 
 use super::sessions::EndRequest;
-use super::{ItemKey, SidebarRow, Workspace};
+use super::{ItemKey, SidebarRow, Workspace, serial_ports};
 use crate::ui::widgets::MenuTrigger;
 
 actions!(
@@ -233,6 +233,7 @@ impl Workspace {
     /// The rows the cursor can be on, in order, each with the sidebar list row it is drawn in.
     pub(super) fn nav_targets(&self, rows: &[SidebarRow]) -> Vec<(NavTarget, usize)> {
         let shells = self.sidebar_shells();
+        let serial = self.serial_items();
         let mut out = vec![];
         let item = |out: &mut Vec<(NavTarget, usize)>, key: ItemKey, ix: usize| out.push((NavTarget::Item(key), ix));
         for (ix, row) in rows.iter().enumerate() {
@@ -264,7 +265,12 @@ impl Workspace {
                         item(&mut out, ItemKey::Shell { project: Some(project.id.clone()), name: shell.name.clone() }, ix);
                     }
                 }
-                SidebarRow::ProjectsHeader | SidebarRow::NoProjects => {}
+                SidebarRow::Serial { index } => {
+                    if let Some(port) = serial.get(index) {
+                        item(&mut out, port.key(), ix);
+                    }
+                }
+                SidebarRow::ProjectsHeader | SidebarRow::NoProjects | SidebarRow::SerialHeader => {}
             }
         }
         out
@@ -417,6 +423,10 @@ impl Workspace {
         match cursor {
             NavTarget::Project(id) | NavTarget::AddHost(id) => self.open_edit_project(id, window, cx),
             NavTarget::Item(ItemKey::Host { project, host }) => self.open_edit_host(project, host, window, cx),
+            NavTarget::Item(key @ ItemKey::Serial { .. }) => {
+                let item = self.serial_item(&key);
+                self.open_serial_settings(item, serial_ports::SerialFocus::None, window, cx)
+            }
             NavTarget::Item(ItemKey::Shell { .. }) => {}
         }
     }
@@ -442,7 +452,7 @@ impl Workspace {
         match cursor {
             NavTarget::Project(id) if !host => self.confirm_delete_project(id, cx),
             NavTarget::Item(ItemKey::Host { host, .. }) => self.confirm_delete_host(host, cx),
-            NavTarget::Project(_) | NavTarget::Item(ItemKey::Shell { .. }) | NavTarget::AddHost(_) => {}
+            NavTarget::Project(_) | NavTarget::Item(ItemKey::Shell { .. } | ItemKey::Serial { .. }) | NavTarget::AddHost(_) => {}
         }
     }
 

@@ -57,6 +57,7 @@ mod overlays;
 mod passwords;
 mod session_actions;
 mod sessions;
+mod serial_ports;
 mod settings;
 mod sidebar;
 mod sidebar_items;
@@ -164,23 +165,27 @@ enum SessionKind {
     Files { host_id: String },
     /// A Host's Remote Desktop over RDP or VNC.
     Desktop { host_id: String, protocol: Protocol },
+    /// A terminal on a Serial Port of this PC (ADR 0021): the port it opened ("COM3",
+    /// "/dev/ttyUSB0"), the cable its settings are remembered by, and the Saved Serial Port it
+    /// was opened as, whose settings it uses instead.
+    Serial { port: String, cable: String, saved: Option<String> },
 }
 
 impl SessionKind {
     /// Which of its item's tabs it belongs to: a Local Shell's are terminals.
     fn protocol(&self) -> Protocol {
         match self {
-            SessionKind::Ssh { .. } | SessionKind::Local { .. } => Protocol::Ssh,
+            SessionKind::Ssh { .. } | SessionKind::Local { .. } | SessionKind::Serial { .. } => Protocol::Ssh,
             SessionKind::Files { .. } => Protocol::Sftp,
             SessionKind::Desktop { protocol, .. } => *protocol,
         }
     }
 
-    /// The Host it connects to; `None` for a Local Shell.
+    /// The Host it connects to; `None` for a Local Shell or a Serial Port.
     fn host_id(&self) -> Option<&str> {
         match self {
             SessionKind::Ssh { host_id } | SessionKind::Files { host_id } | SessionKind::Desktop { host_id, .. } => Some(host_id),
-            SessionKind::Local { .. } => None,
+            SessionKind::Local { .. } | SessionKind::Serial { .. } => None,
         }
     }
 }
@@ -223,12 +228,15 @@ impl SessionView {
     }
 }
 
-/// Identifies a sidebar item: a saved Host in a Project, or a Local Shell (in a Project or
-/// standalone). Sessions belong to items; an item without a Session is just idle.
+/// Identifies a sidebar item: a saved Host in a Project, a Local Shell (in a Project or
+/// standalone) or a Serial Port. Sessions belong to items; an item without a Session is just
+/// idle.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum ItemKey {
     Host { project: String, host: String },
     Shell { project: Option<String>, name: String },
+    /// A Saved Serial Port by its id, or a port that isn't saved by its cable.
+    Serial { key: String },
 }
 
 /// A row of the sidebar list: what it shows, by position in the Library. An item's Sessions
@@ -242,6 +250,9 @@ enum SidebarRow {
     FirstHost { project: usize },
     Host { project: usize, host: usize },
     ProjectShell { project: usize, shell: usize },
+    /// The Serial section's header, there only while it has a port (ADR 0021).
+    SerialHeader,
+    Serial { index: usize },
 }
 
 /// A row in the sidebar. Shared, as a row's handlers each keep a copy and a Project lists
@@ -250,6 +261,7 @@ enum SidebarRow {
 enum SidebarItem {
     Host { project: Arc<Project>, host: Arc<Host> },
     Shell { project: Option<Arc<Project>>, shell: LocalShell },
+    Serial(Arc<serial_ports::SerialItem>),
 }
 
 impl SidebarItem {
@@ -259,6 +271,7 @@ impl SidebarItem {
             Self::Shell { project, shell } => {
                 ItemKey::Shell { project: project.as_ref().map(|p| p.id.clone()), name: shell.name.clone() }
             }
+            Self::Serial(port) => port.key(),
         }
     }
 
@@ -266,6 +279,7 @@ impl SidebarItem {
         match self {
             Self::Host { host, .. } => &host.name,
             Self::Shell { shell, .. } => &shell.name,
+            Self::Serial(port) => &port.name,
         }
     }
 
@@ -273,13 +287,14 @@ impl SidebarItem {
         match self {
             Self::Host { host, .. } => host.icon.clone().unwrap_or_else(|| "server".into()),
             Self::Shell { shell, .. } => crate::icons::shell_icon(shell).into(),
+            Self::Serial(_) => "usb".into(),
         }
     }
 
     fn icon_color(&self, icon: &str, color: Hsla, p: AppPalette) -> Hsla {
         match self {
             Self::Shell { .. } => shell_icon_color(icon, p),
-            Self::Host { .. } => color,
+            Self::Host { .. } | Self::Serial(_) => color,
         }
     }
 }
@@ -386,6 +401,8 @@ enum Overlay {
     Tour(onboarding::Tour),
     /// Whether to share usage statistics, asked once after the first tour.
     UsageConsent(onboarding::UsageConsent),
+    /// A Serial Port's settings, or one to open by name (see `serial_ports.rs`).
+    SerialForm(Box<serial_ports::SerialForm>),
 }
 
 #[derive(Clone)]
@@ -566,6 +583,8 @@ pub struct Workspace {
     /// Downloads and uploads from every Files Session (the sidebar's Transfers entry).
     transfers: Entity<Transfers>,
     favorites: Entity<FavoriteStore>,
+    /// The Serial Ports saved, remembered and detected (ADR 0021).
+    serial: serial_ports::SerialPorts,
     /// A `cd` for the next terminal connected for an item: "Terminal here" in its files.
     cd_on_open: Option<(ItemKey, String)>,
     /// The divider between the two panes of a split is being dragged.
@@ -668,6 +687,7 @@ impl Workspace {
             highlights_unreadable,
         } = loaded;
         let (favorite_folders, favorites_unreadable) = crate::favorites::Favorites::load(&data_dir);
+        let (serial, serial_unreadable) = serial_ports::SerialPorts::load(&data_dir);
         let transfers = cx.new(Transfers::new);
         let favorites = cx.new(|_| {
             let in_place = favorites_unreadable.as_ref().and_then(|u| u.in_place.clone());
@@ -775,6 +795,7 @@ impl Workspace {
             update,
             transfers,
             favorites,
+            serial,
             cd_on_open: None,
             split_resizing: false,
             next_jump_row: 0,
@@ -816,7 +837,7 @@ impl Workspace {
             true
         });
         // One toast holds them all, should several files be unreadable.
-        let unreadable: Vec<String> = [library_unreadable, settings_unreadable, highlights_unreadable, favorites_unreadable]
+        let unreadable: Vec<String> = [library_unreadable, settings_unreadable, highlights_unreadable, favorites_unreadable, serial_unreadable]
             .into_iter()
             .flatten()
             .map(|u| u.message)
@@ -833,6 +854,7 @@ impl Workspace {
             .detach();
         }
         this.start_usage_ping(cx);
+        this.watch_serial_ports(cx);
         crate::perf::startup("workspace ready");
         // The welcome tour, on a fresh install. Development tooling that opens Sessions or
         // unlocks at start isn't interrupted by it.
@@ -861,6 +883,7 @@ impl Workspace {
                 let project = match item {
                     SidebarItem::Host { project, .. } => Some(project.name.as_str()),
                     SidebarItem::Shell { project, .. } => project.as_ref().map(|p| p.name.as_str()),
+                    SidebarItem::Serial(_) => None,
                 };
                 project.unwrap_or("") == project_name && item.label() == name
             }).cloned();
