@@ -67,7 +67,7 @@ impl Conn<'_> {
 
     async fn retr_from(&mut self, remote: &str, offset: usize) -> FtpResult<Data> {
         if offset > 0 {
-            self.resume_transfer(offset).await?;
+            timed(self.resume_transfer(offset)).await?;
         }
         timed(self.retr_as_stream(remote)).await
     }
