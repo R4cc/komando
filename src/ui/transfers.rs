@@ -367,6 +367,12 @@ fn mark_from_internet(_path: &std::path::Path) {}
 
 impl Transfers {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        // A failed download keeps its partial file for a retry. Nothing retries after quitting.
+        cx.on_app_quit(|this, _| {
+            this.items.iter().for_each(|t| t.download_retry.discard_now());
+            async {}
+        })
+        .detach();
         Self {
             items: vec![],
             next_id: 1,

@@ -21,6 +21,18 @@ impl DownloadRetry {
         state.keep = true;
         state
     }
+
+    /// Remove a kept partial file before returning. Dropping removes it on a background task,
+    /// which a quitting app may never run. A download still running keeps its file.
+    pub fn discard_now(&self) {
+        if let Ok(mut state) = self.0.try_lock()
+            && let Some(mut partial) = state.partial.take()
+        {
+            drop(partial.output.take());
+            partial.owned = false;
+            report_cleanup(&partial.path, std::fs::remove_file(&partial.path));
+        }
+    }
 }
 
 /// Both fields must be available before using a partial file from an earlier attempt.
@@ -229,5 +241,31 @@ fn report_cleanup(path: &Path, result: std::io::Result<()>) {
             "Could not remove the partial download at {}: {e}",
             path.display()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_partial_can_be_removed_without_a_runtime() {
+        let dir = std::env::temp_dir().join(format!("komando-discard-now-{}", crate::model::new_id()));
+        let retry = DownloadRetry::default();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let path = runtime.block_on(async {
+            let mut state = retry.lock().await;
+            let revision = Revision { size: 10, modified: (1, 0) };
+            let partial = state.reserve(&dir, "file", "sftp", "/file", Some(revision)).await.unwrap();
+            partial.writer().0.write_all(b"abc").await.unwrap();
+            partial.path.clone()
+        });
+        drop(runtime);
+        assert!(path.exists());
+        // As when the app quits: on the UI thread, with nothing left to run a cleanup task.
+        retry.discard_now();
+        assert!(!path.exists());
+        drop(retry);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
