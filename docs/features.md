@@ -22,7 +22,8 @@ Everything Komando does, in more detail than the [README](../README.md).
   ready. A command can wait for text first, such as the root prompt after `sudo -i`.
 - **Tabs per host.** The title bar shows the host's sessions as tabs: its terminal, its files and
   its remote desktops, each one click away, whether or not it is open yet. Choose which a host
-  has, and which a click on it opens, in **Edit host… → Sessions**.
+  has, and which a click on it opens, in **Edit host… → Sessions**, also under **+ → Edit
+  sessions…**.
 - **Several sessions per host.** Ctrl+click a host, click **+** beside its tabs, or Ctrl+click a
   tab for another of that kind. Each one gets a tab of its own that you can rename.
 - **Reconnect in place**, with your output kept.

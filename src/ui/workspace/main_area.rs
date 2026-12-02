@@ -187,12 +187,15 @@ impl Workspace {
             Status::Disconnected(_) if s.failed() => Some(p.danger),
             Status::Disconnected(_) => None,
         });
+        // Not opened yet: there, but fainter than one that is closed or dropped.
         let text_color = if active {
             p.active_text
         } else if live {
             p.text_muted
-        } else {
+        } else if session.is_some() {
             p.text_faint
+        } else {
+            p.text_faint.opacity(0.6)
         };
         let icon_color = match &sidebar_item {
             Some(shell @ SidebarItem::Shell { .. }) => shell.icon_color(&icon, color, p),
@@ -237,7 +240,9 @@ impl Workspace {
             .flex_shrink_0()
             .h(px(28.))
             .pl(px(9.))
-            .pr(px(4.))
+            // Not opened yet, it has no ×: even on both sides. Opening it is a click on it, so
+            // its growing then moves nothing the pointer is on its way to.
+            .pr(px(if session.is_some() { 4. } else { 10. }))
             .flex()
             .items_center()
             .gap(px(7.))
@@ -246,8 +251,6 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(text_color)
             .cursor_pointer()
-            // Not opened yet: there, but faint.
-            .when(session.is_none(), |el| el.opacity(0.5))
             .map(|el| {
                 if active {
                     el.bg(p.active)
@@ -297,9 +300,9 @@ impl Workspace {
                 (true, None) => el,
             })
             .when(own_window, |el| el.child(icon_el("app-window", 12., p.text_faint)))
-            // The ×'s room is always there, empty when there's nothing to close, so a tab keeps
-            // its width as its Session connects and disconnects.
-            .child(match close.zip(id) {
+            // The ×'s room is always there once it is opened, empty when there's nothing to
+            // close, so a tab keeps its width as its Session connects and disconnects.
+            .when(session.is_some(), |el| el.child(match close.zip(id) {
                 Some(((request, tip), id)) => {
                     let tip: SharedString = tip.into();
                     div()
@@ -330,7 +333,7 @@ impl Workspace {
                         .into_any_element()
                 }
                 None => div().flex_shrink_0().size(px(20.)).into_any_element(),
-            });
+            }));
         match menu {
             Some(menu) => tab.context_menu(menu).into_any_element(),
             None => tab.into_any_element(),
@@ -386,9 +389,10 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The + menu: each kind of Session, in tab order. One the Host offers opens its main tab,
-    /// or another of its kind while that one is connected (a desktop only ever has its main
-    /// tab); one it doesn't offer opens its settings.
+    /// The + menu: the kinds of Session the Host offers, in tab order, then those it doesn't,
+    /// then Edit sessions…. One it offers opens its main tab, or another of its kind while that
+    /// one is connected (a desktop only ever has its main tab); one it doesn't offer opens its
+    /// settings.
     fn open_new_tab_menu(&mut self, item: &ItemKey, x: gpui::Pixels, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open(cx) {
             return;
@@ -406,28 +410,38 @@ impl Workspace {
             .filter(|&protocol| self.sessions.main_of(item, protocol).and_then(|id| self.sessions.get(id)).is_some_and(|s| s.is_live()))
             .collect();
         let ws = cx.entity().downgrade();
+        // Shortcut hints resolve against the Workspace (see `toggle_main_menu`).
+        let workspace_focus = self.focus.clone();
         let position = gpui::point(x - px(12.), px(TITLE_BAR_HEIGHT - 4.));
-        self.tab_menu = crate::ui::popup::Popup::open(position, |this: &mut Workspace| &mut this.tab_menu, window, cx, move |mut menu, _, _| {
-            for protocol in Protocol::ALL {
+        self.tab_menu = crate::ui::popup::Popup::open(position, |this: &mut Workspace| &mut this.tab_menu, window, cx, move |menu, _, _| {
+            let mut menu = menu.action_context(workspace_focus).min_w(px(200.));
+            // What it offers, in tab order, then what it could: a group each, so the list
+            // reads the same however many kinds there are.
+            let (offered, not_offered): (Vec<Protocol>, Vec<Protocol>) = Protocol::ALL.into_iter().partition(|&protocol| saved.offers(protocol));
+            for protocol in offered {
                 let (pr, hr) = (project.clone(), host.clone());
-                let name = protocol.session_label();
-                menu = if saved.offers(protocol) {
-                    let another = live_main.contains(&protocol) && !protocol.is_desktop();
-                    let label = match (another, protocol) {
-                        (true, Protocol::Ssh) => "New terminal",
-                        (true, _) => "New files tab",
-                        (false, _) => name,
-                    };
-                    menu.item(menu_item(label, Some(protocol.icon()), &ws, move |this, window, cx| {
-                        this.open_kind(&pr, &hr, protocol, another, window, cx)
-                    }))
-                } else {
-                    menu.item(menu_item(format!("Set up {name}…"), Some(protocol.icon()), &ws, move |this, window, cx| {
-                        this.set_up_session(pr.clone(), hr.clone(), protocol, window, cx)
-                    }))
+                let another = live_main.contains(&protocol) && !protocol.is_desktop();
+                let label = match (another, protocol) {
+                    (true, Protocol::Ssh) => "New terminal",
+                    (true, _) => "New files tab",
+                    (false, _) => protocol.session_label(),
                 };
+                let item = menu_item(label, Some(protocol.icon()), &ws, move |this, window, cx| this.open_kind(&pr, &hr, protocol, another, window, cx));
+                // Ctrl+Shift+T opens another terminal: the same as this entry.
+                menu = menu.item(if another && protocol == Protocol::Ssh { item.action(Box::new(NewSession)) } else { item });
             }
-            menu
+            if !not_offered.is_empty() {
+                menu = menu.separator();
+            }
+            for protocol in not_offered {
+                let (pr, hr) = (project.clone(), host.clone());
+                menu = menu.item(menu_item(format!("Set up {}…", protocol.session_label()), Some(protocol.icon()), &ws, move |this, window, cx| {
+                    this.set_up_session(pr.clone(), hr.clone(), protocol, window, cx)
+                }));
+            }
+            menu.separator().item(menu_item("Edit sessions…", Some("layers"), &ws, move |this, window, cx| {
+                this.edit_host_sessions(project.clone(), host.clone(), window, cx)
+            }))
         });
         cx.notify();
     }

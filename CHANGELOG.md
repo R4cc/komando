@@ -8,6 +8,14 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- **Edit host… → Sessions** is one list: each session type has its icon and switch, and a remote
+  desktop's settings fold out under it, with a summary (port, password, the way there) while
+  folded. What a click on the host opens is now a dropdown at the top.
+- The **+** beside a host's tabs lists the types the host offers first, then the ones to set up,
+  and ends with **Edit sessions…**. **New terminal** shows its shortcut, Ctrl+Shift+T.
+- A tab not opened yet is evenly padded, without the empty room for a ×, and its hover shows in
+  full.
+- **Set up RDP…** and **Set up VNC…** show only the desktop's settings, without a switch for it.
 - **Minimize to tray** is off for new installs. Switch it on in **Settings → Appearance**.
 - Themes are named for their colors: Komando Default is now **Graphite**, Sage Green **Sage**,
   Noctua **Walnut**, AstroVista **Dusk**, QraftHive 1.0 **Berry**, Gold? **Brass**, Mint Theme
@@ -15,6 +23,7 @@ All notable changes to Komando are listed here. The format follows
 
 ### Fixed
 
+- Escape didn't close the host form when it was opened at its **Sessions** page from a menu.
 - With **Background** set to **Blur (Mica)** or **Transparent** on Windows, the title bar was
   darker than the rest of the window.
 

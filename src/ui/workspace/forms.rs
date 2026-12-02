@@ -124,7 +124,7 @@ impl FormTab {
         match (self, project) {
             (Self::SignIn, true) => Some("Defaults for its hosts. Each host can set its own instead."),
             (Self::Forwards, false) => Some("Ports carried through its SSH connection while a session is connected."),
-            (Self::Sessions, _) => Some("What the host opens: its terminal, its files and its remote desktops, each in a tab."),
+            (Self::Sessions, _) => Some("Each type switched on is one of the host's tabs in the title bar."),
             _ => None,
         }
     }

@@ -17,6 +17,8 @@ pub(in crate::ui::workspace) struct DesktopRow {
     pub(super) saved: Option<CredentialId>,
     pub(super) forget_saved: bool,
     pub(super) through_ssh: bool,
+    /// Its settings are unfolded in the Sessions page.
+    pub(super) open: bool,
     /// Its toolbar's options, kept as they are through an edit.
     viewer: crate::model::ViewerOptions,
 }
@@ -98,6 +100,7 @@ impl Workspace {
             // A new desktop connects straight to the Host, like other viewers do: many SSH
             // servers refuse tunnels. The hint suggests the SSH session for VNC.
             through_ssh: desktop.is_some_and(|d| d.through_ssh),
+            open: false,
             viewer: desktop.map(|d| d.viewer).unwrap_or_default(),
         }
     }
@@ -122,59 +125,202 @@ impl Workspace {
         }
     }
 
+    /// The Sessions page: which kind of Session a click on the Host opens, then one row per
+    /// kind it can offer. Each row is switched on or off on its own; one with settings of its
+    /// own (a Remote Desktop) folds them out below it, so the list stays short as kinds are
+    /// added.
     pub(super) fn host_sessions_pane(&self, form: &HostForm, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let ssh_card = |protocol: Protocol, on: bool, about: &'static str| {
-            let name = protocol.session_label();
-            let toggle = switch(format!("hf-session-{protocol:?}").into(), name, on, p).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.toggle_form_session(protocol);
-                cx.notify();
-            }));
-            group(p, vec![setting_row(p, name, about, toggle.into_any_element())])
-        };
-        let terminal = ssh_card(Protocol::Ssh, form.terminal, "A shell over SSH, with its startup commands and port forwards.");
-        let files = ssh_card(Protocol::Sftp, form.files, "Its files over SFTP, on a connection of their own: also for servers that allow SFTP only.");
-        let cards = form.desktops.iter().enumerate().map(|(i, row)| self.desktop_card(i, row, p, cx)).collect::<Vec<_>>();
-        let offered = form_sessions(form);
-        let opens = if offered.len() < 2 {
-            hint_text("Each session switched on is a tab of the host's. With more than one, choose which a click on the host opens.".into(), p)
-        } else {
-            let labels: Vec<(&'static str, bool)> = offered.iter().map(|protocol| (protocol.session_label(), *protocol == form.opens)).collect();
-            let choice = segmented("hf-opens", &labels, p, cx, move |this, i, _, cx| {
-                if let Some(form) = this.host_form() {
-                    form.opens = offered[i];
-                }
-                cx.notify();
-            });
-            group(p, vec![setting_row(p, "A click on the host opens", "The others are tabs beside it, and in its right-click and ⋯ menu.", choice)])
-        };
+        let terminal = Self::session_row(
+            Protocol::Ssh,
+            form.terminal,
+            "A shell over SSH, with its startup commands and port forwards.".into(),
+            None,
+            p,
+            cx,
+            |this| this.toggle_form_session(Protocol::Ssh),
+        );
+        let files = Self::session_row(
+            Protocol::Sftp,
+            form.files,
+            "Its files over SFTP, on a connection of their own. Also for servers that allow SFTP only.".into(),
+            None,
+            p,
+            cx,
+            |this| this.toggle_form_session(Protocol::Sftp),
+        );
+        let desktops = form.desktops.iter().enumerate().map(|(index, row)| {
+            // Unfolded while it can't be saved as it is, so what needs fixing is in sight.
+            let open = row.on && (row.open || (form.error.is_some() && read_desktop_row(row, cx).is_err()));
+            let line = if row.on { desktop_summary(row, cx) } else { desktop_about(row.protocol).into() };
+            let body = (row.on && open).then(|| self.desktop_settings(index, row, p, cx));
+            Self::session_row(
+                row.protocol,
+                row.on,
+                line,
+                Some(Fold { open, body, toggle: Box::new(move |this| this.update_desktop_row(index, |row| row.open = !row.open)) }),
+                p,
+                cx,
+                move |this| {
+                    this.update_desktop_row(index, |row| {
+                        row.on = !row.on;
+                        // Switched on: its settings, to fill in. Off: nothing to show.
+                        row.open = row.on;
+                    })
+                },
+            )
+        });
+        let list = group(p, [terminal, files].into_iter().chain(desktops).collect());
         div()
             .flex()
             .flex_col()
-            .gap(px(14.))
-            .child(terminal)
-            .child(files)
-            .children(cards)
-            .child(div().pt(px(6.)).child(opens))
+            .gap(px(22.))
+            .child(group(p, vec![self.opens_with_row(form, p, cx)]))
+            .child(settings_block("Session types", p, list))
             .into_any_element()
     }
 
-    /// A Remote Desktop's card: switched on or off in its first row, its settings below.
-    pub(super) fn desktop_card(&self, index: usize, row: &DesktopRow, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let protocol = row.protocol;
-        let (name, about) = match protocol {
-            Protocol::Rdp => ("RDP", "Windows Remote Desktop, xrdp"),
-            _ => ("VNC", "Linux desktops, macOS screen sharing"),
-        };
-        let toggle = switch(format!("hf-desktop-{index}").into(), format!("Remote desktop over {name}"), row.on, p).on_click(cx.listener(
+    /// Which kind of Session a click on the Host opens, picked from those switched on.
+    fn opens_with_row(&self, form: &HostForm, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_component::Disableable as _;
+        use gpui_component::button::Button;
+        use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+        let offered = form_sessions(form);
+        if offered.is_empty() {
+            let warning = div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .text_size(px(12.5))
+                .text_color(p.warning)
+                .child(icon_el("triangle-alert", 15., p.warning))
+                .child("Switch on at least one session type below: a host needs something to open.");
+            return warning.into_any_element();
+        }
+        let opens = form.opens;
+        let ws = cx.entity().downgrade();
+        let picker = Button::new("hf-opens")
+            .min_w(px(150.))
+            .accessibility_label(format!("Opens with: {}", opens.session_label()))
+            .bg(p.popover)
+            .text_color(p.popover_text)
+            .border_color(p.input)
+            // Only one switched on: nothing to choose, but it says what opens.
+            .disabled(offered.len() < 2)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon_el(opens.icon(), 14., p.text_muted))
+                    .child(opens.session_label()),
+            )
+            .dropdown_caret(offered.len() > 1)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.min_w(px(180.));
+                for protocol in offered.iter().copied() {
+                    let ws = ws.clone();
+                    let item = PopupMenuItem::new(protocol.session_label()).checked(protocol == opens).on_click(move |_, _, cx| {
+                        let _ = ws.update(cx, |this, cx| {
+                            if let Some(form) = this.host_form() {
+                                form.opens = protocol;
+                            }
+                            cx.notify();
+                        });
+                    });
+                    menu = menu.item(item);
+                }
+                menu
+            });
+        setting_row(
+            p,
+            "Opens with",
+            "What a click on the host in the sidebar shows. The other types are tabs beside it.",
+            picker.into_any_element(),
+        )
+    }
+
+    /// One kind of Session in the Sessions page: its icon, name and a line about it (or what
+    /// it is set to), its switch, and for a kind with settings of its own a fold to show them.
+    fn session_row(
+        protocol: Protocol,
+        on: bool,
+        line: SharedString,
+        fold: Option<Fold>,
+        p: AppPalette,
+        cx: &mut Context<Self>,
+        flip: impl Fn(&mut Workspace) + 'static,
+    ) -> AnyElement {
+        let name = protocol.session_label();
+        let id = format!("{protocol:?}");
+        let toggle = switch(format!("hf-session-{id}").into(), format!("Offer {name}"), on, p).on_click(cx.listener(
             move |this, _: &ClickEvent, _, cx| {
-                this.update_desktop_row(index, |row| row.on = !row.on);
+                flip(this);
                 cx.notify();
             },
         ));
-        let mut rows = vec![setting_row(p, name, about, toggle.into_any_element())];
-        if !row.on {
-            return group(p, rows);
-        }
+        // On: the icon in the brand's tint, as the tab it becomes. Off: faint.
+        let tile = badge(protocol.icon(), if on { p.brand } else { p.text_faint }, 32.);
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name))
+            .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(line));
+        let group_id = SharedString::from(format!("hf-session-head-{id}"));
+        let (open, body, unfold) = match fold {
+            Some(Fold { open, body, toggle }) => (open, body, Some(toggle)),
+            None => (false, None, None),
+        };
+        // Name and line: a click unfolds a switched-on kind's settings.
+        let head = div()
+            .id(group_id.clone())
+            .group(group_id.clone())
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(tile)
+            .child(text)
+            .when_some(unfold.filter(|_| on), |el, unfold| {
+                el.role(gpui::Role::Button)
+                    .aria_label(SharedString::from(format!("{name} settings")))
+                    .aria_expanded(open)
+                    .tab_index(0)
+                    .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        unfold(this);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .size(px(24.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(p.corner(6.))
+                            .group_hover(group_id.clone(), |s| s.bg(p.hover))
+                            .child(icon_el(if open { "chevron-down" } else { "chevron-right" }, 14., p.text_muted)),
+                    )
+            });
+        div()
+            .flex()
+            .flex_col()
+            .child(div().flex().items_center().gap(px(16.)).child(head).child(toggle))
+            // Its settings, lined up with its name under a rule of their own.
+            .when_some(body, |el, body| el.child(div().mt(px(14.)).ml(px(44.)).pt(px(16.)).border_t_1().border_color(p.border).child(body)))
+            .into_any_element()
+    }
+
+    /// A Remote Desktop's settings: the account and port, the password, and the way there.
+    /// In the Sessions page under its row, and on their own in its setup dialog.
+    pub(super) fn desktop_settings(&self, index: usize, row: &DesktopRow, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let protocol = row.protocol;
         let password_hint = match (&row.saved, row.forget_saved) {
             (Some(_), false) => "Saved in your vault. Type a new one to replace it.",
             _ => "Asked when connecting, unless you type it here to save it in your vault.",
@@ -218,8 +364,46 @@ impl Workspace {
                 cx.notify();
             }),
         );
-        rows.push(div().flex().flex_col().gap(px(14.)).child(account).child(password).into_any_element());
-        rows.push(setting_row(p, "Through the host's SSH session", ssh_hint, through_ssh.into_any_element()));
-        group(p, rows)
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(account)
+            .child(password)
+            .child(setting_row(p, "Through the host's SSH session", ssh_hint, through_ssh.into_any_element()))
+            .into_any_element()
     }
+}
+
+/// A Sessions page row's settings that fold out under it: whether they are, the settings when
+/// they are, and what folds or unfolds them.
+struct Fold {
+    open: bool,
+    body: Option<AnyElement>,
+    toggle: Box<dyn Fn(&mut Workspace)>,
+}
+
+/// What a kind of Remote Desktop is for, under its name while it is switched off.
+fn desktop_about(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Rdp => "Windows Remote Desktop and xrdp.",
+        _ => "Linux desktops and macOS screen sharing.",
+    }
+}
+
+/// What a switched-on Remote Desktop is set to, in a line under its name: its port, its
+/// account, its password and the way there.
+fn desktop_summary(row: &DesktopRow, cx: &App) -> SharedString {
+    let text = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
+    let port = text(&row.port);
+    let mut parts = vec![format!("Port {}", if port.is_empty() { row.protocol.default_port().to_string() } else { port })];
+    let (user, domain) = (text(&row.user), text(&row.domain));
+    if row.protocol == Protocol::Rdp && !user.is_empty() {
+        parts.push(if domain.is_empty() { user } else { format!("{domain}\\{user}") });
+    }
+    let typed = !row.password.read(cx).value().is_empty();
+    let saved = row.saved.is_some() && !row.forget_saved;
+    parts.push(if typed || saved { "Password saved" } else { "Password asked" }.into());
+    parts.push(if row.through_ssh { "Through SSH" } else { "Direct" }.into());
+    parts.join(" · ").into()
 }
