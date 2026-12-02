@@ -4,7 +4,8 @@
 //! Send break and new settings; a second thread reads the port and parses what arrives into
 //! the grid, like the SSH and PTY readers do.
 
-use std::io::{Read as _, Write as _};
+use std::collections::VecDeque;
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -97,15 +98,23 @@ fn run(name: String, mut config: SerialConfig, term: SharedTerm, proxy: EventPro
         }
     }
 
+    // What arrived while a write waited: handled next, in order.
+    let mut pending = VecDeque::new();
     let reason = loop {
-        let Ok(command) = rx.recv() else { break None };
+        let command = match pending.pop_front() {
+            Some(command) => command,
+            None => match rx.recv() {
+                Ok(command) => command,
+                Err(_) => break None,
+            },
+        };
         match command {
             Command::Input(bytes) => {
                 if config.local_echo {
                     output.lock().unwrap().feed(&term, &proxy, &SerialConfig::echo(&bytes));
                 }
                 let bytes = config.translate_input(&bytes);
-                if let Err(err) = write(&mut port, &bytes, config.paste_delay_ms) {
+                if let Err(err) = write(&mut port, &bytes, config.paste_delay_ms, &rx, &mut pending) {
                     break Some(gone(&name, &err));
                 }
             }
@@ -143,18 +152,61 @@ fn run(name: String, mut config: SerialConfig, term: SharedTerm, proxy: EventPro
     proxy.send(SessionEvent::Status(Status::Disconnected(reason)));
 }
 
-/// Write what was typed. A paste of several lines pauses after each one when asked.
-fn write(port: &mut serial::Port, bytes: &[u8], paste_delay_ms: u32) -> std::io::Result<()> {
+/// Write what was typed. A paste of several lines pauses after each one when asked. What is
+/// asked meanwhile waits in `pending`; closing or replacing the Session stops the write.
+fn write(port: &mut serial::Port, bytes: &[u8], paste_delay_ms: u32, rx: &Receiver<Command>, pending: &mut VecDeque<Command>) -> std::io::Result<()> {
     let lines = bytes.iter().filter(|&&b| b == b'\r' || b == b'\n').count();
-    if paste_delay_ms == 0 || lines < 2 {
-        return port.write_all(bytes);
-    }
-    for line in bytes.split_inclusive(|&b| b == b'\r') {
-        port.write_all(line)?;
-        port.flush()?;
-        std::thread::sleep(Duration::from_millis(paste_delay_ms.into()));
+    let chunks: Vec<&[u8]> =
+        if paste_delay_ms == 0 || lines < 2 { vec![bytes] } else { bytes.split_inclusive(|&b| b == b'\r').collect() };
+    let pause = Duration::from_millis(paste_delay_ms.into());
+    for (i, chunk) in chunks.iter().enumerate() {
+        if !send(port, chunk, rx, pending)? {
+            return Ok(());
+        }
+        if i + 1 < chunks.len() {
+            port.flush()?;
+            if !wait(rx, pending, pause) {
+                return Ok(());
+            }
+        }
     }
     Ok(())
+}
+
+/// Write all of `bytes`, however long flow control holds the port back. `false` when the
+/// Session is closed or replaced meanwhile.
+fn send(port: &mut serial::Port, mut bytes: &[u8], rx: &Receiver<Command>, pending: &mut VecDeque<Command>) -> std::io::Result<bool> {
+    while !bytes.is_empty() {
+        match port.write(bytes) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            // Held back (XOFF, CTS low) for longer than the port's timeout: keep at it.
+            Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                if !wait(rx, pending, Duration::ZERO) {
+                    return Ok(false);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(true)
+}
+
+/// Take what is asked for `timeout`, keeping it for later. `false` when that ends the write:
+/// the Session is closed or replaced, or its port went away.
+fn wait(rx: &Receiver<Command>, pending: &mut VecDeque<Command>, timeout: Duration) -> bool {
+    let until = std::time::Instant::now() + timeout;
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        let command = if left.is_zero() { rx.try_recv().ok() } else { rx.recv_timeout(left).ok() };
+        // Time's up, nothing more is waiting (or the Session's end dropped the sender).
+        let Some(command) = command else { return true };
+        let stops = matches!(command, Command::Close | Command::Replace | Command::Ended(_));
+        pending.push_back(command);
+        if stops {
+            return false;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,15 +249,20 @@ fn read_port(
     }
 }
 
-/// Why reading or writing the port failed: unplugged, when it is no longer there.
+/// Why reading or writing the port failed: unplugged, when it is no longer there. The error
+/// can come before the system has taken the port away, so it is given a moment.
 fn gone(name: &str, err: &std::io::Error) -> String {
-    if present(name) { format!("{} stopped working: {err}", short_name(name)) } else { UNPLUGGED.to_string() }
+    let still_there = present(name) && {
+        std::thread::sleep(Duration::from_millis(500));
+        present(name)
+    };
+    if still_there { format!("{} stopped working: {err}", short_name(name)) } else { UNPLUGGED.to_string() }
 }
 
-/// Whether the port is still on this PC.
+/// Whether the port is still on this PC: any port the system lists, Bluetooth too.
 fn present(name: &str) -> bool {
     if cfg!(windows) {
-        serial::detect().iter().any(|port| serial::same_port(&port.name, name))
+        serialport::available_ports().map_or(true, |ports| ports.iter().any(|port| serial::same_port(&port.port_name, name)))
     } else {
         std::path::Path::new(name).exists()
     }
@@ -219,4 +276,56 @@ fn log_note(output: &Mutex<Output>, term: &SharedTerm, proxy: &EventProxy, kind:
     let line = super::ssh::note_line(Some(TAG), kind, text);
     let text = if at_start { line } else { format!("\r\n{line}") };
     output.feed(term, proxy, text.as_bytes());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::io::Read as _;
+    use std::os::fd::FromRawFd as _;
+    use std::time::Instant;
+
+    use super::*;
+
+    /// A port on a pseudo-terminal, and the device's end of it.
+    fn port() -> (serial::Port, std::fs::File) {
+        let (mut device, mut line) = (0, 0);
+        // SAFETY: openpty writes two descriptors it opened; the names and sizes may be null.
+        assert_eq!(unsafe { libc::openpty(&mut device, &mut line, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
+        // SAFETY: `line` is open; the name is copied at once.
+        let name = unsafe { std::ffi::CStr::from_ptr(libc::ttyname(line)) }.to_string_lossy().into_owned();
+        // SAFETY: both were just opened; the line's own descriptor closes here, the port has its own.
+        let (device, _) = unsafe { (std::fs::File::from_raw_fd(device), std::fs::File::from_raw_fd(line)) };
+        (serial::open(&name, &SerialConfig::default()).unwrap_or_else(|err| panic!("opening {name}: {err}")), device)
+    }
+
+    #[test]
+    fn a_paste_pauses_after_each_line_and_arrives_whole() {
+        let (mut port, mut device) = port();
+        let (_tx, rx) = channel();
+        let mut pending = VecDeque::new();
+        let started = Instant::now();
+        write(&mut port, b"conf t\rhostname core\rend\r", 50, &rx, &mut pending).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(100), "two pauses between three lines");
+        let mut got = vec![];
+        let mut buf = [0; 64];
+        while got.len() < 25 {
+            let n = device.read(&mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got, b"conf t\rhostname core\rend\r");
+    }
+
+    #[test]
+    fn closing_stops_a_slow_paste_and_typing_waits_its_turn() {
+        let (mut port, _device) = port();
+        let (tx, rx) = channel();
+        tx.send(Command::Input(b"x".to_vec())).unwrap();
+        tx.send(Command::Close).unwrap();
+        let mut pending = VecDeque::new();
+        let started = Instant::now();
+        write(&mut port, b"a\rb\rc\rd\r", 5000, &rx, &mut pending).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(matches!(pending.pop_front(), Some(Command::Input(_))));
+        assert!(matches!(pending.pop_front(), Some(Command::Close)));
+    }
 }

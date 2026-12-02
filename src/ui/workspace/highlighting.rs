@@ -56,8 +56,9 @@ impl Workspace {
     pub(super) fn clipboard_for(&self, item: &ItemKey) -> crate::model::RemoteClipboard {
         use crate::model::RemoteClipboard;
         match item {
-            // A device on a cable is no further away than a Local Shell.
-            ItemKey::Shell { .. } | ItemKey::Serial { .. } => RemoteClipboard::Allow,
+            ItemKey::Shell { .. } => RemoteClipboard::Allow,
+            // A device on a cable is another machine: as Settings say for remote ones.
+            ItemKey::Serial { .. } => self.settings.remote_clipboard,
             ItemKey::Host { host, .. } => match self.library.host(host).and_then(|h| h.clipboard) {
                 Some(true) => RemoteClipboard::Allow,
                 Some(false) => RemoteClipboard::Never,

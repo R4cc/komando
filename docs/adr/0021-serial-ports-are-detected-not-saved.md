@@ -25,7 +25,8 @@ name from quick connect. One that is used every day can be saved to the sidebar 
   side of each port is listed, the one for calling out.
 - **Settings follow the cable.** They are remembered per cable, by its USB serial number when it
   has one, else by its USB vendor and product id and the port's name, else by the port's name,
-  so Windows renumbering COM3 to COM7 doesn't lose them. They are kept in `serial.toml` on this
+  so Windows renumbering COM3 to COM7 doesn't lose them. Adapters that report the same serial
+  number (cloned chips do) are told apart by their port's name too. They are kept in `serial.toml` on this
   PC (version 1 under ADR 0019), not in `library.toml`: they describe this PC's hardware.
 - **A Saved Serial Port** has a name, the port or cable it opens and its settings, and stands
   alone at the top of the Serial section; it is never part of a Project. It is shown while its

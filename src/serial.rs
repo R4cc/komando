@@ -387,7 +387,19 @@ pub fn detect() -> Vec<DetectedPort> {
         .collect();
     found.sort_by_key(|port| natural_key(&port.name));
     found.dedup_by(|a, b| a.name == b.name);
+    distinguish_cables(&mut found);
     found
+}
+
+/// Adapters that claim the same USB serial number (cloned chips do) are told apart by their
+/// port's name, as those without one are.
+fn distinguish_cables(ports: &mut [DetectedPort]) {
+    let keys: Vec<String> = ports.iter().map(|p| p.cable.clone()).collect();
+    for port in ports.iter_mut() {
+        if keys.iter().filter(|k| **k == port.cable).count() > 1 {
+            port.cable = format!("{}@{}", port.cable, cable_of_name(&port.name));
+        }
+    }
 }
 
 /// A product name without the port Windows puts in it: "USB Serial Port (COM3)" is "USB Serial
@@ -532,13 +544,9 @@ mod system {
     const DSR_SENSITIVITY: u32 = 1 << 6;
 
     /// What `serialport` can't set: Mark and Space parity, 1.5 stop bits, DSR/DTR flow control.
+    /// Run after it on every change, as it leaves DSR/DTR flow control as it was: switched to
+    /// another, the port drops it here.
     pub fn configure(port: &mut Port, config: &SerialConfig) -> serialport::Result<()> {
-        let extra = matches!(config.parity, Parity::Mark | Parity::Space)
-            || config.stop_bits == StopBits::OneAndHalf
-            || config.flow == FlowControl::DsrDtr;
-        if !extra {
-            return Ok(());
-        }
         let handle = HANDLE(port.as_raw_handle());
         let mut dcb = DCB { DCBlength: size_of::<DCB>() as u32, ..Default::default() };
         let failed = |err: windows::core::Error| serialport::Error::new(serialport::ErrorKind::Unknown, err.message());
@@ -559,6 +567,9 @@ mod system {
         }
         if config.flow == FlowControl::DsrDtr {
             dcb._bitfield = (dcb._bitfield & !DTR_CONTROL) | DTR_HANDSHAKE | OUT_DSR_FLOW | DSR_SENSITIVITY;
+        } else if dcb._bitfield & DTR_CONTROL == DTR_HANDSHAKE {
+            // Back to what `serialport` opens a port with: DTR off, DSR ignored.
+            dcb._bitfield &= !(DTR_CONTROL | OUT_DSR_FLOW | DSR_SENSITIVITY);
         }
         unsafe { SetCommState(handle, &dcb) }.map_err(failed)
     }
@@ -570,11 +581,9 @@ mod system {
 
     use super::{Parity, Port, SerialConfig};
 
-    /// What `serialport` can't set: Mark and Space parity, through CMSPAR.
+    /// What `serialport` can't set: Mark and Space parity, through CMSPAR. Run after it on
+    /// every change, as it leaves CMSPAR as it was: switched to another parity, it is cleared.
     pub fn configure(port: &mut Port, config: &SerialConfig) -> serialport::Result<()> {
-        if !matches!(config.parity, Parity::Mark | Parity::Space) {
-            return Ok(());
-        }
         let fd = port.as_raw_fd();
         let failed = || serialport::Error::from(std::io::Error::last_os_error());
         // SAFETY: `termios` is plain data, and `fd` is the open port's for this call.
@@ -583,11 +592,14 @@ mod system {
             if libc::tcgetattr(fd, &mut termios) != 0 {
                 return Err(failed());
             }
-            termios.c_cflag |= libc::PARENB | libc::CMSPAR;
-            if config.parity == Parity::Mark {
-                termios.c_cflag |= libc::PARODD;
-            } else {
-                termios.c_cflag &= !libc::PARODD;
+            match config.parity {
+                Parity::Mark => termios.c_cflag |= libc::PARENB | libc::CMSPAR | libc::PARODD,
+                Parity::Space => {
+                    termios.c_cflag |= libc::PARENB | libc::CMSPAR;
+                    termios.c_cflag &= !libc::PARODD;
+                }
+                _ if termios.c_cflag & libc::CMSPAR == 0 => return Ok(()),
+                _ => termios.c_cflag &= !libc::CMSPAR,
             }
             if libc::tcsetattr(fd, libc::TCSANOW, &termios) != 0 {
                 return Err(failed());
@@ -644,6 +656,15 @@ mod tests {
         assert_eq!(names, ["COM1", "COM3", "COM10"]);
         assert_eq!(product_name("USB Serial Port (COM3)", "COM3"), "USB Serial Port");
         assert_eq!(product_name("FT232R USB UART", "/dev/ttyUSB0"), "FT232R USB UART");
+    }
+
+    #[test]
+    fn cables_claiming_one_serial_number_are_told_apart_by_port() {
+        let port = |name: &str, cable: &str| DetectedPort { name: name.into(), product: None, cable: cable.into() };
+        let mut ports = vec![port("COM3", "usb:0403:6001:A50285BI"), port("COM4", "usb:0403:6001:A50285BI"), port("COM5", "usb:0403:6001:B1")];
+        distinguish_cables(&mut ports);
+        assert_ne!(ports[0].cable, ports[1].cable);
+        assert_eq!(ports[2].cable, "usb:0403:6001:B1");
     }
 
     #[test]

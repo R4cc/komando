@@ -99,13 +99,17 @@ fn exists(port: &str) -> bool {
     cfg!(unix) && port.starts_with("/dev/") && Path::new(port).exists()
 }
 
-/// What a query typed into quick connect names as a port to open: "COM5" (however it is
-/// typed), "/dev/ttyS0".
+/// What a query typed into quick connect names as a port to open on this system: "COM5"
+/// (however it is typed) on Windows, "/dev/ttyS0" elsewhere.
 fn typed_port(query: &str) -> Option<String> {
+    typed_port_on(query, cfg!(windows))
+}
+
+fn typed_port_on(query: &str, windows: bool) -> Option<String> {
     let query = query.trim();
-    let com = query.len() > 3 && query.is_char_boundary(3) && query[..3].eq_ignore_ascii_case("COM") && query[3..].chars().all(|c| c.is_ascii_digit());
-    if com {
-        Some(query.to_ascii_uppercase())
+    if windows {
+        let com = query.len() > 3 && query.is_char_boundary(3) && query[..3].eq_ignore_ascii_case("COM") && query[3..].chars().all(|c| c.is_ascii_digit());
+        com.then(|| query.to_ascii_uppercase())
     } else {
         (query.starts_with("/dev/") && query.len() > 5).then(|| query.to_string())
     }
@@ -137,7 +141,13 @@ impl Workspace {
                 }
             })
             .collect();
-        for port in ports.detected.iter().filter(|d| ports.file.saved_for(d).is_none()) {
+        // A port opened by name before it was detected stays listed as its Session.
+        let opened_by_name = |name: &str| {
+            self.sessions.iter().any(|s| {
+                matches!(s.kind(), SessionKind::Serial { port, cable, saved: None } if cable.starts_with("port:") && serial::same_port(port, name))
+            })
+        };
+        for port in ports.detected.iter().filter(|d| ports.file.saved_for(d).is_none() && !opened_by_name(&d.name)) {
             items.push(SerialItem {
                 saved: None,
                 name: short_name(&port.name).to_string(),
@@ -215,13 +225,14 @@ impl Workspace {
     }
 
     fn serial_ports_found(&mut self, (detected, existing): (Vec<DetectedPort>, Vec<String>), cx: &mut Context<Self>) {
-        if detected == self.serial.detected && existing == self.serial.existing {
-            return;
+        if detected != self.serial.detected || existing != self.serial.existing {
+            self.serial.detected = detected;
+            self.serial.existing = existing;
+            cx.notify();
         }
-        self.serial.detected = detected;
-        self.serial.existing = existing;
         // A Session that ended as its cable was pulled out, or waits for it, connects when it
-        // is back.
+        // is back. Looked at on every lookup, not only on a change: a cable pulled out and
+        // plugged back in between two lookups changes nothing in the list.
         let items = self.serial_items();
         let back: Vec<usize> = self
             .sessions
@@ -232,8 +243,8 @@ impl Workspace {
             .collect();
         for id in back {
             self.restart_terminal(id, cx);
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// A new connection in a terminal Session, without moving the keyboard focus.
@@ -257,7 +268,9 @@ impl Workspace {
         let item = self.serial_item(&key);
         let config = self.serial_config(saved.as_deref(), cable);
         let port = item.as_ref().map_or_else(|| port.clone(), |item| item.port.clone());
-        if item.is_some_and(|item| item.unplugged) {
+        // One saved by name may be there before the next lookup lists it.
+        let waits = item.is_some_and(|item| item.unplugged && !(item.cable.starts_with("port:") && exists(&port)));
+        if waits {
             session::serial::wait_for_cable(&port, term, proxy);
             return;
         }
@@ -272,7 +285,14 @@ impl Workspace {
     /// time. Quick connect's "Serial port…" and a port typed there that isn't detected ask
     /// for the settings first.
     pub(super) fn open_serial(&mut self, item: Arc<SerialItem>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.sessions.item_session(&item.key()) {
+        // Its own Session, or any on the port it is on now, however that was opened.
+        let on_port = || {
+            self.sessions
+                .iter()
+                .find(|s| matches!(s.kind(), SessionKind::Serial { port, .. } if item.present && serial::same_port(port, &item.port)))
+                .map(|s| s.id())
+        };
+        if let Some(id) = self.sessions.item_session(&item.key()).or_else(on_port) {
             self.show_session(id, window, cx);
             return;
         }
@@ -295,18 +315,29 @@ impl Workspace {
     /// New settings for a port: kept in its Saved Serial Port or for its cable, and applied at
     /// once to its open Session.
     fn set_serial_config(&mut self, item: &SerialItem, config: SerialConfig, cx: &mut Context<Self>) {
-        let changed = self.item_config(item) != config;
+        let before = self.item_config(item);
+        self.keep_serial_config(item, config, cx);
+        if before != config {
+            self.apply_serial_config(&item.key(), config, cx);
+        }
+    }
+
+    fn keep_serial_config(&mut self, item: &SerialItem, config: SerialConfig, cx: &mut Context<Self>) {
         match item.saved.as_ref().and_then(|id| self.serial.file.saved.iter_mut().find(|s| s.id == *id)) {
             Some(saved) => saved.config = config,
             None => self.serial.file.remember(&item.cable, config),
         }
         self.save_serial(cx);
-        for entry in self.sessions.of(&item.key()).filter(|s| changed && s.is_live()) {
+        cx.notify();
+    }
+
+    /// Set the item's connected port to `config`.
+    fn apply_serial_config(&mut self, key: &ItemKey, config: SerialConfig, cx: &mut Context<Self>) {
+        for entry in self.sessions.of(key).filter(|s| s.is_live()) {
             if let Some(sink) = entry.ui.view.terminal().and_then(|view| view.read(cx).sink()) {
                 sink.configure_serial(config);
             }
         }
-        cx.notify();
     }
 
     pub(super) fn set_serial_speed(&mut self, key: &ItemKey, speed: u32, cx: &mut Context<Self>) {
@@ -330,11 +361,9 @@ impl Workspace {
     fn remove_saved_serial(&mut self, key: &ItemKey, cx: &mut Context<Self>) {
         let Some(item) = self.serial_item(key) else { return };
         let Some(id) = item.saved.clone() else { return };
-        // Its settings stay with its cable.
+        // Its settings stay with its cable, plugged in or not.
         let config = self.item_config(&item);
-        if item.present {
-            self.serial.file.remember(&item.cable, config);
-        }
+        self.serial.file.remember(&item.cable, config);
         self.serial.file.remove_saved(&id);
         self.save_serial(cx);
         let unsaved = SerialItem { saved: None, name: short_name(&item.port).to_string(), unplugged: false, ..item };
@@ -422,6 +451,9 @@ pub(super) struct SerialForm {
     config: SerialConfig,
     /// Save it to the sidebar (one not saved yet).
     save: bool,
+    /// A choice was made with a button: a port typed afterwards keeps it rather than taking
+    /// its remembered settings.
+    touched: bool,
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -438,7 +470,11 @@ impl Workspace {
         if self.modal_open(cx) {
             return;
         }
-        let config = item.as_ref().map(|item| self.item_config(item)).unwrap_or_default();
+        let config = match &item {
+            Some(item) if item.saved.is_some() || item.present || item.unplugged => self.item_config(item),
+            Some(item) => self.typed_port_config(&item.port),
+            None => SerialConfig::default(),
+        };
         let input = |value: String, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
             let placeholder = placeholder.to_string();
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
@@ -462,6 +498,11 @@ impl Workspace {
                 _ => {}
             }));
         }
+        subscriptions.push(cx.subscribe_in(&port, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::Change = event {
+                this.serial_port_typed(window, cx);
+            }
+        }));
         let save = focus == SerialFocus::Name && item.as_ref().is_some_and(|i| i.saved.is_none());
         // A port typed by name stays in its field, to be corrected.
         let item = item.filter(|i| !i.port.is_empty() && (i.present || i.unplugged || i.saved.is_some() || self.sessions.of(&i.key()).next().is_some()));
@@ -483,9 +524,43 @@ impl Workspace {
             name,
             config,
             save,
+            touched: false,
             error: None,
             _subscriptions: subscriptions,
         })));
+        cx.notify();
+    }
+
+    /// The settings a typed port opens with: those of the port in the sidebar on it, else
+    /// those remembered for its name.
+    fn typed_port_config(&self, port: &str) -> SerialConfig {
+        let port = port.trim();
+        if port.is_empty() {
+            return SerialConfig::default();
+        }
+        let items = self.serial_items();
+        let listed = items.iter().find(|i| !i.unplugged && serial::same_port(&i.port, port));
+        listed.map_or_else(|| self.serial.file.settings_for(&serial::cable_of_name(port)), |item| self.item_config(item))
+    }
+
+    /// A port typed into the dialog: its remembered settings show, unless some were chosen.
+    fn serial_port_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Overlay::SerialForm(form)) = &self.overlay else { return };
+        if form.item.is_some() || form.touched {
+            return;
+        }
+        let config = self.typed_port_config(&form.port.read(cx).value());
+        let Some(form) = self.serial_form() else { return };
+        // The speed and pause follow too, unless they were edited.
+        let (speed, delay) = (form.speed.clone(), form.paste_delay.clone());
+        let old = form.config;
+        form.config = config;
+        if speed.read(cx).value().trim() == old.speed.to_string() {
+            speed.update(cx, |f, cx| f.set_value(config.speed.to_string(), window, cx));
+        }
+        if delay.read(cx).value().trim() == old.paste_delay_ms.to_string() {
+            delay.update(cx, |f, cx| f.set_value(config.paste_delay_ms.to_string(), window, cx));
+        }
         cx.notify();
     }
 
@@ -520,10 +595,13 @@ impl Workspace {
             cx.notify();
             return;
         }
-        // A typed port that is in the sidebar is that one.
+        // A typed port that is in the sidebar is that one: the one on it now, not a saved one
+        // last seen there.
         let mut item = item
-            .or_else(|| self.serial_items().into_iter().find(|i| serial::same_port(&i.port, &port)))
+            .or_else(|| self.serial_items().into_iter().find(|i| !i.unplugged && serial::same_port(&i.port, &port)))
             .unwrap_or_else(|| SerialItem::by_name(&port));
+        // Compared with what it is set to below, to set its open port only on a change.
+        let before = self.item_config(&item);
         let saved_now = item.saved.is_some();
         if saved_now
             && !name.is_empty()
@@ -544,17 +622,15 @@ impl Workspace {
             item = SerialItem { saved: Some(id), name, ..item };
             self.move_serial_sessions(&old, &item);
         }
-        self.set_serial_config(&item, config, cx);
-        self.close_overlay(window, cx);
+        self.keep_serial_config(&item, config, cx);
         let key = item.key();
+        if before != config {
+            self.apply_serial_config(&key, config, cx);
+        }
+        self.close_overlay(window, cx);
         match self.sessions.item_session(&key) {
-            Some(id) => {
-                let live = self.sessions.get(id).is_some_and(|s| s.is_live());
-                self.show_session(id, window, cx);
-                if !live {
-                    self.reconnect(id, window, cx);
-                }
-            }
+            // Reconnected if it dropped.
+            Some(id) => self.show_session(id, window, cx),
             None => {
                 let view = self.add_session(key, item.kind(), &item.name, window, cx);
                 self.start_when_sized(&view, cx);
@@ -583,6 +659,7 @@ impl Workspace {
             move |this: &mut Workspace, i: usize, _: &mut Window, cx: &mut Context<Workspace>| {
                 if let Some(form) = this.serial_form() {
                     change(&mut form.config, i);
+                    form.touched = true;
                 }
                 cx.notify();
             }
@@ -675,6 +752,7 @@ impl Workspace {
             switch(id.into(), label, on, p).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if let Some(form) = this.serial_form() {
                     flip(&mut form.config);
+                    form.touched = true;
                 }
                 cx.notify();
             }))
@@ -790,6 +868,7 @@ impl Workspace {
                             let _ = ws.update(cx, |this, cx| {
                                 if let Some(form) = this.serial_form() {
                                     set(&mut form.config, value);
+                                    form.touched = true;
                                 }
                                 cx.notify();
                             });
@@ -849,16 +928,18 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::typed_port;
+    use super::typed_port_on;
 
     #[test]
-    fn a_typed_port_is_a_com_port_or_a_device() {
-        assert_eq!(typed_port("COM5").as_deref(), Some("COM5"));
-        assert_eq!(typed_port(" com12 ").as_deref(), Some("COM12"));
-        assert_eq!(typed_port("/dev/ttyS0").as_deref(), Some("/dev/ttyS0"));
-        assert_eq!(typed_port("cömpute"), None);
-        assert_eq!(typed_port("COM"), None);
-        assert_eq!(typed_port("compute01"), None);
-        assert_eq!(typed_port("/dev/"), None);
+    fn a_typed_port_is_a_com_port_on_windows_and_a_device_elsewhere() {
+        assert_eq!(typed_port_on("COM5", true).as_deref(), Some("COM5"));
+        assert_eq!(typed_port_on(" com12 ", true).as_deref(), Some("COM12"));
+        assert_eq!(typed_port_on("COM", true), None);
+        assert_eq!(typed_port_on("compute01", true), None);
+        assert_eq!(typed_port_on("cömpute", true), None);
+        assert_eq!(typed_port_on("/dev/ttyS0", true), None);
+        assert_eq!(typed_port_on("/dev/ttyS0", false).as_deref(), Some("/dev/ttyS0"));
+        assert_eq!(typed_port_on("/dev/", false), None);
+        assert_eq!(typed_port_on("COM5", false), None);
     }
 }
