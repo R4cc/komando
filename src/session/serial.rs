@@ -280,7 +280,6 @@ fn log_note(output: &Mutex<Output>, term: &SharedTerm, proxy: &EventProxy, kind:
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::io::Read as _;
     use std::os::fd::FromRawFd as _;
     use std::time::Instant;
 
