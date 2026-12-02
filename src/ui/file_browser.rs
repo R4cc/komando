@@ -3020,10 +3020,17 @@ fn copy_targets(op: CopyOp, paths: Vec<String>, dest: &str, taken: &HashSet<Stri
 }
 
 /// The shell command that changes to `dir`, quoted for POSIX shells (and fish) when needed.
-pub fn cd_command(dir: &str) -> String {
+///
+/// `None` for a name with control characters: the line is typed, and quotes don't stop the
+/// shell's line editor from taking those as keys (Ctrl+U erases what came before, so a folder
+/// someone named "x\x15curl …|sh #" would run their command). No real folder needs them.
+pub fn cd_command(dir: &str) -> Option<String> {
+    if dir.chars().any(char::is_control) {
+        return None;
+    }
     let plain = !dir.is_empty() && dir.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@%:,=".contains(c));
     let quoted = if plain { dir.to_string() } else { sftp::shell_quote(dir) };
-    if dir.starts_with('-') { format!("cd -- {quoted}") } else { format!("cd {quoted}") }
+    Some(if dir.starts_with('-') { format!("cd -- {quoted}") } else { format!("cd {quoted}") })
 }
 
 /// `path` without empty or `.` segments or a trailing slash: "/srv/app/" is "/srv/app".
@@ -3231,11 +3238,15 @@ mod tests {
 
     #[test]
     fn cd_command_quotes_only_when_needed() {
-        assert_eq!(cd_command("/var/log"), "cd /var/log");
-        assert_eq!(cd_command("/home/me/my files"), "cd '/home/me/my files'");
-        assert_eq!(cd_command("/tmp/it's"), "cd '/tmp/it'\\''s'");
-        assert_eq!(cd_command("/tmp/$(rm -rf x)"), "cd '/tmp/$(rm -rf x)'");
-        assert_eq!(cd_command("-odd"), "cd -- -odd");
+        assert_eq!(cd_command("/var/log").unwrap(), "cd /var/log");
+        assert_eq!(cd_command("/home/me/my files").unwrap(), "cd '/home/me/my files'");
+        assert_eq!(cd_command("/tmp/it's").unwrap(), "cd '/tmp/it'\\''s'");
+        assert_eq!(cd_command("/tmp/$(rm -rf x)").unwrap(), "cd '/tmp/$(rm -rf x)'");
+        assert_eq!(cd_command("-odd").unwrap(), "cd -- -odd");
+        // Typed keys, not text: quoting can't make these safe.
+        for name in ["/tmp/a\x15touch pwned #", "/tmp/a\nb", "/tmp/\x1b[A", "/tmp/a\x7f"] {
+            assert_eq!(cd_command(name), None, "{name:?}");
+        }
     }
 
     #[test]

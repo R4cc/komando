@@ -412,6 +412,24 @@ fn deleting_never_reaches_through_a_link() {
     }
 }
 
+/// A link whose name holds " -> " is still a link: LIST cuts its name short there, so it
+/// can't be found by name alone, and MLSD calls it a folder.
+#[test]
+fn a_link_named_with_an_arrow_is_still_a_link() {
+    use fake::Node::{Dir, File, Link};
+    let fs = std::sync::Arc::new(std::sync::Mutex::new(fake::Fs::with(&[
+        ("/trash", Dir),
+        ("/trash/x -> y", Link("/other".into())),
+        ("/other", Dir),
+        ("/other/precious", File(b"keep".to_vec())),
+    ])));
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    runtime.block_on(ftp.remove("/trash")).unwrap();
+    let fs = fs.lock().unwrap();
+    let left: Vec<&str> = fs.nodes.keys().map(String::as_str).collect();
+    assert_eq!(left, ["/other", "/other/precious"]);
+}
+
 /// A transfer cut short takes its connection with it: the server's reply to it would
 /// otherwise be read as the answer to the next command.
 #[test]

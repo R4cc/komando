@@ -446,7 +446,7 @@ enum Pending {
     Desktop { session: usize },
     /// Save a Remote Desktop's password typed in with "Remember" ticked.
     SaveDesktop { host_id: String, protocol: Protocol, user: Option<String>, password: zeroize::Zeroizing<String> },
-    Save { session: usize, hop: usize, password: zeroize::Zeroizing<String> },
+    Save { session: usize, hop: usize, at: session::SignedInAt, password: zeroize::Zeroizing<String> },
     /// Save the open host or project form, which imports a key file into the Vault.
     Form,
 }
@@ -1005,6 +1005,11 @@ impl Render for Workspace {
             .bg(p.background)
             .text_color(p.text)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // A key pressed after the auto-lock time, before the timer noticed, doesn't
+                // keep the Vault open: it locks first.
+                if this.idle_past_auto_lock() {
+                    this.lock_vault(cx);
+                }
                 this.last_activity = SystemTime::now();
                 if event.keystroke.key == "escape" && this.unlock_focused(window, cx) {
                     this.skip_unlock(window, cx);

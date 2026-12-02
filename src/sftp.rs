@@ -483,9 +483,23 @@ pub fn segments(path: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Quote for a POSIX shell.
+/// Quote for the account's login shell, which runs the commands Komando sends: POSIX shells,
+/// and fish too. In fish, `\'` and `\\` are escapes even inside single quotes, so a name ending in
+/// a backslash would end the quoting early there; with `rm -rf` that would remove something else.
+/// Quotes and backslashes are each written outside the quotes, escaped, which every one of
+/// them reads the same way.
 pub fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+    let mut quoted = String::with_capacity(s.len() + 2);
+    quoted.push('\'');
+    for c in s.chars() {
+        match c {
+            '\'' => quoted.push_str("'\\''"),
+            '\\' => quoted.push_str("'\\\\'"),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// "name (2).ext": a name not in `taken`, keeping the extension.
@@ -1686,7 +1700,7 @@ impl Sftp {
 fn entries(read: russh_sftp::client::fs::ReadDir) -> impl Iterator<Item = (String, FileAttributes)> {
     read.filter_map(|entry| {
         let name = entry.file_name();
-        (name != "." && name != "..").then(|| (name, entry.metadata()))
+        one_name(&name).then(|| (name, entry.metadata()))
     })
 }
 
@@ -1906,6 +1920,14 @@ async fn copy_chunks(
 
 /// What an upload consists of: ("" for the top, relative paths below it), with `None` for
 /// folders and the size for files. Folders come before their contents.
+/// Whether a name from a server's listing names one entry of the folder listed. `.`, `..`,
+/// and a name holding `/` or NUL would name another place once joined to the folder's path:
+/// a delete or overwrite of it would reach something the user never picked. Such entries are
+/// left out of the listing.
+pub(crate) fn one_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
+}
+
 pub(crate) type Plan = Vec<(String, Option<u64>)>;
 
 /// What couldn't be read on this computer: the first of it, and how many.
@@ -2146,6 +2168,23 @@ mod tests {
         let segs = segments("/var/www");
         assert_eq!(segs, vec![("/".into(), "/".into()), ("var".into(), "/var".into()), ("www".into(), "/var/www".into())]);
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote(r"dir\"), r"'dir'\\''");
+    }
+
+    /// What `sh` and fish make of a quoted name: the name, whatever it holds.
+    #[cfg(unix)]
+    #[test]
+    fn quoted_names_reach_sh_and_fish_unchanged() {
+        let names = ["plain", "it's", r"ends\", r"a\'b", r"\\", "x'; touch pwned; '", "two\nlines", "$HOME `id`"];
+        for shell in ["sh", "fish"] {
+            if std::process::Command::new(shell).arg("-c").arg("true").output().is_err() {
+                continue;
+            }
+            for name in names {
+                let out = std::process::Command::new(shell).arg("-c").arg(format!("printf '%s' {}", shell_quote(name))).output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&out.stdout), name, "{shell}: {name:?}");
+            }
+        }
     }
 
     #[test]
@@ -2300,6 +2339,17 @@ mod tests {
 
     /// A folder that couldn't be read is uploaded empty, which mustn't replace what the server
     /// has: the plan says what was left out. A link that leads nowhere loses nothing.
+    #[cfg(unix)]
+    #[test]
+    fn only_names_of_one_entry_are_listed() {
+        for name in ["a.txt", ".hidden", "..x", "with space", "x\\y"] {
+            assert!(super::one_name(name), "{name:?}");
+        }
+        for name in ["", ".", "..", "../etc", "a/b", "/", "a\0b"] {
+            assert!(!super::one_name(name), "{name:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn upload_plans_tell_what_couldnt_be_read() {

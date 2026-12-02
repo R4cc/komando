@@ -8,7 +8,10 @@ impl Workspace {
 
     /// Save a user name typed for one hop of a Session: as the Host's own, or for the Jump
     /// Host where it is saved.
-    pub(super) fn save_user(&mut self, session_id: usize, hop: usize, user: String, cx: &mut Context<Self>) {
+    pub(super) fn save_user(&mut self, session_id: usize, hop: usize, at: &session::SignedInAt, user: String, cx: &mut Context<Self>) {
+        if !self.still_leads_to(session_id, hop, at, "user name", cx) {
+            return;
+        }
         if let Some(host_id) = self.ftp_host_of(session_id) {
             return self.save_ftp_user(&host_id, user, cx);
         }
@@ -72,7 +75,17 @@ impl Workspace {
     }
 
     /// Save a password typed for one hop of a Session for that hop's Host.
-    pub(super) fn save_password(&mut self, session_id: usize, hop: usize, mut password: zeroize::Zeroizing<String>, cx: &mut Context<Self>) {
+    pub(super) fn save_password(
+        &mut self,
+        session_id: usize,
+        hop: usize,
+        at: &session::SignedInAt,
+        mut password: zeroize::Zeroizing<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.still_leads_to(session_id, hop, at, "password", cx) {
+            return;
+        }
         if let Some(host_id) = self.ftp_host_of(session_id) {
             return self.save_ftp_password(&host_id, password, cx);
         }
@@ -125,6 +138,17 @@ impl Workspace {
     }
 
     /// The Host of FTP Session `session_id`, whose sign-in is its FTP server's own.
+    /// Whether hop `hop` of a Session still leads to where it signed in. A Jump Host removed or
+    /// moved, or an address changed, while sign-in or the Vault waited would otherwise put what
+    /// was typed for one server on another, which would be sent it next time.
+    fn still_leads_to(&mut self, session_id: usize, hop: usize, at: &session::SignedInAt, what: &str, cx: &mut Context<Self>) -> bool {
+        if self.hop_endpoint(session_id, hop).as_ref() == Some(at) {
+            return true;
+        }
+        self.show_toast(format!("The {what} wasn't saved: the server it was typed for changed in the meantime."), cx);
+        false
+    }
+
     pub(super) fn ftp_host_of(&self, session_id: usize) -> Option<String> {
         match self.sessions.get(session_id)?.kind() {
             SessionKind::Ftp { host_id } => Some(host_id.clone()),

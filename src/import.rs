@@ -323,6 +323,7 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
             // An earlier group of the same name made it in this import.
             Target::New => library.projects.iter().position(|p| same_name(&p.name, &group.name)),
         };
+        let joins_existing = existing.is_some();
         let index = match existing {
             Some(index) => {
                 let id = library.projects[index].id.clone();
@@ -417,10 +418,14 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
             }
             if found.protocol.is_ssh() {
                 // On for the Host itself, whatever its Project says. Off for the Host itself
-                // when its Project forwards, as the file says; left to the Project otherwise.
+                // when its Project forwards, as the file says, and also when the file doesn't
+                // say and the Project was already there: the review doesn't show that Project's
+                // "on", and a host from someone else's file mustn't get this computer's keys
+                // unasked. Left to the Project otherwise.
                 host.forward_agent = match found.forward_agent {
                     Some(true) => Some(true),
                     Some(false) if project_forwards_agent => Some(false),
+                    None if joins_existing && project_forwards_agent => Some(false),
                     _ => None,
                 };
                 if found.agent_off {
@@ -731,7 +736,7 @@ mod tests {
         // `ForwardAgent no` used to come over as unsaid, and the Project's "on" applied.
         assert_eq!(forwards("bastion"), (Some(false), false));
         assert_eq!(forwards("web"), (Some(true), true));
-        assert_eq!(forwards("db"), (None, true), "unsaid: left to the Project");
+        assert_eq!(forwards("db"), (Some(false), false), "unsaid: off, not this Project's unshown \"on\"");
         // A new Project takes the file's Agent Forwarding.
         assert_eq!(forwards("api"), (None, true));
     }

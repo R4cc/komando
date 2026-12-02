@@ -382,7 +382,11 @@ impl TerminalView {
         match self.clipboard {
             RemoteClipboard::Allow => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             RemoteClipboard::Never => log::info!("a program on the host asked to copy to the clipboard: not allowed"),
-            // A later copy replaces the one still waiting: the question is about the latest.
+            // The question stays about the text it shows until it is answered: a later copy
+            // replacing it could be what a click meant for the first one copied.
+            RemoteClipboard::Ask if self.clipboard_ask.is_some() => {
+                log::info!("a program on the host asked to copy to the clipboard again while asked: dropped")
+            }
             RemoteClipboard::Ask => {
                 self.clipboard_ask = Some(text);
                 cx.notify();

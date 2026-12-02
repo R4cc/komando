@@ -120,7 +120,7 @@ impl Workspace {
                         Pending::SaveDesktop { host_id, protocol, user, password } => {
                             self.save_desktop_password(&host_id, protocol, user, password, cx)
                         }
-                        Pending::Save { session, hop, password } => self.save_password(session, hop, password, cx),
+                        Pending::Save { session, hop, at, password } => self.save_password(session, hop, &at, password, cx),
                         Pending::Form => self.submit_form(window, cx),
                     }
                 }
@@ -199,16 +199,20 @@ impl Workspace {
         }
     }
 
+    /// The Vault is unlocked and nothing happened for longer than the auto-lock time.
+    pub(super) fn idle_past_auto_lock(&self) -> bool {
+        let minutes = self.settings.auto_lock_minutes;
+        minutes > 0
+            && self.vault.is_some()
+            && self.last_activity.elapsed().map_or(true, |idle| idle >= Duration::from_secs(minutes as u64 * 60))
+    }
+
     pub(super) fn start_auto_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(20)).await;
                 let alive = this.update(cx, |this, cx| {
-                    let minutes = this.settings.auto_lock_minutes;
-                    if minutes > 0
-                        && this.vault.is_some()
-                        && this.last_activity.elapsed().map_or(true, |idle| idle >= Duration::from_secs(minutes as u64 * 60))
-                    {
+                    if this.idle_past_auto_lock() {
                         this.lock_vault(cx);
                     } else if let Err(err) = this.sync_remembered_unlock() {
                         log::warn!("Could not refresh remembered vault unlock: {err:#}");

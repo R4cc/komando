@@ -40,6 +40,14 @@ use zeroize::Zeroizing;
 
 pub type SharedTerm = Arc<FairMutex<Term<EventProxy>>>;
 
+/// The address and port a hop signed in to. A remembered user name or password is saved only
+/// if the hop still leads there: the route can change while sign-in or the Vault waits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedInAt {
+    pub address: String,
+    pub port: u16,
+}
+
 /// Messages from a backend to its tab.
 pub enum SessionEvent {
     /// New output was parsed into the grid.
@@ -53,9 +61,9 @@ pub enum SessionEvent {
     Prompt(Prompt),
     /// Progress on the way to the Host: `index` is the hop (Jump Hosts first, the Host last).
     Hop { index: usize, step: HopStep },
-    /// Signed in to hop `hop` with something typed in and ticked "Remember": save it for
-    /// that hop's Host.
-    Remember { hop: usize, what: Remembered },
+    /// Signed in to hop `hop`, at `at`, with something typed in and ticked "Remember": save
+    /// it for that hop's Host, if that is still where it leads.
+    Remember { hop: usize, at: SignedInAt, what: Remembered },
     /// A program asked to put text on the clipboard (OSC 52).
     ClipboardStore(String),
     /// The text of the wait with this id (see `EventProxy::wait_for`) appeared in the output.
@@ -902,6 +910,31 @@ mod tests {
         }
         assert_eq!(stored, 0, "an oversized OSC 52 copy must not reach the clipboard");
         assert_eq!(titles, ["after"]);
+    }
+
+    /// Security regression: one long title pushed onto the title stack again and again would
+    /// keep a copy each time (vendor/alacritty_terminal cuts titles short).
+    #[test]
+    fn a_long_title_is_cut_short_and_its_copies_stay_small() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let term = new_term(GridSize { cols: 20, rows: 3, cell_width: 8, cell_height: 16 }, 100, EventProxy::new(tx));
+        let mut parser: Processor = Processor::new();
+        let mut t = term.lock();
+        let title = "é".repeat(1 << 20);
+        parser.advance(&mut *t, format!("\x1b]0;{title}\x07").as_bytes());
+        for _ in 0..4096 {
+            parser.advance(&mut *t, b"\x1b[22t");
+        }
+        drop(t);
+        let mut titles = vec![];
+        while let Ok(event) = rx.try_recv() {
+            if let SessionEvent::Title(title) = event {
+                titles.push(title);
+            }
+        }
+        assert_eq!(titles.len(), 1);
+        assert_eq!(titles[0].chars().count(), 1024);
+        assert!(titles[0].chars().all(|c| c == 'é'));
     }
 
     #[test]

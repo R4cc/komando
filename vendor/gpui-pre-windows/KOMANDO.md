@@ -5,7 +5,8 @@ through `[patch.crates-io]` in Komando's `Cargo.toml`. `komando.patch` holds the
 diff against the published crate. Each change is marked `Komando:` in the source.
 
 The first three are about how the window behaves while Windows moves, resizes, minimizes or
-hides it. The last two make startup shorter. None changes what a frame looks like.
+hides it. The next two make startup shorter. None changes what a frame looks like. The sixth
+keeps copied secrets out of Clipboard History.
 
 ## 1. A hidden or minimized window isn't invalidated every vblank
 
@@ -101,6 +102,16 @@ when it's used. It can be missing from the font list in Settings until Komando r
 [zed-industries/zed#66001](https://github.com/zed-industries/zed/pull/66001) made the same
 change upstream.
 
+## 6. Copied secrets stay out of Clipboard History
+
+Komando's Vault copies a password or key for 30 seconds and then takes it off the clipboard.
+Clipboard History (Win+V) and cloud clipboard sync keep their own copy, which that doesn't
+reach. Text written with the metadata `komando:secret` (`write_string` in `clipboard.rs`) is
+also given the formats Windows reads for this: `CanIncludeInClipboardHistory` and
+`CanUploadToCloudClipboard` set to 0, and `ExcludeClipboardContentFromMonitorProcessing`
+([clipboard formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats)).
+They are written while the clipboard is still open, with the text.
+
 ## Checking it
 
 These changes only build on Windows. The crate and the Komando library type-check for
@@ -116,6 +127,8 @@ These changes only build on Windows. The crate and the Komando library type-chec
   instead of stretching and catching up. Drag the left or top edge, and drag across monitors.
 - **Snap:** Win+arrows, dragging to a corner, and maximize/restore should each draw the new
   size straight away.
+- **Clipboard:** with Clipboard History on, copy a password from the Vault page, then press
+  Win+V. It should not be listed, while text copied from a terminal is.
 - **Startup:** run with `KOMANDO_STARTUP_TRACE=1` and `KOMANDO_LOG=info` and read the log
   (`docs/development.md`, Profiling). "Using GPU" should be logged before `platform ready`, and
   `highlights compiled` should come before `window created`.

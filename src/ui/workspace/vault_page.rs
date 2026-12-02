@@ -140,7 +140,9 @@ impl Workspace {
             Secret::Password { password } => (password.clone(), "Password"),
             Secret::PrivateKey { key, .. } => (key.clone(), "Key"),
         };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        // Marked secret: Windows keeps it out of Clipboard History and cloud sync, where the
+        // 30 seconds below wouldn't reach it.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_metadata(text.clone(), "komando:secret".into()));
         self.show_toast(format!("{what} copied. It's cleared from the clipboard in 30 seconds."), cx);
         let text = zeroize::Zeroizing::new(text);
         cx.spawn(async move |_, cx| {

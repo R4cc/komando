@@ -177,12 +177,75 @@ impl Agent {
         {
             log::debug!("{}: no session binding for forwarding: {err}", agent.label());
         }
-        let mut agent = client.into_inner();
-        let mut channel = channel.into_stream();
-        if let Err(err) = tokio::io::copy_bidirectional(&mut channel, &mut agent).await {
+        let agent = client.into_inner();
+        if let Err(err) = relay_requests(channel.into_stream(), agent).await {
             log::debug!("agent forwarding ended: {err}");
         }
     }
+}
+
+/// The agent requests a forwarded channel may make: list the keys, sign with one, and the
+/// `session-bind@openssh.com` and `query` extensions, which tell the agent where a request
+/// comes through. Adding, removing and locking keys stay with this computer: a server would
+/// otherwise be able to empty or lock the agent that every other SSH program here uses too.
+const REQUEST_IDENTITIES: u8 = 11;
+const SIGN_REQUEST: u8 = 13;
+const EXTENSION: u8 = 27;
+const FORWARDED_EXTENSIONS: [&[u8]; 2] = [b"session-bind@openssh.com", b"query"];
+/// What the agent answers to a request it refuses.
+const FAILURE: [u8; 5] = [0, 0, 0, 1, 5];
+/// The longest message either side may send, as OpenSSH's agent takes it.
+const MESSAGE_LIMIT: usize = 256 * 1024;
+
+fn forwarded(request: &[u8]) -> bool {
+    match request.first() {
+        Some(&(REQUEST_IDENTITIES | SIGN_REQUEST)) => true,
+        Some(&EXTENSION) => {
+            let name = request.get(1..5).map(|len| u32::from_be_bytes(len.try_into().unwrap()) as usize);
+            name.and_then(|len| request.get(5..5 + len)).is_some_and(|name| FORWARDED_EXTENSIONS.contains(&name))
+        }
+        _ => false,
+    }
+}
+
+/// One length-prefixed agent message, without its length; `None` at a clean end.
+async fn read_message(from: &mut (impl tokio::io::AsyncRead + Unpin)) -> std::io::Result<Option<Vec<u8>>> {
+    use tokio::io::AsyncReadExt as _;
+    let mut len = [0u8; 4];
+    match from.read_exact(&mut len).await {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err),
+    }
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MESSAGE_LIMIT {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "agent message too long"));
+    }
+    let mut message = vec![0u8; len];
+    from.read_exact(&mut message).await?;
+    Ok(Some(message))
+}
+
+/// Carry requests from a forwarded channel to the agent one at a time, and each answer back,
+/// answering the ones [`forwarded`] doesn't allow with a failure itself.
+async fn relay_requests(
+    mut channel: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    mut agent: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+    while let Some(request) = read_message(&mut channel).await? {
+        if !forwarded(&request) {
+            log::debug!("agent forwarding: refused request type {:?}", request.first());
+            channel.write_all(&FAILURE).await?;
+            continue;
+        }
+        agent.write_all(&(request.len() as u32).to_be_bytes()).await?;
+        agent.write_all(&request).await?;
+        let Some(answer) = read_message(&mut agent).await? else { break };
+        channel.write_all(&(answer.len() as u32).to_be_bytes()).await?;
+        channel.write_all(&answer).await?;
+    }
+    channel.shutdown().await
 }
 
 /// An agent that answered, with the keys it offers.
@@ -247,6 +310,48 @@ mod tests {
         assert_eq!(Agent::from_setting(" NONE "), None);
         assert_eq!(Agent::from_setting("Pageant"), Some(Agent::Pageant));
         assert_eq!(Agent::from_setting("/run/agent.sock"), Some(Agent::At("/run/agent.sock".into())));
+    }
+
+    /// A server may list keys and sign; adding, removing and locking are answered with a
+    /// failure without reaching the agent.
+    #[test]
+    fn a_forwarded_channel_can_only_list_and_sign() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let frame = |body: &[u8]| [&(body.len() as u32).to_be_bytes()[..], body].concat();
+        let extension = |name: &[u8]| [&[EXTENSION][..], &(name.len() as u32).to_be_bytes(), name].concat();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let (mut server, channel) = tokio::io::duplex(4096);
+            let (agent, mut local) = tokio::io::duplex(4096);
+            let relay = tokio::spawn(relay_requests(channel, agent));
+            // The agent answers each request it gets with "success" and records it.
+            let seen = tokio::spawn(async move {
+                let mut seen = vec![];
+                while let Ok(Some(request)) = read_message(&mut local).await {
+                    seen.push(request[0]);
+                    local.write_all(&[0, 0, 0, 1, 6]).await.unwrap();
+                }
+                seen
+            });
+            let requests: [(Vec<u8>, u8); 7] = [
+                (vec![REQUEST_IDENTITIES], 6),
+                (vec![19], 5),                    // remove all identities
+                (vec![22, 0, 0, 0, 1, b'x'], 5),  // lock
+                (vec![17, 0, 0, 0, 0], 5),        // add identity
+                (extension(b"session-bind@openssh.com"), 6),
+                (extension(b"other@example.com"), 5),
+                (vec![SIGN_REQUEST, 0, 0, 0, 0], 6),
+            ];
+            for (request, expected) in &requests {
+                server.write_all(&frame(request)).await.unwrap();
+                let mut answer = [0u8; 5];
+                server.read_exact(&mut answer).await.unwrap();
+                assert_eq!(answer[4], *expected, "request {request:?}");
+            }
+            drop(server);
+            relay.await.unwrap().ok();
+            assert_eq!(seen.await.unwrap(), [REQUEST_IDENTITIES, EXTENSION, SIGN_REQUEST], "only these reached the agent");
+        });
     }
 
     #[test]

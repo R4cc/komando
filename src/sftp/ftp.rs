@@ -413,7 +413,7 @@ impl Ftp {
                     match facts.kind.as_deref() {
                         Some("cdir") => access = facts.access(true),
                         Some("pdir") => {}
-                        _ => entries.extend(facts.raw()),
+                        _ => entries.extend(facts.raw().filter(|raw| crate::sftp::one_name(&raw.name))),
                     }
                 }
             }
@@ -453,10 +453,14 @@ impl Ftp {
         if self.features.mlsd {
             // `list_on` left the connection in the folder.
             let lines = self.list_lines(c, &dir).await?;
-            let links: HashSet<String> =
-                lines.iter().filter_map(|line| parse_list_line(line)).filter(|raw| raw.seen == Seen::Link).map(|raw| raw.name).collect();
+            let links: Vec<&String> =
+                lines.iter().filter(|line| parse_list_line(line).is_some_and(|raw| raw.seen == Seen::Link)).collect();
             for raw in &mut raws {
-                if links.contains(&raw.name) {
+                // A link's name is what comes before " -> " in its LIST line, as far as the
+                // parser can tell; a name that itself holds " -> " is cut short there. So a
+                // name is found in the line instead, followed by the arrow.
+                let named = format!(" {} -> ", raw.name);
+                if links.iter().any(|line| line.contains(&named)) {
                     raw.seen = Seen::Link;
                 }
             }
@@ -609,6 +613,8 @@ impl Ftp {
             return Err(OpError::new(ErrorKind::Other, format!("\"{}\" is inside the \"{}\" it would replace.", file_name(from), file_name(to))));
         }
         let staging = std::env::temp_dir().join(format!("komando-ftp-copy-{}", crate::model::new_id()));
+        // Only this user may read what passes through: the temp folder is shared on Linux.
+        crate::model::create_private_dir(&staging).map_err(|err| OpError::new(ErrorKind::Other, format!("{err:#}")))?;
         let progress = Progress::default();
         let result = async {
             let local = self.download(from, &staging, &progress).await?;
@@ -1099,7 +1105,7 @@ fn parse_list_line(line: &str) -> Option<Raw> {
     let line = line.trim_end_matches(['\r', '\n']);
     if let Ok(file) = ListParser::parse_posix(line) {
         let name = file.name().to_string();
-        if name.is_empty() || name == "." || name == ".." {
+        if !crate::sftp::one_name(&name) {
             return None;
         }
         let seen = if file.is_symlink() {
@@ -1119,7 +1125,7 @@ fn parse_list_line(line: &str) -> Option<Raw> {
     }
     let file = ListParser::parse_dos(line).ok()?;
     let name = file.name().to_string();
-    if name.is_empty() || name == "." || name == ".." {
+    if !crate::sftp::one_name(&name) {
         return None;
     }
     let seen = if file.is_directory() { Seen::Dir } else { Seen::File };
