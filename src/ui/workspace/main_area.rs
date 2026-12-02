@@ -3,9 +3,9 @@
 
 use super::*;
 
-/// The title bar's buttons and tabs sit half a pixel below its middle: the pane's border under
-/// them reads as the bar's bottom edge, so dead centre looks high, most of all at 125% scale,
-/// where the tabs round up a pixel.
+/// While the window has its frame, the frame's top line covers the bar's first pixel, so the
+/// bar's buttons and tabs move down half a pixel to sit evenly between it and the pane's
+/// border. Maximized, the bar starts at the screen's edge and they sit dead centre.
 const TITLE_BAR_NUDGE: f32 = 1.;
 
 impl Workspace {
@@ -437,6 +437,7 @@ impl Workspace {
     /// background is the canvas, so on Windows Mica shows through it like everywhere else.
     /// `minimal` (the unlock screen) shows only the window buttons.
     pub(super) fn render_title_bar(&self, minimal: bool, p: AppPalette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let nudge = px(if window_frame::visible(window) { TITLE_BAR_NUDGE } else { 0. });
         let strip = match (&self.page, minimal) {
             (Page::Sessions, false) => self.render_session_strip(p, window, cx),
             _ => None,
@@ -465,7 +466,7 @@ impl Workspace {
                     .when(self.sidebar_visible || minimal, |el| el.w(px(self.sidebar_width(window) + ISLAND_GAP * 2.)))
                     .flex_shrink_0()
                     .h_full()
-                    .pt(px(TITLE_BAR_NUDGE))
+                    .pt(nudge)
                     .pl(px(ISLAND_GAP + 8. + TRAFFIC_LIGHTS_WIDTH))
                     .pr(px(ISLAND_GAP))
                     .flex()
@@ -474,7 +475,7 @@ impl Workspace {
                     .when(!minimal, |el| el.children(self.render_main_menu_buttons(p, cx)))
                     .when(crate::elevate::is_elevated(), |el| el.child(admin_badge(p))),
             )
-            .child(div().flex_1().min_w_0().h_full().pt(px(TITLE_BAR_NUDGE)).flex().items_center().children(strip))
+            .child(div().flex_1().min_w_0().h_full().pt(nudge).flex().items_center().children(strip))
             // macOS has its traffic lights instead.
             .when(!cfg!(target_os = "macos"), |el| el.child(window_controls(p, window)))
             .into_any_element()
