@@ -9,6 +9,7 @@ All notable changes to Komando are listed here. The format follows
 ### Changed
 
 - Sorting a folder of thousands of files in Files is about three times faster.
+- The minimap keeps up with fast output with much less work on light themes.
 - Updated dependencies.
 
 ### Fixed
@@ -37,6 +38,7 @@ All notable changes to Komando are listed here. The format follows
 ### Changed
 
 - Sorting a folder of thousands of files in Files is about three times faster.
+- The minimap keeps up with fast output with much less work on light themes.
 - Updated dependencies.
 
 ### Fixed
@@ -235,6 +237,7 @@ All notable changes to Komando are listed here. The format follows
   sidebar and the Tabby and MobaXterm import screens. A new first project is named "My hosts".
 - Error messages are worded the same way throughout ("Couldn't …").
 - Sorting a folder of thousands of files in Files is about three times faster.
+- The minimap keeps up with fast output with much less work on light themes.
 - Updated dependencies.
 
 ### Fixed

@@ -613,13 +613,15 @@ fn handle_ticks(bounds: Bounds<Pixels>, marks: &SearchMarks, lines: usize, app: 
     let y_of = |row: usize| row.checked_sub(marks.moved).map(|abs| top + (abs as f32 / total).min(1.) * (height - 2.));
     let tick = |y: f32, h: f32, color: Hsla| (Bounds::new(point(px(x), px(y)), size(px(HANDLE_HOT_W), px(h))), color);
     let mut quads = Quads::new();
-    let mut last = None;
-    for &row in &marks.matches.starts {
-        let Some(y) = y_of(row) else { continue };
-        if last != Some(y.floor()) {
-            last = Some(y.floor());
-            quads.push(tick(y, 2., Hsla { a: 0.75, ..app.brand }));
-        }
+    // `starts` is in order and `y_of` never decreases along it, so after each tick the rest
+    // of its pixel is skipped with a binary search: a dense search can have 100,000 matches
+    // for a few hundred pixels of track.
+    let starts = &marks.matches.starts;
+    let mut next = starts.partition_point(|&row| y_of(row).is_none());
+    while let Some(y) = starts.get(next).and_then(|&row| y_of(row)) {
+        quads.push(tick(y, 2., Hsla { a: 0.75, ..app.brand }));
+        let pixel = y.floor();
+        next += starts[next..].partition_point(|&row| y_of(row).is_some_and(|y| y.floor() <= pixel));
     }
     if let Some(y) = marks.current.and_then(|i| marks.matches.starts.get(i)).and_then(|&row| y_of(row)) {
         quads.push(tick(y - 0.5, 3., app.brand));
@@ -862,6 +864,9 @@ fn line_runs(cells: &[(usize, char, Rgb)], palette: &TerminalPalette, highlighte
         }
     };
     let mut byte = 0;
+    // The last rule color seen and what it became: `readable_on` searches for a color, and a
+    // match is many characters of one color.
+    let mut seen: Option<(highlight::Rgb8, Rgb, u8)> = None;
     for &(col, ch, fg) in cells {
         let rule = styles.as_ref().and_then(|s| s[byte]);
         byte += ch.len_utf8();
@@ -869,20 +874,23 @@ fn line_runs(cells: &[(usize, char, Rgb)], palette: &TerminalPalette, highlighte
             flush(&mut run, &mut runs);
             continue;
         }
-        // Emphasize actual colored rule matches in place. Information gets the same
-        // thickness as failures; red matches get only a little extra width.
-        let attention = rule.and_then(|r| r.fg).map_or(0, |c| {
-            let (r, g, b) = (u16::from(c.r), u16::from(c.g), u16::from(c.b));
-            if r > g * 16 / 10 && r > b * 13 / 10 { 2 }
-            else if r.max(g).max(b) - r.min(g).min(b) > r.max(g).max(b) / 4 { 1 }
-            else { 0 }
-        });
-        let color = match rule.and_then(|r| r.fg) {
-            Some(c) => {
-                let c = highlight::readable_on(c, palette.dark);
-                Rgb { r: c.r, g: c.g, b: c.b }
-            }
-            None => fg,
+        let (color, attention) = match rule.and_then(|r| r.fg) {
+            Some(c) => match seen {
+                Some((was, color, attention)) if was == c => (color, attention),
+                _ => {
+                    // Emphasize actual colored rule matches in place. Information gets the
+                    // same thickness as failures; red matches get only a little extra width.
+                    let (r, g, b) = (u16::from(c.r), u16::from(c.g), u16::from(c.b));
+                    let attention = if r > g * 16 / 10 && r > b * 13 / 10 { 2 }
+                        else if r.max(g).max(b) - r.min(g).min(b) > r.max(g).max(b) / 4 { 1 }
+                        else { 0 };
+                    let readable = readable_on(c, palette.dark);
+                    let color = Rgb { r: readable.r, g: readable.g, b: readable.b };
+                    seen = Some((c, color, attention));
+                    (color, attention)
+                }
+            },
+            None => (fg, 0),
         };
         match &mut run {
             Some((_, to, c, a)) if *c == color && *a == attention && *to == col => *to = col + 1,
@@ -894,6 +902,27 @@ fn line_runs(cells: &[(usize, char, Rgb)], palette: &TerminalPalette, highlighte
     }
     flush(&mut run, &mut runs);
     runs.into()
+}
+
+/// `highlight::readable_on`, remembered: the rules have a handful of colors, and during a flood
+/// nearly every line on the minimap is new at every repaint. On a light terminal working one
+/// out takes a search in OKLCH, which was most of `finish`'s time.
+fn readable_on(color: highlight::Rgb8, dark: bool) -> highlight::Rgb8 {
+    thread_local! {
+        static SEEN: RefCell<Vec<(highlight::Rgb8, bool, highlight::Rgb8)>> = const { RefCell::new(Vec::new()) };
+    }
+    SEEN.with_borrow_mut(|seen| {
+        if let Some(&(_, _, readable)) = seen.iter().find(|&&(c, d, _)| c == color && d == dark) {
+            return readable;
+        }
+        let readable = highlight::readable_on(color, dark);
+        // Only ever a few dozen, unless rules are edited again and again.
+        if seen.len() == 256 {
+            seen.clear();
+        }
+        seen.push((color, dark, readable));
+        readable
+    })
 }
 
 /// The slider's color, like VS Code's: faint at rest, stronger under the pointer and while held.
@@ -1855,6 +1884,13 @@ mod tests {
         let quads = handle_ticks(track, &marks, lines, &app);
         assert!(marks.matches.total > 2_500);
         assert!(quads.len() <= 101, "{} ticks", quads.len());
+        // One per pixel that has a match, none skipped (and one more for the current match).
+        let mut pixels: Vec<i32> = marks.matches.starts.iter()
+            .filter_map(|&row| row.checked_sub(marks.moved))
+            .map(|abs| ((abs as f32 / lines.max(1) as f32).min(1.) * 98.).floor() as i32)
+            .collect();
+        pixels.dedup();
+        assert_eq!(quads.len(), pixels.len() + 1);
         // The current match's tick is drawn last, at the top.
         let (current, _) = quads.last().unwrap();
         assert_eq!(f32::from(current.size.height), 3.);
