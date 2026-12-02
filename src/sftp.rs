@@ -5,18 +5,21 @@
 //! here runs on the SSH runtime; the UI awaits the handles [`spawn`] returns.
 //!
 //! Transfers never leave a misleading file behind. A download is written to a partial file
-//! next to its destination and only renamed into place once every byte has arrived; on any
-//! failure the partial file is removed. The remote file is opened before anything is created
-//! locally, so a permission error never produces an empty file. Uploads work the same way on
-//! the server, as do copies on the server.
+//! next to its destination and only renamed into place once every byte has arrived. A failed
+//! Transfer can keep a single file's partial until retry or dismissal. The remote file is
+//! opened before anything is created locally, so a permission error never produces an empty
+//! file. Uploads work the same way on the server, as do copies on the server.
 //!
 //! Downloads and uploads go through a second SFTP channel, issuing the reads and writes
 //! themselves so they can keep as much on its way as the link carries without a queue building
 //! up in front of the terminal's keystrokes or their echoes (see [`flow`]).
 
+mod download;
 mod flow;
 pub mod ftp;
 
+pub use download::DownloadRetry;
+use download::{DownloadState, Revision};
 use std::future::Future;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,7 +34,7 @@ use russh::client::Handle;
 use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::session::ssh::{self, Client};
 
@@ -614,12 +617,23 @@ fn map_download_names(dirs: &[String], files: &[(String, u64)]) -> (Vec<String>,
 pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
+    /// Bytes already on disk at the start of this attempt. Speed counts only new bytes.
+    resumed: AtomicU64,
     pub cancel: AtomicBool,
     /// Files of this transfer waiting for other transfers on the connection to make room.
     pub waiting: AtomicUsize,
 }
 
 impl Progress {
+    pub fn completed(&self) -> u64 {
+        self.resumed.load(Ordering::Relaxed).saturating_add(self.done.load(Ordering::Relaxed))
+    }
+
+    fn start_at(&self, offset: u64) {
+        self.done.store(0, Ordering::Relaxed);
+        self.resumed.store(offset, Ordering::Relaxed);
+    }
+
     /// Stop here if the transfer was canceled.
     pub fn check(&self) -> Result<(), OpError> {
         if self.cancel.load(Ordering::Relaxed) { Err(OpError::canceled()) } else { Ok(()) }
@@ -715,10 +729,32 @@ impl Remote {
 
     /// Download a file or folder into `local_dir`. Returns where it was saved.
     pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
-        match &self.backend {
-            Backend::Sftp(sftp) => sftp.download(remote_path, local_dir, progress).await,
-            Backend::Ftp(ftp) => ftp.download(remote_path, local_dir, progress).await,
+        self.download_attempt(remote_path, local_dir, progress, &mut DownloadState::default()).await
+    }
+
+    /// Download using the previous attempt's partial file when it still matches the remote.
+    /// Use one retry state for the lifetime of a Transfer, across connections and attempts.
+    pub async fn download_with_retry(
+        &self, remote_path: &str, local_dir: &Path, progress: &Progress, retry: &DownloadRetry,
+    ) -> Result<PathBuf, OpError> {
+        let mut state = retry.lock().await;
+        if let Err(e) = progress.check() {
+            state.discard().await;
+            return Err(e);
         }
+        self.download_attempt(remote_path, local_dir, progress, &mut state).await
+    }
+
+    async fn download_attempt(
+        &self, remote_path: &str, local_dir: &Path, progress: &Progress, state: &mut DownloadState,
+    ) -> Result<PathBuf, OpError> {
+        progress.start_at(0);
+        let result = match &self.backend {
+            Backend::Sftp(sftp) => sftp.download_attempt(remote_path, local_dir, progress, state).await,
+            Backend::Ftp(ftp) => ftp.download_attempt(remote_path, local_dir, progress, state).await,
+        };
+        state.after(&result, progress).await;
+        result
     }
 
     /// Upload a local file or folder into `remote_dir` as `name`.
@@ -822,12 +858,56 @@ enum Download<'a> {
 
 impl Download<'_> {
     async fn copy_to(self, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress) -> Result<(), OpError> {
+        self.copy_from(0, output, remote, local, progress).await
+    }
+
+    /// Check the end of the previous attempt before appending to it.
+    async fn matches_overlap(&mut self, start: u64, expected: &[u8], remote: &str) -> Result<bool, OpError> {
+        match self {
+            Download::Plain(input) => {
+                input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
+                let mut bytes = vec![0; expected.len()];
+                let matched = match input.read_exact(&mut bytes).await {
+                    Ok(_) => bytes == expected,
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
+                    Err(e) => return Err(OpError::remote_io(&e).at(remote)),
+                };
+                if !matched {
+                    input.rewind().await.map_err(|e| OpError::remote_io(&e).at(remote))?;
+                }
+                Ok(matched)
+            }
+            Download::Paced(file) => {
+                let mut checked = 0;
+                while checked < expected.len() {
+                    let len = ((expected.len() - checked) as u32).min(file.channel.max_read);
+                    let reply = file.channel.raw.read(&file.handle.name, start + checked as u64, len).await;
+                    match reply {
+                        Ok(reply) if !reply.data.is_empty() && expected[checked..].starts_with(&reply.data) => {
+                            checked += reply.data.len();
+                        }
+                        Ok(_) => return Ok(false),
+                        Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => return Ok(false),
+                        Err(e) => return Err(OpError::from(e).at(remote)),
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    async fn copy_from(
+        self, start: u64, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress,
+    ) -> Result<(), OpError> {
         match self {
             Download::Plain(mut input) => {
+                if start > 0 {
+                    input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
+                }
                 copy_chunks(&mut *input, output, progress, |e| OpError::remote_io(&e).at(remote), |e| OpError::local(&e, local)).await
             }
             // The file closes when `file` is dropped, without waiting for the server to confirm.
-            Download::Paced(file) => file.copy_to(output, remote, local, progress).await,
+            Download::Paced(file) => file.copy_to(start, output, remote, local, progress).await,
         }
     }
 }
@@ -854,12 +934,12 @@ impl PacedFile<'_> {
         })
     }
 
-    async fn copy_to(&self, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress) -> Result<(), OpError> {
+    async fn copy_to(&self, start: u64, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress) -> Result<(), OpError> {
         let flow = &self.channel.down;
         // Reads on their way, oldest first: where each starts, how long, and its reply.
         let mut pending: std::collections::VecDeque<(u64, u32, ReadReply)> = Default::default();
         // Where the next read starts.
-        let mut next = 0u64;
+        let mut next = start;
         // Reads stop at the listed size, plus one read past it that finds the end (or more, if
         // the file has grown), asked for along with the others rather than after them.
         let mut limit = self.size;
@@ -1467,9 +1547,20 @@ impl Sftp {
     /// Download a file or folder into `local_dir`. Returns where it was saved: under its own
     /// name, or "name (1)" when that is taken, so nothing local is overwritten.
     pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
+        let mut state = DownloadState::default();
+        progress.start_at(0);
+        let result = self.download_attempt(remote_path, local_dir, progress, &mut state).await;
+        state.after(&result, progress).await;
+        result
+    }
+
+    async fn download_attempt(
+        &self, remote_path: &str, local_dir: &Path, progress: &Progress, state: &mut DownloadState,
+    ) -> Result<PathBuf, OpError> {
         let attrs = self.sftp.metadata(remote_path).await.map_err(|e| OpError::from(e).at(remote_path))?;
         let name = local_file_name(file_name(remote_path));
         if is_dir_mode(attrs.permissions) {
+            state.discard().await;
             return self.download_dir(remote_path, local_dir, &name, progress).await;
         }
         // A device or pipe (such as /dev/zero) would never end: only files, as in folders.
@@ -1479,25 +1570,41 @@ impl Sftp {
         // Wait for room among the connection's other transfers before opening anything.
         let _room = self.take_room(attrs.size.unwrap_or(0), progress).await?;
         // Open the remote file before creating anything here: no access, no file.
-        let input = self.open_download(remote_path, attrs.size).await?;
+        let mut input = self.open_download(remote_path, attrs.size).await?;
         progress.total.store(attrs.size.unwrap_or(0), Ordering::Relaxed);
-        tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
-        let (target, partial, output) = reserve_local(local_dir, &name, false).await?;
-        let result = async {
-            let mut output = output.expect("a file was reserved");
-            input.copy_to(&mut output, remote_path, &partial, progress).await?;
-            // A failed last write is only told by flush: sync_all would publish a short file.
-            output.flush().await.map_err(|e| OpError::local(&e, &partial))?;
-            output.sync_all().await.map_err(|e| OpError::local(&e, &partial))?;
-            drop(output);
-            set_local_mode(&partial, attrs.permissions).await;
-            finish_local(&partial, &target).await
+        let keep = state.keep;
+        let revision = attrs.size.zip(attrs.mtime).map(|(size, mtime)| Revision { size, modified: (i64::from(mtime), 0) });
+        let partial = if let Some(partial) = state.reusable(local_dir, "sftp", remote_path, revision.as_ref())
+            && let Some((start, overlap)) = partial.overlap(false).await?
+        {
+            input.matches_overlap(start, &overlap, remote_path).await?.then_some(partial)
+        } else {
+            None
+        };
+        let partial = match partial {
+            Some(partial) => partial,
+            None => state.reserve(local_dir, &name, "sftp", remote_path, revision).await?,
+        };
+        let offset = partial.length;
+        if offset > 0 {
+            partial.position(offset).await?;
+            progress.start_at(offset);
         }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(&partial).await;
+        let (output, local) = partial.writer();
+        let result = input.copy_from(offset, output, remote_path, local, progress).await.and_then(|()| {
+            if attrs.size.is_some_and(|size| progress.completed() < size) {
+                Err(OpError::new(ErrorKind::Connection, "The file ended before its reported size").at(remote_path))
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = result {
+            if keep && !matches!(e.kind, ErrorKind::Canceled | ErrorKind::Local) {
+                partial.checkpoint(progress).await?;
+            }
+            return Err(e);
         }
-        result
+        state.finish(attrs.permissions, progress).await
     }
 
     /// Create a new remote file to upload to, on the paced channel if there is one.
@@ -1766,7 +1873,7 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
             let file = if folder {
                 std::fs::create_dir(&partial).map(|()| None)
             } else {
-                std::fs::OpenOptions::new().write(true).create_new(true).open(&partial).map(Some)
+                std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&partial).map(Some)
             }.map_err(|error| {
                 // Windows reports AccessDenied when CREATE_NEW races with a directory
                 // claiming the partial path. Confirm the collision before choosing a new

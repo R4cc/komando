@@ -755,6 +755,83 @@ fn assert_same_tree(a: &std::path::Path, b: &std::path::Path) {
     }
 }
 
+/// Retry across SSH connections over a slow link and compare with a full download.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_sftp_resume_after_disconnect() {
+    use komando::sftp::{self, DownloadRetry, PARTIAL_SUFFIX, Progress};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let Some(sshd) = LocalSshd::start("sftp-resume", 5) else { return };
+    let link = DelayProxy::start(sshd.port, Duration::from_millis(25), Some(1024 * 1024));
+    let connect = || {
+        let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+        let mut hop = sshd.hop("local", "127.0.0.1");
+        hop.port = link.port;
+        let mut r = sshd.connect(vec![hop], size);
+        r.settle();
+        r.text("echo resume-ready\r");
+        r.wait_text("resume-ready");
+        let answer = r.sink.open_sftp().expect("an SSH session opens SFTP");
+        let remote = futures::executor::block_on(answer).expect("reply").expect("SFTP starts");
+        (r, remote)
+    };
+
+    let source = sshd.dir.join("resume.bin");
+    let local = sshd.dir.join("downloads");
+    let len = 4 * 1024 * 1024;
+    std::fs::write(&source, noise(len, 17)).unwrap();
+    let path = source.to_string_lossy().to_string();
+    let retry = Arc::new(DownloadRetry::default());
+    let (r, remote) = connect();
+    let sink = r.sink.clone();
+    let (first_retry, first_path, first_dir) = (retry.clone(), path.clone(), local.clone());
+    futures::executor::block_on(sftp::spawn(async move {
+        let p = Arc::new(Progress::default());
+        let watched = p.clone();
+        let disconnect = async {
+            while watched.done.load(Ordering::Relaxed) < 3 * 1024 * 1024 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            sink.close();
+        };
+        let download = remote.download_with_retry(&first_path, &first_dir, &p, &first_retry);
+        tokio::pin!(download);
+        let err = tokio::select! {
+            result = &mut download => panic!("download ended before disconnect: {result:?}"),
+            () = disconnect => tokio::time::timeout(Duration::from_secs(10), download).await.expect("disconnect interrupts SFTP").unwrap_err(),
+        };
+        eprintln!("First SFTP attempt interrupted: {err}");
+    })).unwrap();
+    assert!(!local.join("resume.bin").exists());
+    let partial = local.join(format!("resume.bin{PARTIAL_SUFFIX}"));
+    let retained = std::fs::metadata(&partial).unwrap().len();
+    assert!((3 * 1024 * 1024..len as u64).contains(&retained));
+
+    let (_r, remote) = connect();
+    let fallback_dir = sshd.dir.join("full-retry");
+    futures::executor::block_on(sftp::spawn(async move {
+        let p = Progress::default();
+        let start = Instant::now();
+        let resumed = remote.download_with_retry(&path, &local, &p, &retry).await.unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(p.completed(), len as u64);
+        assert_eq!(p.done.load(Ordering::Relaxed), len as u64 - retained);
+        assert!(same_file(&resumed, &source));
+        assert!(!partial.exists());
+
+        let start = Instant::now();
+        let full = remote.download(&path, &fallback_dir, &p).await.unwrap();
+        let baseline = start.elapsed();
+        assert!(same_file(&full, &source));
+        eprintln!(
+            "SFTP retry, 25 ms one way / 1 MiB/s: full {len} bytes in {baseline:?}, resumed {} bytes + 8 KiB overlap in {elapsed:?}",
+            len as u64 - retained,
+        );
+    })).unwrap();
+}
+
 /// SFTP transfers under load against a throwaway sshd, directly, through a link with latency,
 /// and through a slow link with latency: a large file each way, a folder of many small files
 /// each way, deleting a large folder, several transfers at once on one connection, and

@@ -14,7 +14,7 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 
-use crate::sftp::{self, ErrorKind, OpError, Progress, Remote, format_size};
+use crate::sftp::{self, DownloadRetry, ErrorKind, OpError, Progress, Remote, format_size};
 use crate::theme::{AppPalette, Appearance};
 use crate::ui::file_browser::FileBrowser;
 use crate::ui::popup::{self, Popup};
@@ -97,6 +97,7 @@ pub struct Transfer {
     pub is_dir: bool,
     /// The browser it was started from; asked again for its connection on retry.
     source: WeakEntity<FileBrowser>,
+    download_retry: Arc<DownloadRetry>,
     progress: Arc<Progress>,
     pub state: State,
     /// The panel has shown how it ended. Until then a failure stays counted on the Transfers
@@ -132,6 +133,10 @@ impl Rate {
     const STALLED: Duration = Duration::from_secs(5);
 
     fn sample(&mut self, done: u64, now: Instant) {
+        // Falling back to a full download starts a new speed sample.
+        if self.last.is_some_and(|(_, before)| done < before) {
+            *self = Self::default();
+        }
         let Some((at, before)) = self.last else {
             if done > 0 {
                 (self.first, self.last, self.moved) = (Some(now), Some((now, done)), Some(now));
@@ -386,7 +391,7 @@ impl Transfers {
             self.items.iter().filter(move |t| t.in_burst && t.on_server().is_some() == on_server).map(|t| {
                 let total = t.progress.total.load(Ordering::Relaxed);
                 let done = match t.state {
-                    State::Active => t.progress.done.load(Ordering::Relaxed),
+                    State::Active => t.progress.completed(),
                     // Ended (even failed): no longer moving, so it counts as complete.
                     _ => total,
                 };
@@ -478,6 +483,7 @@ impl Transfers {
                 host,
                 is_dir,
                 source,
+                download_retry: Arc::default(),
                 progress: Arc::default(),
                 state: State::Active,
                 seen: false,
@@ -503,10 +509,11 @@ impl Transfers {
         t.state = State::Active;
         t.seen = false;
         let job = t.job.clone();
+        let download_retry = t.download_retry.clone();
         let task = sftp::spawn(async move {
             match job {
                 Job::Download { remote_path, dir, open_after } => {
-                    let path = remote.download(&remote_path, &dir, &progress).await?;
+                    let path = remote.download_with_retry(&remote_path, &dir, &progress, &download_retry).await?;
                     if open_after {
                         // Before the file is handed to the system, so Windows warns like a browser download.
                         mark_from_internet(&path);
@@ -554,6 +561,9 @@ impl Transfers {
             Err(error) => {
                 // Seen already if the panel is open while it fails.
                 t.seen = self.open || error.kind == ErrorKind::Canceled;
+                if error.kind == ErrorKind::Canceled {
+                    t.download_retry = Arc::default();
+                }
                 t.state = State::Failed { at, error };
             }
         }
@@ -704,7 +714,7 @@ fn row_button(id: impl Into<gpui::ElementId>, icon: &str, tip: &'static str, p: 
 impl Transfers {
     fn render_row(&self, t: &Transfer, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let id = t.id;
-        let done = t.progress.done.load(Ordering::Relaxed);
+        let done = t.progress.completed();
         let total = t.progress.total.load(Ordering::Relaxed);
         let server_op = t.on_server();
         let verb = match server_op {
@@ -1149,6 +1159,18 @@ mod tests {
         // Bytes again: going once more.
         rate.sample(300, start + Duration::from_secs(7));
         assert!(!rate.stalled(start + Duration::from_secs(7)));
+    }
+
+    #[test]
+    fn restarting_a_download_resets_its_speed_sample() {
+        let start = Instant::now();
+        let mut rate = Rate::default();
+        rate.sample(1024, start);
+        rate.sample(2048, start + Duration::from_secs(1));
+        assert_eq!(rate.speed(start + Duration::from_secs(1)), Some(1024.));
+        rate.sample(0, start + Duration::from_secs(2));
+        assert_eq!(rate.speed(start + Duration::from_secs(2)), None);
+        assert!(!rate.stalled(start + Duration::from_secs(8)));
     }
 
     #[test]
