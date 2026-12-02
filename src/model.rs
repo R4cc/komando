@@ -1503,7 +1503,7 @@ pub struct Settings {
     /// and never written.
     #[serde(skip_serializing)]
     pub background_blur: bool,
-    /// Hide minimized windows in the Windows notification area.
+    /// Hide minimized windows in the Windows notification area. Off unless switched on.
     pub minimize_to_tray: bool,
     /// Closing the window into the notification area (see `minimize_to_tray`) disconnects
     /// every Session. On unless switched off; minimizing leaves them running either way.
@@ -1716,7 +1716,7 @@ impl Default for Settings {
             highlight_full_screen: false,
             window_background: WindowBackground::default(),
             background_blur: false,
-            minimize_to_tray: true,
+            minimize_to_tray: false,
             disconnect_on_close_to_tray: true,
             background_blur_intensity: 60,
             check_for_updates: true,
@@ -2931,12 +2931,12 @@ mod tests {
     }
 
     #[test]
-    fn minimize_to_tray_defaults_on_and_remembers_opt_out() {
+    fn minimize_to_tray_defaults_off_and_remembers_opt_in() {
         let mut settings: Settings = toml::from_str("font_size = 16.0").unwrap();
-        assert!(settings.minimize_to_tray);
-        settings.minimize_to_tray = false;
+        assert!(!settings.minimize_to_tray);
+        settings.minimize_to_tray = true;
         let loaded: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-        assert!(!loaded.minimize_to_tray);
+        assert!(loaded.minimize_to_tray);
     }
 
     #[test]

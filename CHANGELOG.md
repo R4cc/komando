@@ -6,6 +6,10 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Minimize to tray** is off for new installs. Switch it on in **Settings → Appearance**.
+
 ### Removed
 
 - The **+** on a host's row in the sidebar. Open another session with **+** beside the host's
