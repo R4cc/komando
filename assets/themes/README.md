@@ -1,8 +1,10 @@
 # Native themes
 
 `catalog.json` contains the original light and dark style tokens from the nine user-selected
-tweakcn pages. Source links are stored beside each theme. Claude + is displayed as
-**Komando Default**; its original name and colors are retained in the export.
+tweakcn pages. Source links are stored beside each theme. The names are Komando's own and
+describe each theme's colors (Graphite, Sage, Walnut, Dusk, Berry, Brass, Jade, Lagoon and
+Cobalt). Theme IDs keep the original names, so saved choices stay valid; the default,
+Graphite, is `komando-default`.
 
 A theme is only its colors. The exports also list fonts, corner radii, shadows and spacing;
 those are ignored, so every theme uses Geist for the interface, JetBrains Mono for
@@ -18,7 +20,7 @@ Inter and JetBrains Mono are bundled under `assets/fonts/themes` from [Google Fo
 Font License, alongside other families that stay available as terminal fonts. The terminal
 uses bundled Cascadia Mono unless a font is set in Settings.
 
-FL-Theme's source supplies a light-colored background in both variants; its dark variant
+Lagoon's source supplies a light-colored background in both variants; its dark variant
 is replaced by a true dark palette in `refinements.json`. Terminal highlight contrast
 follows the actual background brightness.
 
@@ -26,4 +28,4 @@ Surfaces are solid by default. Optional Mica remains a separate appearance setti
 
 The dropdown swatches show the refined background, sidebar, primary and accent colors,
 in that order. Selecting a theme persists it separately for
-light and dark mode; removed or unknown IDs resolve to Komando Default.
+light and dark mode; removed or unknown IDs resolve to Graphite.

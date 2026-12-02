@@ -9,6 +9,9 @@ All notable changes to Komando are listed here. The format follows
 ### Changed
 
 - **Minimize to tray** is off for new installs. Switch it on in **Settings → Appearance**.
+- Themes are named for their colors: Komando Default is now **Graphite**, Sage Green **Sage**,
+  Noctua **Walnut**, AstroVista **Dusk**, QraftHive 1.0 **Berry**, Gold? **Brass**, Mint Theme
+  **Jade**, FL-Theme **Lagoon** and Salesforce **Cobalt**. Your chosen themes stay selected.
 
 ### Fixed
 

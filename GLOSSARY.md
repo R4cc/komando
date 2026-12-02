@@ -154,7 +154,7 @@ Light or dark mode for Komando's chrome: sidebar, dialogs and settings. (Setting
 
 **Theme**:
 A named appearance for one mode, covering the app's colors, default fonts, corner rounding
-and shadows (Komando Default, Noctua, Sage Green, …). The user picks a Theme for each mode;
+and shadows (Graphite, Walnut, Sage, …). The user picks a Theme for each mode;
 a separately chosen terminal font takes precedence.
 
 **Terminal Colors**:
