@@ -25,6 +25,10 @@ All notable changes to Komando are listed here. The format follows
 - **Import** brings Telnet sessions over from MobaXterm and Telnet profiles from Tabby, and FTP
   sessions from MobaXterm.
 
+### Changed
+
+- Updated dependencies.
+
 ### Fixed
 
 - Reconnecting or disconnecting while a connection was still signing in no longer lets the old
