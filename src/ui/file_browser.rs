@@ -64,6 +64,8 @@ pub enum BrowserEvent {
     ShowHidden(bool),
     /// Try starting SFTP again (it failed).
     Retry,
+    /// A download needs a live connection for its next attempt.
+    ReconnectForTransfer,
     /// "Terminal here": take the Host's terminal to this folder.
     JumpTo(String),
 }
@@ -345,6 +347,17 @@ impl FileBrowser {
             Conn::Ready(remote) => Some(remote.clone()),
             _ => None,
         }
+    }
+
+    pub fn is_connecting(&self) -> bool {
+        matches!(self.conn, Conn::Connecting)
+    }
+
+    pub fn reconnecting_for_transfer(&mut self, cx: &mut Context<Self>) {
+        self.connect_seq += 1;
+        self.conn = Conn::Connecting;
+        self.sync_indicator(true, cx);
+        cx.notify();
     }
 
     /// Connected or on its way: nothing to do when the Session (re)connects.

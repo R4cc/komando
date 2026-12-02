@@ -376,12 +376,14 @@ fn window_for(round_trip: Duration) -> u32 {
 /// paced window of its own instead (see `shell`). With `certificates`, the server is asked for
 /// a host certificate ahead of a plain key: only when a trusted authority covers the host,
 /// since a certificate from anyone else would be refused (see `host_cert`).
-fn client_config(window: u32, certificates: bool) -> Arc<client::Config> {
+fn client_config(window: u32, certificates: bool, files_only: bool) -> Arc<client::Config> {
     let window = FIXED_WINDOW.lock().unwrap().map_or(window, |(window, _)| window);
     Arc::new(client::Config {
         inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(30)),
-        keepalive_max: 4,
+        // russh resets the miss count on any inbound SSH packet. A Files Session can be
+        // otherwise silent for a long time, so fail an unresponsive hop in about 80 seconds.
+        keepalive_interval: Some(Duration::from_secs(if files_only { 20 } else { 30 })),
+        keepalive_max: if files_only { 3 } else { 4 },
         window_size: window,
         preferred: russh::Preferred {
             kex: std::borrow::Cow::Borrowed(KEX),
@@ -896,7 +898,7 @@ async fn run(
                     let stream = open_tcp(&hop.address, hop.port).await?;
                     let window = if is_jump { MAX_WINDOW } else { WINDOW };
                     host_window = window;
-                    client::connect_stream(client_config(window, certificates), stream, handler).await
+                    client::connect_stream(client_config(window, certificates, target.files_only), stream, handler).await
                 })
                 .await
                 .ok_or_else(timed_out)??,
@@ -917,7 +919,7 @@ async fn run(
                 host_window = window;
                 log::debug!("tunnel to {} opened in {round_trip:?}: window {} KiB", describe(hop), window / 1024);
                 clock
-                    .limit(CONNECT_TIMEOUT, client::connect_stream(client_config(window, certificates), tunnel.into_stream(), handler))
+                    .limit(CONNECT_TIMEOUT, client::connect_stream(client_config(window, certificates, target.files_only), tunnel.into_stream(), handler))
                     .await
                     .ok_or_else(timed_out)??
             }

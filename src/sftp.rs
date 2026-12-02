@@ -15,6 +15,7 @@
 //! up in front of the terminal's keystrokes or their echoes (see [`flow`]).
 
 mod download;
+mod download_watch;
 mod flow;
 pub mod ftp;
 
@@ -38,6 +39,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::session::ssh::{self, Client};
 
+use download_watch::{ReceiveActivity, Watched};
+
 /// Suffix of files and folders still being transferred.
 pub const PARTIAL_SUFFIX: &str = ".komando-part";
 
@@ -57,9 +60,8 @@ const CHUNK: usize = 256 * 1024;
 const PIPELINE: usize = 16;
 /// The largest read or write request: OpenSSH's limit (256 KiB packets, less headers).
 const REQUEST_KIB: usize = 255;
-/// How long the server may take to answer one request. Generous, because a request waits
-/// behind everything in flight before it: up to [`BUDGET_KIB`], 32 s at 256 KiB/s. A dead
-/// connection is noticed sooner by the SSH keepalive.
+/// How long the server may take to answer commands and writes, or a request on the fallback
+/// channel. A request can wait behind up to [`BUDGET_KIB`] of data, 32 s at 256 KiB/s.
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 /// How long the server may take for each step of starting SFTP: opening the channel, starting
 /// SFTP on it, and opening the download channel.
@@ -170,9 +172,11 @@ impl OpError {
         }
         match err.kind() {
             std::io::ErrorKind::TimedOut => Self::new(ErrorKind::Connection, "The server stopped responding"),
-            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof => {
-                Self::connection()
-            }
+            std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::UnexpectedEof => Self::connection(),
             _ => Self::from_message(&err.to_string()),
         }
     }
@@ -199,6 +203,10 @@ impl From<SftpError> for OpError {
             },
             SftpError::Timeout => Self::new(ErrorKind::Connection, "The server stopped responding"),
             SftpError::IO(_) => Self::connection(),
+            // russh-sftp wakes in-flight requests by dropping their reply senders on EOF.
+            SftpError::UnexpectedBehavior(ref why) if matches!(why.as_str(), "session closed" | "sender dropped" | "SendError: channel closed") => {
+                Self::connection()
+            }
             SftpError::Limited(message) => Self::new(ErrorKind::Other, message),
             other => Self::new(ErrorKind::Other, other.to_string()),
         }
@@ -622,6 +630,7 @@ pub struct Progress {
     pub cancel: AtomicBool,
     /// Files of this transfer waiting for other transfers on the connection to make room.
     pub waiting: AtomicUsize,
+    canceled: tokio::sync::Notify,
 }
 
 impl Progress {
@@ -636,7 +645,19 @@ impl Progress {
 
     /// Stop here if the transfer was canceled.
     pub fn check(&self) -> Result<(), OpError> {
-        if self.cancel.load(Ordering::Relaxed) { Err(OpError::canceled()) } else { Ok(()) }
+        if self.cancel.load(Ordering::Acquire) { Err(OpError::canceled()) } else { Ok(()) }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+        self.canceled.notify_waiters();
+    }
+
+    async fn cancelled(&self) {
+        let notified = self.canceled.notified();
+        if self.check().is_ok() {
+            notified.await;
+        }
     }
 
     fn add(&self, n: u64) {
@@ -661,6 +682,25 @@ enum Backend {
 }
 
 impl Remote {
+    /// FTP opens a replacement control connection inside the pool when it needs one.
+    pub fn is_connected(&self) -> bool {
+        match &self.backend {
+            Backend::Sftp(sftp) => {
+                !sftp.handle.is_closed()
+                    && !sftp.receive_activity.is_closed()
+                    && sftp.paced.as_ref().is_none_or(|channel| !channel.receive_activity.is_closed())
+            }
+            Backend::Ftp(_) => true,
+        }
+    }
+
+    pub(crate) fn transport_connected(&self) -> bool {
+        match &self.backend {
+            Backend::Sftp(sftp) => !sftp.handle.is_closed(),
+            Backend::Ftp(_) => true,
+        }
+    }
+
     /// SFTP on an SSH Session's connection.
     pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Remote> {
         let sftp = Sftp::open(handle).await?;
@@ -769,6 +809,7 @@ impl Remote {
 /// An SFTP channel on a Session's connection, plus who is signed in.
 pub struct Sftp {
     sftp: SftpSession,
+    receive_activity: Arc<ReceiveActivity>,
     handle: Arc<Handle<Client>>,
     pub identity: Identity,
     /// The folder SFTP starts in (the user's home).
@@ -787,6 +828,7 @@ pub struct Sftp {
 /// A second SFTP channel, for transfers whose reads and writes are paced by [`flow::Flow`].
 struct PacedChannel {
     raw: Arc<RawSftpSession>,
+    receive_activity: Arc<ReceiveActivity>,
     /// Downloads and uploads are paced apart: a link is often faster one way than the other,
     /// and each queues in its own direction.
     down: Arc<flow::Flow>,
@@ -800,8 +842,12 @@ impl PacedChannel {
     async fn open(handle: &Handle<Client>) -> Result<PacedChannel> {
         let channel = handle.channel_open_session().await?;
         channel.request_subsystem(true, "sftp").await?;
-        let config = russh_sftp::client::Config { request_timeout_secs: REQUEST_TIMEOUT_SECS, ..Default::default() };
-        let mut raw = RawSftpSession::new_with_config(channel.into_stream(), config);
+        // A queued download read must survive while earlier replies are still coming in.
+        // Downloads use the channel's receive-idle deadline. Other operations below have
+        // their own deadlines.
+        let config = russh_sftp::client::Config { request_timeout_secs: u32::MAX.into(), ..Default::default() };
+        let (stream, receive_activity) = Watched::new(channel.into_stream());
+        let mut raw = RawSftpSession::new_with_config(stream, config);
         let version = raw.init().await?;
         let (mut max_read, mut max_write) = (flow::MAX_REQUEST, flow::MAX_REQUEST);
         if version.extensions.get(russh_sftp::extensions::LIMITS).is_some_and(|v| v == "1") {
@@ -811,14 +857,18 @@ impl PacedChannel {
             max_write = within(limits.write_len, max_write);
             raw.set_limits(limits);
         }
-        Ok(PacedChannel { raw: Arc::new(raw), down: Arc::default(), up: Arc::default(), max_read, max_write })
+        Ok(PacedChannel { raw: Arc::new(raw), receive_activity, down: Arc::default(), up: Arc::default(), max_read, max_write })
     }
 
     /// Open a remote file on this channel.
     async fn open_file(&self, path: &str, flags: OpenFlags) -> Result<RemoteHandle, OpError> {
-        let handle = self.raw.open(path, flags, FileAttributes::empty()).await.map_err(|e| OpError::from(e).at(path))?;
+        let handle = timed_request(self.raw.open(path, flags, FileAttributes::empty())).await.map_err(|e| OpError::from(e).at(path))?;
         Ok(RemoteHandle { raw: self.raw.clone(), name: handle.handle })
     }
+}
+
+async fn timed_request<T>(request: impl Future<Output = Result<T, SftpError>>) -> Result<T, SftpError> {
+    tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), request).await.unwrap_or(Err(SftpError::Timeout))
 }
 
 /// A file open on the [`PacedChannel`], closed when dropped if not before.
@@ -832,7 +882,7 @@ impl RemoteHandle {
     /// Close the file and wait for the server to confirm: an upload is complete only then.
     async fn close(mut self) -> Result<(), SftpError> {
         let name = std::mem::take(&mut self.name);
-        self.raw.close(name).await.map(drop)
+        timed_request(self.raw.close(name)).await.map(drop)
     }
 }
 
@@ -843,7 +893,7 @@ impl Drop for RemoteHandle {
         {
             let (raw, name) = (self.raw.clone(), std::mem::take(&mut self.name));
             runtime.spawn(async move {
-                let _ = raw.close(name).await;
+                let _ = timed_request(raw.close(name)).await;
             });
         }
     }
@@ -853,7 +903,7 @@ impl Drop for RemoteHandle {
 enum Download<'a> {
     Paced(PacedFile<'a>),
     /// Read by the SFTP library, a fixed number of reads ahead.
-    Plain(Box<russh_sftp::client::fs::File>),
+    Plain(Box<russh_sftp::client::fs::File>, &'a ReceiveActivity),
 }
 
 impl Download<'_> {
@@ -864,7 +914,7 @@ impl Download<'_> {
     /// Check the end of the previous attempt before appending to it.
     async fn matches_overlap(&mut self, start: u64, expected: &[u8], remote: &str) -> Result<bool, OpError> {
         match self {
-            Download::Plain(input) => {
+            Download::Plain(input, _) => {
                 input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
                 let mut bytes = vec![0; expected.len()];
                 let matched = match input.read_exact(&mut bytes).await {
@@ -900,11 +950,11 @@ impl Download<'_> {
         self, start: u64, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress,
     ) -> Result<(), OpError> {
         match self {
-            Download::Plain(mut input) => {
+            Download::Plain(mut input, activity) => {
                 if start > 0 {
                     input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
                 }
-                copy_chunks(&mut *input, output, progress, |e| OpError::remote_io(&e).at(remote), |e| OpError::local(&e, local)).await
+                copy_download_chunks(&mut *input, output, remote, local, progress, Some(activity)).await
             }
             // The file closes when `file` is dropped, without waiting for the server to confirm.
             Download::Paced(file) => file.copy_to(start, output, remote, local, progress).await,
@@ -919,23 +969,33 @@ struct PacedFile<'a> {
     size: Option<u64>,
 }
 
-type ReadReply = tokio::task::JoinHandle<Result<Vec<u8>, SftpError>>;
+struct ReadReply(tokio::task::JoinHandle<Result<Vec<u8>, SftpError>>);
+
+impl Drop for ReadReply {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 impl PacedFile<'_> {
     /// Read `len` bytes at `offset`, on a task of its own so its round trip is timed as it
     /// happens, not when the download loop gets to it.
     fn read(&self, offset: u64, len: u32) -> ReadReply {
         let (raw, flow, name) = (self.channel.raw.clone(), self.channel.down.clone(), self.handle.name.clone());
-        tokio::spawn(async move {
+        // Dropping a stalled or canceled download releases even the reads that never ran.
+        let reservation = Reserved { flow, len };
+        ReadReply(tokio::spawn(async move {
             let sent = Instant::now();
             let reply = raw.read(name, offset, len).await;
-            flow.done(len, reply.is_ok().then(|| sent.elapsed()));
+            reservation.finish(reply.is_ok().then(|| sent.elapsed()));
             reply.map(|data| data.data)
-        })
+        }))
     }
 
     async fn copy_to(&self, start: u64, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress) -> Result<(), OpError> {
         let flow = &self.channel.down;
+        let activity = Some(self.channel.receive_activity.as_ref());
+        let mut idle = download_watch::Idle::new();
         // Reads on their way, oldest first: where each starts, how long, and its reply.
         let mut pending: std::collections::VecDeque<(u64, u32, ReadReply)> = Default::default();
         // Where the next read starts.
@@ -961,14 +1021,21 @@ impl PacedFile<'_> {
                     limit = None;
                 } else {
                     // Other transfers have the room: wait for some.
-                    let len = flow.reserve(at_most(next, limit)).await;
+                    let len = tokio::select! {
+                        len = flow.reserve(at_most(next, limit)) => len,
+                        () = progress.cancelled() => return Err(OpError::canceled()),
+                    };
                     pending.push_back((next, len, self.read(next, len)));
+                    idle = download_watch::Idle::new();
                     next += len as u64;
                 }
                 continue;
             }
             let reply = tokio::select! {
-                reply = &mut pending.front_mut().expect("not empty").2 => reply,
+                biased;
+                () = progress.cancelled() => return Err(OpError::canceled()),
+                reply = &mut pending.front_mut().expect("not empty").2.0 => reply,
+                stalled = idle.wait(activity) => return Err(stalled),
                 // Room for more reads.
                 _ = flow.room() => continue,
             };
@@ -990,8 +1057,10 @@ impl PacedFile<'_> {
                     break;
                 }
                 // Less than asked for before the end: get the rest before anything after it.
-                reply = self.channel.raw.read(&self.handle.name, at, (end - at) as u32).await.map(|more| more.data);
+                let rest = self.channel.raw.read(&self.handle.name, at, (end - at) as u32);
+                reply = download_watch::read(progress, activity, rest).await?.map(|more| more.data);
             }
+            idle = download_watch::Idle::new();
         }
     }
 }
@@ -1034,7 +1103,7 @@ impl PacedUpload<'_> {
         let len = data.len() as u32;
         tokio::spawn(async move {
             let sent = Instant::now();
-            let reply = raw.write(name, offset, data).await;
+            let reply = timed_request(raw.write(name, offset, data)).await;
             flow.done(len, reply.is_ok().then(|| sent.elapsed()));
             reply.map(drop)
         })
@@ -1057,7 +1126,7 @@ impl PacedUpload<'_> {
                 };
                 // Given back unless a write takes it: also when this upload is dropped while
                 // reading (another file of the folder failed), or later uploads would wait.
-                let mut reserved = Reserved { flow, len };
+                let mut reserved = Reserved { flow: flow.as_ref(), len };
                 let data = read_up_to(input, len as usize).await.map_err(|e| OpError::local(&e, local))?;
                 // Room taken but not used (the end of the file) goes back; the rest is the write's.
                 reserved.len -= data.len() as u32;
@@ -1084,15 +1153,21 @@ impl PacedUpload<'_> {
 }
 
 /// Room in a [`flow::Flow`] reserved for a write, given back when dropped.
-struct Reserved<'a> {
-    flow: &'a flow::Flow,
+struct Reserved<F: std::borrow::Borrow<flow::Flow>> {
+    flow: F,
     len: u32,
 }
 
-impl Drop for Reserved<'_> {
+impl<F: std::borrow::Borrow<flow::Flow>> Reserved<F> {
+    fn finish(mut self, rtt: Option<Duration>) {
+        self.flow.borrow().done(std::mem::take(&mut self.len), rtt);
+    }
+}
+
+impl<F: std::borrow::Borrow<flow::Flow>> Drop for Reserved<F> {
     fn drop(&mut self) {
         if self.len > 0 {
-            self.flow.done(self.len, None);
+            self.flow.borrow().done(self.len, None);
         }
     }
 }
@@ -1153,7 +1228,8 @@ impl Sftp {
             max_write_packet_len: (REQUEST_KIB * 1024) as u32,
             ..Default::default()
         };
-        let sftp = tokio::time::timeout(OPEN_TIMEOUT, SftpSession::new_with_config(channel.into_stream(), config))
+        let (stream, receive_activity) = Watched::new(channel.into_stream());
+        let sftp = tokio::time::timeout(OPEN_TIMEOUT, SftpSession::new_with_config(stream, config))
             .await
             .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
             .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
@@ -1172,7 +1248,7 @@ impl Sftp {
                 None
             }
         };
-        let mut remote = Sftp { sftp, handle, identity: Identity::default(), home, uploading: Mutex::default(), budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
+        let mut remote = Sftp { sftp, receive_activity, handle, identity: Identity::default(), home, uploading: Mutex::default(), budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
             slots: tokio::sync::Semaphore::new(PARALLEL),
             paced,
         };
@@ -1619,7 +1695,7 @@ impl Sftp {
     /// Open a remote file to download, on the paced channel if there is one.
     async fn open_download(&self, path: &str, size: Option<u64>) -> Result<Download<'_>, OpError> {
         let Some(channel) = &self.paced else {
-            return self.sftp.open(path).await.map(|file| Download::Plain(Box::new(file))).map_err(|e| OpError::from(e).at(path));
+            return self.sftp.open(path).await.map(|file| Download::Plain(Box::new(file), &self.receive_activity)).map_err(|e| OpError::from(e).at(path));
         };
         let handle = channel.open_file(path, OpenFlags::READ).await?;
         Ok(Download::Paced(PacedFile { channel, handle, size }))
@@ -2021,6 +2097,27 @@ async fn copy_chunks(
             return Ok(());
         }
         output.write_all(&buf[..n]).await.map_err(&write_error)?;
+        progress.add(n as u64);
+    }
+}
+
+async fn copy_download_chunks(
+    input: &mut (impl tokio::io::AsyncRead + Unpin),
+    output: &mut tokio::fs::File,
+    remote: &str,
+    local: &Path,
+    progress: &Progress,
+    activity: Option<&ReceiveActivity>,
+) -> Result<(), OpError> {
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        let n = download_watch::read(progress, activity, input.read(&mut buf))
+            .await?
+            .map_err(|err| OpError::remote_io(&err).at(remote))?;
+        if n == 0 {
+            return Ok(());
+        }
+        output.write_all(&buf[..n]).await.map_err(|err| OpError::local(&err, local))?;
         progress.add(n as u64);
     }
 }

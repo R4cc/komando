@@ -47,8 +47,8 @@ type DataStream = suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsSt
 const MAX_CONNECTIONS: usize = 4;
 /// How long reaching the server may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long the server may take to answer a command, or to send or take the next part of a
-/// file or listing.
+/// How long the server may take to answer a command, including setup and completion of
+/// a data connection.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// A connection idle for longer is checked (NOOP) before it is used again: servers close idle
 /// connections after a while, many after a few minutes, some sooner.
@@ -82,6 +82,8 @@ pub struct Login {
 pub enum Refusal {
     /// The server couldn't be reached, or stopped answering.
     Unreachable(String),
+    /// The server turned away a control connection with FTP 421.
+    Busy(String),
     /// Its certificate is neither vouched for by an authority nor the one trusted for it.
     Untrusted(tokio_rustls::rustls::pki_types::CertificateDer<'static>),
     /// It doesn't offer TLS: its answer to `AUTH TLS`.
@@ -94,7 +96,7 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Unreachable(why) | Refusal::Other(why) => f.write_str(why),
+            Refusal::Unreachable(why) | Refusal::Busy(why) | Refusal::Other(why) => f.write_str(why),
             Refusal::Untrusted(_) => f.write_str("The server's certificate isn't trusted."),
             Refusal::NoTls(said) => write!(f, "The server doesn't offer TLS ({said})."),
             Refusal::SignIn(said) => write!(f, "Sign-in refused: {said}"),
@@ -117,7 +119,10 @@ pub async fn connect(server: &Server) -> Result<Stream, Refusal> {
         .map_err(|_| Refusal::Unreachable(format!("{at} accepted the connection but didn't answer as an FTP server.")))?;
     let stream = match greeted {
         Ok(stream) => stream,
-        Err(FtpError::UnexpectedResponse(reply)) => return Err(Refusal::Other(format!("The server turned the connection away: {}", reply_text(&reply)))),
+        Err(FtpError::UnexpectedResponse(reply)) => {
+            let why = format!("The server turned the connection away: {}", reply_text(&reply));
+            return Err(if reply.status == Status::NotAvailable { Refusal::Busy(why) } else { Refusal::Other(why) });
+        }
         Err(err) => return Err(Refusal::Unreachable(format!("Couldn't connect to {at}: {}", describe(&err)))),
     };
     let mut stream = match &server.tls {
@@ -135,6 +140,7 @@ pub async fn connect(server: &Server) -> Result<Stream, Refusal> {
                     }
                     return Err(match err {
                         FtpError::UnexpectedResponse(reply) => Refusal::NoTls(reply_text(&reply)),
+                        FtpError::SecureError(why) if tls_transport_error(&why) => Refusal::Unreachable(format!("TLS failed: {why}")),
                         FtpError::SecureError(why) => Refusal::Other(format!("TLS failed: {why}")),
                         err => Refusal::Unreachable(format!("The connection dropped while starting TLS: {}", describe(&err))),
                     });
@@ -156,6 +162,7 @@ pub async fn sign_in(stream: &mut Stream, login: &Login, features: &Features) ->
     match signed_in {
         Ok(()) => {}
         Err(FtpError::UnexpectedResponse(reply)) if reply.status == Status::NotLoggedIn => return Err(Refusal::SignIn(reply_text(&reply))),
+        Err(FtpError::UnexpectedResponse(reply)) if reply.status == Status::NotAvailable => return Err(Refusal::Busy(reply_text(&reply))),
         Err(FtpError::UnexpectedResponse(reply)) => return Err(Refusal::Other(format!("The server refused the sign-in: {}", reply_text(&reply)))),
         Err(err) => return Err(Refusal::Unreachable(format!("The connection dropped while signing in: {}", describe(&err)))),
     }
@@ -259,10 +266,21 @@ impl Conn<'_> {
     fn settle<T>(&mut self, result: FtpResult<T>) -> FtpResult<T> {
         self.keep = match &result {
             Ok(_) => true,
-            Err(FtpError::UnexpectedResponse(reply)) => reply.status != Status::NotAvailable,
+            Err(FtpError::UnexpectedResponse(reply)) => !matches!(
+                reply.status,
+                Status::NotAvailable | Status::CannotOpenDataConnection | Status::TransferAborted
+            ),
             Err(_) => false,
         };
         result
+    }
+
+    fn settle_download<T>(&mut self, result: FtpResult<T>, remote: &str) -> Result<T, OpError> {
+        let input = self.settle(result).map_err(|err| ftp_error(err).at(remote))?;
+        // A canceled data stream may leave a final reply unread on the control connection.
+        // Only a completed transfer puts it back into the pool.
+        self.keep = false;
+        Ok(input)
     }
 }
 
@@ -337,7 +355,7 @@ impl Ftp {
                 }
                 // The server allows fewer connections than Komando would open: one fewer from
                 // now on, and this waits for one of those in use.
-                Err(Refusal::Other(_) | Refusal::Unreachable(_)) if self.open.load(Ordering::Relaxed) > 0 => {
+                Err(Refusal::Busy(_)) if self.open.load(Ordering::Relaxed) > 0 => {
                     log::info!("{}: using one fewer FTP connection", self.server.at());
                     permit.forget();
                 }
@@ -378,8 +396,10 @@ impl Ftp {
         }
         // Without MLST: a folder if CWD goes in, else whatever its folder's listing says.
         let result = timed(c.cwd(path)).await;
-        if c.settle(result).is_ok() {
-            return Ok(Some(Raw::unknown(file_name(path), Seen::Dir)));
+        match c.settle(result) {
+            Ok(()) => return Ok(Some(Raw::unknown(file_name(path), Seen::Dir))),
+            Err(err) if !c.keep => return Err(ftp_error(err).at(path)),
+            Err(_) => {}
         }
         let Some(dir) = parent(path) else { return Ok(Some(Raw::unknown("/", Seen::Dir))) };
         let name = file_name(path);
@@ -988,7 +1008,7 @@ fn reply_error(reply: &suppaftp::types::Response) -> OpError {
             }
         }
         Status::ExceededStorage | Status::RequestedActionNotTaken => OpError::new(ErrorKind::Other, "No space left on the server"),
-        Status::NotAvailable => OpError::new(ErrorKind::Connection, text),
+        Status::NotAvailable | Status::CannotOpenDataConnection | Status::TransferAborted => OpError::new(ErrorKind::Connection, text),
         Status::BadCommand | Status::NotImplemented | Status::NotImplementedParameter | Status::CommandNotImplemented => {
             OpError::new(ErrorKind::Unsupported, "The server doesn't support this")
         }
@@ -1004,17 +1024,29 @@ fn ftp_error(err: FtpError) -> OpError {
             OpError::new(ErrorKind::Connection, "The server stopped responding")
         }
         FtpError::ConnectionError(_) => OpError::connection(),
-        FtpError::SecureError(why) => OpError::new(ErrorKind::Connection, format!("TLS failed: {why}")),
+        FtpError::DataConnectionAlreadyOpen => OpError::new(ErrorKind::Connection, err.to_string()),
+        FtpError::SecureError(why) => {
+            let kind = if tls_transport_error(&why) { ErrorKind::Connection } else { ErrorKind::Other };
+            OpError::new(kind, format!("TLS failed: {why}"))
+        }
         err => OpError::new(ErrorKind::Other, describe(&err)),
     }
 }
 
 fn refusal_error(refusal: Refusal) -> OpError {
     match refusal {
-        Refusal::Unreachable(why) => OpError::new(ErrorKind::Connection, why),
-        Refusal::Untrusted(_) => OpError::new(ErrorKind::Connection, "The server's certificate changed. Reconnect to check it."),
+        Refusal::Unreachable(why) | Refusal::Busy(why) => OpError::new(ErrorKind::Connection, why),
+        Refusal::Untrusted(_) => OpError::new(ErrorKind::Other, "The server's certificate changed. Reconnect to check it."),
         refusal => OpError::new(ErrorKind::Other, refusal.to_string()),
     }
+}
+
+/// suppaftp stringifies TLS handshake I/O errors. Match transport failures that are
+/// distinguishable from a rejected certificate or other TLS protocol error.
+fn tls_transport_error(why: &str) -> bool {
+    let why = why.to_ascii_lowercase();
+    ["connection reset", "connection aborted", "broken pipe", "timed out", "tls handshake eof", "unexpected end of file"]
+        .iter().any(|message| why.contains(message))
 }
 
 /// An error worded for the user.
@@ -1206,3 +1238,6 @@ fn list_time(time: std::time::SystemTime) -> Option<u32> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod failure_tests;

@@ -5,6 +5,7 @@ use std::time::Duration;
 use suppaftp::{FtpError, FtpResult, Mode, Status};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::super::download_watch;
 use super::{CHUNK, COMMAND_TIMEOUT, Conn, ErrorKind, OpError, Progress, ftp_error, timed};
 
 pub(super) type Data = suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>;
@@ -27,7 +28,8 @@ impl Conn<'_> {
     /// Try EPSV first for file downloads. An IPv4 server that works only with PASV gets
     /// PASV for later downloads too. Both use the control connection's peer address.
     pub(super) async fn start_download(&mut self, remote: &str, offset: usize) -> Result<Data, OpError> {
-        self.start_download_raw(remote, offset).await.map_err(|err| ftp_error(err).at(remote))
+        let result = self.start_download_raw(remote, offset).await;
+        self.settle_download(result, remote)
     }
 
     /// `start_download` with the server's own answer, for a resume to tell a refused REST
@@ -107,7 +109,11 @@ pub(super) async fn receive(
     progress.check()?;
     let verified = size == Some(progress.completed());
     let wait = if verified { COMPLETION_GRACE } else { COMMAND_TIMEOUT };
-    let reply = tokio::time::timeout(wait, input.finish()).await;
+    let reply = tokio::select! {
+        biased;
+        () = progress.cancelled() => return Err(OpError::canceled()),
+        reply = tokio::time::timeout(wait, input.finish()) => reply,
+    };
     // Anything except a positive completion leaves room for another reply (such as
     // 426 followed by 226). A late reply must never reach the next command in the pool.
     c.keep = matches!(reply, Ok(Ok(())));
@@ -123,10 +129,10 @@ pub(super) async fn receive(
     Ok(!exact || verified)
 }
 
+/// The next part of a download. Data may pause for longer than a command takes to answer on a
+/// slow link, so the limit is the downloads' stall watchdog rather than `COMMAND_TIMEOUT`.
 pub(super) async fn read_data(input: &mut Data, buf: &mut [u8], remote: &str, progress: &Progress) -> Result<usize, OpError> {
-    progress.check()?;
-    tokio::time::timeout(COMMAND_TIMEOUT, input.read(buf))
-        .await
-        .map_err(|_| OpError::new(ErrorKind::Connection, "The server stopped responding"))?
+    download_watch::read(progress, None, input.read(buf))
+        .await?
         .map_err(|e| ftp_error(FtpError::ConnectionError(e)).at(remote))
 }

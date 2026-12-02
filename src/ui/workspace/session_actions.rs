@@ -702,11 +702,52 @@ impl Workspace {
                 Some(_) => this.reconnect(id, window, cx),
                 None => {}
             },
+            BrowserEvent::ReconnectForTransfer => this.reconnect_for_transfer(id, browser, cx),
             BrowserEvent::JumpTo(dir) => this.terminal_here(id, dir, browser, window, cx),
         });
         let Some(entry) = self.sessions.get_mut(id) else { return };
         entry.ui.browser = Some(browser);
         entry.ui._browser_subscription = Some(sub);
+    }
+
+    fn reconnect_for_transfer(&mut self, id: usize, browser: &Entity<FileBrowser>, cx: &mut Context<Self>) {
+        let Some(entry) = self.sessions.get(id) else { return };
+        let Some(view) = entry.ui.view.terminal().cloned() else { return };
+        let kind = entry.kind().clone();
+        let project_id = entry.project_id().map(str::to_string);
+        let connecting = browser.read(cx).is_connecting();
+        let remote = browser.read(cx).remote();
+        // Consult the terminal too: its status can lead the workspace's subscription.
+        match &view.read(cx).status {
+            Status::Connecting => {
+                if !connecting {
+                    browser.update(cx, |b, cx| b.reconnecting_for_transfer(cx));
+                }
+                return;
+            }
+            Status::Connected if connecting => return,
+            Status::Connected if remote.as_ref().is_none_or(|remote| remote.transport_connected()) => {
+                if remote.is_some_and(|remote| remote.is_connected()) {
+                    return;
+                }
+                let sink = view.read(cx).sink();
+                browser.update(cx, |b, cx| b.connect(sink, cx));
+                return;
+            }
+            Status::Disconnected(reason) if reason == crate::session::CLOSED_BY_USER => return,
+            _ => {}
+        }
+        if connecting {
+            return;
+        }
+        if let (SessionKind::Files { host_id } | SessionKind::Ftp { host_id }, Some(project_id)) = (&kind, project_id.as_deref())
+            && self.host_needs_unlock(project_id, host_id, kind.protocol())
+        {
+            return;
+        }
+        browser.update(cx, |b, cx| b.reconnecting_for_transfer(cx));
+        view.update(cx, |v, _| v.close_for_reconnect());
+        self.start_backend(&view, &kind, project_id.as_deref(), cx);
     }
 
     /// "Terminal here" in Files Session `id`: its Host's terminal goes to `dir`. A terminal

@@ -330,7 +330,8 @@ async fn matching_the_size_does_not_override_a_negative_completion_reply() {
     let ftp = open(&fixture).await;
     let local = Destination::new();
     let err = ftp.download("/file", &local.0, &Progress::default()).await.unwrap_err();
-    assert_eq!(err.message, "Transfer aborted: /file");
+    // 426 is a connection error (retried automatically), worded without the path.
+    assert_eq!((err.kind, err.message.as_str()), (ErrorKind::Connection, "Transfer aborted"));
     assert_eq!(std::fs::read_dir(&local.0).unwrap().count(), 0);
     assert!(ftp.exists("/file").await.unwrap());
     assert_eq!(
