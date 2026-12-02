@@ -33,6 +33,8 @@ All notable changes to Komando are listed here. The format follows
   and FTPS downloads from servers that require the TLS session to be reused.
 - An FTP or FTPS file received in full is no longer thrown away when the server never sends its
   final reply.
+- Downloading files with the same name into one folder at the same time no longer risks one
+  file replacing another.
 - Connecting to a VNC desktop no longer asks the server for the whole screen twice.
 
 ## [0.10.1] - 2026-12-02
