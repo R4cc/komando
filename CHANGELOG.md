@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-02
+
 ### Added
 
 - **Telnet**, for switches, routers and other devices without SSH. Switch it on in **Edit host… →
@@ -2604,7 +2606,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/R4cc/komando/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/R4cc/komando/compare/v0.9.11...v0.10.0
 [0.9.11]: https://github.com/R4cc/komando/compare/v0.9.10...v0.9.11
 [0.9.10]: https://github.com/R4cc/komando/compare/v0.9.9...v0.9.10
