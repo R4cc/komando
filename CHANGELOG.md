@@ -10,6 +10,10 @@ All notable changes to Komando are listed here. The format follows
 
 - Updated dependencies.
 
+### Fixed
+
+- Connecting to a VNC desktop no longer asks the server for the whole screen twice.
+
 ## [0.10.1] - 2026-12-02
 
 ### Added
