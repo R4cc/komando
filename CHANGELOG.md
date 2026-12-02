@@ -6,6 +6,10 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Updated dependencies.
+
 ## [0.10.1] - 2026-12-02
 
 ### Added
