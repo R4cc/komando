@@ -9,6 +9,9 @@ impl Workspace {
     /// Save a user name typed for one hop of a Session: as the Host's own, or for the Jump
     /// Host where it is saved.
     pub(super) fn save_user(&mut self, session_id: usize, hop: usize, user: String, cx: &mut Context<Self>) {
+        if let Some(host_id) = self.ftp_host_of(session_id) {
+            return self.save_ftp_user(&host_id, user, cx);
+        }
         let mut library = self.library.clone();
         let saved = match self.hop_target(session_id, hop) {
             Some(HopTarget::Jump(jump)) => library.jump_host_mut(&jump.owner).map(|j| j.user = Some(user)),
@@ -70,6 +73,9 @@ impl Workspace {
 
     /// Save a password typed for one hop of a Session for that hop's Host.
     pub(super) fn save_password(&mut self, session_id: usize, hop: usize, mut password: zeroize::Zeroizing<String>, cx: &mut Context<Self>) {
+        if let Some(host_id) = self.ftp_host_of(session_id) {
+            return self.save_ftp_password(&host_id, password, cx);
+        }
         let (project_id, host_id) = match self.hop_target(session_id, hop) {
             Some(HopTarget::Host { project_id, host_id }) => (project_id, host_id),
             Some(HopTarget::Jump(jump)) => return self.save_jump_password(jump, password, cx),
@@ -110,6 +116,61 @@ impl Workspace {
                 // The Host would lose its new Credential at the next start: undo both, so
                 // what is shown is what is saved.
                 self.library.hosts[index].credential = before;
+                if let Some(vault) = self.vault.as_mut() {
+                    let _ = vault.remove(&cred_id);
+                }
+                self.show_toast(format!("Couldn't save the password: {err:#}"), cx);
+            }
+        }
+    }
+
+    /// The Host of FTP Session `session_id`, whose sign-in is its FTP server's own.
+    pub(super) fn ftp_host_of(&self, session_id: usize) -> Option<String> {
+        match self.sessions.get(session_id)?.kind() {
+            SessionKind::Ftp { host_id } => Some(host_id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Save a user name typed for a Host's FTP server.
+    fn save_ftp_user(&mut self, host_id: &str, user: String, cx: &mut Context<Self>) {
+        let mut library = self.library.clone();
+        let Some(host) = library.hosts.iter_mut().find(|h| h.id == host_id) else { return };
+        host.ftp_server.user = Some(user);
+        match self.commit_library(library) {
+            Ok(()) => self.show_toast("User name saved.", cx),
+            Err(err) => self.show_toast(err, cx),
+        }
+    }
+
+    /// Save a password typed for a Host's FTP server in the Vault, in place of the one it had.
+    fn save_ftp_password(&mut self, host_id: &str, mut password: zeroize::Zeroizing<String>, cx: &mut Context<Self>) {
+        let Some(index) = self.library.hosts.iter().position(|h| h.id == host_id) else { return };
+        let Some(vault) = self.vault.as_mut() else { return };
+        let host = &self.library.hosts[index];
+        let label = match &host.ftp_server.user {
+            Some(user) => format!("{user}@{} (FTP)", host.name),
+            None => format!("{} (FTP)", host.name),
+        };
+        // Moved, not copied: the Credential wipes it when dropped.
+        let credential = Credential { label, secret: Secret::Password { password: std::mem::take(&mut *password) } };
+        let existing = host.ftp_server.credential.clone();
+        let result = match &existing {
+            Some(id) => vault.replace(id, credential).map(|_| id.clone()),
+            None => vault.add(credential),
+        };
+        let cred_id = match result {
+            Ok(id) => id,
+            Err(err) => return self.show_toast(format!("Couldn't save the password: {err:#}"), cx),
+        };
+        if existing.is_some() {
+            return self.show_toast("Password saved to the vault.", cx);
+        }
+        self.library.hosts[index].ftp_server.credential = Some(cred_id.clone());
+        match self.save_library(&self.library) {
+            Ok(_) => self.show_toast("Password saved to the vault.", cx),
+            Err(err) => {
+                self.library.hosts[index].ftp_server.credential = None;
                 if let Some(vault) = self.vault.as_mut() {
                     let _ = vault.remove(&cred_id);
                 }

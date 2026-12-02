@@ -13,7 +13,15 @@ All notable changes to Komando are listed here. The format follows
   in at the device's own prompt. Komando sends the window size as you resize it, and the tab's
   right-click menu has **Send break** for console servers. Telnet connects directly, not through
   jump hosts, and is unencrypted.
-- **Import** brings Telnet sessions over from MobaXterm and Telnet profiles from Tabby.
+- **FTP**, for NAS boxes, web hosting and devices without SSH. Switch it on in **Edit host… →
+  Sessions** and it opens as an **FTP** tab of the host, in the same file browser as SFTP: upload,
+  download, rename, copy, move and delete files and folders. Komando requires TLS (explicit FTPS)
+  unless you switch **Require TLS** off for a server without it. A self-signed certificate is
+  shown to you once, and remembered when you trust it. The FTP user and password are the host's
+  own, saved in your vault or asked when connecting; `anonymous` needs no password. FTP connects
+  directly, not through jump hosts.
+- **Import** brings Telnet sessions over from MobaXterm and Telnet profiles from Tabby, and FTP
+  sessions from MobaXterm.
 
 ## [0.10.0] - 2026-12-02
 

@@ -56,7 +56,10 @@ impl TerminalView {
                     match &self.status {
                         Status::Disconnected(reason) => {
                             // A pending question can no longer be answered.
-                            if matches!(self.prompt, Some(ActivePrompt::Input { .. } | ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. })) {
+                            if matches!(
+                                self.prompt,
+                                Some(ActivePrompt::Input { .. } | ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. })
+                            ) {
                                 self.prompt = None;
                             }
                             self.startup = StartupCommands::default();
@@ -150,6 +153,7 @@ impl TerminalView {
             Prompt::HostKeyChanged { fingerprint, previous, algorithm, openssh, reply } => {
                 ActivePrompt::HostKeyChanged { fingerprint, previous, algorithm, openssh, reply: Some(reply) }
             }
+            Prompt::Certificate { fingerprint, previous, reply } => ActivePrompt::Certificate { fingerprint, previous, reply: Some(reply) },
             Prompt::Input { label, secret, remember, error, reply } => {
                 let input = cx.new(|cx| InputState::new(window, cx).masked(secret).placeholder(label.clone()));
                 let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
@@ -207,7 +211,8 @@ impl TerminalView {
 
     /// Answer a host key question: trust a new host's key, or replace a changed one.
     pub(super) fn answer_host_key(&mut self, trust: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ActivePrompt::HostKey { reply, .. } | ActivePrompt::HostKeyChanged { reply, .. }) = self.prompt.as_mut()
+        if let Some(ActivePrompt::HostKey { reply, .. } | ActivePrompt::HostKeyChanged { reply, .. } | ActivePrompt::Certificate { reply, .. }) =
+            self.prompt.as_mut()
             && let Some(reply) = reply.take()
         {
             let _ = reply.send(trust);

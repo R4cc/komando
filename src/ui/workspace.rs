@@ -165,6 +165,8 @@ enum SessionKind {
     Files { host_id: String },
     /// A Host's terminal over Telnet (ADR 0022).
     Telnet { host_id: String },
+    /// A Host's files over FTP or FTPS (ADR 0023), shown like a Files Session's.
+    Ftp { host_id: String },
     /// A Host's Remote Desktop over RDP or VNC.
     Desktop { host_id: String, protocol: Protocol },
     /// A terminal on a Serial Port of this PC (ADR 0021): the port it opened ("COM3",
@@ -180,6 +182,7 @@ impl SessionKind {
             SessionKind::Ssh { .. } | SessionKind::Local { .. } | SessionKind::Serial { .. } => Protocol::Ssh,
             SessionKind::Files { .. } => Protocol::Sftp,
             SessionKind::Telnet { .. } => Protocol::Telnet,
+            SessionKind::Ftp { .. } => Protocol::Ftp,
             SessionKind::Desktop { protocol, .. } => *protocol,
         }
     }
@@ -190,6 +193,7 @@ impl SessionKind {
             SessionKind::Ssh { host_id }
             | SessionKind::Files { host_id }
             | SessionKind::Telnet { host_id }
+            | SessionKind::Ftp { host_id }
             | SessionKind::Desktop { host_id, .. } => Some(host_id),
             SessionKind::Local { .. } | SessionKind::Serial { .. } => None,
         }
@@ -433,7 +437,8 @@ enum ConfirmAction {
 
 /// What waits for the Vault: done once the master password is entered.
 enum Pending {
-    /// Open a Host's terminal (`Protocol::Ssh`) or its files (`Protocol::Sftp`).
+    /// Open a Host's terminal (`Protocol::Ssh`), its files (`Protocol::Sftp`) or its FTP
+    /// Session (`Protocol::Ftp`).
     Open { project_id: String, host_id: String, protocol: Protocol },
     /// Reconnect a dropped SSH Session that signs in with a saved Credential.
     Reconnect { session: usize },

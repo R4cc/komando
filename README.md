@@ -2,7 +2,7 @@
 
 # Komando
 
-**A fast SSH, SFTP, Telnet, RDP and VNC client that organizes your servers into projects.**<br>
+**A fast SSH, SFTP, FTP, Telnet, RDP and VNC client that organizes your servers into projects.**<br>
 One native app for terminals, files and remote desktops, built in Rust.
 
 [![Latest release](https://img.shields.io/github/v/release/R4cc/komando?label=release&color=f97316)](https://github.com/R4cc/komando/releases/latest)
@@ -24,7 +24,7 @@ One native app for terminals, files and remote desktops, built in Rust.
 
 - **You always know where you're typing.** Servers live in projects, each with its own color
   and icon in the sidebar, so staging and production never look alike.
-- **One app, not separate SSH, SFTP and remote desktop clients.** SSH, SFTP, Telnet, RDP and VNC, an encrypted vault, jump hosts, port
+- **One app, not separate SSH, SFTP and remote desktop clients.** SSH, SFTP, FTP, Telnet, RDP and VNC, an encrypted vault, jump hosts, port
   forwarding and log highlighting, with no OpenSSH, WSL or X server needed.
 - **Fast and light.** A single GPU-rendered process. In [our Windows benchmarks](#performance), its
   window appeared 154 ms after a warm launch, and ten idle SSH sessions used 36.5 MB, where the
@@ -93,6 +93,7 @@ letters. Your hosts and vault stay in a [folder on your computer](docs/install.m
   allow SFTP only.
 - **Upload and download** files and folders, or drag them in from your file manager.
 - **Favorite folders** like `/var/log`, on every server or just one.
+- **FTP and FTPS** in the same browser, for NAS boxes and web hosting.
 
 ### Remote desktops
 

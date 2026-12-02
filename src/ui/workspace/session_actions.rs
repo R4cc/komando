@@ -101,23 +101,26 @@ impl Workspace {
             Protocol::Ssh => self.open_host(project_id, host_id, window, cx),
             Protocol::Sftp => self.open_files(project_id, host_id, window, cx),
             Protocol::Telnet => self.open_telnet(project_id, host_id, window, cx),
+            Protocol::Ftp => self.open_ftp(project_id, host_id, window, cx),
             desktop => self.open_desktop(project_id, host_id, desktop, window, cx),
         }
     }
 
-    /// Ctrl+Shift+E: from a Host's terminal (or desktop) to its files, and from its files back
-    /// to its terminal, when the Host offers that.
+    /// Ctrl+Shift+E: from a Host's terminal (or desktop) to its files (over SFTP, else FTP),
+    /// and from its files back to its terminal, when the Host offers that.
     pub(super) fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry() else { return };
         let ItemKey::Host { project, host } = entry.item().clone() else { return };
-        let to = if matches!(entry.kind(), SessionKind::Files { .. }) { Protocol::Ssh } else { Protocol::Sftp };
-        match self.library.host(&host) {
-            Some(saved) if saved.offers(to) => self.open_kind(&project, &host, to, false, window, cx),
-            Some(saved) => {
-                let what = if to == Protocol::Sftp { "files" } else { "terminal" };
-                self.show_toast(format!("{} has no {what}. Switch it on in Edit host… → Sessions.", saved.name), cx);
+        let from_files = matches!(entry.kind(), SessionKind::Files { .. } | SessionKind::Ftp { .. });
+        let Some(saved) = self.library.host(&host) else { return };
+        let choices: &[Protocol] = if from_files { &[Protocol::Ssh] } else { &[Protocol::Sftp, Protocol::Ftp] };
+        match choices.iter().copied().find(|&p| saved.offers(p)) {
+            Some(to) => self.open_kind(&project, &host, to, false, window, cx),
+            None => {
+                let what = if from_files { "terminal" } else { "files" };
+                let name = saved.name.clone();
+                self.show_toast(format!("{name} has no {what}. Switch it on in Edit host… → Sessions."), cx);
             }
-            None => {}
         }
     }
 
@@ -213,7 +216,10 @@ impl Workspace {
                             this.save_password(id, *hop, password.clone(), cx);
                         } else {
                             this.pending.push(Pending::Save { session: id, hop: *hop, password: password.clone() });
-                            let host = this.hop_target(id, *hop).map(|target| this.hop_name(&target));
+                            let host = match this.ftp_host_of(id) {
+                                Some(host_id) => this.library.host(&host_id).map(|h| format!("{}'s FTP server", h.name)),
+                                None => this.hop_target(id, *hop).map(|target| this.hop_name(&target)),
+                            };
                             let reason = match host {
                                 Some(name) => format!("To remember the password for {name}, Komando saves it in your vault."),
                                 None => "To remember this password, Komando saves it in your vault.".to_string(),
@@ -273,8 +279,8 @@ impl Workspace {
             made = Some(view.clone());
             SessionParts::new(SessionView::Terminal(view), label, sub)
         });
-        // A Files Session's browser, shown in place of its connection log once connected.
-        if let SessionKind::Files { host_id } = &kind {
+        // A Files or FTP Session's browser, shown in place of its connection log once connected.
+        if let SessionKind::Files { host_id } | SessionKind::Ftp { host_id } = &kind {
             self.add_browser(id, host_id, window, cx);
         }
         // Into the split waiting for it, if any (see `Sessions::add`).
@@ -306,8 +312,14 @@ impl Workspace {
         self.open_host_session(project_id, host_id, Protocol::Telnet, window, cx);
     }
 
+    /// Open a new FTP Session for a Host (ADR 0023), unlocking the Vault first when its FTP
+    /// password is saved there.
+    pub(super) fn open_ftp(&mut self, project_id: &str, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_ssh(project_id, host_id, Protocol::Ftp, window, cx);
+    }
+
     fn open_ssh(&mut self, project_id: &str, host_id: &str, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host_needs_unlock(project_id, host_id) {
+        if self.host_needs_unlock(project_id, host_id, protocol) {
             self.pending.push(Pending::Open { project_id: project_id.into(), host_id: host_id.into(), protocol });
             // Opening the host says why, so the popover doesn't.
             self.show_unlock("", window, cx);
@@ -317,14 +329,19 @@ impl Workspace {
     }
 
     /// Connecting to the Host from this Project would read the locked Vault (see
-    /// `ResolvedHost::signs_in_with_vault`). Opening and reconnecting both ask first.
-    fn host_needs_unlock(&self, project_id: &str, host_id: &str) -> bool {
-        self.vault.is_none() && self.library.resolve(project_id, host_id).is_some_and(|host| host.signs_in_with_vault())
+    /// `ResolvedHost::signs_in_with_vault`; FTP has a password of its own). Opening and
+    /// reconnecting both ask first.
+    fn host_needs_unlock(&self, project_id: &str, host_id: &str, protocol: Protocol) -> bool {
+        self.vault.is_none()
+            && match protocol {
+                Protocol::Ftp => self.library.host(host_id).is_some_and(|host| host.ftp_server.credential.is_some()),
+                _ => self.library.resolve(project_id, host_id).is_some_and(|host| host.signs_in_with_vault()),
+            }
     }
 
 
-    /// A new terminal (`Protocol::Ssh`), Files Session (`Protocol::Sftp`) or Telnet terminal
-    /// (`Protocol::Telnet`) for a Host, now.
+    /// A new terminal (`Protocol::Ssh`), Files Session (`Protocol::Sftp`), Telnet terminal
+    /// (`Protocol::Telnet`) or FTP Session (`Protocol::Ftp`) for a Host, now.
     pub(super) fn open_host_session(&mut self, project_id: &str, host_id: &str, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
         let Some(resolved) = self.library.resolve(project_id, host_id) else {
             // Nothing opens to take a waiting "Terminal here" `cd`.
@@ -335,6 +352,7 @@ impl Workspace {
         let kind = match protocol {
             Protocol::Sftp => SessionKind::Files { host_id: host_id.to_string() },
             Protocol::Telnet => SessionKind::Telnet { host_id: host_id.to_string() },
+            Protocol::Ftp => SessionKind::Ftp { host_id: host_id.to_string() },
             _ => SessionKind::Ssh { host_id: host_id.to_string() },
         };
         let view = self.add_session(item, kind, &resolved.name, window, cx);
@@ -483,6 +501,30 @@ impl Workspace {
                 };
                 Some(session::telnet::spawn(target, size, term, proxy))
             }
+            SessionKind::Ftp { host_id } => {
+                view.update(cx, |v, _| v.begin_connect(None, vec![], true));
+                let resolved = project_id.and_then(|p| self.library.resolve(p, host_id));
+                let (Some(host), Some(resolved)) = (self.library.host(host_id), resolved) else {
+                    proxy.send(session::SessionEvent::Status(Status::Disconnected("This host is no longer saved.".into())));
+                    return;
+                };
+                let server = &host.ftp_server;
+                let password = server.credential.as_deref().and_then(|id| self.vault.as_ref()?.get(id)).and_then(|c| match &c.secret {
+                    Secret::Password { password } => Some(zeroize::Zeroizing::new(password.clone())),
+                    Secret::PrivateKey { .. } => None,
+                });
+                let target = session::ftp::Target {
+                    name: host.name.clone(),
+                    address: host.address.clone(),
+                    port: server.port,
+                    tls: server.tls,
+                    user: server.user.clone(),
+                    password,
+                    certificates: self.data_dir.join(crate::sftp::ftp::tls::FILE),
+                    skips_jump_hosts: !resolved.jump_hosts.is_empty(),
+                };
+                Some(session::ftp::spawn(target, term, proxy))
+            }
             SessionKind::Desktop { .. } => return,
             SessionKind::Serial { .. } => {
                 self.start_serial(view, kind, cx);
@@ -514,8 +556,10 @@ impl Workspace {
             self.focus_active(window, cx);
             return;
         };
-        if let (true, SessionKind::Ssh { host_id } | SessionKind::Files { host_id }, Some(project_id)) = (use_vault, &kind, project_id.as_deref())
-            && self.host_needs_unlock(project_id, host_id) {
+        if let (true, SessionKind::Ssh { host_id } | SessionKind::Files { host_id } | SessionKind::Ftp { host_id }, Some(project_id)) =
+            (use_vault, &kind, project_id.as_deref())
+            && self.host_needs_unlock(project_id, host_id, kind.protocol())
+        {
                 // Clicked again while the prompt is up: reconnect once, not twice.
                 if !self.pending.iter().any(|job| matches!(job, Pending::Reconnect { session } if *session == id)) {
                     self.pending.push(Pending::Reconnect { session: id });
@@ -582,18 +626,27 @@ impl Workspace {
         }
     }
 
-    /// The file browser of Files Session `id`: it connects over the Session's connection once
-    /// that is up.
+    /// The file browser of Files or FTP Session `id`: it connects over the Session's
+    /// connection once that is up.
     fn add_browser(&mut self, id: usize, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.sessions.get(id) else { return };
+        let ftp = matches!(entry.kind(), SessionKind::Ftp { .. });
         let (label, target) = match entry.project_id().and_then(|p| self.library.resolve(p, host_id)) {
+            Some(r) if ftp => (r.name.clone(), self.ftp_target(host_id)),
             Some(r) => {
                 let user = r.user.clone().map(|u| format!("{u}@")).unwrap_or_default();
                 (r.name.clone(), format!("{user}{}:{}", r.address, r.port))
             }
             None => (entry.label().to_string(), String::new()),
         };
-        let terminal = self.library.host(host_id).is_some_and(|h| h.offers(Protocol::Ssh));
+        // "Terminal here" goes to an SSH terminal's shell, whose folders an FTP server's
+        // needn't match.
+        let terminal = !ftp && self.library.host(host_id).is_some_and(|h| h.offers(Protocol::Ssh));
+        let protocol = match self.library.host(host_id) {
+            Some(h) if ftp && !h.ftp_server.tls => "FTP",
+            _ if ftp => "FTPS",
+            _ => "SFTP",
+        };
         let (favorites, transfers, show_hidden) = (self.favorites.clone(), self.transfers.clone(), self.settings.sftp_show_hidden);
         let extras = self.sftp_menu_extras();
         let host_id = host_id.to_string();
@@ -601,6 +654,7 @@ impl Workspace {
             let mut browser = FileBrowser::new(host_id, label.into(), target.into(), favorites, transfers, show_hidden, window, cx);
             browser.menu_extras = extras;
             browser.terminal = terminal;
+            browser.protocol = protocol;
             browser
         });
         let sub = cx.subscribe_in(&browser, window, move |this, browser, event: &BrowserEvent, window, cx| match event {
@@ -1177,5 +1231,15 @@ impl Workspace {
                 .map(|shell| SidebarItem::Shell { project: None, shell }),
             ItemKey::Serial { .. } => self.serial_item(key).map(|port| SidebarItem::Serial(Arc::new(port))),
         }
+    }
+}
+
+impl Workspace {
+    /// "alice@nas.local:21", or without the user when it is asked: where an FTP Session
+    /// connects.
+    pub(super) fn ftp_target(&self, host_id: &str) -> String {
+        let Some(host) = self.library.host(host_id) else { return String::new() };
+        let user = host.ftp_server.user.as_ref().map(|u| format!("{u}@")).unwrap_or_default();
+        format!("{user}{}:{}", host.address, host.ftp_server.port)
     }
 }

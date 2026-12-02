@@ -7,6 +7,7 @@
 
 pub mod agent;
 pub mod forward;
+pub mod ftp;
 pub mod host_cert;
 pub(crate) mod ledbat;
 pub mod latency;
@@ -112,6 +113,10 @@ pub enum Prompt {
         openssh: bool,
         reply: oneshot::Sender<bool>,
     },
+    /// An FTPS server's certificate is neither vouched for by an authority nor the one
+    /// trusted for it: trust this one? `previous` is the trusted one's fingerprint, when the
+    /// server presented another before.
+    Certificate { fingerprint: String, previous: Option<String>, reply: oneshot::Sender<bool> },
     /// Ask for text (user name) or a secret (password, key passphrase). `None` cancels.
     /// `remember` shows a "Remember for this host" checkbox, ticked or not; `None` hides it.
     Input {
@@ -144,6 +149,8 @@ pub enum InputSink {
     Ssh(tokio::sync::mpsc::UnboundedSender<ssh::Command>),
     Serial(std::sync::mpsc::Sender<serial::Command>),
     Telnet(tokio::sync::mpsc::UnboundedSender<telnet::Command>),
+    /// An FTP Session: nothing is typed into it, its Files browser is its use.
+    Ftp(tokio::sync::mpsc::UnboundedSender<ftp::Command>),
 }
 
 impl InputSink {
@@ -161,6 +168,7 @@ impl InputSink {
             InputSink::Telnet(sender) => {
                 let _ = sender.send(telnet::Command::Input(bytes));
             }
+            InputSink::Ftp(_) => {}
         }
     }
 
@@ -175,16 +183,21 @@ impl InputSink {
             InputSink::Telnet(sender) => {
                 let _ = sender.send(telnet::Command::Resize(size));
             }
-            // A serial line has no window size.
-            InputSink::Serial(_) => {}
+            // A serial line has no window size, an FTP Session no terminal.
+            InputSink::Serial(_) | InputSink::Ftp(_) => {}
         }
     }
 
-    /// Ask an SSH Session for an SFTP channel on its connection. `None` for Local Sessions
-    /// and for a Session whose connection has already ended.
+    /// Ask an SSH Session for an SFTP channel on its connection, or an FTP Session for its
+    /// server. `None` for other Sessions and for a Session whose connection has already ended.
     pub fn open_sftp(&self) -> Option<oneshot::Receiver<anyhow::Result<crate::sftp::Remote>>> {
         match self {
             InputSink::Local(_) | InputSink::Serial(_) | InputSink::Telnet(_) => None,
+            InputSink::Ftp(sender) => {
+                let (reply, answer) = oneshot::channel();
+                sender.send(ftp::Command::OpenFiles(reply)).ok()?;
+                Some(answer)
+            }
             InputSink::Ssh(sender) => {
                 let (reply, answer) = oneshot::channel();
                 sender.send(ssh::Command::OpenSftp(reply)).ok()?;
@@ -197,7 +210,7 @@ impl InputSink {
     /// for a Session whose connection has already ended.
     pub fn open_tunnel(&self, port: u16) -> Option<oneshot::Receiver<anyhow::Result<crate::desktop::Stream>>> {
         match self {
-            InputSink::Local(_) | InputSink::Serial(_) | InputSink::Telnet(_) => None,
+            InputSink::Local(_) | InputSink::Serial(_) | InputSink::Telnet(_) | InputSink::Ftp(_) => None,
             InputSink::Ssh(sender) => {
                 let (reply, answer) = oneshot::channel();
                 sender.send(ssh::Command::OpenTunnel { port, reply }).ok()?;
@@ -222,6 +235,9 @@ impl InputSink {
             InputSink::Telnet(sender) => {
                 let _ = sender.send(telnet::Command::Replace);
             }
+            InputSink::Ftp(sender) => {
+                let _ = sender.send(ftp::Command::Replace);
+            }
         }
     }
 
@@ -239,6 +255,9 @@ impl InputSink {
             InputSink::Telnet(sender) => {
                 let _ = sender.send(telnet::Command::Close);
             }
+            InputSink::Ftp(sender) => {
+                let _ = sender.send(ftp::Command::Close);
+            }
         }
     }
 
@@ -252,7 +271,7 @@ impl InputSink {
             InputSink::Telnet(sender) => {
                 let _ = sender.send(telnet::Command::Break);
             }
-            InputSink::Local(_) | InputSink::Ssh(_) => {}
+            InputSink::Local(_) | InputSink::Ssh(_) | InputSink::Ftp(_) => {}
         }
     }
 

@@ -110,6 +110,7 @@ pub fn parse(text: &str) -> Result<Found> {
             let host = match session.kind() {
                 "0" => ssh_host(&name, &session),
                 "1" => telnet_host(&name, &session),
+                "6" => ftp_host(&name, &session),
                 "4" | "5" => {
                     let (protocol, gateway_host) = if session.kind() == "4" { (Protocol::Rdp, 13) } else { (Protocol::Vnc, 5) };
                     if session.field(gateway_host).is_some() {
@@ -147,7 +148,7 @@ pub fn parse(text: &str) -> Result<Found> {
     groups.push(ungrouped);
     groups.retain(|g| !g.hosts.is_empty());
     if let Some(staying) = tallied(&other_types, "session stays", "sessions stay") {
-        notes.insert(0, format!("Komando imports SSH, Telnet, RDP and VNC sessions: {staying} in MobaXterm."));
+        notes.insert(0, format!("Komando imports SSH, Telnet, FTP, RDP and VNC sessions: {staying} in MobaXterm."));
     }
     Ok(Found { groups, notes })
 }
@@ -266,6 +267,25 @@ fn telnet_host(name: &str, session: &Session) -> Option<FoundHost> {
         icon: Some("router".into()),
         jump_hosts: Some(vec![]),
         startup_commands: Some(vec![]),
+        ..Default::default()
+    })
+}
+
+/// An FTP session as a Host that offers its FTP Session: its address, port and user, laid out
+/// as an SFTP session's. Whether MobaXterm used TLS isn't read: Komando requires it until it
+/// is switched off, and says so.
+fn ftp_host(name: &str, session: &Session) -> Option<FoundHost> {
+    let address = session.field(1)?;
+    Some(FoundHost {
+        name: if name.is_empty() { address.clone() } else { name.to_string() },
+        address,
+        protocol: Protocol::Ftp,
+        port: port(session.field(2).as_deref()).unwrap_or_else(|| Protocol::Ftp.default_port()),
+        user: session.field(3).and_then(user),
+        icon: Some("hard-drive".into()),
+        jump_hosts: Some(vec![]),
+        startup_commands: Some(vec![]),
+        left_out: vec![LeftOut::new("Encryption", "Komando requires TLS: switch it off under Sessions → FTP for a server without it")],
         ..Default::default()
     })
 }
@@ -442,7 +462,7 @@ mod tests {
         )).unwrap();
         assert_eq!(names(&found), [("MobaXterm", vec!["Direct"])]);
         assert_eq!(found.notes.len(), 3);
-        assert_eq!(found.notes[0], "Komando imports SSH, Telnet, RDP and VNC sessions: 1 Mosh session stays in MobaXterm.");
+        assert_eq!(found.notes[0], "Komando imports SSH, Telnet, FTP, RDP and VNC sessions: 1 Mosh session stays in MobaXterm.");
         assert!(found.notes[1].starts_with("\"Windows\" (RDP) uses an SSH gateway and is left out:"));
         assert!(found.notes[2].starts_with("\"Console\" (VNC) uses an SSH gateway and is left out:"));
     }
@@ -461,6 +481,17 @@ mod tests {
         assert_eq!((hosts[0].protocol, hosts[0].address.as_str(), hosts[0].port), (Protocol::Telnet, "switch.lan", 2323));
         assert_eq!((hosts[1].protocol, hosts[1].port, hosts[1].user.as_deref()), (Protocol::Telnet, 23, None));
         assert_eq!(found.notes, ["\"No host\" has no host name in MobaXterm and is left out."]);
+    }
+
+    #[test]
+    fn ftp_sessions_keep_their_address_port_and_user() {
+        let found = parse(concat!("[Bookmarks]\nSubRep=Files\n", "nas=#130#6%nas.lan%2121%backup%\n", "Mirror=#130#6%ftp.example.org%%%\n",)).unwrap();
+        let hosts = &found.groups[0].hosts;
+        assert_eq!(names(&found), [("Files", vec!["nas", "Mirror"])]);
+        assert_eq!((hosts[0].protocol, hosts[0].address.as_str(), hosts[0].port), (Protocol::Ftp, "nas.lan", 2121));
+        assert_eq!(hosts[0].user.as_deref(), Some("backup"));
+        assert_eq!((hosts[1].port, hosts[1].user.as_deref()), (21, None));
+        assert_eq!(hosts[0].left_out[0].setting, "Encryption");
     }
 
     #[test]

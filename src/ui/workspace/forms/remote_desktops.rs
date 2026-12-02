@@ -1,7 +1,8 @@
-//! The host form's Sessions page: its terminal, files and Telnet switched on or off, its
-//! remote desktop cards (RDP and VNC), and which of them a click on the Host opens.
+//! The host form's Sessions page: its terminal, files and Telnet switched on or off, its FTP
+//! server and remote desktop cards (RDP and VNC), and which of them a click on the Host opens.
 
 use super::*;
+use super::ftp_server::{FTP_ABOUT, ftp_summary, read_ftp_row};
 
 /// One Remote Desktop in the host form: switched on or off, with its settings.
 pub(in crate::ui::workspace) struct DesktopRow {
@@ -59,6 +60,7 @@ fn form_sessions(form: &HostForm) -> Vec<Protocol> {
             Protocol::Ssh => form.terminal,
             Protocol::Sftp => form.files,
             Protocol::Telnet => form.telnet,
+            Protocol::Ftp => form.ftp.on,
             desktop => form.desktops.iter().any(|row| row.protocol == *desktop && row.on),
         })
         .collect()
@@ -114,11 +116,15 @@ impl Workspace {
         }
     }
 
-    /// Switch the Host's terminal (`Protocol::Ssh`), files or Telnet on or off in the form.
+    /// Switch the Host's terminal (`Protocol::Ssh`), files, Telnet or FTP on or off in the form.
     fn toggle_form_session(&mut self, protocol: Protocol) {
         if let Some(form) = self.host_form() {
             match protocol {
                 Protocol::Ssh => form.terminal = !form.terminal,
+                Protocol::Ftp => {
+                    form.ftp.on = !form.ftp.on;
+                    form.ftp.open = form.ftp.on;
+                }
                 Protocol::Telnet => {
                     form.telnet = !form.telnet;
                     // Switched on: its port, to check. Off: nothing to show.
@@ -172,6 +178,20 @@ impl Workspace {
             cx,
             |this| this.toggle_form_session(Protocol::Telnet),
         );
+        let ftp_open = form.ftp.on && (form.ftp.open || (form.error.is_some() && read_ftp_row(&form.ftp, cx).is_err()));
+        let ftp = Self::session_row(
+            Protocol::Ftp,
+            form.ftp.on,
+            if form.ftp.on { ftp_summary(&form.ftp, cx) } else { FTP_ABOUT.into() },
+            Some(Fold {
+                open: ftp_open,
+                body: ftp_open.then(|| self.ftp_settings(&form.ftp, p, cx)),
+                toggle: Box::new(|this| this.update_ftp_row(|row| row.open = !row.open)),
+            }),
+            p,
+            cx,
+            |this| this.toggle_form_session(Protocol::Ftp),
+        );
         let desktops = form.desktops.iter().enumerate().map(|(index, row)| {
             // Unfolded while it can't be saved as it is, so what needs fixing is in sight.
             let open = row.on && (row.open || (form.error.is_some() && read_desktop_row(row, cx).is_err()));
@@ -193,7 +213,7 @@ impl Workspace {
                 },
             )
         });
-        let list = group(p, [terminal, files, telnet].into_iter().chain(desktops).collect());
+        let list = group(p, [terminal, files, telnet, ftp].into_iter().chain(desktops).collect());
         div()
             .flex()
             .flex_col()

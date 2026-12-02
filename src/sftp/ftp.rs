@@ -1,0 +1,1103 @@
+//! FTP and FTPS (ADR 0023): a Files browser on an FTP server, with the operations it has on
+//! SFTP and the same care (see the parent module). A download is written to a partial file
+//! and renamed into place once complete; an upload goes to a partial file on the server,
+//! renamed into place once complete; a replaced file is moved aside until its replacement is
+//! in place.
+//!
+//! FTP runs one command at a time on a connection, and a transfer holds its connection until
+//! it ends. So a few signed-in connections are kept: browsing takes one while transfers take
+//! the others. Servers close connections left idle; they are opened again, with the same
+//! sign-in, when next needed. A server that allows fewer connections gets fewer.
+//!
+//! Folders are listed with MLSD where the server offers it (RFC 3659), which says exactly what
+//! each entry is and what the user may do with it, and with LIST otherwise, whose Unix or
+//! Windows `dir` style lines are read as well as they can be.
+
+pub mod tls;
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use suppaftp::list::{ListParser, PosixPexQuery};
+use suppaftp::tokio::AsyncRustlsConnector;
+use suppaftp::types::FileType;
+use suppaftp::{FtpError, FtpResult, Mode, Status};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use zeroize::Zeroizing;
+
+use super::{
+    Access, Allowed, Entry, ErrorKind, Kind, Listing, OpError, PARTIAL_SUFFIX, Progress, S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
+    all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, is_within, join, join_rel,
+    local_file_name, map_download_names, parent, plan_local, reserve_local, set_local_mode,
+};
+pub use tls::Tls;
+
+/// A control connection, plain or secured: the same type either way.
+pub type Stream = suppaftp::tokio::AsyncRustlsFtpStream;
+
+/// The most connections kept to one server: one to browse with while transfers use the rest.
+const MAX_CONNECTIONS: usize = 4;
+/// How long reaching the server may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the server may take to answer a command, or to send or take the next part of a
+/// file or listing.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// A connection idle for longer is checked (NOOP) before it is used again: servers close idle
+/// connections after a while, many after a few minutes, some sooner.
+const STALE_AFTER: Duration = Duration::from_secs(15);
+const CHUNK: usize = 256 * 1024;
+
+/// Where an FTP server is, and whether it is reached over TLS.
+#[derive(Clone)]
+pub struct Server {
+    pub address: String,
+    pub port: u16,
+    /// Explicit FTPS (`AUTH TLS`); `None` for plain FTP.
+    pub tls: Option<Tls>,
+}
+
+impl Server {
+    /// "address:port", as trusted certificates are kept.
+    pub fn at(&self) -> String {
+        format!("{}:{}", self.address, self.port)
+    }
+}
+
+/// Who signs in.
+pub struct Login {
+    pub user: String,
+    pub password: Zeroizing<String>,
+}
+
+/// Why a connection couldn't be opened or signed in.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The server couldn't be reached, or stopped answering.
+    Unreachable(String),
+    /// Its certificate is neither vouched for by an authority nor the one trusted for it.
+    Untrusted(tokio_rustls::rustls::pki_types::CertificateDer<'static>),
+    /// It doesn't offer TLS: its answer to `AUTH TLS`.
+    NoTls(String),
+    /// The user name or password was refused: the server's words.
+    SignIn(String),
+    Other(String),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::Unreachable(why) | Refusal::Other(why) => f.write_str(why),
+            Refusal::Untrusted(_) => f.write_str("The server's certificate isn't trusted."),
+            Refusal::NoTls(said) => write!(f, "The server doesn't offer TLS ({said})."),
+            Refusal::SignIn(said) => write!(f, "Sign-in refused: {said}"),
+        }
+    }
+}
+
+/// Open a connection to `server`, secured with TLS before anything else is sent when it has
+/// TLS, not yet signed in. Data connections go to the address the control connection reached
+/// (PASV's own address is often a private one behind NAT), with EPSV over IPv6.
+pub async fn connect(server: &Server) -> Result<Stream, Refusal> {
+    let at = server.at();
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, crate::session::ssh::open_tcp(&server.address, server.port))
+        .await
+        .map_err(|_| Refusal::Unreachable(format!("{}{at}", crate::session::TIMED_OUT)))?
+        .map_err(|err| Refusal::Unreachable(format!("Couldn't connect to {at}: {err}")))?;
+    let ipv6 = tcp.peer_addr().is_ok_and(|addr| addr.is_ipv6());
+    let greeted = tokio::time::timeout(COMMAND_TIMEOUT, Stream::connect_with_stream(tcp))
+        .await
+        .map_err(|_| Refusal::Unreachable(format!("{at} accepted the connection but didn't answer as an FTP server.")))?;
+    let stream = match greeted {
+        Ok(stream) => stream,
+        Err(FtpError::UnexpectedResponse(reply)) => return Err(Refusal::Other(format!("The server turned the connection away: {}", reply_text(&reply)))),
+        Err(err) => return Err(Refusal::Unreachable(format!("Couldn't connect to {at}: {}", describe(&err)))),
+    };
+    let mut stream = match &server.tls {
+        None => stream,
+        Some(tls) => {
+            let connector = AsyncRustlsConnector::from(tls.connector.clone());
+            let secured = tokio::time::timeout(COMMAND_TIMEOUT, stream.into_secure(connector, &server.address))
+                .await
+                .map_err(|_| Refusal::Unreachable("The server stopped answering while starting TLS.".into()))?;
+            match secured {
+                Ok(stream) => stream,
+                Err(err) => {
+                    if let Some(certificate) = tls.take_refused() {
+                        return Err(Refusal::Untrusted(certificate));
+                    }
+                    return Err(match err {
+                        FtpError::UnexpectedResponse(reply) => Refusal::NoTls(reply_text(&reply)),
+                        FtpError::SecureError(why) => Refusal::Other(format!("TLS failed: {why}")),
+                        err => Refusal::Unreachable(format!("The connection dropped while starting TLS: {}", describe(&err))),
+                    });
+                }
+            }
+        }
+    };
+    stream.set_mode(if ipv6 { Mode::ExtendedPassive } else { Mode::Passive });
+    stream.set_passive_nat_workaround(true);
+    Ok(stream)
+}
+
+/// Sign in on a connection, and set it up for transfers: binary, and UTF-8 names when the
+/// server needs that asked for.
+pub async fn sign_in(stream: &mut Stream, login: &Login, features: &Features) -> Result<(), Refusal> {
+    let signed_in = tokio::time::timeout(COMMAND_TIMEOUT, stream.login(login.user.as_str(), login.password.as_str()))
+        .await
+        .map_err(|_| Refusal::Unreachable("The server stopped answering while signing in.".into()))?;
+    match signed_in {
+        Ok(()) => {}
+        Err(FtpError::UnexpectedResponse(reply)) if reply.status == Status::NotLoggedIn => return Err(Refusal::SignIn(reply_text(&reply))),
+        Err(FtpError::UnexpectedResponse(reply)) => return Err(Refusal::Other(format!("The server refused the sign-in: {}", reply_text(&reply)))),
+        Err(err) => return Err(Refusal::Unreachable(format!("The connection dropped while signing in: {}", describe(&err)))),
+    }
+    // A file arrives as it is, never with its line endings changed.
+    timed(stream.transfer_type(FileType::Binary))
+        .await
+        .map_err(|err| Refusal::Other(format!("The server refused binary transfers: {}", describe(&err))))?;
+    if features.utf8 {
+        let _ = timed(stream.opts("UTF8", Some("ON"))).await;
+    }
+    Ok(())
+}
+
+/// What a server says it can do (FEAT), as far as Komando uses it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Features {
+    /// MLSD and MLST: listings with exact facts.
+    pub mlsd: bool,
+    /// UTF8: names are sent as UTF-8 once asked (`OPTS UTF8 ON`).
+    pub utf8: bool,
+}
+
+impl Features {
+    /// Ask the server. One that doesn't know FEAT can do none of it.
+    pub async fn ask(stream: &mut Stream) -> Self {
+        let Ok(features) = timed(stream.feat()).await else { return Self::default() };
+        let has = |name: &str| features.keys().any(|key| key.trim().eq_ignore_ascii_case(name));
+        Self { mlsd: has("MLST"), utf8: has("UTF8") }
+    }
+}
+
+// ---- the connections ------------------------------------------------------------------
+
+/// Whether `LIST -a` works on the server: not asked yet, yes, no.
+const DASH_A_UNKNOWN: u8 = 0;
+const DASH_A_YES: u8 = 1;
+const DASH_A_NO: u8 = 2;
+
+/// A signed-in FTP server: its connections, opened as needed, up to [`MAX_CONNECTIONS`].
+pub struct Ftp {
+    server: Server,
+    login: Login,
+    features: Features,
+    /// The folder the server signs in to.
+    pub home: String,
+    idle: Mutex<Vec<Idle>>,
+    /// Connections that may be open at once; fewer once the server refuses one more.
+    permits: tokio::sync::Semaphore,
+    /// Connections open now, idle or in use.
+    open: AtomicUsize,
+    /// See [`DASH_A_UNKNOWN`].
+    dash_a: AtomicU8,
+    /// Remote paths an upload is writing to right now.
+    uploading: Mutex<HashSet<String>>,
+}
+
+struct Idle {
+    stream: Stream,
+    since: Instant,
+}
+
+/// A connection in use. Back among the idle ones when dropped, unless the last command on it
+/// failed in a way that leaves it unusable (or was cut short).
+struct Conn<'a> {
+    ftp: &'a Ftp,
+    stream: Option<Stream>,
+    keep: bool,
+    _permit: tokio::sync::SemaphorePermit<'a>,
+}
+
+impl std::ops::Deref for Conn<'_> {
+    type Target = Stream;
+
+    fn deref(&self) -> &Stream {
+        self.stream.as_ref().expect("held until dropped")
+    }
+}
+
+impl std::ops::DerefMut for Conn<'_> {
+    fn deref_mut(&mut self) -> &mut Stream {
+        self.stream.as_mut().expect("held until dropped")
+    }
+}
+
+impl Drop for Conn<'_> {
+    fn drop(&mut self) {
+        let Some(stream) = self.stream.take() else { return };
+        if self.keep {
+            self.ftp.idle.lock().unwrap_or_else(|e| e.into_inner()).push(Idle { stream, since: Instant::now() });
+        } else {
+            self.ftp.open.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Conn<'_> {
+    /// The result of a command on this connection. A connection whose command was refused is
+    /// fine to use again; one that dropped, timed out or got an answer it couldn't read isn't.
+    fn settle<T>(&mut self, result: FtpResult<T>) -> FtpResult<T> {
+        self.keep = match &result {
+            Ok(_) => true,
+            Err(FtpError::UnexpectedResponse(reply)) => reply.status != Status::NotAvailable,
+            Err(_) => false,
+        };
+        result
+    }
+}
+
+/// Wait for `future` for up to [`COMMAND_TIMEOUT`].
+async fn timed<T>(future: impl Future<Output = FtpResult<T>>) -> FtpResult<T> {
+    tokio::time::timeout(COMMAND_TIMEOUT, future)
+        .await
+        .unwrap_or_else(|_| Err(FtpError::ConnectionError(std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out"))))
+}
+
+/// What a listing entry is before links are looked into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    Dir,
+    File,
+    /// A symlink: what it points to is found out with CWD.
+    Link,
+    Other,
+}
+
+/// An entry as listed, before it becomes an [`Entry`].
+#[derive(Clone, Debug, PartialEq)]
+struct Raw {
+    name: String,
+    seen: Seen,
+    size: Option<u64>,
+    mtime: Option<u32>,
+    /// Permission bits, without the type.
+    mode: Option<u32>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+    access: Access,
+}
+
+impl Ftp {
+    /// The server signed in to on `stream`, which becomes its first connection.
+    pub async fn new(server: Server, login: Login, features: Features, mut stream: Stream) -> Self {
+        let home = timed(stream.pwd()).await.ok().filter(|home| home.starts_with('/')).unwrap_or_else(|| "/".into());
+        Self {
+            server,
+            login,
+            features,
+            home,
+            idle: Mutex::new(vec![Idle { stream, since: Instant::now() }]),
+            permits: tokio::sync::Semaphore::new(MAX_CONNECTIONS),
+            open: AtomicUsize::new(1),
+            dash_a: AtomicU8::new(DASH_A_UNKNOWN),
+            uploading: Mutex::default(),
+        }
+    }
+
+    /// A connection: an idle one that still answers, or a new one.
+    async fn conn(&self) -> Result<Conn<'_>, OpError> {
+        loop {
+            let permit = self.permits.acquire().await.map_err(|_| OpError::connection())?;
+            loop {
+                let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                let Some(Idle { mut stream, since }) = idle else { break };
+                if since.elapsed() < STALE_AFTER || timed(stream.noop()).await.is_ok() {
+                    return Ok(Conn { ftp: self, stream: Some(stream), keep: false, _permit: permit });
+                }
+                // The server closed it.
+                self.open.fetch_sub(1, Ordering::Relaxed);
+            }
+            match self.open_conn().await {
+                Ok(stream) => {
+                    self.open.fetch_add(1, Ordering::Relaxed);
+                    return Ok(Conn { ftp: self, stream: Some(stream), keep: false, _permit: permit });
+                }
+                // The server allows fewer connections than Komando would open: one fewer from
+                // now on, and this waits for one of those in use.
+                Err(Refusal::Other(_) | Refusal::Unreachable(_)) if self.open.load(Ordering::Relaxed) > 0 => {
+                    log::info!("{}: using one fewer FTP connection", self.server.at());
+                    permit.forget();
+                }
+                Err(err) => return Err(refusal_error(err)),
+            }
+        }
+    }
+
+    async fn open_conn(&self) -> Result<Stream, Refusal> {
+        let mut stream = connect(&self.server).await?;
+        sign_in(&mut stream, &self.login, &self.features).await?;
+        Ok(stream)
+    }
+
+    // ---- looking ----------------------------------------------------------------------
+
+    pub async fn exists(&self, path: &str) -> Result<bool, OpError> {
+        let mut c = self.conn().await?;
+        Ok(self.stat_on(&mut c, path).await?.is_some())
+    }
+
+    /// What is at `path`, if anything: its kind (following a link), size and mode.
+    async fn stat_on(&self, c: &mut Conn<'_>, path: &str) -> Result<Option<Raw>, OpError> {
+        if self.features.mlsd {
+            let result = timed(c.mlst(Some(path))).await;
+            return match c.settle(result) {
+                Ok(line) => match parse_mlsx(&line) {
+                    Some(mut raw) if raw.seen == Seen::Link => {
+                        raw.seen = self.follow_on(c, path).await?;
+                        Ok(Some(raw))
+                    }
+                    Some(raw) => Ok(Some(raw)),
+                    None => Ok(Some(Raw::unknown(file_name(path), Seen::File))),
+                },
+                Err(FtpError::UnexpectedResponse(reply)) if is_missing(&reply) => Ok(None),
+                Err(err) => Err(ftp_error(err).at(path)),
+            };
+        }
+        // Without MLST: a folder if CWD goes in, else whatever its folder's listing says.
+        let result = timed(c.cwd(path)).await;
+        if c.settle(result).is_ok() {
+            return Ok(Some(Raw::unknown(file_name(path), Seen::Dir)));
+        }
+        let Some(dir) = parent(path) else { return Ok(Some(Raw::unknown("/", Seen::Dir))) };
+        let name = file_name(path);
+        let listed = match self.list_on(c, &dir).await {
+            Ok((_, entries, _)) => entries,
+            Err(err) if err.kind == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let Some(mut raw) = listed.into_iter().find(|raw| raw.name == name) else { return Ok(None) };
+        if raw.seen == Seen::Link {
+            raw.seen = self.follow_on(c, path).await?;
+        }
+        Ok(Some(raw))
+    }
+
+    /// What the link at `path` points to: a folder if CWD goes in, else taken for a file.
+    async fn follow_on(&self, c: &mut Conn<'_>, path: &str) -> Result<Seen, OpError> {
+        let result = timed(c.cwd(path)).await;
+        match c.settle(result) {
+            Ok(()) => Ok(Seen::Dir),
+            Err(FtpError::UnexpectedResponse(_)) => Ok(Seen::File),
+            Err(err) => Err(ftp_error(err)),
+        }
+    }
+
+    /// The folder at `path` (its full path as the server names it), its entries without `.`
+    /// and `..`, and what the user may do in it.
+    async fn list_on(&self, c: &mut Conn<'_>, path: &str) -> Result<(String, Vec<Raw>, Access), OpError> {
+        let result = timed(c.cwd(path)).await;
+        c.settle(result).map_err(|err| ftp_error(err).at(path))?;
+        let result = timed(c.pwd()).await;
+        let dir = c.settle(result).ok().filter(|dir| dir.starts_with('/')).unwrap_or_else(|| path.to_string());
+        if self.features.mlsd {
+            let result = timed(c.mlsd(None)).await;
+            let lines = c.settle(result).map_err(|err| ftp_error(err).at(&dir))?;
+            let mut access = Access::UNKNOWN;
+            let mut entries = vec![];
+            for line in &lines {
+                if let Some(facts) = mlsx_facts(line) {
+                    match facts.kind.as_deref() {
+                        Some("cdir") => access = facts.access(true),
+                        Some("pdir") => {}
+                        _ => entries.extend(facts.raw()),
+                    }
+                }
+            }
+            return Ok((dir, entries, access));
+        }
+        let lines = self.list_lines(c, &dir).await?;
+        Ok((dir, lines.iter().filter_map(|line| parse_list_line(line)).collect(), Access::UNKNOWN))
+    }
+
+    /// LIST of the current folder, `LIST -a` where the server takes it: many Unix servers
+    /// leave hidden files out of a plain LIST.
+    async fn list_lines(&self, c: &mut Conn<'_>, dir: &str) -> Result<Vec<String>, OpError> {
+        if self.dash_a.load(Ordering::Relaxed) != DASH_A_NO {
+            let result = timed(c.list(Some("-a"))).await;
+            match c.settle(result) {
+                // A server that took "-a" for a name may list nothing: not trusted until it
+                // has listed something.
+                Ok(lines) if lines.iter().any(|line| parse_list_line(line).is_some()) => {
+                    self.dash_a.store(DASH_A_YES, Ordering::Relaxed);
+                    return Ok(lines);
+                }
+                Ok(_) => {}
+                Err(FtpError::UnexpectedResponse(_)) if self.dash_a.load(Ordering::Relaxed) == DASH_A_UNKNOWN => {
+                    self.dash_a.store(DASH_A_NO, Ordering::Relaxed);
+                }
+                Err(err) => return Err(ftp_error(err).at(dir)),
+            }
+        }
+        let result = timed(c.list(None)).await;
+        c.settle(result).map_err(|err| ftp_error(err).at(dir))
+    }
+
+    /// List a folder. Symlinks are looked into to show what they point at.
+    pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
+        let mut c = self.conn().await?;
+        let (dir, raws, access) = self.list_on(&mut c, path).await?;
+        let mut entries = Vec::with_capacity(raws.len());
+        for mut raw in raws {
+            let link = raw.seen == Seen::Link;
+            if link {
+                raw.seen = self.follow_on(&mut c, &join(&dir, &raw.name)).await?;
+            }
+            entries.push(raw.entry(&dir, link));
+        }
+        Ok(Listing { path: dir, entries, access })
+    }
+
+    // ---- changing -----------------------------------------------------------------------
+
+    pub async fn mkdir(&self, path: &str) -> Result<(), OpError> {
+        let mut c = self.conn().await?;
+        if self.stat_on(&mut c, path).await?.is_some() {
+            return Err(OpError::new(ErrorKind::Exists, format!("\"{}\" already exists", file_name(path))));
+        }
+        let result = timed(c.mkdir(path)).await;
+        c.settle(result).map_err(|err| ftp_error(err).at(path))
+    }
+
+    /// Rename or move. Fails rather than replace an existing file.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<(), OpError> {
+        if from == to {
+            return Ok(());
+        }
+        let mut c = self.conn().await?;
+        if self.stat_on(&mut c, to).await?.is_some() {
+            return Err(OpError::new(ErrorKind::Exists, format!("\"{}\" already exists in {}", file_name(to), parent(to).unwrap_or_default())));
+        }
+        Self::rename_on(&mut c, from, to).await
+    }
+
+    async fn rename_on(c: &mut Conn<'_>, from: &str, to: &str) -> Result<(), OpError> {
+        let result = timed(c.rename(from, to)).await;
+        c.settle(result).map_err(|err| ftp_error(err).at(from))
+    }
+
+    /// Delete a file, or a folder with everything in it. Symlinks are removed, never followed.
+    pub async fn remove(&self, path: &str) -> Result<(), OpError> {
+        let mut c = self.conn().await?;
+        // A file, or a link to anything: DELE takes it.
+        let result = timed(c.rm(path)).await;
+        let refused = match c.settle(result) {
+            Ok(()) => return Ok(()),
+            Err(FtpError::UnexpectedResponse(reply)) => reply,
+            Err(err) => return Err(ftp_error(err).at(path)),
+        };
+        let is_dir = matches!(self.stat_on(&mut c, path).await?, Some(Raw { seen: Seen::Dir, .. }));
+        if !is_dir {
+            return Err(reply_error(&refused).at(path));
+        }
+        // Folders are emptied from the top down, then removed from the bottom up.
+        let mut queue = vec![path.to_string()];
+        let mut folders = vec![];
+        while let Some(dir) = queue.pop() {
+            let (_, raws, _) = self.list_on(&mut c, &dir).await?;
+            for raw in raws {
+                let child = join(&dir, &raw.name);
+                if raw.seen == Seen::Dir {
+                    queue.push(child);
+                } else {
+                    let result = timed(c.rm(child.as_str())).await;
+                    c.settle(result).map_err(|err| ftp_error(err).at(&child))?;
+                }
+            }
+            folders.push(dir);
+        }
+        for dir in folders.into_iter().rev() {
+            let result = timed(c.rmdir(dir.as_str())).await;
+            c.settle(result).map_err(|err| ftp_error(err).at(&dir))?;
+        }
+        Ok(())
+    }
+
+    /// Move `from` to `to`, replacing what is at `to`, which is moved aside until the new one
+    /// is in its place (see `Sftp::rename_replacing`).
+    pub async fn rename_replacing(&self, from: &str, to: &str) -> Result<(), OpError> {
+        if from == to {
+            return Ok(());
+        }
+        if is_within(from, to) {
+            return Err(OpError::new(ErrorKind::Other, format!("\"{}\" is inside the \"{}\" it would replace.", file_name(from), file_name(to))));
+        }
+        if !self.exists(to).await? {
+            return self.rename(from, to).await;
+        }
+        self.replace_existing(to, async {
+            let mut c = self.conn().await?;
+            Self::rename_on(&mut c, from, to).await
+        })
+        .await
+    }
+
+    /// Put something in the place of `to`, which exists, with `put_in`; the old one goes back
+    /// if that fails.
+    async fn replace_existing(&self, to: &str, put_in: impl Future<Output = Result<(), OpError>>) -> Result<(), OpError> {
+        let aside = copy_partial_path(to, &crate::model::new_id());
+        {
+            let mut c = self.conn().await?;
+            Self::rename_on(&mut c, to, &aside).await.map_err(|err| err.at(to))?;
+        }
+        if let Err(mut err) = put_in.await {
+            let restored = match self.conn().await {
+                Ok(mut c) => Self::rename_on(&mut c, &aside, to).await,
+                Err(err) => Err(err),
+            };
+            if let Err(restore) = restored {
+                log::warn!("putting the replaced {to} back from {aside}: {restore}");
+                err.message = format!("{}. The original \"{}\" couldn't be put back and is kept as {aside}", err.message, file_name(to));
+            }
+            return Err(err);
+        }
+        if let Err(err) = self.remove(&aside).await {
+            log::warn!("removing the replaced {aside}: {err}");
+        }
+        Ok(())
+    }
+
+    /// Copy a file or folder on the server. FTP can't copy on the server, so it comes down to
+    /// this computer and goes back up, as an upload does (partial first, renamed into place).
+    pub async fn copy(&self, from: &str, to: &str, replace: bool) -> Result<(), OpError> {
+        if is_within(to, from) {
+            return Err(OpError::new(ErrorKind::Other, format!("\"{}\" can't be copied into itself.", file_name(from))));
+        }
+        let exists = self.exists(to).await?;
+        if exists && !replace {
+            return Err(OpError::new(ErrorKind::Exists, format!("\"{}\" already exists in {}", file_name(to), parent(to).unwrap_or_default())));
+        }
+        if exists && is_within(from, to) {
+            return Err(OpError::new(ErrorKind::Other, format!("\"{}\" is inside the \"{}\" it would replace.", file_name(from), file_name(to))));
+        }
+        let staging = std::env::temp_dir().join(format!("komando-ftp-copy-{}", crate::model::new_id()));
+        let progress = Progress::default();
+        let result = async {
+            let local = self.download(from, &staging, &progress).await?;
+            let dir = parent(to).unwrap_or_else(|| "/".into());
+            self.upload(&local, &dir, file_name(to), replace, &progress).await.map(drop)
+        }
+        .await;
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        result
+    }
+
+    // ---- downloads ----------------------------------------------------------------------
+
+    /// Download a file or folder into `local_dir` (see `Sftp::download`).
+    pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
+        let mut c = self.conn().await?;
+        let raw = self.stat_on(&mut c, remote_path).await?.ok_or_else(|| OpError::not_found().at(remote_path))?;
+        let name = local_file_name(file_name(remote_path));
+        match raw.seen {
+            Seen::Dir => {
+                drop(c);
+                return self.download_dir(remote_path, local_dir, &name, progress).await;
+            }
+            Seen::Other => {
+                return Err(OpError::new(ErrorKind::Unsupported, format!("\"{}\" is not a regular file, so it can't be downloaded.", file_name(remote_path))));
+            }
+            Seen::File | Seen::Link => {}
+        }
+        progress.total.store(raw.size.unwrap_or(0), Ordering::Relaxed);
+        // Opened on the server before anything is created here: no access, no file.
+        let result = timed(c.retr_as_stream(remote_path)).await;
+        let input = c.settle(result).map_err(|err| ftp_error(err).at(remote_path))?;
+        tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
+        let (target, partial, output) = reserve_local(local_dir, &name, false).await?;
+        let result = async {
+            let mut output = output.expect("a file was reserved");
+            receive(&mut c, input, &mut output, remote_path, &partial, progress).await?;
+            output.sync_all().await.map_err(|e| OpError::local(&e, &partial))?;
+            drop(output);
+            set_local_mode(&partial, raw.mode).await;
+            finish_local(&partial, &target).await
+        }
+        .await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(&partial).await;
+        }
+        result
+    }
+
+    async fn download_dir(&self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress) -> Result<PathBuf, OpError> {
+        // Walk first: an unreadable folder fails before anything is written, and the progress
+        // bar knows the total. Links to folders are skipped (they can loop).
+        let mut files: Vec<(String, u64)> = vec![];
+        let mut modes = std::collections::HashMap::new();
+        let mut dirs = vec![String::new()];
+        {
+            let mut c = self.conn().await?;
+            let mut queue = vec![String::new()];
+            while let Some(rel) = queue.pop() {
+                progress.check()?;
+                let dir = if rel.is_empty() { remote_path.to_string() } else { join(remote_path, &rel) };
+                let (_, raws, _) = self.list_on(&mut c, &dir).await?;
+                for mut raw in raws {
+                    let child_rel = if rel.is_empty() { raw.name.clone() } else { format!("{rel}/{}", raw.name) };
+                    if raw.seen == Seen::Link {
+                        raw.seen = match self.follow_on(&mut c, &join(&dir, &raw.name)).await? {
+                            Seen::Dir => continue,
+                            seen => seen,
+                        };
+                    }
+                    match raw.seen {
+                        Seen::Dir => {
+                            dirs.push(child_rel.clone());
+                            queue.push(child_rel);
+                        }
+                        Seen::File => {
+                            if let Some(mode) = raw.mode {
+                                modes.insert(child_rel.clone(), mode);
+                            }
+                            files.push((child_rel, raw.size.unwrap_or(0)));
+                        }
+                        Seen::Link | Seen::Other => {}
+                    }
+                }
+            }
+        }
+        dirs.sort_by_key(|rel| depth(rel));
+        progress.total.store(files.iter().map(|(_, size)| size).sum(), Ordering::Relaxed);
+        tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
+        let (local_dirs, local_files) = map_download_names(&dirs, &files);
+        let (target, partial, _) = reserve_local(local_dir, name, true).await?;
+        let result = async {
+            create_download_dirs(&partial, &local_dirs).await?;
+            let (partial, modes) = (&partial, &modes);
+            let jobs: Vec<_> = local_files
+                .iter()
+                .map(|(rel, local_rel, _)| async move {
+                    let mut c = self.conn().await?;
+                    progress.check()?;
+                    let remote = join(remote_path, rel);
+                    let local = join_rel(partial, local_rel);
+                    let result = timed(c.retr_as_stream(remote.as_str())).await;
+                    let input = c.settle(result).map_err(|err| ftp_error(err).at(&remote))?;
+                    let mut output = create_download_file(&local).await?;
+                    receive(&mut c, input, &mut output, &remote, &local, progress).await?;
+                    output.flush().await.map_err(|e| OpError::local(&e, &local))?;
+                    drop(output);
+                    set_local_mode(&local, modes.get(rel).copied()).await;
+                    Ok(())
+                })
+                .collect();
+            all(jobs, MAX_CONNECTIONS).await?;
+            finish_local(partial, &target).await
+        }
+        .await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_dir_all(&partial).await;
+        }
+        result
+    }
+
+    // ---- uploads ------------------------------------------------------------------------
+
+    fn claim_upload(&self, target: &str, name: &str, remote_dir: &str) -> Result<UploadClaim<'_>, OpError> {
+        let mut set = self.uploading.lock().unwrap_or_else(|e| e.into_inner());
+        if !set.insert(target.to_string()) {
+            return Err(OpError::new(ErrorKind::Exists, format!("\"{name}\" is already being uploaded to {remote_dir}")));
+        }
+        Ok(UploadClaim { set: &self.uploading, path: target.to_string() })
+    }
+
+    /// Upload a local file or folder into `remote_dir` as `name` (see `Sftp::upload`).
+    pub async fn upload(&self, local: &Path, remote_dir: &str, name: &str, replace: bool, progress: &Progress) -> Result<String, OpError> {
+        let target = join(remote_dir, name);
+        let _claim = self.claim_upload(&target, name, remote_dir)?;
+        let walk = local.to_path_buf();
+        let plan = tokio::task::spawn_blocking(move || plan_local(&walk))
+            .await
+            .map_err(|err| OpError::new(ErrorKind::Other, format!("Stopped unexpectedly: {err}")))??;
+        progress.total.store(plan.iter().map(|(_, size)| size.unwrap_or(0)).sum(), Ordering::Relaxed);
+        let partial = join(remote_dir, &format!(".{name}{PARTIAL_SUFFIX}"));
+        let existing = {
+            let mut c = self.conn().await?;
+            let existing = self.stat_on(&mut c, &target).await?;
+            if existing.is_some() && !replace {
+                return Err(OpError::new(ErrorKind::Exists, format!("\"{name}\" already exists in {remote_dir}")));
+            }
+            existing
+        };
+        // Left over from an upload that was interrupted (no upload here is using it: claimed).
+        if self.exists(&partial).await? {
+            self.remove(&partial).await?;
+        }
+        let remote_of = |rel: &str| if rel.is_empty() { partial.clone() } else { join(&partial, rel) };
+        let result = async {
+            // Folders first, parents before what is in them, then the files.
+            let mut folders: Vec<&str> = plan.iter().filter(|(_, size)| size.is_none()).map(|(rel, _)| rel.as_str()).collect();
+            folders.sort_by_key(|rel| depth(rel));
+            if !folders.is_empty() {
+                let mut c = self.conn().await?;
+                for rel in folders {
+                    progress.check()?;
+                    let remote = remote_of(rel);
+                    let result = timed(c.mkdir(remote.as_str())).await;
+                    c.settle(result).map_err(|err| ftp_error(err).at(&remote))?;
+                }
+            }
+            let jobs: Vec<_> = plan
+                .iter()
+                .filter_map(|(rel, size)| size.map(|_| rel))
+                .map(|rel| {
+                    let remote = remote_of(rel);
+                    async move {
+                        let mut c = self.conn().await?;
+                        progress.check()?;
+                        let local_path = join_rel(local, rel);
+                        let mut input = tokio::fs::File::open(&local_path).await.map_err(|e| OpError::local(&e, &local_path))?;
+                        let result = timed(c.put_with_stream(remote.as_str())).await;
+                        let output = c.settle(result).map_err(|err| ftp_error(err).at(remote_dir))?;
+                        send(&mut c, &mut input, output, &local_path, &remote, progress).await
+                    }
+                })
+                .collect();
+            all(jobs, MAX_CONNECTIONS).await?;
+            progress.check()?;
+            if existing.is_none() {
+                let mut c = self.conn().await?;
+                Self::rename_on(&mut c, &partial, &target).await.map_err(|err| err.at(&target))?;
+                return Ok(target.clone());
+            }
+            let put_in = async {
+                let mut c = self.conn().await?;
+                Self::rename_on(&mut c, &partial, &target).await
+            };
+            self.replace_existing(&target, put_in).await?;
+            Ok(target.clone())
+        }
+        .await;
+        if result.is_err() {
+            let _ = self.remove(&partial).await;
+        }
+        result
+    }
+}
+
+/// Copy a download's data into `output`, then read the server's word that it was all sent.
+async fn receive(
+    c: &mut Conn<'_>,
+    mut input: suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>,
+    output: &mut tokio::fs::File,
+    remote: &str,
+    local: &Path,
+    progress: &Progress,
+) -> Result<(), OpError> {
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        // Canceled or failed: the connection is dropped with the transfer, not reused.
+        progress.check()?;
+        let read = tokio::time::timeout(COMMAND_TIMEOUT, input.read(&mut buf))
+            .await
+            .map_err(|_| OpError::new(ErrorKind::Connection, "The server stopped responding"))?;
+        let n = read.map_err(|err| ftp_error(FtpError::ConnectionError(err)).at(remote))?;
+        if n == 0 {
+            break;
+        }
+        output.write_all(&buf[..n]).await.map_err(|e| OpError::local(&e, local))?;
+        progress.add(n as u64);
+    }
+    let result = timed(input.finish()).await;
+    c.settle(result).map_err(|err| ftp_error(err).at(remote))
+}
+
+/// Send an upload's data from `input`, then read the server's word that it has it all.
+async fn send(
+    c: &mut Conn<'_>,
+    input: &mut tokio::fs::File,
+    mut output: suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>,
+    local: &Path,
+    remote: &str,
+    progress: &Progress,
+) -> Result<(), OpError> {
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        progress.check()?;
+        let n = input.read(&mut buf).await.map_err(|e| OpError::local(&e, local))?;
+        if n == 0 {
+            break;
+        }
+        tokio::time::timeout(COMMAND_TIMEOUT, output.write_all(&buf[..n]))
+            .await
+            .map_err(|_| OpError::new(ErrorKind::Connection, "The server stopped responding"))?
+            .map_err(|err| ftp_error(FtpError::ConnectionError(err)).at(remote))?;
+        progress.add(n as u64);
+    }
+    let result = timed(output.finish()).await;
+    c.settle(result).map_err(|err| ftp_error(err).at(remote))
+}
+
+// ---- errors -----------------------------------------------------------------------------
+
+/// The server's reply without its code: "550 No such file." is "No such file.".
+pub fn reply_text(reply: &suppaftp::types::Response) -> String {
+    let body = String::from_utf8_lossy(&reply.body);
+    let lines: Vec<&str> = body
+        .lines()
+        .map(|line| {
+            let line = line.trim();
+            match line.get(..4) {
+                Some(head) if head[..3].bytes().all(|b| b.is_ascii_digit()) && matches!(head.as_bytes()[3], b' ' | b'-') => line[4..].trim(),
+                _ => line,
+            }
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() { format!("reply {}", reply.status.code()) } else { lines.join(" ") }
+}
+
+/// A reply that says the path isn't there (rather than that it can't be had).
+fn is_missing(reply: &suppaftp::types::Response) -> bool {
+    let text = reply_text(reply).to_lowercase();
+    matches!(reply.status, Status::FileUnavailable | Status::RequestFileActionIgnored)
+        && !text.contains("permission")
+        && !text.contains("denied")
+        && !text.contains("not allowed")
+}
+
+fn reply_error(reply: &suppaftp::types::Response) -> OpError {
+    let text = reply_text(reply);
+    match reply.status {
+        Status::FileUnavailable | Status::RequestFileActionIgnored => {
+            let error = OpError::from_message(&text);
+            if error.kind == ErrorKind::Other && is_missing(reply) && text.to_lowercase().contains("not found") {
+                OpError::not_found()
+            } else {
+                error
+            }
+        }
+        Status::ExceededStorage | Status::RequestedActionNotTaken => OpError::new(ErrorKind::Other, "No space left on the server"),
+        Status::NotAvailable => OpError::new(ErrorKind::Connection, text),
+        Status::BadCommand | Status::NotImplemented | Status::NotImplementedParameter | Status::CommandNotImplemented => {
+            OpError::new(ErrorKind::Unsupported, "The server doesn't support this")
+        }
+        Status::NotLoggedIn => OpError::new(ErrorKind::PermissionDenied, text),
+        _ => OpError::new(ErrorKind::Other, text),
+    }
+}
+
+fn ftp_error(err: FtpError) -> OpError {
+    match err {
+        FtpError::UnexpectedResponse(reply) => reply_error(&reply),
+        FtpError::ConnectionError(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+            OpError::new(ErrorKind::Connection, "The server stopped responding")
+        }
+        FtpError::ConnectionError(_) => OpError::connection(),
+        FtpError::SecureError(why) => OpError::new(ErrorKind::Connection, format!("TLS failed: {why}")),
+        err => OpError::new(ErrorKind::Other, describe(&err)),
+    }
+}
+
+fn refusal_error(refusal: Refusal) -> OpError {
+    match refusal {
+        Refusal::Unreachable(why) => OpError::new(ErrorKind::Connection, why),
+        Refusal::Untrusted(_) => OpError::new(ErrorKind::Connection, "The server's certificate changed. Reconnect to check it."),
+        refusal => OpError::new(ErrorKind::Other, refusal.to_string()),
+    }
+}
+
+/// An error worded for the user.
+fn describe(err: &FtpError) -> String {
+    match err {
+        FtpError::UnexpectedResponse(reply) => reply_text(reply),
+        FtpError::ConnectionError(err) => err.to_string(),
+        FtpError::BadResponse => "The server's reply couldn't be read".into(),
+        err => err.to_string(),
+    }
+}
+
+// ---- listings ---------------------------------------------------------------------------
+
+impl Raw {
+    fn unknown(name: &str, seen: Seen) -> Self {
+        Self { name: name.to_string(), seen, size: None, mtime: None, mode: None, uid: None, gid: None, access: Access::UNKNOWN }
+    }
+
+    /// The entry in folder `dir`; `link`: it was listed as a symlink, now followed.
+    fn entry(self, dir: &str, link: bool) -> Entry {
+        let kind = match self.seen {
+            Seen::Dir => Kind::Dir,
+            Seen::File => Kind::File,
+            Seen::Link | Seen::Other => Kind::Other,
+        };
+        let kind_bits = if link {
+            S_IFLNK
+        } else {
+            match kind {
+                Kind::Dir => S_IFDIR,
+                Kind::File => S_IFREG,
+                Kind::Other => 0,
+            }
+        };
+        Entry {
+            path: join(dir, &self.name),
+            name: self.name,
+            kind,
+            link,
+            broken_link: false,
+            size: if kind == Kind::Dir { None } else { self.size },
+            mtime: self.mtime,
+            mode: self.mode.map(|mode| mode | kind_bits),
+            uid: self.uid,
+            gid: self.gid,
+            access: self.access,
+        }
+    }
+}
+
+/// An MLSD or MLST line's facts (RFC 3659), names lowercased.
+#[derive(Debug, Default)]
+struct Facts {
+    name: String,
+    kind: Option<String>,
+    size: Option<u64>,
+    mtime: Option<u32>,
+    perm: Option<String>,
+    mode: Option<u32>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+}
+
+/// `type=file;size=12;modify=20240102030405; name.txt`: the facts, then a space and the name
+/// (which may have spaces and semicolons of its own).
+fn mlsx_facts(line: &str) -> Option<Facts> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    let (facts, name) = line.split_once(' ')?;
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let mut out = Facts { name: name.to_string(), ..Facts::default() };
+    for fact in facts.split(';').filter(|f| !f.is_empty()) {
+        let Some((key, value)) = fact.split_once('=') else { continue };
+        match key.to_ascii_lowercase().as_str() {
+            "type" => out.kind = Some(value.to_ascii_lowercase()),
+            "size" | "sizd" => out.size = value.parse().ok(),
+            "modify" => out.mtime = mlsx_time(value),
+            "perm" => out.perm = Some(value.to_ascii_lowercase()),
+            "unix.mode" => out.mode = u32::from_str_radix(value, 8).ok().map(|m| m & 0o7777),
+            "unix.uid" | "unix.owner" => out.uid = value.parse().ok().or(out.uid),
+            "unix.gid" | "unix.group" => out.gid = value.parse().ok().or(out.gid),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// MLST's one line about a path, as a [`Raw`] named by its last part.
+fn parse_mlsx(line: &str) -> Option<Raw> {
+    let mut facts = mlsx_facts(line.trim_start())?;
+    facts.name = file_name(&facts.name).to_string();
+    let seen = facts.seen();
+    // MLST of a folder says "cdir" for it.
+    let mut raw = facts.raw().unwrap_or_else(|| Raw::unknown("", Seen::Dir));
+    if raw.name.is_empty() {
+        raw.seen = seen.unwrap_or(Seen::Dir);
+    }
+    Some(raw)
+}
+
+impl Facts {
+    fn seen(&self) -> Option<Seen> {
+        let kind = self.kind.as_deref()?;
+        Some(match kind {
+            "dir" | "cdir" | "pdir" => Seen::Dir,
+            "file" => Seen::File,
+            kind if kind.starts_with("os.unix=slink") || kind.starts_with("os.unix=symlink") => Seen::Link,
+            _ => Seen::Other,
+        })
+    }
+
+    /// What the user may do with it, from `perm`: for a folder, `l` lists it, `e` enters it,
+    /// `c` and `m` create in it; for a file, `r` reads it and `w` writes it.
+    fn access(&self, is_dir: bool) -> Access {
+        let Some(perm) = &self.perm else { return Access::UNKNOWN };
+        let has = |c: char| if perm.contains(c) { Allowed::Yes } else { Allowed::No };
+        if is_dir {
+            let write = if perm.contains('c') || perm.contains('m') { Allowed::Yes } else { Allowed::No };
+            Access { read: has('l'), write, exec: has('e') }
+        } else {
+            Access { read: has('r'), write: has('w'), exec: Allowed::Unknown }
+        }
+    }
+
+    /// An entry, unless it is the folder itself or its parent.
+    fn raw(&self) -> Option<Raw> {
+        if matches!(self.kind.as_deref(), Some("cdir" | "pdir")) {
+            return None;
+        }
+        let seen = self.seen().unwrap_or(Seen::File);
+        Some(Raw {
+            name: self.name.clone(),
+            seen,
+            size: self.size,
+            mtime: self.mtime,
+            mode: self.mode,
+            uid: self.uid,
+            gid: self.gid,
+            access: self.access(seen == Seen::Dir),
+        })
+    }
+}
+
+/// MLSx time: `YYYYMMDDHHMMSS[.sss]`, in UTC.
+fn mlsx_time(value: &str) -> Option<u32> {
+    let whole = value.split('.').next()?;
+    let time = chrono::NaiveDateTime::parse_from_str(whole, "%Y%m%d%H%M%S").ok()?;
+    u32::try_from(time.and_utc().timestamp()).ok()
+}
+
+/// One line of a LIST, in the Unix `ls -l` style or the Windows `dir` style. `None` for lines
+/// that are neither (`total 12`), and for `.` and `..`.
+fn parse_list_line(line: &str) -> Option<Raw> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    if let Ok(file) = ListParser::parse_posix(line) {
+        let name = file.name().to_string();
+        if name.is_empty() || name == "." || name == ".." {
+            return None;
+        }
+        let seen = if file.is_symlink() {
+            Seen::Link
+        } else if file.is_directory() {
+            Seen::Dir
+        } else if line.starts_with(['-', 'f']) {
+            Seen::File
+        } else {
+            Seen::Other
+        };
+        let mut mode = 0;
+        for (shift, who) in [(6, PosixPexQuery::Owner), (3, PosixPexQuery::Group), (0, PosixPexQuery::Others)] {
+            mode |= (u32::from(file.can_read(who)) << 2 | u32::from(file.can_write(who)) << 1 | u32::from(file.can_execute(who))) << shift;
+        }
+        return Some(Raw { name, seen, size: Some(file.size() as u64), mtime: list_time(file.modified()), mode: Some(mode), uid: file.uid(), gid: file.gid(), access: Access::UNKNOWN });
+    }
+    let file = ListParser::parse_dos(line).ok()?;
+    let name = file.name().to_string();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let seen = if file.is_directory() { Seen::Dir } else { Seen::File };
+    Some(Raw { name, seen, size: (seen == Seen::File).then_some(file.size() as u64), mtime: list_time(file.modified()), ..Raw::unknown("", seen) })
+}
+
+fn list_time(time: std::time::SystemTime) -> Option<u32> {
+    let secs = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    (secs > 0).then(|| u32::try_from(secs).ok()).flatten()
+}
+
+#[cfg(test)]
+mod tests;

@@ -72,6 +72,9 @@ impl Workspace {
                 SavedTab::Telnet { project, host, name } => {
                     (ItemKey::Host { project: project.clone(), host: host.clone() }, name, Protocol::Telnet)
                 }
+                SavedTab::Ftp { project, host, name } => {
+                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, Protocol::Ftp)
+                }
                 SavedTab::Shell { project, shell, name } => {
                     (ItemKey::Shell { project: project.clone(), name: shell.clone() }, name, Protocol::Ssh)
                 }
@@ -86,6 +89,7 @@ impl Workspace {
                 SidebarItem::Host { project, host } => match protocol {
                     Protocol::Sftp => self.open_files(&project.id, &host.id, window, cx),
                     Protocol::Telnet => self.open_telnet(&project.id, &host.id, window, cx),
+                    Protocol::Ftp => self.open_ftp(&project.id, &host.id, window, cx),
                     _ => self.open_host(&project.id, &host.id, window, cx),
                 },
                 SidebarItem::Shell { project, shell } => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),

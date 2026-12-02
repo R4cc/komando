@@ -694,8 +694,8 @@ impl<P> Sessions<P> {
     }
 }
 
-/// "web01", "web01 #2", "web01 · Files", "web01 · Files 2", "core-sw · Telnet" or
-/// "win-build · RDP": a Session's label, from its item's name and its number among the item's
+/// "web01", "web01 #2", "web01 · Files", "web01 · Files 2", "core-sw · Telnet", "nas · FTP"
+/// or "win-build · RDP": a Session's label, from its item's name and its number among the item's
 /// Sessions of its kind.
 fn session_label(kind: &SessionKind, base_label: &str, number: usize) -> SharedString {
     match kind {
@@ -704,6 +704,8 @@ fn session_label(kind: &SessionKind, base_label: &str, number: usize) -> SharedS
         SessionKind::Files { .. } => format!("{base_label} · Files {number}").into(),
         SessionKind::Telnet { .. } if number == 1 => format!("{base_label} · Telnet").into(),
         SessionKind::Telnet { .. } => format!("{base_label} · Telnet {number}").into(),
+        SessionKind::Ftp { .. } if number == 1 => format!("{base_label} · FTP").into(),
+        SessionKind::Ftp { .. } => format!("{base_label} · FTP {number}").into(),
         _ if number == 1 => base_label.to_string().into(),
         _ => format!("{base_label} #{number}").into(),
     }
@@ -827,7 +829,7 @@ impl<P> Sessions<P> {
 
 /// Restore tabs on start.
 impl<P> Sessions<P> {
-    /// The terminals (SSH and Telnet) and Files Sessions open now, in the order they were opened, and which
+    /// The terminals (SSH and Telnet) and Files and FTP Sessions open now, in the order they were opened, and which
     /// was shown. Remote Desktops aren't kept, nor Serial Sessions, whose cable may be gone
     /// by the next start (ADR 0021).
     pub fn tabs(&self) -> OpenTabs {
@@ -843,6 +845,9 @@ impl<P> Sessions<P> {
                 }
                 (SessionKind::Telnet { .. }, ItemKey::Host { project, host }) => {
                     SavedTab::Telnet { project: project.clone(), host: host.clone(), name }
+                }
+                (SessionKind::Ftp { .. }, ItemKey::Host { project, host }) => {
+                    SavedTab::Ftp { project: project.clone(), host: host.clone(), name }
                 }
                 (SessionKind::Local { .. }, ItemKey::Shell { project, name: shell }) => {
                     SavedTab::Shell { project: project.clone(), shell: shell.clone(), name }

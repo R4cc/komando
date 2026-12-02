@@ -15,6 +15,7 @@
 //! up in front of the terminal's keystrokes or their echoes (see [`flow`]).
 
 mod flow;
+pub mod ftp;
 
 use std::future::Future;
 use std::collections::{HashMap, HashSet};
@@ -617,8 +618,106 @@ impl Progress {
 
 // ---- the connection -------------------------------------------------------------------
 
-/// An SFTP channel on a Session's connection, plus who is signed in.
+/// A Files browser's way into a Host's files: SFTP on an SSH Session's connection, or an FTP
+/// Session's server (ADR 0023). The browser and transfers see the same operations on both.
 pub struct Remote {
+    backend: Backend,
+    pub identity: Identity,
+    /// The folder the browser starts in (the user's home).
+    pub home: String,
+}
+
+enum Backend {
+    Sftp(Box<Sftp>),
+    Ftp(Arc<ftp::Ftp>),
+}
+
+impl Remote {
+    /// SFTP on an SSH Session's connection.
+    pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Remote> {
+        let sftp = Sftp::open(handle).await?;
+        Ok(Remote { identity: sftp.identity.clone(), home: sftp.home.clone(), backend: Backend::Sftp(Box::new(sftp)) })
+    }
+
+    /// An FTP Session's server. FTP doesn't say who the user is: what they may do comes from
+    /// the listings, where the server says.
+    pub(crate) fn ftp(ftp: Arc<ftp::Ftp>) -> Remote {
+        Remote { identity: Identity::default(), home: ftp.home.clone(), backend: Backend::Ftp(ftp) }
+    }
+
+    pub async fn exists(&self, path: &str) -> Result<bool, OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.exists(path).await,
+            Backend::Ftp(ftp) => ftp.exists(path).await,
+        }
+    }
+
+    /// List a folder. Symlinks are followed to show what they point at.
+    pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.list(path).await,
+            Backend::Ftp(ftp) => ftp.list(path).await,
+        }
+    }
+
+    pub async fn mkdir(&self, path: &str) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.mkdir(path).await,
+            Backend::Ftp(ftp) => ftp.mkdir(path).await,
+        }
+    }
+
+    /// Rename or move. Fails rather than replace an existing file.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.rename(from, to).await,
+            Backend::Ftp(ftp) => ftp.rename(from, to).await,
+        }
+    }
+
+    /// Delete a file, or a folder with everything in it. Symlinks are removed, never followed.
+    pub async fn remove(&self, path: &str) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.remove(path).await,
+            Backend::Ftp(ftp) => ftp.remove(path).await,
+        }
+    }
+
+    /// Move `from` to `to`, replacing what is at `to` once the move succeeded.
+    pub async fn rename_replacing(&self, from: &str, to: &str) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.rename_replacing(from, to).await,
+            Backend::Ftp(ftp) => ftp.rename_replacing(from, to).await,
+        }
+    }
+
+    /// Copy a file or folder to `to` on the server, replacing what is there with `replace`.
+    pub async fn copy(&self, from: &str, to: &str, replace: bool) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.copy(from, to, replace).await,
+            Backend::Ftp(ftp) => ftp.copy(from, to, replace).await,
+        }
+    }
+
+    /// Download a file or folder into `local_dir`. Returns where it was saved.
+    pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.download(remote_path, local_dir, progress).await,
+            Backend::Ftp(ftp) => ftp.download(remote_path, local_dir, progress).await,
+        }
+    }
+
+    /// Upload a local file or folder into `remote_dir` as `name`.
+    pub async fn upload(&self, local: &Path, remote_dir: &str, name: &str, replace: bool, progress: &Progress) -> Result<String, OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.upload(local, remote_dir, name, replace, progress).await,
+            Backend::Ftp(ftp) => ftp.upload(local, remote_dir, name, replace, progress).await,
+        }
+    }
+}
+
+/// An SFTP channel on a Session's connection, plus who is signed in.
+pub struct Sftp {
     sftp: SftpSession,
     handle: Arc<Handle<Client>>,
     pub identity: Identity,
@@ -934,8 +1033,8 @@ pub struct ExecOutput {
     pub stderr: String,
 }
 
-impl Remote {
-    pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Remote> {
+impl Sftp {
+    pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Sftp> {
         let channel = tokio::time::timeout(OPEN_TIMEOUT, handle.channel_open_session())
             .await
             .map_err(|_| anyhow!("The server did not open a channel for SFTP in time."))?
@@ -969,7 +1068,7 @@ impl Remote {
                 None
             }
         };
-        let mut remote = Remote { sftp, handle, identity: Identity::default(), home, uploading: Mutex::default(), budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
+        let mut remote = Sftp { sftp, handle, identity: Identity::default(), home, uploading: Mutex::default(), budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
             slots: tokio::sync::Semaphore::new(PARALLEL),
             paced,
         };

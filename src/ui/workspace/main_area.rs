@@ -49,6 +49,7 @@ impl Workspace {
                 .host(host_id)
                 .map(|h| format!("{}:{}", h.address, h.telnet_port))
                 .unwrap_or_default(),
+            SessionKind::Ftp { host_id } => self.ftp_target(host_id),
             SessionKind::Local { shell } => format!("Local · {}", shell.program),
             SessionKind::Serial { port, cable, saved } => {
                 format!("{} · {}", crate::serial::short_name(port), self.serial_config(saved.as_deref(), cable).summary())
@@ -67,7 +68,10 @@ impl Workspace {
         let id = entry.id();
         let live = entry.is_live();
         let failed = entry.failed();
-        let ssh = matches!(entry.kind(), SessionKind::Ssh { .. } | SessionKind::Files { .. } | SessionKind::Telnet { .. } | SessionKind::Serial { .. });
+        let ssh = matches!(
+            entry.kind(),
+            SessionKind::Ssh { .. } | SessionKind::Files { .. } | SessionKind::Telnet { .. } | SessionKind::Ftp { .. } | SessionKind::Serial { .. }
+        );
         // The same signal bars for every connection; a Local Shell has none, only its dot.
         let indicator = match entry.kind() {
             SessionKind::Ssh { .. } | SessionKind::Files { .. } => {
@@ -79,6 +83,10 @@ impl Workspace {
             }
             SessionKind::Telnet { .. } => {
                 connection_indicator(entry.status(), None, "Telnet", &target, cx.reduce_motion(), p).into_any_element()
+            }
+            SessionKind::Ftp { host_id } => {
+                let label = if self.library.host(host_id).is_none_or(|h| h.ftp_server.tls) { "FTPS" } else { "FTP" };
+                connection_indicator(entry.status(), None, label, &target, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Local { .. } | SessionKind::Serial { .. } => status_dot(match entry.status() {
                 Status::Connecting => p.warning,
@@ -470,6 +478,7 @@ impl Workspace {
                 let label = match (another, protocol) {
                     (true, Protocol::Ssh) => "New terminal",
                     (true, Protocol::Telnet) => "New Telnet tab",
+                    (true, Protocol::Ftp) => "New FTP tab",
                     (true, _) => "New files tab",
                     (false, _) => protocol.session_label(),
                 };

@@ -627,7 +627,7 @@ impl Workspace {
                     source(
                         "app:mobaxterm",
                         "MobaXterm",
-                        "SSH, Telnet, RDP and VNC hosts with their names, addresses, ports and users. MobaXterm's folders become projects.",
+                        "SSH, Telnet, FTP, RDP and VNC hosts with their names, addresses, ports and users. MobaXterm's folders become projects.",
                     ),
                     source(
                         "folder-input",

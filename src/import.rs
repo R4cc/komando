@@ -52,8 +52,9 @@ pub struct FoundGroup {
 pub struct FoundHost {
     pub name: String,
     pub address: String,
-    /// The session's protocol, port and user. Desktop and Telnet sessions become a Host that
-    /// opens its Remote Desktop or Telnet terminal; these are not its SSH port or SSH user.
+    /// The session's protocol, port and user. Desktop, Telnet and FTP sessions become a Host
+    /// that opens its Remote Desktop, Telnet terminal or FTP Session; these are not its SSH
+    /// port or SSH user.
     pub protocol: Protocol,
     pub port: u16,
     pub user: Option<String>,
@@ -233,6 +234,14 @@ pub fn plan(found: &Found, library: &Library) -> Plan {
                         startup_commands: None,
                     });
                 }
+                if host.ftp {
+                    prints.push(Fingerprint {
+                        name: name.clone(),
+                        login: Login::new(Protocol::Ftp, &host.address, host.ftp_server.port, host.ftp_server.user.as_deref()),
+                        jump_hosts: None,
+                        startup_commands: None,
+                    });
+                }
                 prints.into_iter().map(move |print| (print, host.name.as_str(), project.name.as_str()))
             })
         })
@@ -366,6 +375,18 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
                 host.opens = Protocol::Telnet;
                 host.user = Inherited::Off;
                 host.credential = Inherited::Off;
+            } else if found.protocol == Protocol::Ftp {
+                // A file server: its FTP Session is all it offers, with the session's account.
+                // TLS stays required (Komando's default) until switched off for a server
+                // without it.
+                host.ftp = true;
+                host.ftp_server.port = found.port;
+                host.ftp_server.user = found.user.clone();
+                host.terminal = false;
+                host.files = false;
+                host.opens = Protocol::Ftp;
+                host.user = Inherited::Off;
+                host.credential = Inherited::Off;
             } else {
                 let desktop = Desktop {
                     port: found.port,
@@ -375,7 +396,7 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
                 match found.protocol {
                     Protocol::Rdp => host.rdp = Some(desktop),
                     Protocol::Vnc => host.vnc = Some(desktop),
-                    Protocol::Ssh | Protocol::Sftp | Protocol::Telnet => unreachable!(),
+                    Protocol::Ssh | Protocol::Sftp | Protocol::Telnet | Protocol::Ftp => unreachable!(),
                 }
                 host.opens = found.protocol;
                 // Desktop users and passwords are independent of SSH and Project defaults.
@@ -663,6 +684,22 @@ mod tests {
         assert_eq!((host.user.clone(), host.credential.clone()), (Inherited::Off, Inherited::Off));
         let repeated = plan(&found, &lib);
         assert!(repeated.groups[0].hosts.iter().all(Duplicate::is_duplicate), "re-importing finds the saved Telnet host");
+    }
+
+    #[test]
+    fn ftp_sessions_become_hosts_that_offer_only_ftp() {
+        let found = mobaxterm::parse("[Bookmarks]\nSubRep=Atlas\nnas=#130#6%nas.lan%2121%backup%\n").unwrap();
+        let mut lib = library();
+        lib.projects[0].credential = Some("project-secret".into());
+        let planned = plan(&found, &lib);
+        assert_eq!(apply(&found, &planned, &all(&found), &mut lib).hosts, 1);
+        let host = lib.hosts.iter().find(|h| h.name == "nas").unwrap();
+        assert_eq!(host.sessions(), [Protocol::Ftp]);
+        assert_eq!((host.opens_with(), host.ftp_server.port, host.ftp_server.user.as_deref()), (Protocol::Ftp, 2121, Some("backup")));
+        assert!(host.ftp_server.tls, "TLS stays required");
+        assert_eq!((host.user.clone(), host.credential.clone()), (Inherited::Off, Inherited::Off));
+        let repeated = plan(&found, &lib);
+        assert!(repeated.groups[0].hosts.iter().all(Duplicate::is_duplicate), "re-importing finds the saved FTP host");
     }
 
     #[test]

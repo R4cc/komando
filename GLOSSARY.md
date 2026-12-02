@@ -41,11 +41,11 @@ A saved local shell, such as PowerShell or cmd on Windows or the login shell on 
 _Avoid_: Local profile
 
 **Session**:
-A terminal (SSH or Telnet), Files or Remote Desktop running for a Host, or a terminal running for a Local Shell or a Serial Port; a Host or Local Shell can have several Sessions. A disconnected Session keeps its terminal output, connection log or last desktop picture and reconnects in place.
+A terminal (SSH or Telnet), Files (SFTP or FTP) or Remote Desktop running for a Host, or a terminal running for a Local Shell or a Serial Port; a Host or Local Shell can have several Sessions. A disconnected Session keeps its terminal output, connection log or last desktop picture and reconnects in place.
 _Avoid_: Connection, shell, instance
 
 **Session Type**:
-What a Host's Session is: Terminal (SSH), Files (SFTP), Telnet, RDP or VNC. A Host offers the types switched on in its Sessions settings (a Remote Desktop once it is set up), and one of them is its **Default Session**: what a click on the Host opens.
+What a Host's Session is: Terminal (SSH), Files (SFTP), Telnet, FTP, RDP or VNC. A Host offers the types switched on in its Sessions settings (a Remote Desktop once it is set up), and one of them is its **Default Session**: what a click on the Host opens.
 _Avoid_: Protocol (that is how a Session Type connects), connection type
 
 **Tab**:
@@ -63,6 +63,12 @@ _Avoid_: SFTP session, file manager
 A terminal Session connected to a Host's Telnet server, for devices without SSH. It connects
 straight to the Host's address and signs in at the device's own prompt; nothing is encrypted.
 _Avoid_: Telnet connection, raw session
+
+**FTP Session**:
+A Session browsing a Host's FTP server in a File Browser, over FTPS (explicit TLS) unless the
+Host switches TLS off. It signs in with the FTP account of its own the Host keeps, not the SSH
+user, and connects straight to the Host's address. Its terminal shows only the connection log.
+_Avoid_: FTP connection, FTPS session (FTPS is how it connects)
 
 **Local Session**:
 A Session of a Local Shell, running on this computer itself.

@@ -203,7 +203,9 @@ impl TerminalView {
     pub fn cancel_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.prompt {
             Some(ActivePrompt::Input { .. }) => self.answer_input(false, window, cx),
-            Some(ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. }) => self.answer_host_key(false, window, cx),
+            Some(ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. }) => {
+                self.answer_host_key(false, window, cx)
+            }
             Some(_) => self.dismiss(window, cx),
             None => {}
         }
@@ -299,6 +301,39 @@ impl TerminalView {
                         .into_any_element(),
                 ],
             ),
+            ActivePrompt::Certificate { fingerprint, previous, .. } => {
+                let changed = previous.is_some();
+                card(
+                    if changed { "The server's certificate changed" } else { "Trust the server's certificate?" },
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(text(if changed {
+                            "The server presented a different certificate than the one you trusted, and no certificate authority vouches for this one. Servers renew their certificates now and then, but this can also mean someone is intercepting the connection. Check with the server's administrator before trusting the new one.".into()
+                        } else {
+                            "No certificate authority vouches for this server's certificate, as is usual for one the server made itself. Check that its fingerprint matches the server's before trusting it. Nothing, not even the user name, has been sent yet.".into()
+                        }))
+                        .when_some(previous.clone(), |el, previous| {
+                            el.child(text("Trusted until now:".into())).child(mono(previous)).child(text("Presented now:".into()))
+                        })
+                        .child(mono(fingerprint.clone()))
+                        .into_any_element(),
+                    vec![
+                        button("cert-cancel", "Don't connect", ButtonKind::Ghost, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(false, window, cx)))
+                            .into_any_element(),
+                        button(
+                            "cert-trust",
+                            if changed { "Trust the new certificate" } else { "Trust and connect" },
+                            if changed { ButtonKind::Danger } else { ButtonKind::Primary },
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(true, window, cx)))
+                        .into_any_element(),
+                    ],
+                )
+            }
             ActivePrompt::Input { label, secret, error, input, remember, .. } => card(
                 label,
                 div()

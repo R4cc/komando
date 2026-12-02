@@ -165,7 +165,7 @@ impl Workspace {
     /// Read another client's settings: Tabby's, MobaXterm's or OpenSSH's.
     fn load_client(&mut self, from: Source, path: PathBuf, cx: &mut Context<Self>) {
         let (read, none) = match from {
-            Source::MobaXterm => (mobaxterm::read(&path), "There are no importable SSH, Telnet, RDP or VNC sessions in this file."),
+            Source::MobaXterm => (mobaxterm::read(&path), "There are no importable SSH, Telnet, FTP, RDP or VNC sessions in this file."),
             Source::OpenSsh => (
                 openssh::read(&path),
                 "There are no hosts to import in this file. Komando imports Host blocks that name a host, not only patterns such as Host *.",
@@ -354,7 +354,7 @@ impl Workspace {
             source_row(
                 "app:mobaxterm",
                 "MobaXterm",
-                "SSH, Telnet, RDP and VNC hosts. MobaXterm's folders become projects.".into(),
+                "SSH, Telnet, FTP, RDP and VNC hosts. MobaXterm's folders become projects.".into(),
                 import("import-mobaxterm", Source::MobaXterm, mobaxterm::find_config),
                 p,
             ),

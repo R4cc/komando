@@ -5,11 +5,12 @@ use super::dialog::{FormFrame, form_dialog, form_footer, form_header, single_dia
 use super::jump_hosts::{Hop, read_jump_rows, route_preview, typed_hops};
 use super::key_files::{key_file_hint, key_file_row};
 use super::port_forwards::read_forward_rows;
+use super::ftp_server::read_ftp_row;
 use super::remote_desktops::{read_desktop_row, telnet_port};
 use super::startup_commands::{COMMANDS_HINT, commands_preview, read_command_rows};
 
 /// Why a Host can't be saved offering nothing.
-const NO_SESSION: &str = "Switch on at least one session: the terminal, files, Telnet or a remote desktop.";
+const NO_SESSION: &str = "Switch on at least one session: the terminal, files, Telnet, FTP or a remote desktop.";
 
 impl Workspace {
     // ---- host form ----------------------------------------------------------------------
@@ -24,7 +25,7 @@ impl Workspace {
 
     /// Set up a kind of Session the Host doesn't offer yet, without changing the Host until
     /// the form is saved: a Remote Desktop's settings on their own, or the host form's
-    /// Sessions page with its terminal, files or Telnet switched on.
+    /// Sessions page with its terminal, files, Telnet or FTP switched on.
     pub(in crate::ui::workspace) fn set_up_session(&mut self, project_id: String, host_id: String, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open(cx) || self.library.host(&host_id).is_none() {
             return;
@@ -37,6 +38,10 @@ impl Workspace {
                 Protocol::Telnet => {
                     form.telnet = true;
                     form.telnet_open = true;
+                }
+                Protocol::Ftp => {
+                    form.ftp.on = true;
+                    form.ftp.open = true;
                 }
                 desktop => {
                     form.desktop_setup = Some(desktop);
@@ -125,6 +130,7 @@ impl Workspace {
             Some(false) => Source::Off,
         };
         let icon_query = self.new_icon_query(window, cx);
+        let ftp = self.ftp_row(h.ftp, &h.ftp_server, window, cx);
         let desktops = [Protocol::Rdp, Protocol::Vnc].map(|protocol| {
             let mut row = self.desktop_row(protocol, h.desktop(protocol), window, cx);
             // On only once it is set up: a desktop switched on by default but never set up
@@ -159,6 +165,7 @@ impl Workspace {
             telnet: h.telnet,
             telnet_port,
             telnet_open: false,
+            ftp,
             desktops,
             desktop_setup: None,
             opens: h.opens_with(),
@@ -255,7 +262,10 @@ impl Workspace {
         );
         let desktop_entries =
             form.desktops.iter().map(|row| read_desktop_row(row, cx)).collect::<Result<Vec<_>, _>>().map_err(on_tab(FormTab::Sessions))?;
-        if !form.terminal && !form.files && !form.telnet && form.desktops.iter().all(|row| !row.on) {
+        // Switched off, its settings are kept as they were: they aren't used.
+        let ftp_entry = if form.ftp.on { Some(read_ftp_row(&form.ftp, cx).map_err(on_tab(FormTab::Sessions))?) } else { None };
+        let ftp_forgotten = form.ftp.forget_saved;
+        if !form.terminal && !form.files && !form.telnet && !form.ftp.on && form.desktops.iter().all(|row| !row.on) {
             return Err(on_tab(FormTab::Sessions)(NO_SESSION.into()));
         }
         // Switched off, a port that can't be read is left as it was: it isn't used.
@@ -263,7 +273,7 @@ impl Workspace {
         if form.telnet && telnet_port.is_none() {
             return Err(on_tab(FormTab::Sessions)("The Telnet port is a number from 1 to 65535.".into()));
         }
-        let (terminal, files, telnet) = (form.terminal, form.files, form.telnet);
+        let (terminal, files, telnet, ftp) = (form.terminal, form.files, form.telnet, form.ftp.on);
         let opens = form.opens;
         let desktop_setup = form.desktop_setup;
         let desktop_enabled = form.desktops.each_ref().map(|row| row.on);
@@ -303,6 +313,21 @@ impl Workspace {
             host.telnet_port = port;
         }
         let mut imported: Vec<CredentialId> = imported.into_iter().collect();
+        // An FTP password replaced or forgotten leaves the Vault once nothing uses it.
+        let old_ftp_credential = host.ftp_server.credential.clone();
+        host.ftp = ftp;
+        if let Some((mut server, new_password)) = ftp_entry {
+            if let Some(password) = new_password {
+                let user = server.user.as_ref().map(|u| format!("{u}@")).unwrap_or_default();
+                let label = format!("{user}{} (FTP)", host.name);
+                let locked = "Unlock the vault to save the FTP password.";
+                let id = self.add_password(label, password, locked, &mut imported).map_err(on_tab(FormTab::Sessions))?;
+                server.credential = Some(id);
+            }
+            host.ftp_server = server;
+        } else if ftp_forgotten {
+            host.ftp_server.credential = None;
+        }
         // Desktop passwords that are replaced or forgotten leave the Vault once nothing uses them.
         let old_desktop_credentials: Vec<CredentialId> =
             [&host.rdp, &host.vnc].into_iter().flatten().filter_map(|d| d.credential.clone()).collect();
@@ -363,7 +388,7 @@ impl Workspace {
             }
         });
         if result.is_ok() {
-            self.forget_unused_credentials(old_desktop_credentials.into_iter().chain(old_credential));
+            self.forget_unused_credentials(old_desktop_credentials.into_iter().chain(old_credential).chain(old_ftp_credential));
         }
         result.map_err(|message| (None, message))
     }
@@ -407,7 +432,11 @@ impl Workspace {
         let project_commands = if form.run_project_commands { project.map_or(0, |pr| pr.startup_commands.len()) } else { 0 };
         let project_forwards = if form.use_project_forwards { project.map_or(0, |pr| pr.port_forwards.len()) } else { 0 };
         let sessions =
-            usize::from(form.terminal) + usize::from(form.files) + usize::from(form.telnet) + form.desktops.iter().filter(|row| row.on).count();
+            usize::from(form.terminal)
+                + usize::from(form.files)
+                + usize::from(form.telnet)
+                + usize::from(form.ftp.on)
+                + form.desktops.iter().filter(|row| row.on).count();
         let tabs = FormTab::HOST.map(|tab| {
             let note = match tab {
                 FormTab::JumpHosts => count_note(project_jumps + form.jumps.len()),

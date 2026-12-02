@@ -47,6 +47,12 @@ pub fn check(path: &Path, server: &str, fingerprint: &str) -> io::Result<Known> 
     })
 }
 
+/// The fingerprint trusted for `server`, if one is.
+pub fn trusted(path: &Path, server: &str) -> io::Result<Option<String>> {
+    let lines = read_lines(path)?;
+    Ok(lines.iter().find_map(|line| entry(line).filter(|(name, _)| *name == server).map(|(_, known)| known.to_string())))
+}
+
 /// Trust `fingerprint` for `server`, in place of any certificate it had before. Every other
 /// line is kept byte for byte, also one that isn't valid text.
 pub fn trust(path: &Path, server: &str, fingerprint: &str) -> io::Result<()> {

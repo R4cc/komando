@@ -113,6 +113,7 @@ impl Workspace {
                 for job in pending {
                     match job {
                         Pending::Open { project_id, host_id, protocol: Protocol::Sftp } => self.open_files(&project_id, &host_id, window, cx),
+                        Pending::Open { project_id, host_id, protocol: Protocol::Ftp } => self.open_ftp(&project_id, &host_id, window, cx),
                         Pending::Open { project_id, host_id, .. } => self.open_host(&project_id, &host_id, window, cx),
                         Pending::Reconnect { session } => self.reconnect(session, window, cx),
                         Pending::Desktop { session } => self.connect_desktop(session, window, cx),
