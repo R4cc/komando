@@ -6,14 +6,33 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Resuming downloads**: retrying an SFTP or FTP download that was interrupted picks up from
+  what was already saved instead of starting over, as long as the file on the server hasn't
+  changed.
+- Downloads that fail because the connection dropped or stalled are retried automatically, up
+  to three times. **Transfers** counts down to the next attempt, and **Cancel** stops it.
+
 ### Changed
 
-- Sorting a folder of thousands of files in Files is about three times faster.
+- Downloading many files at once is much faster over SFTP and FTP, most of all on distant
+  servers, and each file keeps its own progress and result in **Transfers**.
+- Folder downloads spend less time listing subfolders before they start.
+- The **Files** tab opens sooner on distant servers.
+- A slow download is no longer cut off while data is still arriving; one that has stopped is
+  reported after a minute without data, and a **Files** tab notices a lost connection sooner.
+- Large SFTP downloads use less memory when the server answers out of order.
+- Sorting a folder of thousands of files in **Files** is about three times faster.
 - The minimap keeps up with fast output with much less work on light themes.
 - Updated dependencies.
 
 ### Fixed
 
+- FTP downloads from servers that announce an address they can't be reached at (behind NAT),
+  and FTPS downloads from servers that require the TLS session to be reused.
+- An FTP or FTPS file received in full is no longer thrown away when the server never sends its
+  final reply.
 - Connecting to a VNC desktop no longer asks the server for the whole screen twice.
 
 ## [0.10.1] - 2026-12-02
