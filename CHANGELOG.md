@@ -23,6 +23,36 @@ All notable changes to Komando are listed here. The format follows
 - **Import** brings Telnet sessions over from MobaXterm and Telnet profiles from Tabby, and FTP
   sessions from MobaXterm.
 
+### Fixed
+
+- Reconnecting or disconnecting while a connection was still signing in no longer lets the old
+  attempt change the new one's status, questions or connection log.
+- Remembering the password for a server that asks for a key and then a password replaced the
+  saved key in your vault. Komando no longer offers to remember it after a saved key.
+- A saved password was sent to questions such as "One-time password:", and a one-time code could
+  be saved as the password.
+- With an SSH agent set up, a host that only takes passwords stopped at "Authentication failed."
+  after a rejected saved password, instead of asking for the password.
+- A startup command that waits for text could be typed into a password prompt that came right
+  after that text.
+- A server that refuses to start a shell now ends the session and says so, instead of showing an
+  empty terminal as connected.
+- Two tabs trusting changed host keys at the same time could undo one of the changes.
+- A local shell that exits at once no longer stays shown as connected, and its exit code is kept.
+- Deleting a host left its Files tabs connected.
+- After cables moved to other ports, clicking a serial port could show another cable's console.
+- Replacing a folder on the server with a local folder that has unreadable parts is refused
+  instead of losing what the server had there.
+- A download could be reported complete when writing its end to the disk failed, and could
+  replace a link of the same name that led nowhere.
+- After a folder upload failed, later uploads in that tab could wait forever.
+- A file operation that finished while another folder was loading showed the previous folder
+  again.
+- Clicking a host again while the vault unlock was open opened it twice, and reconnecting a
+  remote desktop twice connected it twice.
+- Restored tabs, and tabs waiting for the vault, opened session types their host no longer
+  offers.
+
 ## [0.10.0] - 2026-12-02
 
 ### Added

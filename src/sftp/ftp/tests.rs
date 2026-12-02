@@ -163,3 +163,269 @@ fn a_live_server_does_everything_the_browser_asks() {
         let _ = std::fs::remove_dir_all(&local);
     });
 }
+
+/// A plain FTP server on a made-up filesystem, with links followed as a Unix server's are:
+/// MLSD and MLST describe a link by what it points at, LIST shows it as a link.
+mod fake {
+    use std::collections::BTreeMap;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Node {
+        Dir,
+        File(Vec<u8>),
+        Link(String),
+    }
+
+    #[derive(Default)]
+    pub struct Fs {
+        pub nodes: BTreeMap<String, Node>,
+        /// Folders nothing in may be deleted.
+        pub read_only: Vec<String>,
+    }
+
+    fn parent(path: &str) -> &str {
+        match path.rfind('/') {
+            Some(0) | None => "/",
+            Some(i) => &path[..i],
+        }
+    }
+
+    impl Fs {
+        pub fn with(nodes: &[(&str, Node)]) -> Self {
+            Self { nodes: nodes.iter().map(|(path, node)| (path.to_string(), node.clone())).collect(), read_only: vec![] }
+        }
+
+        /// `path` with every link in it followed.
+        fn real(&self, path: &str) -> String {
+            let mut real = String::new();
+            for part in path.split('/').filter(|part| !part.is_empty()) {
+                real = format!("{real}/{part}");
+                if let Some(Node::Link(target)) = self.nodes.get(&real) {
+                    real = target.clone();
+                }
+            }
+            if real.is_empty() { "/".into() } else { real }
+        }
+
+        /// `path` with the links leading to it followed, not a link it is itself.
+        fn unfollowed(&self, path: &str) -> String {
+            let dir = self.real(parent(path));
+            let name = &path[path.rfind('/').map_or(0, |i| i + 1)..];
+            if dir == "/" { format!("/{name}") } else { format!("{dir}/{name}") }
+        }
+
+        fn followed(&self, path: &str) -> Option<Node> {
+            let real = self.real(path);
+            if real == "/" { Some(Node::Dir) } else { self.nodes.get(&real).cloned() }
+        }
+
+        fn children(&self, dir: &str) -> Vec<(String, Node)> {
+            let prefix = if dir == "/" { "/".to_string() } else { format!("{dir}/") };
+            self.nodes
+                .iter()
+                .filter_map(|(path, node)| path.strip_prefix(&prefix).filter(|name| !name.contains('/')).map(|name| (name.to_string(), node.clone())))
+                .collect()
+        }
+
+        fn facts(&self, node: &Node) -> String {
+            match node {
+                Node::Dir => "type=dir;perm=elcdf;".into(),
+                Node::File(bytes) => format!("type=file;size={};perm=rdw;", bytes.len()),
+                Node::Link(target) => self.followed(target).map_or_else(|| "type=file;".into(), |node| self.facts(&node)),
+            }
+        }
+    }
+
+    pub fn serve(fs: Arc<Mutex<Fs>>) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                let fs = fs.clone();
+                std::thread::spawn(move || session(socket, &fs));
+            }
+        });
+        port
+    }
+
+    fn session(mut socket: TcpStream, fs: &Mutex<Fs>) {
+        let _ = socket.write_all(b"220 Fake\r\n");
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut cwd = "/".to_string();
+        let mut data: Option<TcpListener> = None;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            let line = line.trim_end();
+            let (command, arg) = line.split_once(' ').unwrap_or((line, ""));
+            let path = if arg.starts_with('/') {
+                arg.to_string()
+            } else if cwd == "/" {
+                format!("/{arg}")
+            } else {
+                format!("{cwd}/{arg}")
+            };
+            let mut fs = fs.lock().unwrap();
+            let mut transfer = |payload: Result<Vec<u8>, &str>, socket: &mut TcpStream| -> String {
+                let listener = data.take();
+                match (payload, listener) {
+                    (Ok(payload), Some(listener)) => {
+                        let _ = socket.write_all(b"150 Here it comes\r\n");
+                        let (mut out, _) = listener.accept().unwrap();
+                        let _ = out.write_all(&payload);
+                        drop(out);
+                        "226 Done".into()
+                    }
+                    (Err(why), _) => format!("550 {why}"),
+                    (Ok(_), None) => "425 No data connection".into(),
+                }
+            };
+            let reply = match command.to_ascii_uppercase().as_str() {
+                "USER" => "331 Password".into(),
+                "PASS" => "230 In".into(),
+                "TYPE" | "OPTS" => "200 OK".into(),
+                "PWD" => format!("257 \"{cwd}\""),
+                "CWD" => match fs.followed(&path) {
+                    Some(Node::Dir) => {
+                        cwd = if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path };
+                        "250 OK".into()
+                    }
+                    _ => "550 No such folder.".into(),
+                },
+                "PASV" => {
+                    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let port = listener.local_addr().unwrap().port();
+                    data = Some(listener);
+                    format!("227 Entering Passive Mode (127,0,0,1,{},{})", port >> 8, port & 255)
+                }
+                "MLST" => match fs.followed(&path) {
+                    Some(node) => format!("250-Listing\r\n {} {path}\r\n250 End", fs.facts(&node)),
+                    None => "550 No such file.".into(),
+                },
+                "MLSD" => {
+                    let lines: String = fs.children(&fs.real(&cwd)).iter().map(|(name, node)| format!("{} {name}\r\n", fs.facts(node))).collect();
+                    transfer(Ok(lines.into_bytes()), &mut socket)
+                }
+                "LIST" => {
+                    let lines: String = fs
+                        .children(&fs.real(&cwd))
+                        .iter()
+                        .map(|(name, node)| match node {
+                            Node::Dir => format!("drwxr-xr-x 2 0 0 0 Jan 01  2024 {name}\r\n"),
+                            Node::File(bytes) => format!("-rw-r--r-- 1 0 0 {} Jan 01  2024 {name}\r\n", bytes.len()),
+                            Node::Link(target) => format!("lrwxrwxrwx 1 0 0 1 Jan 01  2024 {name} -> {target}\r\n"),
+                        })
+                        .collect();
+                    transfer(Ok(lines.into_bytes()), &mut socket)
+                }
+                "RETR" => {
+                    let payload = match fs.followed(&path) {
+                        Some(Node::File(bytes)) => Ok(bytes),
+                        _ => Err("No such file."),
+                    };
+                    transfer(payload, &mut socket)
+                }
+                "DELE" => {
+                    let target = fs.unfollowed(&path);
+                    if fs.read_only.iter().any(|dir| *dir == parent(&target)) {
+                        "550 Permission denied.".into()
+                    } else {
+                        match fs.nodes.get(&target) {
+                            Some(Node::Dir) => "550 Is a directory.".into(),
+                            Some(_) => {
+                                fs.nodes.remove(&target);
+                                "250 Deleted".into()
+                            }
+                            None => "550 No such file.".into(),
+                        }
+                    }
+                }
+                "RMD" => {
+                    let target = fs.unfollowed(&path);
+                    if fs.nodes.get(&target) == Some(&Node::Dir) && fs.children(&target).is_empty() && !fs.read_only.contains(&parent(&target).to_string()) {
+                        fs.nodes.remove(&target);
+                        "250 Removed".into()
+                    } else {
+                        "550 Can't remove it.".into()
+                    }
+                }
+                "QUIT" => {
+                    let _ = socket.write_all(b"221 Bye\r\n");
+                    return;
+                }
+                _ => "502 Not here".into(),
+            };
+            drop(fs);
+            if socket.write_all(format!("{reply}\r\n").as_bytes()).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn fake_ftp(fs: &std::sync::Arc<std::sync::Mutex<fake::Fs>>, mlsd: bool) -> (tokio::runtime::Runtime, Ftp) {
+    let port = fake::serve(fs.clone());
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let ftp = runtime.block_on(async {
+        let server = Server { address: "127.0.0.1".into(), port, tls: None };
+        let mut stream = connect(&server).await.unwrap();
+        let features = Features { mlsd, utf8: false };
+        let login = Login { user: "alice".into(), password: Zeroizing::new("secret".into()) };
+        sign_in(&mut stream, &login, &features).await.unwrap();
+        Ftp::new(server, login, features, stream).await
+    });
+    (runtime, ftp)
+}
+
+/// Deleting never reaches through a link into what it points at: a link that can't be deleted
+/// isn't emptied instead, and a link inside a deleted folder is deleted, not followed. With
+/// MLSD too, which describes a link to a folder as a folder.
+#[test]
+fn deleting_never_reaches_through_a_link() {
+    use fake::Node::{Dir, File, Link};
+    for mlsd in [true, false] {
+        let fs = std::sync::Arc::new(std::sync::Mutex::new(fake::Fs::with(&[
+            ("/ro", Dir),
+            ("/ro/data", Link("/target".into())),
+            ("/target", Dir),
+            ("/target/precious", File(b"keep".to_vec())),
+            ("/trash", Dir),
+            ("/trash/inner", Link("/other".into())),
+            ("/trash/sub", Dir),
+            ("/trash/sub/f", File(b"bye".to_vec())),
+            ("/other", Dir),
+            ("/other/precious", File(b"keep".to_vec())),
+        ])));
+        fs.lock().unwrap().read_only.push("/ro".into());
+        let (runtime, ftp) = fake_ftp(&fs, mlsd);
+        let refused = runtime.block_on(ftp.remove("/ro/data")).unwrap_err();
+        assert_eq!(refused.kind, ErrorKind::PermissionDenied, "mlsd {mlsd}: {}", refused.message);
+        runtime.block_on(ftp.remove("/trash")).unwrap();
+        let fs = fs.lock().unwrap();
+        let left: Vec<&str> = fs.nodes.keys().map(String::as_str).collect();
+        assert_eq!(left, ["/other", "/other/precious", "/ro", "/ro/data", "/target", "/target/precious"], "mlsd {mlsd}");
+    }
+}
+
+/// A transfer cut short takes its connection with it: the server's reply to it would
+/// otherwise be read as the answer to the next command.
+#[test]
+fn a_canceled_download_leaves_no_reply_behind() {
+    let fs = std::sync::Arc::new(std::sync::Mutex::new(fake::Fs::with(&[("/file", fake::Node::File(b"some bytes".to_vec()))])));
+    let (runtime, ftp) = fake_ftp(&fs, false);
+    let local = std::env::temp_dir().join(format!("komando-ftp-cancel-{}", crate::model::new_id()));
+    let canceled = Progress::default();
+    canceled.cancel.store(true, Ordering::Relaxed);
+    let err = runtime.block_on(ftp.download("/file", &local, &canceled)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Canceled);
+    let listing = runtime.block_on(ftp.list("/")).unwrap();
+    assert_eq!(listing.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["file"]);
+    let saved = runtime.block_on(ftp.download("/file", &local, &Progress::default())).unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), b"some bytes");
+    let _ = std::fs::remove_dir_all(&local);
+}

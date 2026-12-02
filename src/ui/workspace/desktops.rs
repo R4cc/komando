@@ -142,7 +142,10 @@ impl Workspace {
             return view.update(cx, |v, cx| v.end(&reason, cx));
         };
         if use_vault && remote.credential.is_some() && self.vault.is_none() {
-            self.pending.push(Pending::Desktop { session: id });
+            // Clicked again while the prompt is up: connect once, not twice.
+            if !self.pending.iter().any(|job| matches!(job, Pending::Desktop { session } if *session == id)) {
+                self.pending.push(Pending::Desktop { session: id });
+            }
             // Opening the desktop says why, so the popover doesn't.
             self.show_unlock("", window, cx);
             return;

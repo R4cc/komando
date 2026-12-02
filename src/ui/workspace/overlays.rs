@@ -251,12 +251,8 @@ impl Workspace {
         match action {
             // What is shown next comes up without leaving the page the user is on.
             ConfirmAction::DeleteHost(id) => {
-                let next = self.discard_sessions(
-                    |s| {
-                        matches!(s.kind(), SessionKind::Ssh { host_id } | SessionKind::Telnet { host_id } | SessionKind::Ftp { host_id } | SessionKind::Desktop { host_id, .. } if *host_id == id)
-                    },
-                    cx,
-                );
+                // Every Session of the Host, whatever its type.
+                let next = self.discard_sessions(|s| s.kind().host_id() == Some(id.as_str()), cx);
                 if let Some(next) = next {
                     self.sessions.activate(next);
                 }

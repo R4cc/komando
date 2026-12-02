@@ -28,7 +28,10 @@ impl TerminalView {
                 } else {
                     crate::session::drop_blank_scrollback(&mut *self.term.lock());
                 }
-                if self.startup.waiting() && !self.startup.next_waits() && !self.is_disconnected() && self.status == Status::Connected {
+                // A command whose text appeared, paused at a password question, goes once the
+                // shell is quiet again too.
+                let ready = !self.startup.next_waits() || self.startup.watching.is_none();
+                if self.startup.waiting() && ready && !self.is_disconnected() && self.status == Status::Connected {
                     self.schedule_startup(STARTUP_QUIET, window, cx);
                 }
                 self.search_output(cx);
@@ -248,22 +251,20 @@ impl TerminalView {
         if !self.startup.waiting() || self.status != Status::Connected {
             return;
         }
-        if self.startup.next_waits() {
-            // Typed once its text appears, whatever the shell does in between.
-            if self.startup.watching.is_some() {
-                return;
-            }
-        } else {
-            let cursor_line = {
-                let term = self.term.lock();
-                let grid = term.grid();
-                let row = &grid[grid.cursor.point.line];
-                (0..term.columns()).map(|c| row[Column(c)].c).collect::<String>()
-            };
-            if asks_for_password(&cursor_line) {
-                self.startup.paused = true;
-                return;
-            }
+        // Typed once its text appears, whatever the shell does in between.
+        if self.startup.next_waits() && self.startup.watching.is_some() {
+            return;
+        }
+        // Never as the answer to a password question, which may follow the text waited for too.
+        let cursor_line = {
+            let term = self.term.lock();
+            let grid = term.grid();
+            let row = &grid[grid.cursor.point.line];
+            (0..term.columns()).map(|c| row[Column(c)].c).collect::<String>()
+        };
+        if asks_for_password(&cursor_line) {
+            self.startup.paused = true;
+            return;
         }
         let Some(next) = self.startup.queue.pop_front() else { return };
         // Before typing, so the output that follows can't come before the watch.

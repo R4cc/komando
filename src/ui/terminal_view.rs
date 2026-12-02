@@ -755,12 +755,26 @@ impl TerminalView {
         if let Some(sink) = self.sink.take() {
             sink.close();
         }
+        self.end_attempt();
     }
 
     /// End the connection for a new one in this terminal (see `InputSink::replace`).
     pub fn close_for_reconnect(&mut self) {
         if let Some(sink) = self.sink.take() {
             sink.replace();
+        }
+        self.end_attempt();
+    }
+
+    /// The connection attempt is over, though it may still be signing in: what it sends is no
+    /// longer heard, and a question it asked can't be answered (dropped, it reads as canceled).
+    fn end_attempt(&mut self) {
+        self.proxy.end_attempt();
+        if matches!(
+            self.prompt,
+            Some(ActivePrompt::Input { .. } | ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. })
+        ) {
+            self.prompt = None;
         }
     }
 

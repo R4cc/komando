@@ -611,7 +611,9 @@ impl Workspace {
                 let area = window_width - ISLAND_GAP * 2. - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
                 let width = share.map_or(area, |share| (area - ISLAND_GAP) * share);
                 // "Terminal here" follows the Host's settings, edited while the files are open.
-                let terminal = entry.kind().host_id().and_then(|h| self.library.host(h)).is_some_and(|h| h.offers(Protocol::Ssh));
+                // An FTP server's folders aren't the SSH server's.
+                let terminal = matches!(entry.kind(), SessionKind::Files { .. })
+                    && entry.kind().host_id().and_then(|h| self.library.host(h)).is_some_and(|h| h.offers(Protocol::Ssh));
                 browser.update(cx, |b, _| {
                     b.width = width;
                     b.terminal = terminal;

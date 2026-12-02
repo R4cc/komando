@@ -32,7 +32,7 @@ use zeroize::Zeroizing;
 use super::{
     Access, Allowed, Entry, ErrorKind, Kind, Listing, OpError, PARTIAL_SUFFIX, Progress, S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
     all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, is_within, join, join_rel,
-    local_file_name, map_download_names, parent, plan_local, reserve_local, set_local_mode,
+    local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, unread_error,
 };
 pub use tls::Tls;
 
@@ -446,6 +446,24 @@ impl Ftp {
         c.settle(result).map_err(|err| ftp_error(err).at(dir))
     }
 
+    /// A folder's entries with links as links. Many servers' MLSD describes a link by what it
+    /// points at (a link to a folder as a folder); their LIST shows it as a link.
+    async fn list_unfollowed_on(&self, c: &mut Conn<'_>, path: &str) -> Result<Vec<Raw>, OpError> {
+        let (dir, mut raws, _) = self.list_on(c, path).await?;
+        if self.features.mlsd {
+            // `list_on` left the connection in the folder.
+            let lines = self.list_lines(c, &dir).await?;
+            let links: HashSet<String> =
+                lines.iter().filter_map(|line| parse_list_line(line)).filter(|raw| raw.seen == Seen::Link).map(|raw| raw.name).collect();
+            for raw in &mut raws {
+                if links.contains(&raw.name) {
+                    raw.seen = Seen::Link;
+                }
+            }
+        }
+        Ok(raws)
+    }
+
     /// List a folder. Symlinks are looked into to show what they point at.
     pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
         let mut c = self.conn().await?;
@@ -499,7 +517,15 @@ impl Ftp {
             Err(FtpError::UnexpectedResponse(reply)) => reply,
             Err(err) => return Err(ftp_error(err).at(path)),
         };
-        let is_dir = matches!(self.stat_on(&mut c, path).await?, Some(Raw { seen: Seen::Dir, .. }));
+        // Only a folder itself is emptied, never one a link points at: DELE refused for a link
+        // (its folder isn't writable) mustn't delete what the link leads to instead.
+        let is_dir = match parent(path) {
+            None => true,
+            Some(dir) => {
+                let name = file_name(path);
+                self.list_unfollowed_on(&mut c, &dir).await?.iter().any(|raw| raw.name == name && raw.seen == Seen::Dir)
+            }
+        };
         if !is_dir {
             return Err(reply_error(&refused).at(path));
         }
@@ -507,8 +533,7 @@ impl Ftp {
         let mut queue = vec![path.to_string()];
         let mut folders = vec![];
         while let Some(dir) = queue.pop() {
-            let (_, raws, _) = self.list_on(&mut c, &dir).await?;
-            for raw in raws {
+            for raw in self.list_unfollowed_on(&mut c, &dir).await? {
                 let child = join(&dir, &raw.name);
                 if raw.seen == Seen::Dir {
                     queue.push(child);
@@ -621,6 +646,8 @@ impl Ftp {
         let result = async {
             let mut output = output.expect("a file was reserved");
             receive(&mut c, input, &mut output, remote_path, &partial, progress).await?;
+            // A failed last write is only told by flush: sync_all would publish a short file.
+            output.flush().await.map_err(|e| OpError::local(&e, &partial))?;
             output.sync_all().await.map_err(|e| OpError::local(&e, &partial))?;
             drop(output);
             set_local_mode(&partial, raw.mode).await;
@@ -671,7 +698,8 @@ impl Ftp {
             }
         }
         dirs.sort_by_key(|rel| depth(rel));
-        progress.total.store(files.iter().map(|(_, size)| size).sum(), Ordering::Relaxed);
+        // Sizes as the server says: added up without overflowing.
+        progress.total.store(files.iter().fold(0u64, |sum, (_, size)| sum.saturating_add(*size)), Ordering::Relaxed);
         tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
         let (local_dirs, local_files) = map_download_names(&dirs, &files);
         let (target, partial, _) = reserve_local(local_dir, name, true).await?;
@@ -720,7 +748,7 @@ impl Ftp {
         let target = join(remote_dir, name);
         let _claim = self.claim_upload(&target, name, remote_dir)?;
         let walk = local.to_path_buf();
-        let plan = tokio::task::spawn_blocking(move || plan_local(&walk))
+        let (plan, unread) = tokio::task::spawn_blocking(move || plan_local_checked(&walk))
             .await
             .map_err(|err| OpError::new(ErrorKind::Other, format!("Stopped unexpectedly: {err}")))??;
         progress.total.store(plan.iter().map(|(_, size)| size.unwrap_or(0)).sum(), Ordering::Relaxed);
@@ -730,6 +758,9 @@ impl Ftp {
             let existing = self.stat_on(&mut c, &target).await?;
             if existing.is_some() && !replace {
                 return Err(OpError::new(ErrorKind::Exists, format!("\"{name}\" already exists in {remote_dir}")));
+            }
+            if let (Some(_), Some(unread)) = (&existing, &unread) {
+                return Err(unread_error(name, unread));
             }
             existing
         };
@@ -800,7 +831,8 @@ async fn receive(
 ) -> Result<(), OpError> {
     let mut buf = vec![0u8; CHUNK];
     loop {
-        // Canceled or failed: the connection is dropped with the transfer, not reused.
+        // Canceled or failed: suppaftp reads the server's reply to the transfer cut short
+        // before the connection's next command.
         progress.check()?;
         let read = tokio::time::timeout(COMMAND_TIMEOUT, input.read(&mut buf))
             .await

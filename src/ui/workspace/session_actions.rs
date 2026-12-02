@@ -97,6 +97,14 @@ impl Workspace {
             }
             return;
         }
+        // Clicked again while it waits for the Vault: it opens once, not twice.
+        let waiting = self.pending.iter().any(|job| {
+            matches!(job, Pending::Open { project_id: p, host_id: h, protocol: waits } if p == project_id && h == host_id && *waits == protocol)
+        });
+        if !another && waiting {
+            self.show_unlock("", window, cx);
+            return;
+        }
         match protocol {
             Protocol::Ssh => self.open_host(project_id, host_id, window, cx),
             Protocol::Sftp => self.open_files(project_id, host_id, window, cx),
@@ -348,6 +356,14 @@ impl Workspace {
             self.cd_on_open = None;
             return;
         };
+        // Asked for before the Vault was unlocked or the app restarted (a saved tab): the Host
+        // may not offer it any more.
+        if !self.library.host(host_id).is_some_and(|host| host.offers(protocol)) {
+            self.cd_on_open = None;
+            let what = protocol.session_label();
+            self.show_toast(format!("{} doesn't offer {what} any more. Switch it on in Edit host… → Sessions.", resolved.name), cx);
+            return;
+        }
         let item = ItemKey::Host { project: project_id.to_string(), host: host_id.to_string() };
         let kind = match protocol {
             Protocol::Sftp => SessionKind::Files { host_id: host_id.to_string() },
@@ -409,16 +425,16 @@ impl Workspace {
     pub(super) fn start_backend(&mut self, view: &Entity<TerminalView>, kind: &SessionKind, project_id: Option<&str>, cx: &mut Context<Self>) {
         let (term, proxy, size) = {
             let v = view.read(cx);
-            (v.term(), v.proxy(), v.grid_size())
+            // Events of an earlier attempt in this terminal, still signing in, are not heard.
+            (v.term(), v.proxy().attempt(), v.grid_size())
         };
         let sink = match kind {
             SessionKind::Local { shell } => {
                 view.update(cx, |v, _| v.begin_connect(None, vec![], false));
+                // Before the shell starts: one that exits at once says so after this.
+                proxy.send(session::SessionEvent::Status(Status::Connected));
                 match session::local::spawn(shell, size, term, proxy.clone()) {
-                    Ok(sink) => {
-                        proxy.send(session::SessionEvent::Status(Status::Connected));
-                        Some(sink)
-                    }
+                    Ok(sink) => Some(sink),
                     Err(err) => {
                         proxy.send(session::SessionEvent::Status(Status::Disconnected(format!("{err:#}"))));
                         None
@@ -680,7 +696,12 @@ impl Workspace {
     /// "Terminal here" in Files Session `id`: its Host's terminal goes to `dir`. A terminal
     /// at its prompt is sent `cd`; without one, a new terminal goes there once signed in.
     fn terminal_here(&mut self, id: usize, dir: &str, browser: &Entity<FileBrowser>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.sessions.get(id).map(|s| s.item().clone()) else { return };
+        let Some(entry) = self.sessions.get(id) else { return };
+        // An FTP server's folders aren't the SSH server's.
+        if !matches!(entry.kind(), SessionKind::Files { .. }) {
+            return;
+        }
+        let item = entry.item().clone();
         let ItemKey::Host { project, host } = item.clone() else { return };
         if !self.library.host(&host).is_some_and(|h| h.offers(Protocol::Ssh)) {
             self.show_toast("This host has no terminal. Switch it on in Edit host… → Sessions.", cx);

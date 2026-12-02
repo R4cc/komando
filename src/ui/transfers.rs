@@ -256,7 +256,7 @@ impl Activity {
 /// isn't known yet are left out; `None` if no size is known at all.
 fn combined_progress(parts: impl Iterator<Item = (u64, u64)>) -> Option<f32> {
     let (done, total) =
-        parts.filter(|(_, total)| *total > 0).fold((0u64, 0u64), |(d, t), (done, total)| (d + done.min(total), t + total));
+        parts.filter(|(_, total)| *total > 0).fold((0u128, 0u128), |(d, t), (done, total)| (d + u128::from(done.min(total)), t + u128::from(total)));
     (total > 0).then(|| done as f32 / total as f32)
 }
 
@@ -1027,6 +1027,11 @@ impl Render for Transfers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sizes_a_server_overstates_dont_overflow_the_progress() {
+        assert_eq!(combined_progress([(u64::MAX, u64::MAX), (0, u64::MAX)].into_iter()), Some(0.5));
+    }
+
     use super::*;
 
     #[cfg(windows)]

@@ -23,7 +23,7 @@ pub mod wait_for;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
@@ -340,6 +340,15 @@ pub struct EventProxy {
     waiting: Arc<AtomicBool>,
     /// Window activation, independent of terminal focus (e.g. while browsing files).
     window_active: tokio::sync::watch::Sender<bool>,
+    /// The connection attempt in this terminal that is current: a closed or replaced one may
+    /// still be signing in, and what it says from then on is not heard.
+    attempts: Arc<AtomicU64>,
+    /// The attempt this proxy speaks for (see [`EventProxy::attempt`]); 0 for the terminal
+    /// itself, which is always heard.
+    attempt: u64,
+    /// A local shell's exit was told with its code: the terminal's own end (`Event::Exit`,
+    /// which follows) says nothing more.
+    child_exited: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -360,7 +369,27 @@ impl EventProxy {
             wait: Arc::default(),
             waiting: Arc::default(),
             window_active: tokio::sync::watch::channel(false).0,
+            attempts: Arc::default(),
+            attempt: 0,
+            child_exited: Arc::default(),
         }
+    }
+
+    /// A proxy for a new connection attempt in this terminal, which ends the earlier one's.
+    pub fn attempt(&self) -> EventProxy {
+        let attempt = self.attempts.fetch_add(1, Ordering::Relaxed) + 1;
+        EventProxy { attempt, ..self.clone() }
+    }
+
+    /// The connection attempt in this terminal was closed or replaced: nothing it still sends
+    /// is heard.
+    pub fn end_attempt(&self) {
+        self.attempts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether this proxy's attempt is still the terminal's (always, for the terminal's own).
+    pub fn is_current(&self) -> bool {
+        self.attempt == 0 || self.attempts.load(Ordering::Relaxed) == self.attempt
     }
 
     pub fn set_window_active(&self, active: bool) {
@@ -423,6 +452,11 @@ impl EventProxy {
     }
 
     pub fn send(&self, event: SessionEvent) {
+        // A closed or replaced attempt's status, questions and the like would be taken for
+        // the current one's. A question dropped unanswered reads as canceled.
+        if !self.is_current() {
+            return;
+        }
         let _ = self.tx.unbounded_send(event);
     }
 
@@ -464,9 +498,13 @@ impl EventListener for EventProxy {
                     Some(0) | None => "The shell exited.".to_string(),
                     Some(code) => format!("The shell exited with code {code}."),
                 };
+                self.child_exited.store(true, Ordering::Relaxed);
                 self.send(SessionEvent::Status(Status::Disconnected(reason)));
             }
-            Event::Exit => self.send(SessionEvent::Status(Status::Disconnected("The shell exited.".into()))),
+            // After ChildExit, which told the code, it says nothing more (it goes to `_`).
+            Event::Exit if !self.child_exited.swap(false, Ordering::Relaxed) => {
+                self.send(SessionEvent::Status(Status::Disconnected("The shell exited.".into())));
+            }
             // Reading the clipboard (OSC 52 query) is never allowed: any program, including
             // one on a remote host, could read what was copied. The terminal is configured
             // not to ask (see `new_term`).
@@ -749,6 +787,63 @@ pub fn tidy_export(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A closed or replaced connection attempt may still be signing in: what it says (its
+    /// end, its questions) mustn't reach the terminal, which belongs to the next attempt now.
+    #[test]
+    fn a_superseded_attempt_is_not_heard() {
+        use super::{EventProxy, SessionEvent, Status};
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let terminal = EventProxy::new(tx);
+        let first = terminal.attempt();
+        first.send(SessionEvent::Status(Status::Connecting));
+        let second = terminal.attempt();
+        first.send(SessionEvent::Status(Status::Disconnected("old".into())));
+        second.send(SessionEvent::Status(Status::Connected));
+        terminal.end_attempt();
+        second.send(SessionEvent::Status(Status::Disconnected("closed".into())));
+        terminal.send(SessionEvent::Wakeup);
+        let mut heard = vec![];
+        while let Ok(event) = rx.try_recv() {
+            heard.push(match event {
+                SessionEvent::Status(status) => format!("{status:?}"),
+                SessionEvent::Wakeup => "wakeup".into(),
+                _ => "other".into(),
+            });
+        }
+        assert_eq!(heard, ["Connecting", "Connected", "wakeup"], "the terminal itself is always heard");
+        assert!(!first.is_current() && !second.is_current() && terminal.is_current());
+    }
+
+    /// A local shell's exit code isn't overwritten by the terminal's own end, which follows.
+    #[test]
+    fn a_shell_exit_is_told_once_with_its_code() {
+        use alacritty_terminal::event::{Event, EventListener};
+        use super::{EventProxy, SessionEvent, Status};
+        let exit = |code: i32| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                std::process::ExitStatus::from_raw(code << 8)
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::ExitStatusExt;
+                std::process::ExitStatus::from_raw(code as u32)
+            }
+        };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let proxy = EventProxy::new(tx);
+        proxy.attempt().send_event(Event::ChildExit(exit(3)));
+        proxy.send_event(Event::Exit);
+        // Without a ChildExit (no status known), the end says it.
+        proxy.send_event(Event::Exit);
+        let mut heard = vec![];
+        while let Ok(SessionEvent::Status(Status::Disconnected(reason))) = rx.try_recv() {
+            heard.push(reason);
+        }
+        assert_eq!(heard, ["The shell exited with code 3.", "The shell exited."]);
+    }
+
     #[test]
     fn only_a_connection_that_ran_out_of_time_counts_as_timed_out() {
         use super::{Status, TIMED_OUT, TIMED_OUT_OPENING_SHELL, TIMED_OUT_SIGNING_IN};

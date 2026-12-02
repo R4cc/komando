@@ -792,7 +792,12 @@ impl FileBrowser {
                 this.busy = None;
                 let ok = result.is_ok();
                 done(this, result, cx);
-                this.refresh(cx);
+                // A folder on its way (the user went on meanwhile) isn't replaced by this one's.
+                if this.loading {
+                    this.refresh_after_load = true;
+                } else {
+                    this.refresh(cx);
+                }
                 this.sync_indicator(ok, cx);
                 cx.notify();
             });
