@@ -34,6 +34,8 @@ fn tls_config() -> ServerConfig {
 struct Fixture {
     payload: Vec<u8>,
     reported_size: Option<u64>,
+    /// SIZE answers 213 with no number in it.
+    garbled_size: bool,
     epsv: bool,
     tls: bool,
     strict_resumption: bool,
@@ -50,6 +52,7 @@ impl Fixture {
         Self {
             reported_size: Some(payload.len() as u64),
             payload,
+            garbled_size: false,
             epsv: true,
             tls: false,
             strict_resumption: false,
@@ -137,8 +140,12 @@ impl Fixture {
                 "MLST /file" => format!("250-Facts\r\n type=file;size={}; /file\r\n250 End", self.payload.len()),
                 "SIZE /file" => {
                     assert!(binary, "SIZE must measure the binary representation");
-                    self.reported_size
-                        .map_or_else(|| "502 No SIZE".into(), |size| format!("213 {size}"))
+                    if self.garbled_size {
+                        "213 File status".into()
+                    } else {
+                        self.reported_size
+                            .map_or_else(|| "502 No SIZE".into(), |size| format!("213 {size}"))
+                    }
                 }
                 "EPSV" if !self.epsv => "502 No EPSV".into(),
                 "EPSV" | "PASV" => {
@@ -303,6 +310,18 @@ async fn a_late_completion_reply_cannot_reach_the_next_command() {
         fixture.commands.lock().unwrap().iter().filter(|cmd| *cmd == "USER alice").count(),
         2
     );
+}
+
+#[tokio::test]
+async fn an_unreadable_size_reply_does_not_stop_the_download() {
+    let fixture = Arc::new(Fixture {
+        garbled_size: true,
+        ..Fixture::new(b"sized oddly".to_vec())
+    });
+    let ftp = open(&fixture).await;
+    let local = Destination::new();
+    let saved = ftp.download("/file", &local.0, &Progress::default()).await.unwrap();
+    assert_eq!(std::fs::read(saved).unwrap(), fixture.payload);
 }
 
 #[tokio::test]

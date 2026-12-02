@@ -6,7 +6,7 @@ use suppaftp::{FtpError, FtpResult, Mode, Status};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::super::download_watch;
-use super::{CHUNK, COMMAND_TIMEOUT, Conn, ErrorKind, OpError, Progress, ftp_error, timed};
+use super::{CHUNK, COMMAND_TIMEOUT, Conn, ErrorKind, OpError, Progress, ftp_error, revision_fact, timed};
 
 pub(super) type Data = suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>;
 
@@ -15,14 +15,11 @@ const COMPLETION_GRACE: Duration = Duration::from_secs(3);
 
 impl Conn<'_> {
     /// SIZE describes the actual bytes of a binary transfer. Listing sizes can be estimates
-    /// or describe a symlink instead of its target.
+    /// or describe a symlink instead of its target. A refused or unreadable answer isn't a
+    /// failure: the download goes ahead without a size, as for a server with no SIZE.
     pub(super) async fn download_size(&mut self, remote: &str) -> Result<Option<u64>, OpError> {
         let result = timed(self.size(remote)).await;
-        match self.settle(result) {
-            Ok(size) => Ok(Some(size as u64)),
-            Err(FtpError::UnexpectedResponse(reply)) if reply.status != Status::NotAvailable => Ok(None),
-            Err(err) => Err(ftp_error(err).at(remote)),
-        }
+        Ok(revision_fact(self, result, remote)?.map(|size| size as u64))
     }
 
     /// Try EPSV first for file downloads. An IPv4 server that works only with PASV gets
