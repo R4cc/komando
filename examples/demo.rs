@@ -179,9 +179,6 @@ fn main() {
         app_theme: if theme == "light" { AppThemeSetting::Light } else { AppThemeSetting::Dark },
         ..Settings::default()
     };
-    if env::var("KOMANDO_DEMO_ICON").as_deref() == Ok("light") {
-        settings.app_icon = komando::model::AppIcon::Light;
-    }
     // KOMANDO_DEMO_THEMES="dark-id,light-id", e.g. "midnight,paper".
     if let Ok(themes) = std::env::var("KOMANDO_DEMO_THEMES")
         && let Some((dark, light)) = themes.split_once(',')

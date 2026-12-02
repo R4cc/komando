@@ -12,6 +12,8 @@ All notable changes to Komando are listed here. The format follows
 
 ### Removed
 
+- The choice of a light or dark app icon in **Settings → Appearance**. Komando always uses its
+  dark icon.
 - The **+** on a host's row in the sidebar. Open another session with **+** beside the host's
   tabs, Ctrl+click on the host, or Ctrl+Shift+T.
 

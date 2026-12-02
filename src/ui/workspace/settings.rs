@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use super::*;
-use crate::model::{AppIcon, MinimapPlacement};
+use crate::model::MinimapPlacement;
 
 mod about;
 mod appearance;
@@ -103,13 +103,9 @@ impl SettingsSection {
     }
 }
 
-fn logo(icon: AppIcon) -> &'static crate::ui::artwork::Artwork {
-    static DARK: OnceLock<crate::ui::artwork::Artwork> = OnceLock::new();
-    static LIGHT: OnceLock<crate::ui::artwork::Artwork> = OnceLock::new();
-    match icon {
-        AppIcon::Dark => DARK.get_or_init(|| crate::ui::artwork::Artwork::png(include_bytes!("../../../assets/icon.png"), 0., 0.)),
-        AppIcon::Light => LIGHT.get_or_init(|| crate::ui::artwork::Artwork::png(include_bytes!("../../../assets/icon-light.png"), 0., 0.)),
-    }
+fn logo() -> &'static crate::ui::artwork::Artwork {
+    static LOGO: OnceLock<crate::ui::artwork::Artwork> = OnceLock::new();
+    LOGO.get_or_init(|| crate::ui::artwork::Artwork::png(include_bytes!("../../../assets/icon.png"), 0., 0.))
 }
 
 impl Workspace {

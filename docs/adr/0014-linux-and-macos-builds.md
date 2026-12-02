@@ -18,7 +18,7 @@ the equivalent.
 - Windows-only for now: in-place updates (Linux and macOS offer an update once their own file is
   attached, and open the release page), running a Local Shell as administrator, WSL shells,
   remembering the vault unlock (DPAPI), Mica and background blur, the tray icon and minimize to
-  tray, completion notifications, the app icon switch, copying text with its colors and styles,
+  tray, completion notifications, copying text with its colors and styles,
   copying a file itself to the clipboard (elsewhere its path is copied), crash minidumps and the
   remote desktop keyboard hook (ADR 0013).
 - Code keeps the existing pattern: a `#[cfg(windows)]` implementation with a plain

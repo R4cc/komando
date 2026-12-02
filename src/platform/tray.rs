@@ -84,17 +84,6 @@ impl Tray {
             self.state.remove_icon();
         }
     }
-
-    pub fn refresh_icon(&self) {
-        if self.state.visible.get() {
-            let mut data = self.state.icon_data();
-            data.uFlags = NIF_ICON;
-            if let Some(icon) = self.state.window_icon() {
-                data.hIcon = icon;
-                unsafe { let _ = Shell_NotifyIconW(NIM_MODIFY, &data); }
-            }
-        }
-    }
 }
 
 impl Drop for Tray {
@@ -110,12 +99,13 @@ impl Drop for Tray {
 
 impl State {
     fn window_icon(&self) -> Option<HICON> {
-        // The window owns the current choice; shared resource handles are never destroyed.
-        let icon = unsafe { SendMessageW(self.hwnd, WM_GETICON, Some(WPARAM(ICON_SMALL as usize)), None) };
-        if icon.0 != 0 {
-            Some(HICON(icon.0 as *mut _))
-        } else {
-            unsafe { GetModuleHandleW(None).and_then(|module| LoadIconW(Some(module.into()), PCWSTR(1usize as *const u16))).ok() }
+        // The executable's icon (resource 1) at the notification area's size. Shared resource
+        // handles are never destroyed.
+        unsafe {
+            let module = GetModuleHandleW(None).ok()?;
+            let (width, height) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+            let icon = LoadImageW(Some(module.into()), PCWSTR(1usize as *const u16), IMAGE_ICON, width, height, LR_SHARED).ok()?;
+            Some(HICON(icon.0))
         }
     }
 

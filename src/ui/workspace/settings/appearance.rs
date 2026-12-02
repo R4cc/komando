@@ -330,40 +330,8 @@ impl Workspace {
         let other = app == AppThemeSetting::System && self.appearance_other_mode;
         let modes = self.mode_theme(showing_dark != other, other, app == AppThemeSetting::System, p, cx);
 
-        let icon_choice = {
-            let tile = |i: usize, icon: AppIcon, label: &'static str| {
-                let thumb = div()
-                    .size(px(56.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(p.corner(6.))
-                    .bg(p.muted)
-                    .child(logo(icon).element(36.))
-                    .into_any_element();
-                choice_tile("app-icon", i, label, self.settings.app_icon == icon, thumb, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.settings.app_icon = icon;
-                        this.save_appearance(window, cx);
-                    }))
-            };
-            div()
-                .id("app-icon")
-                .role(gpui::Role::RadioGroup)
-                .aria_label("App icon")
-                .flex()
-                .gap(px(10.))
-                .child(tile(0, AppIcon::Dark, "Dark"))
-                .child(tile(1, AppIcon::Light, "Light"))
-                .into_any_element()
-        };
         let slider = self.blur_slider.clone().map(|s| Slider::new(&s).into_any_element());
-        let mut window_rows = vec![setting_row(
-            p,
-            "App icon",
-            "",
-            icon_choice,
-        )];
+        let mut window_rows = Vec::new();
         // Windows only (`platform::SUPPORTS_BACKDROP`): elsewhere the window stays opaque.
         if crate::platform::SUPPORTS_BACKDROP {
             window_rows.push(setting_row(
@@ -460,7 +428,8 @@ impl Workspace {
                     .chain([setting_row(p, "Terminal", "", term_choice)])
                     .collect()),
             ))
-            .child(settings_block("Window", p, group(p, window_rows)))
+            // Empty off Windows, where the window has no background choice.
+            .children((!window_rows.is_empty()).then(|| settings_block("Window", p, group(p, window_rows))))
             .child(settings_block("Behavior", p, group(p, behavior_rows)))
             .child(settings_block("Presentation mode", p, self.presentation_settings(p, cx)))
             .into_any_element()

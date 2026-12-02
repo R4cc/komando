@@ -80,10 +80,6 @@ clipboard and certificate checks. See [Remote desktops](remote-desktop.md).
 ## Appearance
 
 - **Light and dark themes**, with separate app and terminal colors.
-- **A light or dark app icon**, chosen in **Settings → Appearance** independently of the theme.
-  On Windows it also updates the taskbar and notification area.
-
-![Appearance settings with the light Komando icon selected while the app stays in dark mode](../assets/screenshot-appearance.png)
 
 ## Windows-only for now
 
@@ -97,5 +93,4 @@ These are Windows-only for now:
 - Remembering the vault unlock
 - WSL and administrator shells
 - Copying text with its colors and styles, and copying a file itself to the clipboard
-- The app icon switch
 - The keyboard hook that sends Windows keys to a remote desktop
