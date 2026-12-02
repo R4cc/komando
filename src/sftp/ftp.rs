@@ -13,13 +13,14 @@
 //! each entry is and what the user may do with it, and with LIST otherwise, whose Unix or
 //! Windows `dir` style lines are read as well as they can be.
 
+mod download;
 pub mod tls;
 
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use suppaftp::list::{ListParser, PosixPexQuery};
@@ -35,6 +36,7 @@ use super::{
     all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, is_within, join, join_rel,
     local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, unread_error,
 };
+use download::{read_data, receive};
 pub use tls::Tls;
 
 /// A control connection, plain or secured: the same type either way.
@@ -102,14 +104,14 @@ impl std::fmt::Display for Refusal {
 
 /// Open a connection to `server`, secured with TLS before anything else is sent when it has
 /// TLS, not yet signed in. Data connections go to the address the control connection reached
-/// (PASV's own address is often a private one behind NAT), with EPSV over IPv6.
+/// (PASV's own address is often a private one behind NAT).
 pub async fn connect(server: &Server) -> Result<Stream, Refusal> {
     let at = server.at();
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, crate::session::ssh::open_tcp(&server.address, server.port))
         .await
         .map_err(|_| Refusal::Unreachable(format!("{}{at}", crate::session::TIMED_OUT)))?
         .map_err(|err| Refusal::Unreachable(format!("Couldn't connect to {at}: {err}")))?;
-    let ipv6 = tcp.peer_addr().is_ok_and(|addr| addr.is_ipv6());
+    let ipv6 = tcp.peer_addr().is_ok_and(|addr| addr.ip().to_canonical().is_ipv6());
     let greeted = tokio::time::timeout(COMMAND_TIMEOUT, Stream::connect_with_stream(tcp))
         .await
         .map_err(|_| Refusal::Unreachable(format!("{at} accepted the connection but didn't answer as an FTP server.")))?;
@@ -121,7 +123,7 @@ pub async fn connect(server: &Server) -> Result<Stream, Refusal> {
     let mut stream = match &server.tls {
         None => stream,
         Some(tls) => {
-            let connector = AsyncRustlsConnector::from(tls.connector.clone());
+            let connector = AsyncRustlsConnector::from(tls.connector());
             let secured = tokio::time::timeout(COMMAND_TIMEOUT, stream.into_secure(connector, &server.address))
                 .await
                 .map_err(|_| Refusal::Unreachable("The server stopped answering while starting TLS.".into()))?;
@@ -206,6 +208,8 @@ pub struct Ftp {
     open: AtomicUsize,
     /// See [`DASH_A_UNKNOWN`].
     dash_a: AtomicU8,
+    /// Downloads on this IPv4 server needed PASV instead of EPSV.
+    pasv_downloads: AtomicBool,
     /// Remote paths an upload is writing to right now.
     uploading: Mutex<HashSet<String>>,
 }
@@ -308,6 +312,7 @@ impl Ftp {
             permits: tokio::sync::Semaphore::new(MAX_CONNECTIONS),
             open: AtomicUsize::new(1),
             dash_a: AtomicU8::new(DASH_A_UNKNOWN),
+            pasv_downloads: AtomicBool::new(false),
             uploading: Mutex::default(),
         }
     }
@@ -659,7 +664,11 @@ impl Ftp {
             Seen::File | Seen::Link => {}
         }
         let revision = if state.keep { Self::download_revision(&mut c, remote_path, &raw).await? } else { None };
-        let size = revision.as_ref().map(|r| r.size);
+        // SIZE describes a binary transfer's actual bytes; listing sizes may be estimates.
+        let size = match &revision {
+            Some(revision) => Some(revision.size),
+            None => c.download_size(remote_path).await?,
+        };
         progress.total.store(size.or(raw.size).unwrap_or(0), Ordering::Relaxed);
         let keep = state.keep;
         if let Some(partial) = state.reusable(local_dir, "ftp", remote_path, revision.as_ref())
@@ -668,13 +677,13 @@ impl Ftp {
             && let Ok(start) = usize::try_from(start)
         {
             let offset = partial.length;
-            match retr(&mut c, remote_path, start).await {
+            match c.start_download_raw(remote_path, start).await {
                 Ok(mut input) => {
                     if ftp_overlap(&mut input, &overlap, remote_path, progress).await? {
                         partial.position(offset).await?;
                         progress.start_at(offset);
                         let (output, local) = partial.writer();
-                        let result = receive(&mut c, input, output, remote_path, local, progress, Some(size)).await;
+                        let result = receive(&mut c, input, output, remote_path, local, progress, Some(size), true).await;
                         if matches!(result, Ok(true)) {
                             return state.finish(raw.mode, progress).await;
                         }
@@ -685,6 +694,7 @@ impl Ftp {
                         result?;
                     }
                 }
+                // REST refused, or RETR from there: download it all instead.
                 Err(FtpError::UnexpectedResponse(reply)) if reply.status != Status::NotAvailable => {}
                 Err(e) => return Err(ftp_error(e).at(remote_path)),
             }
@@ -696,10 +706,10 @@ impl Ftp {
             progress.start_at(0);
         }
         // Opened on the server before anything is created here: no access, no file.
-        let input = retr(&mut c, remote_path, 0).await.map_err(|err| ftp_error(err).at(remote_path))?;
+        let input = c.start_download(remote_path, 0).await?;
         let partial = state.reserve(local_dir, &name, "ftp", remote_path, revision).await?;
         let (output, local) = partial.writer();
-        let result = receive(&mut c, input, output, remote_path, local, progress, None).await;
+        let result = receive(&mut c, input, output, remote_path, local, progress, size, false).await;
         if keep && result.as_ref().is_err_and(|e| !matches!(e.kind, ErrorKind::Canceled | ErrorKind::Local)) {
             partial.checkpoint(progress).await?;
         }
@@ -783,10 +793,9 @@ impl Ftp {
                     progress.check()?;
                     let remote = join(remote_path, rel);
                     let local = join_rel(partial, local_rel);
-                    let result = timed(c.retr_as_stream(remote.as_str())).await;
-                    let input = c.settle(result).map_err(|err| ftp_error(err).at(&remote))?;
+                    let input = c.start_download(&remote, 0).await?;
                     let mut output = create_download_file(&local).await?;
-                    receive(&mut c, input, &mut output, &remote, &local, progress, None).await?;
+                    receive(&mut c, input, &mut output, &remote, &local, progress, None, false).await?;
                     output.flush().await.map_err(|e| OpError::local(&e, &local))?;
                     drop(output);
                     set_local_mode(&local, modes.get(rel).copied()).await;
@@ -899,15 +908,6 @@ fn revision_fact<T>(c: &mut Conn<'_>, result: FtpResult<T>, path: &str) -> Resul
     }
 }
 
-async fn retr(c: &mut Conn<'_>, path: &str, offset: usize) -> FtpResult<DataStream> {
-    // A data stream cut short may leave a completion reply on the control connection.
-    c.keep = false;
-    if offset > 0 {
-        c.resume_transfer(offset).await?;
-    }
-    timed(c.retr_as_stream(path)).await
-}
-
 async fn ftp_overlap(input: &mut DataStream, expected: &[u8], remote: &str, progress: &Progress) -> Result<bool, OpError> {
     let mut buf = vec![0; expected.len()];
     let mut remaining = expected;
@@ -921,45 +921,6 @@ async fn ftp_overlap(input: &mut DataStream, expected: &[u8], remote: &str, prog
     Ok(true)
 }
 
-async fn read_data(input: &mut DataStream, buf: &mut [u8], remote: &str, progress: &Progress) -> Result<usize, OpError> {
-    progress.check()?;
-    tokio::time::timeout(COMMAND_TIMEOUT, input.read(buf))
-        .await
-        .map_err(|_| OpError::new(ErrorKind::Connection, "The server stopped responding"))?
-        .map_err(|e| ftp_error(FtpError::ConnectionError(e)).at(remote))
-}
-
-/// Copy a download's data into `output`, then read the server's word that it was all sent.
-/// A resumed transfer must also end at the expected length. A wrong length asks for a full
-/// restart even if the overlap matched (for example, on a server that sent an all-zero file
-/// from the beginning despite accepting REST).
-async fn receive(
-    c: &mut Conn<'_>,
-    mut input: DataStream,
-    output: &mut tokio::fs::File,
-    remote: &str,
-    local: &Path,
-    progress: &Progress,
-    expected_size: Option<u64>,
-) -> Result<bool, OpError> {
-    c.keep = false;
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        let n = read_data(&mut input, &mut buf, remote, progress).await?;
-        if n == 0 {
-            break;
-        }
-        if expected_size.is_some_and(|size| n as u64 > size.saturating_sub(progress.completed())) {
-            return Ok(false);
-        }
-        output.write_all(&buf[..n]).await.map_err(|e| OpError::local(&e, local))?;
-        progress.add(n as u64);
-    }
-    let result = timed(input.finish()).await;
-    result.map_err(|err| ftp_error(err).at(remote))?;
-    c.keep = true;
-    Ok(expected_size.is_none_or(|size| progress.completed() == size))
-}
 
 /// Send an upload's data from `input`, then read the server's word that it has it all.
 async fn send(

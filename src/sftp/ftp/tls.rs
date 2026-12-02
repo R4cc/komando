@@ -13,8 +13,8 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio_rustls::TlsConnector;
-use tokio_rustls::rustls::client::WebPkiServerVerifier;
 use tokio_rustls::rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use tokio_rustls::rustls::client::{Resumption, WebPkiServerVerifier};
 use tokio_rustls::rustls::crypto::{self, CryptoProvider};
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio_rustls::rustls::{self, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
@@ -99,11 +99,10 @@ impl ServerCertVerifier for Verifier {
     }
 }
 
-/// TLS for one FTP server: every connection to it shares the configuration, so data
-/// connections resume the control connection's TLS session, as many servers require.
+/// TLS settings and certificate verification for one FTP server.
 #[derive(Clone)]
 pub struct Tls {
-    pub(crate) connector: TlsConnector,
+    config: Arc<ClientConfig>,
     verifier: Arc<Verifier>,
 }
 
@@ -118,7 +117,16 @@ impl Tls {
             .dangerous()
             .with_custom_certificate_verifier(verifier.clone())
             .with_no_client_auth();
-        Ok(Self { connector: TlsConnector::from(Arc::new(config)), verifier })
+        Ok(Self { config: Arc::new(config), verifier })
+    }
+
+    /// A connector for a control connection and its data sockets. Servers can require the
+    /// data handshake to resume that control connection's TLS session. A shared cache could
+    /// instead offer a ticket from a different control connection in the pool.
+    pub(super) fn connector(&self) -> TlsConnector {
+        let mut config = self.config.as_ref().clone();
+        config.resumption = Resumption::default();
+        TlsConnector::from(Arc::new(config))
     }
 
     /// The certificate the last handshake refused, if it was refused for its certificate.

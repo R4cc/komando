@@ -1,5 +1,7 @@
 use super::*;
 
+mod downloads;
+
 #[test]
 fn mlsd_lines_say_what_each_entry_is_and_what_may_be_done_with_it() {
     let file = mlsx_facts("type=file;size=1234;modify=20240102030405.123;perm=rw;UNIX.mode=0640; notes; final.txt").unwrap();
