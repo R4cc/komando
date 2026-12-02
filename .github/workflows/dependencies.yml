@@ -5,7 +5,8 @@ name: Dependencies
 # unrelated pushes on the day one is published.
 on:
   push:
-    branches: ["**"]
+    # Other branches are checked by their pull request, as in ci.yml.
+    branches: [develop, main]
     paths:
       - Cargo.toml
       - Cargo.lock
