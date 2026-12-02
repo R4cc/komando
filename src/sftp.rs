@@ -15,6 +15,7 @@
 //! up in front of the terminal's keystrokes or their echoes (see [`flow`]).
 
 mod flow;
+pub mod ftp;
 
 use std::future::Future;
 use std::collections::{HashMap, HashSet};
@@ -482,9 +483,23 @@ pub fn segments(path: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Quote for a POSIX shell.
+/// Quote for the account's login shell, which runs the commands Komando sends: POSIX shells,
+/// and fish too. In fish, `\'` and `\\` are escapes even inside single quotes, so a name ending in
+/// a backslash would end the quoting early there; with `rm -rf` that would remove something else.
+/// Quotes and backslashes are each written outside the quotes, escaped, which every one of
+/// them reads the same way.
 pub fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
+    let mut quoted = String::with_capacity(s.len() + 2);
+    quoted.push('\'');
+    for c in s.chars() {
+        match c {
+            '\'' => quoted.push_str("'\\''"),
+            '\\' => quoted.push_str("'\\\\'"),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// "name (2).ext": a name not in `taken`, keeping the extension.
@@ -617,8 +632,106 @@ impl Progress {
 
 // ---- the connection -------------------------------------------------------------------
 
-/// An SFTP channel on a Session's connection, plus who is signed in.
+/// A Files browser's way into a Host's files: SFTP on an SSH Session's connection, or an FTP
+/// Session's server (ADR 0023). The browser and transfers see the same operations on both.
 pub struct Remote {
+    backend: Backend,
+    pub identity: Identity,
+    /// The folder the browser starts in (the user's home).
+    pub home: String,
+}
+
+enum Backend {
+    Sftp(Box<Sftp>),
+    Ftp(Arc<ftp::Ftp>),
+}
+
+impl Remote {
+    /// SFTP on an SSH Session's connection.
+    pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Remote> {
+        let sftp = Sftp::open(handle).await?;
+        Ok(Remote { identity: sftp.identity.clone(), home: sftp.home.clone(), backend: Backend::Sftp(Box::new(sftp)) })
+    }
+
+    /// An FTP Session's server. FTP doesn't say who the user is: what they may do comes from
+    /// the listings, where the server says.
+    pub(crate) fn ftp(ftp: Arc<ftp::Ftp>) -> Remote {
+        Remote { identity: Identity::default(), home: ftp.home.clone(), backend: Backend::Ftp(ftp) }
+    }
+
+    pub async fn exists(&self, path: &str) -> Result<bool, OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.exists(path).await,
+            Backend::Ftp(ftp) => ftp.exists(path).await,
+        }
+    }
+
+    /// List a folder. Symlinks are followed to show what they point at.
+    pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.list(path).await,
+            Backend::Ftp(ftp) => ftp.list(path).await,
+        }
+    }
+
+    pub async fn mkdir(&self, path: &str) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.mkdir(path).await,
+            Backend::Ftp(ftp) => ftp.mkdir(path).await,
+        }
+    }
+
+    /// Rename or move. Fails rather than replace an existing file.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.rename(from, to).await,
+            Backend::Ftp(ftp) => ftp.rename(from, to).await,
+        }
+    }
+
+    /// Delete a file, or a folder with everything in it. Symlinks are removed, never followed.
+    pub async fn remove(&self, path: &str) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.remove(path).await,
+            Backend::Ftp(ftp) => ftp.remove(path).await,
+        }
+    }
+
+    /// Move `from` to `to`, replacing what is at `to` once the move succeeded.
+    pub async fn rename_replacing(&self, from: &str, to: &str) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.rename_replacing(from, to).await,
+            Backend::Ftp(ftp) => ftp.rename_replacing(from, to).await,
+        }
+    }
+
+    /// Copy a file or folder to `to` on the server, replacing what is there with `replace`.
+    pub async fn copy(&self, from: &str, to: &str, replace: bool) -> Result<(), OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.copy(from, to, replace).await,
+            Backend::Ftp(ftp) => ftp.copy(from, to, replace).await,
+        }
+    }
+
+    /// Download a file or folder into `local_dir`. Returns where it was saved.
+    pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.download(remote_path, local_dir, progress).await,
+            Backend::Ftp(ftp) => ftp.download(remote_path, local_dir, progress).await,
+        }
+    }
+
+    /// Upload a local file or folder into `remote_dir` as `name`.
+    pub async fn upload(&self, local: &Path, remote_dir: &str, name: &str, replace: bool, progress: &Progress) -> Result<String, OpError> {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.upload(local, remote_dir, name, replace, progress).await,
+            Backend::Ftp(ftp) => ftp.upload(local, remote_dir, name, replace, progress).await,
+        }
+    }
+}
+
+/// An SFTP channel on a Session's connection, plus who is signed in.
+pub struct Sftp {
     sftp: SftpSession,
     handle: Arc<Handle<Client>>,
     pub identity: Identity,
@@ -862,17 +975,13 @@ impl PacedUpload<'_> {
                     None if pending.is_empty() => flow.reserve(self.channel.max_write).await,
                     None => break,
                 };
-                let data = match read_up_to(input, len as usize).await {
-                    Ok(data) => data,
-                    Err(e) => {
-                        flow.done(len, None);
-                        return Err(OpError::local(&e, local));
-                    }
-                };
-                // Room taken but not used (the end of the file) goes back.
-                if data.len() < len as usize {
-                    flow.done(len - data.len() as u32, None);
-                }
+                // Given back unless a write takes it: also when this upload is dropped while
+                // reading (another file of the folder failed), or later uploads would wait.
+                let mut reserved = Reserved { flow, len };
+                let data = read_up_to(input, len as usize).await.map_err(|e| OpError::local(&e, local))?;
+                // Room taken but not used (the end of the file) goes back; the rest is the write's.
+                reserved.len -= data.len() as u32;
+                drop(reserved);
                 if data.is_empty() {
                     read_all = true;
                     break;
@@ -890,6 +999,20 @@ impl PacedUpload<'_> {
             let (len, _) = pending.pop_front().expect("not empty");
             reply.map_err(|_| OpError::connection())?.map_err(|e| OpError::from(e).at(remote))?;
             progress.add(len as u64);
+        }
+    }
+}
+
+/// Room in a [`flow::Flow`] reserved for a write, given back when dropped.
+struct Reserved<'a> {
+    flow: &'a flow::Flow,
+    len: u32,
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        if self.len > 0 {
+            self.flow.done(self.len, None);
         }
     }
 }
@@ -934,8 +1057,8 @@ pub struct ExecOutput {
     pub stderr: String,
 }
 
-impl Remote {
-    pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Remote> {
+impl Sftp {
+    pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Sftp> {
         let channel = tokio::time::timeout(OPEN_TIMEOUT, handle.channel_open_session())
             .await
             .map_err(|_| anyhow!("The server did not open a channel for SFTP in time."))?
@@ -969,7 +1092,7 @@ impl Remote {
                 None
             }
         };
-        let mut remote = Remote { sftp, handle, identity: Identity::default(), home, uploading: Mutex::default(), budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
+        let mut remote = Sftp { sftp, handle, identity: Identity::default(), home, uploading: Mutex::default(), budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
             slots: tokio::sync::Semaphore::new(PARALLEL),
             paced,
         };
@@ -1363,6 +1486,8 @@ impl Remote {
         let result = async {
             let mut output = output.expect("a file was reserved");
             input.copy_to(&mut output, remote_path, &partial, progress).await?;
+            // A failed last write is only told by flush: sync_all would publish a short file.
+            output.flush().await.map_err(|e| OpError::local(&e, &partial))?;
             output.sync_all().await.map_err(|e| OpError::local(&e, &partial))?;
             drop(output);
             set_local_mode(&partial, attrs.permissions).await;
@@ -1421,7 +1546,8 @@ impl Remote {
                 }
             }
         }
-        progress.total.store(files.iter().map(|(_, s)| s).sum(), Ordering::Relaxed);
+        // Sizes as the server says: added up without overflowing.
+        progress.total.store(files.iter().fold(0u64, |sum, (_, s)| sum.saturating_add(*s)), Ordering::Relaxed);
         tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
         // Named up front, not as the files arrive: they download side by side.
         let (local_dirs, local_files) = map_download_names(&dirs, &files);
@@ -1490,7 +1616,7 @@ impl Remote {
         // Off the SSH runtime's few threads: walking a large folder blocks for a while, and
         // every terminal on the runtime would freeze meanwhile.
         let walk = local.to_path_buf();
-        let plan = tokio::task::spawn_blocking(move || plan_local(&walk))
+        let (plan, unread) = tokio::task::spawn_blocking(move || plan_local_checked(&walk))
             .await
             .map_err(|err| OpError::new(ErrorKind::Other, format!("Stopped unexpectedly: {err}")))??;
         progress.total.store(plan.iter().map(|(_, size)| size.unwrap_or(0)).sum(), Ordering::Relaxed);
@@ -1501,6 +1627,9 @@ impl Remote {
         };
         if existing.is_some() && !replace {
             return Err(OpError::new(ErrorKind::Exists, format!("\"{name}\" already exists in {remote_dir}")));
+        }
+        if let (Some(_), Some(unread)) = (&existing, &unread) {
+            return Err(unread_error(name, unread));
         }
         // Left over from an upload that was interrupted (no upload here is using it: claimed).
         let partial = join(remote_dir, &format!(".{name}{PARTIAL_SUFFIX}"));
@@ -1571,7 +1700,7 @@ impl Remote {
 fn entries(read: russh_sftp::client::fs::ReadDir) -> impl Iterator<Item = (String, FileAttributes)> {
     read.filter_map(|entry| {
         let name = entry.file_name();
-        (name != "." && name != "..").then(|| (name, entry.metadata()))
+        one_name(&name).then(|| (name, entry.metadata()))
     })
 }
 
@@ -1754,10 +1883,12 @@ async fn finish_local(partial: &Path, target: &Path) -> Result<PathBuf, OpError>
     // Blocking: a scanner holding the new file can make the rename retry for a few seconds,
     // and the download must not be thrown away for that.
     tokio::task::spawn_blocking(move || {
-        if target.exists() {
+        // Taken by anything, a link that leads nowhere too (`exists` follows links).
+        let taken = |path: &Path| path.symlink_metadata().is_ok();
+        if taken(&target) {
             let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
             let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            target = dir.join(unique_name(&name, |n| dir.join(n).exists()));
+            target = dir.join(unique_name(&name, |n| taken(&dir.join(n))));
         }
         crate::model::rename_with_retries(&partial, &target).map_err(|e| OpError::local(&e, &target))?;
         Ok(target)
@@ -1787,13 +1918,38 @@ async fn copy_chunks(
     }
 }
 
-/// What an upload of `local` consists of: ("" for the top, relative paths below it), with
-/// `None` for folders and the size for files. Folders come before their contents.
-fn plan_local(local: &Path) -> Result<Vec<(String, Option<u64>)>, OpError> {
+/// What an upload consists of: ("" for the top, relative paths below it), with `None` for
+/// folders and the size for files. Folders come before their contents.
+/// Whether a name from a server's listing names one entry of the folder listed. `.`, `..`,
+/// and a name holding `/` or NUL would name another place once joined to the folder's path:
+/// a delete or overwrite of it would reach something the user never picked. Such entries are
+/// left out of the listing.
+pub(crate) fn one_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
+}
+
+pub(crate) type Plan = Vec<(String, Option<u64>)>;
+
+/// What couldn't be read on this computer: the first of it, and how many.
+pub(crate) type Unread = Option<(PathBuf, usize)>;
+
+#[cfg(test)]
+fn plan_local(local: &Path) -> Result<Plan, OpError> {
+    plan_local_checked(local).map(|(plan, _)| plan)
+}
+
+/// The [`Plan`] for uploading `local`, and what in it couldn't be read and isn't uploaded,
+/// which must not replace what is on the server: that would be lost.
+pub(crate) fn plan_local_checked(local: &Path) -> Result<(Plan, Unread), OpError> {
     let meta = std::fs::metadata(local).map_err(|e| OpError::local(&e, local))?;
     if !meta.is_dir() {
-        return Ok(vec![(String::new(), Some(meta.len()))]);
+        return Ok((vec![(String::new(), Some(meta.len()))], None));
     }
+    let mut unread: Unread = None;
+    let mut skip = |path: &Path| match &mut unread {
+        Some((_, count)) => *count += 1,
+        None => unread = Some((path.to_path_buf(), 1)),
+    };
     let mut plan = vec![(String::new(), None)];
     let mut queue = vec![String::new()];
     while let Some(rel) = queue.pop() {
@@ -1803,18 +1959,27 @@ fn plan_local(local: &Path) -> Result<Vec<(String, Option<u64>)>, OpError> {
             // Only the folder itself has to be readable: one that isn't is uploaded empty.
             Err(e) if !rel.is_empty() => {
                 log::warn!("Not uploading the contents of {}: {e}", dir.display());
+                skip(&dir);
                 continue;
             }
             Err(e) => return Err(OpError::local(&e, &dir)),
         };
         let mut children: Vec<_> = read
-            .filter_map(|child| child.map_err(|e| log::warn!("Skipping an entry of {}: {e}", dir.display())).ok())
+            .filter_map(|child| {
+                child
+                    .map_err(|e| {
+                        log::warn!("Skipping an entry of {}: {e}", dir.display());
+                        skip(&dir);
+                    })
+                    .ok()
+            })
             .collect();
         children.sort_by_key(|e| e.file_name());
         for child in children {
             let path = child.path();
             let Ok(name) = child.file_name().into_string() else {
                 log::warn!("Skipping {}: its name isn't Unicode, which SFTP needs", path.display());
+                skip(&path);
                 continue;
             };
             let child_rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
@@ -1825,6 +1990,7 @@ fn plan_local(local: &Path) -> Result<Vec<(String, Option<u64>)>, OpError> {
                 Ok(kind) => kind.is_symlink(),
                 Err(e) => {
                     log::warn!("Skipping {}: {e}", path.display());
+                    skip(&path);
                     continue;
                 }
             };
@@ -1834,6 +2000,10 @@ fn plan_local(local: &Path) -> Result<Vec<(String, Option<u64>)>, OpError> {
                 Ok(meta) => meta,
                 Err(e) => {
                     log::warn!("Skipping {}: {e}", path.display());
+                    // Not there (a dangling link, a file deleted meanwhile): nothing is lost.
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        skip(&path);
+                    }
                     continue;
                 }
             };
@@ -1846,7 +2016,16 @@ fn plan_local(local: &Path) -> Result<Vec<(String, Option<u64>)>, OpError> {
             }
         }
     }
-    Ok(plan)
+    Ok((plan, unread))
+}
+
+/// Why a folder with entries that couldn't be read doesn't replace the one on the server.
+pub(crate) fn unread_error(name: &str, (first, count): &(PathBuf, usize)) -> OpError {
+    let more = if *count > 1 { format!(" and {} more", count - 1) } else { String::new() };
+    OpError::new(
+        ErrorKind::PermissionDenied,
+        format!("\"{name}\" wasn't replaced: {}{more} couldn't be read on this computer, and what is on the server would be lost.", first.display()),
+    )
 }
 
 /// "2.1 KB": sizes as file managers show them (1 KB = 1024 bytes).
@@ -1989,6 +2168,23 @@ mod tests {
         let segs = segments("/var/www");
         assert_eq!(segs, vec![("/".into(), "/".into()), ("var".into(), "/var".into()), ("www".into(), "/var/www".into())]);
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote(r"dir\"), r"'dir'\\''");
+    }
+
+    /// What `sh` and fish make of a quoted name: the name, whatever it holds.
+    #[cfg(unix)]
+    #[test]
+    fn quoted_names_reach_sh_and_fish_unchanged() {
+        let names = ["plain", "it's", r"ends\", r"a\'b", r"\\", "x'; touch pwned; '", "two\nlines", "$HOME `id`"];
+        for shell in ["sh", "fish"] {
+            if std::process::Command::new(shell).arg("-c").arg("true").output().is_err() {
+                continue;
+            }
+            for name in names {
+                let out = std::process::Command::new(shell).arg("-c").arg(format!("printf '%s' {}", shell_quote(name))).output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&out.stdout), name, "{shell}: {name:?}");
+            }
+        }
     }
 
     #[test]
@@ -2139,6 +2335,43 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         let rels: Vec<_> = plan.unwrap().into_iter().map(|(rel, _)| rel).collect();
         assert!(rels.contains(&"my docs".to_string()) && rels.contains(&"my docs/aux_.txt".to_string()));
+    }
+
+    /// A folder that couldn't be read is uploaded empty, which mustn't replace what the server
+    /// has: the plan says what was left out. A link that leads nowhere loses nothing.
+    #[cfg(unix)]
+    #[test]
+    fn only_names_of_one_entry_are_listed() {
+        for name in ["a.txt", ".hidden", "..x", "with space", "x\\y"] {
+            assert!(super::one_name(name), "{name:?}");
+        }
+        for name in ["", ".", "..", "../etc", "a/b", "/", "a\0b"] {
+            assert!(!super::one_name(name), "{name:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upload_plans_tell_what_couldnt_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("komando-sftp-{}", crate::model::new_id()));
+        std::fs::create_dir_all(dir.join("ok")).unwrap();
+        std::fs::write(dir.join("ok/a.txt"), b"a").unwrap();
+        std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("dangling")).unwrap();
+        let (_, unread) = plan_local_checked(&dir).unwrap();
+        assert_eq!(unread, None);
+        std::fs::create_dir_all(dir.join("locked/inside")).unwrap();
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(dir.join("locked")).is_ok();
+        let (plan, unread) = plan_local_checked(&dir).unwrap();
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        if readable {
+            return; // Run as root: nothing is unreadable.
+        }
+        assert!(plan.iter().any(|(rel, _)| rel == "locked"));
+        assert_eq!(unread, Some((dir.join("locked"), 1)));
+        assert!(unread_error("site", unread.as_ref().unwrap()).message.contains("wasn't replaced"));
     }
 
     #[cfg(windows)]

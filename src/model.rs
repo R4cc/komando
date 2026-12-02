@@ -110,7 +110,8 @@ enum CredentialRef<'a> {
     Project(&'a str),
     /// A Host's own SSH Credential; the Host's name.
     Host(&'a str),
-    /// A Host's Remote Desktop: the Host's name and the protocol ("RDP", "VNC").
+    /// A Host's FTP server or Remote Desktop: the Host's name and the protocol ("FTP", "RDP",
+    /// "VNC").
     Desktop(&'a str, &'static str),
     /// A Jump Host, and the name of the Host or Project it belongs to.
     Jump(&'a JumpHost, &'a str),
@@ -297,6 +298,19 @@ pub struct Host {
     /// Whether it offers its files over SFTP, in a Session of their own.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub files: bool,
+    /// Whether it offers a terminal over Telnet (ADR 0022): for devices without SSH.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub telnet: bool,
+    /// The port its Telnet server listens on, kept while Telnet is switched off.
+    #[serde(default = "default_telnet_port", skip_serializing_if = "is_default_telnet_port")]
+    pub telnet_port: u16,
+    /// Whether it offers its files over FTP (ADR 0023): for NAS boxes, web hosting and devices
+    /// without SSH.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ftp: bool,
+    /// How its FTP server is reached and signed in to, kept while FTP is switched off.
+    #[serde(default, skip_serializing_if = "FtpServer::is_default")]
+    pub ftp_server: FtpServer,
     /// Its default Session: what clicking the Host in the sidebar opens when it has no
     /// Session yet (see `opens_with`).
     #[serde(default, skip_serializing_if = "Protocol::is_ssh")]
@@ -323,20 +337,22 @@ pub enum RemoteClipboard {
 }
 
 /// How Komando reaches a Host, which is also the kind of Session it opens: a terminal over
-/// SSH, files over SFTP, or a Remote Desktop over RDP or VNC.
+/// SSH or Telnet, files over SFTP or FTP, or a Remote Desktop over RDP or VNC.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
     #[default]
     Ssh,
     Sftp,
+    Telnet,
+    Ftp,
     Rdp,
     Vnc,
 }
 
 impl Protocol {
     /// Every kind of Session a Host can offer, in the order its tabs show them.
-    pub const ALL: [Protocol; 4] = [Protocol::Ssh, Protocol::Sftp, Protocol::Rdp, Protocol::Vnc];
+    pub const ALL: [Protocol; 6] = [Protocol::Ssh, Protocol::Sftp, Protocol::Telnet, Protocol::Ftp, Protocol::Rdp, Protocol::Vnc];
 
     pub fn is_ssh(&self) -> bool {
         *self == Protocol::Ssh
@@ -347,21 +363,26 @@ impl Protocol {
         matches!(self, Protocol::Rdp | Protocol::Vnc)
     }
 
-    /// "SSH", "SFTP", "RDP", "VNC": how the UI names the protocol.
+    /// "SSH", "SFTP", "Telnet", "FTP", "RDP", "VNC": how the UI names the protocol.
     pub fn label(self) -> &'static str {
         match self {
             Protocol::Ssh => "SSH",
             Protocol::Sftp => "SFTP",
+            Protocol::Telnet => "Telnet",
+            Protocol::Ftp => "FTP",
             Protocol::Rdp => "RDP",
             Protocol::Vnc => "VNC",
         }
     }
 
-    /// "Terminal", "Files", "RDP", "VNC": how a tab names a Session of this kind.
+    /// "Terminal", "Files", "Telnet", "FTP", "RDP", "VNC": how a tab names a Session of this
+    /// kind.
     pub fn session_label(self) -> &'static str {
         match self {
             Protocol::Ssh => "Terminal",
             Protocol::Sftp => "Files",
+            Protocol::Telnet => "Telnet",
+            Protocol::Ftp => "FTP",
             Protocol::Rdp => "RDP",
             Protocol::Vnc => "VNC",
         }
@@ -372,6 +393,8 @@ impl Protocol {
         match self {
             Protocol::Ssh => "terminal",
             Protocol::Sftp => "folder",
+            Protocol::Telnet => "ethernet-port",
+            Protocol::Ftp => "folder-sync",
             Protocol::Rdp | Protocol::Vnc => "monitor",
         }
     }
@@ -380,6 +403,8 @@ impl Protocol {
     pub fn default_port(self) -> u16 {
         match self {
             Protocol::Ssh | Protocol::Sftp => 22,
+            Protocol::Telnet => 23,
+            Protocol::Ftp => 21,
             Protocol::Rdp => 3389,
             Protocol::Vnc => 5900,
         }
@@ -534,13 +559,15 @@ impl Quality {
 
 impl Host {
     /// The Credentials this Host refers to, in sidebar order: its own SSH Credential (not an
-    /// inherited one), its Remote Desktops' (RDP, then VNC), then its Jump Hosts'.
+    /// inherited one), its FTP server's, its Remote Desktops' (RDP, then VNC), then its Jump
+    /// Hosts'.
     fn credential_refs(&self) -> impl Iterator<Item = (&CredentialId, CredentialRef<'_>)> {
         let own = self.credential.own().map(|c| (c, CredentialRef::Host(&self.name)));
+        let ftp = self.ftp_server.credential.as_ref().map(|c| (c, CredentialRef::Desktop(&self.name, "FTP")));
         let desktops = [(&self.rdp, "RDP"), (&self.vnc, "VNC")]
             .into_iter()
             .filter_map(|(desktop, protocol)| Some((desktop.as_ref()?.credential.as_ref()?, CredentialRef::Desktop(&self.name, protocol))));
-        own.into_iter().chain(desktops).chain(jump_credential_refs(&self.jump_hosts, &self.name))
+        own.into_iter().chain(ftp).chain(desktops).chain(jump_credential_refs(&self.jump_hosts, &self.name))
     }
 
     /// Whether a kind of Session is switched on. A Remote Desktop switched on still needs its
@@ -549,6 +576,8 @@ impl Host {
         match protocol {
             Protocol::Ssh => self.terminal,
             Protocol::Sftp => self.files,
+            Protocol::Telnet => self.telnet,
+            Protocol::Ftp => self.ftp,
             Protocol::Rdp => self.rdp_enabled,
             Protocol::Vnc => self.vnc_enabled,
         }
@@ -565,10 +594,11 @@ impl Host {
         Protocol::ALL.into_iter().filter(|p| self.offers(*p)).collect()
     }
 
-    /// The Host's Remote Desktop over `protocol`, if it has one (never for SSH or SFTP).
+    /// The Host's Remote Desktop over `protocol`, if it has one (never for SSH, SFTP, Telnet or
+    /// FTP).
     pub fn desktop(&self, protocol: Protocol) -> Option<&Desktop> {
         match protocol {
-            Protocol::Ssh | Protocol::Sftp => None,
+            Protocol::Ssh | Protocol::Sftp | Protocol::Telnet | Protocol::Ftp => None,
             Protocol::Rdp => self.rdp.as_ref(),
             Protocol::Vnc => self.vnc.as_ref(),
         }
@@ -576,7 +606,7 @@ impl Host {
 
     pub fn desktop_mut(&mut self, protocol: Protocol) -> Option<&mut Desktop> {
         match protocol {
-            Protocol::Ssh | Protocol::Sftp => None,
+            Protocol::Ssh | Protocol::Sftp | Protocol::Telnet | Protocol::Ftp => None,
             Protocol::Rdp => self.rdp.as_mut(),
             Protocol::Vnc => self.vnc.as_mut(),
         }
@@ -623,11 +653,57 @@ impl Host {
             vnc_enabled: true,
             terminal: true,
             files: true,
+            telnet: false,
+            telnet_port: default_telnet_port(),
+            ftp: false,
+            ftp_server: FtpServer::default(),
             opens: Protocol::Ssh,
             highlight: true,
             clipboard: None,
         }
     }
+}
+
+/// A Host's FTP server (ADR 0023): where it listens, who signs in, and whether over TLS.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FtpServer {
+    #[serde(default = "default_ftp_port")]
+    pub port: u16,
+    /// The account to sign in with. None: asked when connecting. Not the Host's SSH user: an
+    /// FTP server has accounts of its own more often than not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Its password in the Vault. None: asked when connecting (anonymous needs none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<CredentialId>,
+    /// Encrypt with TLS (explicit FTPS), and refuse a server that doesn't offer it. Off: plain
+    /// FTP, with the password and files readable on the way.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub tls: bool,
+}
+
+impl Default for FtpServer {
+    fn default() -> Self {
+        Self { port: default_ftp_port(), user: None, credential: None, tls: true }
+    }
+}
+
+impl FtpServer {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn default_ftp_port() -> u16 {
+    Protocol::Ftp.default_port()
+}
+
+fn default_telnet_port() -> u16 {
+    Protocol::Telnet.default_port()
+}
+
+fn is_default_telnet_port(port: &u16) -> bool {
+    *port == default_telnet_port()
 }
 
 /// A Jump Host: a machine signed in to on the way to a Host, typed in where it is used.
@@ -1035,7 +1111,9 @@ impl Library {
     /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
     /// 2: a Host's Sessions (`terminal`, `files`, and `opens = "sftp"`), which an older
     /// Komando would misread as a Host that always has a terminal.
-    pub const VERSION: DataVersion = 2;
+    /// 3: Telnet (`telnet`, `opens = "telnet"`) and FTP (`ftp`, `ftp_server`, `opens = "ftp"`),
+    /// which an older Komando can't read.
+    pub const VERSION: DataVersion = 3;
 
     /// The saved Hosts and Projects, or none on first run. A file that can't be read is kept
     /// aside (see [`Unreadable`]): saving over it would lose every Host.
@@ -1345,6 +1423,7 @@ impl Library {
         }
         for host in &mut self.hosts {
             [&mut host.rdp, &mut host.vnc].into_iter().flatten().for_each(|d| clear(&mut d.credential));
+            clear(&mut host.ftp_server.credential);
             host.jump_hosts.iter_mut().for_each(|j| clear(&mut j.credential));
         }
         for host in self.hosts.iter_mut().filter(|h| h.credential.own().is_some_and(|c| c == credential)) {
@@ -1794,6 +1873,20 @@ pub enum SavedTab {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// A Host's terminal over Telnet.
+    Telnet {
+        project: ProjectId,
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// A Host's files over FTP.
+    Ftp {
+        project: ProjectId,
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// A Local Shell, by name; `project` is `None` for a standalone one.
     Shell {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1819,7 +1912,8 @@ impl OpenTabs {
     pub const FILE: &'static str = "tabs.toml";
     /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
     /// 2: Files tabs (`kind = "files"`), which an older Komando can't read.
-    pub const VERSION: DataVersion = 2;
+    /// 3: Telnet and FTP tabs (`kind = "telnet"`, `kind = "ftp"`).
+    pub const VERSION: DataVersion = 3;
 
     /// The tabs last saved; none when the file is missing. A file that can't be read is kept
     /// aside (see [`Unreadable`]) rather than silently replaced by the next save.
@@ -2569,6 +2663,68 @@ mod tests {
     }
 
     #[test]
+    fn telnet_is_off_until_switched_on_and_keeps_its_port() {
+        let mut host = host(None, None, None);
+        assert!(!host.offers(Protocol::Telnet));
+        let text = toml::to_string(&host).unwrap();
+        assert!(!text.contains("telnet"), "nothing written while it is the default: {text}");
+        host.telnet = true;
+        host.telnet_port = 2323;
+        host.terminal = false;
+        host.files = false;
+        host.opens = Protocol::Telnet;
+        let loaded: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
+        assert_eq!(loaded.sessions(), vec![Protocol::Telnet]);
+        assert_eq!((loaded.opens_with(), loaded.telnet_port), (Protocol::Telnet, 2323));
+        // Switched off, its port stays for switching it back on.
+        host.telnet = false;
+        host.terminal = true;
+        let loaded: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
+        assert_eq!((loaded.opens_with(), loaded.telnet_port), (Protocol::Ssh, 2323));
+    }
+
+    #[test]
+    fn telnet_tabs_are_remembered() {
+        let tabs = OpenTabs {
+            tabs: vec![SavedTab::Telnet { project: "p1".into(), host: "h1".into(), name: Some("console".into()) }],
+            active: Some(0),
+        };
+        let text = toml::to_string(&tabs).unwrap();
+        assert!(text.contains("kind = \"telnet\""), "{text}");
+        assert_eq!(toml::from_str::<OpenTabs>(&text).unwrap(), tabs);
+    }
+
+    #[test]
+    fn ftp_is_off_until_switched_on_and_keeps_its_settings() {
+        let mut host = host(None, None, None);
+        assert!(!host.offers(Protocol::Ftp));
+        assert!(host.ftp_server.tls, "TLS is required unless switched off");
+        let text = toml::to_string(&host).unwrap();
+        assert!(!text.contains("ftp"), "nothing written while it is the default: {text}");
+        host.ftp = true;
+        host.ftp_server = FtpServer { port: 2121, user: Some("backup".into()), credential: Some("ftp-secret".into()), tls: false };
+        host.terminal = false;
+        host.files = false;
+        host.opens = Protocol::Ftp;
+        let loaded: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
+        assert_eq!(loaded.sessions(), vec![Protocol::Ftp]);
+        assert_eq!((loaded.opens_with(), &loaded.ftp_server), (Protocol::Ftp, &host.ftp_server));
+        // Switched off, its settings stay for switching it back on.
+        host.ftp = false;
+        host.terminal = true;
+        let loaded: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
+        assert_eq!((loaded.opens_with(), &loaded.ftp_server), (Protocol::Ssh, &host.ftp_server));
+    }
+
+    #[test]
+    fn ftp_tabs_are_remembered() {
+        let tabs = OpenTabs { tabs: vec![SavedTab::Ftp { project: "p1".into(), host: "h1".into(), name: None }], active: Some(0) };
+        let text = toml::to_string(&tabs).unwrap();
+        assert!(text.contains("kind = \"ftp\""), "{text}");
+        assert_eq!(toml::from_str::<OpenTabs>(&text).unwrap(), tabs);
+    }
+
+    #[test]
     fn a_remote_desktop_is_offered_once_it_is_set_up() {
         let mut host = Host::new("win-build", "10.0.4.21");
         assert!(!host.offers(Protocol::Rdp), "switched on, but without settings");
@@ -2674,6 +2830,10 @@ mod tests {
             vnc_enabled: true,
             terminal: true,
             files: true,
+            telnet: false,
+            telnet_port: 23,
+            ftp: false,
+            ftp_server: FtpServer::default(),
             opens: Protocol::Ssh,
             highlight: true,
             clipboard: None,

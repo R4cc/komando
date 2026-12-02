@@ -44,6 +44,12 @@ impl Workspace {
                     format!("{user}{}:{}", r.address, r.port)
                 })
                 .unwrap_or_default(),
+            SessionKind::Telnet { host_id } => self
+                .library
+                .host(host_id)
+                .map(|h| format!("{}:{}", h.address, h.telnet_port))
+                .unwrap_or_default(),
+            SessionKind::Ftp { host_id } => self.ftp_target(host_id),
             SessionKind::Local { shell } => format!("Local · {}", shell.program),
             SessionKind::Serial { port, cable, saved } => {
                 format!("{} · {}", crate::serial::short_name(port), self.serial_config(saved.as_deref(), cable).summary())
@@ -62,7 +68,10 @@ impl Workspace {
         let id = entry.id();
         let live = entry.is_live();
         let failed = entry.failed();
-        let ssh = matches!(entry.kind(), SessionKind::Ssh { .. } | SessionKind::Files { .. } | SessionKind::Serial { .. });
+        let ssh = matches!(
+            entry.kind(),
+            SessionKind::Ssh { .. } | SessionKind::Files { .. } | SessionKind::Telnet { .. } | SessionKind::Ftp { .. } | SessionKind::Serial { .. }
+        );
         // The same signal bars for every connection; a Local Shell has none, only its dot.
         let indicator = match entry.kind() {
             SessionKind::Ssh { .. } | SessionKind::Files { .. } => {
@@ -71,6 +80,13 @@ impl Workspace {
             }
             SessionKind::Desktop { protocol, .. } => {
                 connection_indicator(entry.status(), None, protocol.label(), &target, cx.reduce_motion(), p).into_any_element()
+            }
+            SessionKind::Telnet { .. } => {
+                connection_indicator(entry.status(), None, "Telnet", &target, cx.reduce_motion(), p).into_any_element()
+            }
+            SessionKind::Ftp { host_id } => {
+                let label = if self.library.host(host_id).is_none_or(|h| h.ftp_server.tls) { "FTPS" } else { "FTP" };
+                connection_indicator(entry.status(), None, label, &target, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Local { .. } | SessionKind::Serial { .. } => status_dot(match entry.status() {
                 Status::Connecting => p.warning,
@@ -461,6 +477,8 @@ impl Workspace {
                 let another = live_main.contains(&protocol) && !protocol.is_desktop();
                 let label = match (another, protocol) {
                     (true, Protocol::Ssh) => "New terminal",
+                    (true, Protocol::Telnet) => "New Telnet tab",
+                    (true, Protocol::Ftp) => "New FTP tab",
                     (true, _) => "New files tab",
                     (false, _) => protocol.session_label(),
                 };
@@ -593,7 +611,9 @@ impl Workspace {
                 let area = window_width - ISLAND_GAP * 2. - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
                 let width = share.map_or(area, |share| (area - ISLAND_GAP) * share);
                 // "Terminal here" follows the Host's settings, edited while the files are open.
-                let terminal = entry.kind().host_id().and_then(|h| self.library.host(h)).is_some_and(|h| h.offers(Protocol::Ssh));
+                // An FTP server's folders aren't the SSH server's.
+                let terminal = matches!(entry.kind(), SessionKind::Files { .. })
+                    && entry.kind().host_id().and_then(|h| self.library.host(h)).is_some_and(|h| h.offers(Protocol::Ssh));
                 browser.update(cx, |b, _| {
                     b.width = width;
                     b.terminal = terminal;

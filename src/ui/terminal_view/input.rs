@@ -146,7 +146,10 @@ impl TerminalView {
     /// A question answered with its buttons (a Host Key, a multi-line paste) is open, and the
     /// terminal keeps the focus for its Enter and Escape.
     fn prompt_holds_keys(&self) -> bool {
-        matches!(self.prompt, Some(ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::ConfirmPaste { .. }))
+        matches!(
+            self.prompt,
+            Some(ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. } | ActivePrompt::ConfirmPaste { .. })
+        )
     }
 
     /// Paste `text`, asking first when it has several lines and that setting is on.

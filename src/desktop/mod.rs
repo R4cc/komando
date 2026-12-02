@@ -454,7 +454,7 @@ pub fn spawn(target: Target) -> Connection {
                         match target.protocol {
                             Protocol::Rdp => rdp::run(target, &mut link).await,
                             Protocol::Vnc => vnc::run(target, &mut link).await,
-                            Protocol::Ssh | Protocol::Sftp => Err(anyhow!("Not a remote desktop.")),
+                            Protocol::Ssh | Protocol::Sftp | Protocol::Telnet | Protocol::Ftp => Err(anyhow!("Not a remote desktop.")),
                         }
                     } => result,
                 }

@@ -45,14 +45,26 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.commit.outputs.commit }}
     env:
       TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ env.TAG }}
-          # Nothing here uses git after checkout: leave no token in .git/config for later steps.
+          # All of history, to check below that the tag is on main.
+          fetch-depth: 0
+          # Nothing here pushes: leave no token in .git/config for later steps.
           persist-credentials: false
+
+      # Releases are cut from main (AGENTS.md). The builds below check out this commit, not the
+      # tag: a tag moved while they run can't put other code into the downloads.
+      - name: Check the tag is on main
+        id: commit
+        run: |
+          commit=$(git rev-parse HEAD)
+          if ! git merge-base --is-ancestor "$commit" origin/main; then echo "::error::Tag '$TAG' ($commit) is not on main."; exit 1; fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Read version from tag
         id: version
@@ -79,12 +91,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-about@0.9.3
 
@@ -121,12 +135,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build
         run: cargo build --release --locked --timings
@@ -183,15 +199,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
           persist-credentials: false
 
       - name: Install build libraries
         run: sudo apt-get update && sudo apt-get install -y libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build
         run: cargo build --release --locked --timings
@@ -237,7 +255,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ env.TAG }}
+          ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
           persist-credentials: false
 
@@ -247,8 +265,10 @@ jobs:
         run: |
           xcrun metal --version || { xcodebuild -downloadComponent MetalToolchain && xcrun metal --version; }
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build
         run: cargo build --release --locked --timings

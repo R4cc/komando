@@ -146,6 +146,9 @@ impl ConnectLog {
     /// attempt erases them once it has signed in, and leaves for good when it disconnected and
     /// reconnected in their place (see `clear`).
     pub(crate) fn ended(&self, kind: LogKind, reason: &str) {
+        if !self.proxy.is_current() {
+            return;
+        }
         *self.last_end.lock().unwrap() = Some(Ended { kind, reason: reason.to_string(), at: chrono::Local::now() });
         {
             let mut term = self.term.lock();
@@ -163,6 +166,10 @@ impl ConnectLog {
     }
 
     pub(crate) fn line(&self, kind: LogKind, text: &str) {
+        // A closed or replaced attempt writes nothing more into the terminal.
+        if !self.proxy.is_current() {
+            return;
+        }
         let mut parser: Processor = Processor::new();
         parser.advance(&mut *self.term.lock(), note_line(Some(self.tag), kind, text).as_bytes());
         self.lines.fetch_add(1, Ordering::Relaxed);
@@ -173,6 +180,9 @@ impl ConnectLog {
     /// open shell's connection ended before, say for good when it dropped and when it came
     /// back, so the output shows where the reconnect happened.
     pub(crate) fn clear(&self) {
+        if !self.proxy.is_current() {
+            return;
+        }
         let lines = self.lines.swap(0, Ordering::Relaxed);
         let mut term = self.term.lock();
         let rows = rows_above_cursor(&*term, lines);
@@ -444,7 +454,7 @@ fn ciphers() -> &'static [russh::cipher::Name] {
 
 /// A TCP connection to `address:port`, trying each address it resolves to in turn, with a
 /// receive buffer of [`RECEIVE_BUFFER`].
-async fn open_tcp(address: &str, port: u16) -> std::io::Result<tokio::net::TcpStream> {
+pub(crate) async fn open_tcp(address: &str, port: u16) -> std::io::Result<tokio::net::TcpStream> {
     let mut last_error = None;
     for addr in tokio::net::lookup_host((address, port)).await? {
         let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
@@ -610,7 +620,11 @@ impl client::Handler for Client {
             if !path.exists() {
                 continue;
             }
-            match russh::keys::check_known_hosts_path(&self.host, self.port, key, path) {
+            // Komando's own list, unreadable, would make every Host look new: its key would be
+            // asked about as on a first connection, though one may be trusted there already.
+            let own = path == &self.known_hosts;
+            let readable = std::fs::File::open(path).map(drop);
+            match readable.map_err(russh::keys::Error::from).and_then(|()| russh::keys::check_known_hosts_path(&self.host, self.port, key, path)) {
                 Ok(true) => {
                     self.log.line(LogKind::Good, "Host key matches the trusted one");
                     if path != &self.known_hosts {
@@ -645,6 +659,14 @@ impl client::Handler for Client {
                     replace_known_host(&self.host, self.port, key, &self.known_hosts)?;
                     self.log.line(LogKind::Warn, "Old host key replaced: the new one is trusted from now on");
                     return Ok(true);
+                }
+                Err(err) if own => {
+                    self.log.line(LogKind::Fail, &format!("Komando's known_hosts couldn't be read: {err}"));
+                    return Err(anyhow!(
+                        "Komando's list of trusted host keys couldn't be read ({err}), so the key of {} can't be checked. Fix or remove {} and connect again.",
+                        self.host,
+                        path.display()
+                    ));
                 }
                 Err(err) => log::warn!("reading {}: {err}", path.display()),
             }
@@ -689,6 +711,15 @@ impl client::Handler for Client {
 /// Add `key` for `host:port` to Komando's known_hosts at `path`, which only the user may read
 /// on Linux and macOS: it lists every Host the user connects to.
 fn learn_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::Path) -> Result<()> {
+    let _writer = KNOWN_HOSTS_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    learn_known_host_locked(host, port, key, path)
+}
+
+/// Several Sessions can trust keys at the same time: each read, rewrite and append of
+/// Komando's known_hosts happens whole, or one could put back a key another just replaced.
+static KNOWN_HOSTS_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn learn_known_host_locked(host: &str, port: u16, key: &PublicKey, path: &std::path::Path) -> Result<()> {
     if let Some(dir) = path.parent() {
         crate::model::create_private_dir(dir)?;
     }
@@ -704,6 +735,7 @@ fn learn_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::Pa
 /// without touching that file.
 fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::Path) -> Result<()> {
     let host_port = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
+    let _writer = KNOWN_HOSTS_WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let existing = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -718,11 +750,13 @@ fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::
         kept.push_str(line);
         kept.push('\n');
     }
+    // The old key out and the new one in, in one write: stopped halfway, the host would look
+    // new on the next connection and its first-connection question would be asked again.
+    kept.push_str(&format!("{host_port} {}\n", key.to_openssh()?));
     if let Some(dir) = path.parent() {
         crate::model::create_private_dir(dir)?;
     }
     crate::model::write_atomic(path, kept.as_bytes())?;
-    learn_known_host(host, port, key, path)?;
     // An entry this could not recognize (a hashed host name) would still hold the old key.
     match russh::keys::check_known_hosts_path(host, port, key, path) {
         Ok(true) => Ok(()),
@@ -825,6 +859,10 @@ async fn run(
     let mut host_window = WINDOW;
     let remote_forwards = super::forward::RemoteForwards::default();
     for (index, hop) in target.hops.iter().enumerate() {
+        // Closed or replaced while signing in (commands are read once the shell is open).
+        if !proxy.is_current() {
+            return Ok(REPLACED.to_string());
+        }
         proxy.send(SessionEvent::Hop { index, step: HopStep::Reaching });
         match index {
             0 => log.line(LogKind::Step, &format!("Connecting to {}", describe(hop))),
@@ -907,13 +945,14 @@ async fn run(
             .await
             .ok_or_else(|| anyhow!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port))??;
         log.line(LogKind::Good, &format!("Signed in to {} as {user}", hop.name));
+        let at = super::SignedInAt { address: hop.address.clone(), port: hop.port };
         if remember_user {
-            proxy.send(SessionEvent::Remember { hop: index, what: Remembered::User(user.clone()) });
+            proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::User(user.clone()) });
         }
         if let Some(password) = &signed_in.password
             && signed_in.remember
         {
-            proxy.send(SessionEvent::Remember { hop: index, what: Remembered::Password(password.clone()) });
+            proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::Password(password.clone()) });
         }
         sudo = signed_in.password.map(|password| SudoPassword::new(user, password));
         proxy.send(SessionEvent::Hop { index, step: HopStep::Done });
@@ -942,6 +981,9 @@ async fn run(
                 handle.send_ping().await.is_ok() && !handle.is_closed()
             }
         }, move |latency| proxy.send(SessionEvent::Latency(latency))));
+    }
+    if !proxy.is_current() {
+        return Ok(REPLACED.to_string());
     }
     let result = if !target.files_only {
         // Dropped with the Session, which closes every listener and connection.
@@ -1073,6 +1115,11 @@ async fn shell(
                         Some(sudo) => show_watching_sudo(&mut output, term, proxy, sudo, bytes),
                         None => output.feed(term, proxy, bytes),
                     }
+                }
+                // The shell is the only request that asks for a reply: refused, nothing runs.
+                Some(ChannelMsg::Failure) => {
+                    output.flush(term, proxy);
+                    break "The server refused to start a shell.".to_string();
                 }
                 Some(ChannelMsg::ExitStatus { exit_status: code }) => exit_status = Some(code),
                 // The exit status may still follow the end of output; wait for Close.
@@ -1393,6 +1440,9 @@ struct PasswordState<'a> {
     saved: Option<&'a str>,
     /// The tick on "Remember", carried over from one question to the next.
     remember: bool,
+    /// A typed password may be remembered: not after a saved key, which it would replace in
+    /// the Vault (or, for a Project's key, override on the Host) when the server asks for both.
+    can_remember: bool,
     /// Why the last try failed, shown with the next question.
     last_error: Option<String>,
     /// A rejected saved password ends the method rather than asking for one: the SSH Agent's
@@ -1448,6 +1498,7 @@ async fn authenticate(
     let mut state = PasswordState {
         saved,
         remember: false,
+        can_remember: !matches!(secret, Some(Secret::PrivateKey { .. })),
         last_error: None,
         agent_next: false,
         signed_in: SignedIn { password: None, remember: false },
@@ -1522,7 +1573,8 @@ async fn authenticate(
             }
             continue;
         }
-        state.agent_next = agent.is_some();
+        // Only while the server still takes the keys the agent would offer.
+        state.agent_next = agent.is_some() && takes_key;
         let step = if interactive {
             keyboard_interactive(handle, user, address, &mut state, proxy, log).await?
         } else if methods.contains(&MethodKind::Password) || methods.is_empty() {
@@ -1678,7 +1730,7 @@ async fn password(
         match handle.authenticate_password(user, password.as_str()).await? {
             AuthResult::Success => {
                 state.signed_in.password = Some(password);
-                state.signed_in.remember = state.remember;
+                state.signed_in.remember = state.remember && state.can_remember;
                 return Ok(Step::Done);
             }
             AuthResult::Failure { remaining_methods, partial_success: true } => {
@@ -1790,27 +1842,31 @@ async fn keyboard_interactive(
 /// Keeps the password that signed in, for sudo and, if typed with "Remember" ticked, the vault.
 fn keep_password(state: &mut PasswordState<'_>, given: Option<(Zeroizing<String>, bool)>) {
     if let Some((password, typed)) = given {
-        state.signed_in.remember = typed && state.remember;
+        state.signed_in.remember = typed && state.remember && state.can_remember;
         state.signed_in.password = Some(password);
     }
 }
 
 async fn ask_password(user: &str, address: &str, state: &mut PasswordState<'_>, proxy: &EventProxy) -> Result<Zeroizing<String>> {
     let label = format!("Password for {user}@{address}");
-    let answer = ask(proxy, &state.clock, &label, true, Some(state.remember), state.last_error.take())
+    let remember = state.can_remember.then_some(state.remember);
+    let answer = ask(proxy, &state.clock, &label, true, remember, state.last_error.take())
         .await
         .ok_or_else(|| anyhow!(CANCELED))?;
-    state.remember = answer.remember;
+    state.remember = answer.remember && state.can_remember;
     Ok(answer.value)
 }
 
 /// A hidden question that asks for the password, which a saved password may answer. Servers
 /// word it "Password:", "Password for alice:", "alice@host's password:" and the like; a
-/// question for a code or a "passcode" is not one.
+/// question for a code or a "passcode" is not one, nor one for a one-time password or a new
+/// password.
 // Narrower than `password_prompt::mentions_password` on purpose: that one also counts "PIN" and
 // "passphrase", which ask for a code or a key's secret, and a saved password must not answer those.
 fn is_password_question(prompt: &str, echo: bool) -> bool {
-    !echo && prompt.to_lowercase().contains("password")
+    let prompt = prompt.to_lowercase();
+    const NOT_THE_PASSWORD: [&str; 7] = ["one-time", "one time", "otp", "token", "code", "new password", "verification"];
+    !echo && prompt.contains("password") && !NOT_THE_PASSWORD.iter().any(|word| prompt.contains(word))
 }
 
 /// The server's question as the prompt's label, with who it is for.
@@ -1825,6 +1881,20 @@ mod tests {
     use super::{MAX_WINDOW, WINDOW, window_for};
     use std::time::Duration;
     use crate::session::{EventProxy, GridSize, new_term, scrollback_text};
+
+    /// A saved password answers the server's password question, not one for a one-time
+    /// password, a code or a new password.
+    #[test]
+    fn only_the_password_question_gets_the_saved_password() {
+        use super::is_password_question;
+        for prompt in ["Password: ", "Password for alice@nas:", "alice@nas's password: ", "(current) UNIX password: "] {
+            assert!(is_password_question(prompt, false), "{prompt}");
+        }
+        for prompt in ["One-time password: ", "OTP password:", "Enter new password: ", "Retype new password: ", "Verification code:", "Token password:"] {
+            assert!(!is_password_question(prompt, false), "{prompt}");
+        }
+        assert!(!is_password_question("Password: ", true), "shown as typed: not a secret");
+    }
 
     #[test]
     fn blank_lines_before_the_first_output_are_left_out() {

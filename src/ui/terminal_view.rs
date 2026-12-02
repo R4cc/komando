@@ -178,7 +178,7 @@ pub enum TerminalEvent {
     Changed,
     /// Save a typed user name or password for the Host of hop `hop` (0 is the first Jump
     /// Host, or the Host itself when there are none).
-    Remember { hop: usize, what: Remembered },
+    Remember { hop: usize, at: crate::session::SignedInAt, what: Remembered },
     Reconnect,
     /// Open the host form for the Host of hop `hop`, or with [`THE_HOST`] the Host itself
     /// whatever its route.
@@ -211,6 +211,7 @@ enum ActivePrompt {
         openssh: bool,
         reply: Option<oneshot::Sender<bool>>,
     },
+    Certificate { fingerprint: String, previous: Option<String>, reply: Option<oneshot::Sender<bool>> },
     Input {
         label: String,
         secret: bool,
@@ -754,6 +755,7 @@ impl TerminalView {
         if let Some(sink) = self.sink.take() {
             sink.close();
         }
+        self.end_attempt();
     }
 
     /// End the connection for a new one in this terminal (see `InputSink::replace`).
@@ -761,6 +763,28 @@ impl TerminalView {
         if let Some(sink) = self.sink.take() {
             sink.replace();
         }
+        self.end_attempt();
+    }
+
+    /// The connection attempt is over, though it may still be signing in: what it sends is no
+    /// longer heard, and a question it asked can't be answered (dropped, it reads as canceled).
+    fn end_attempt(&mut self) {
+        self.proxy.end_attempt();
+        // A paste or copy waiting to be confirmed was asked about the old connection: confirmed
+        // later, it would go to whatever the new one runs, or copy what the old one sent.
+        if matches!(
+            self.prompt,
+            Some(
+                ActivePrompt::Input { .. }
+                    | ActivePrompt::HostKey { .. }
+                    | ActivePrompt::HostKeyChanged { .. }
+                    | ActivePrompt::Certificate { .. }
+                    | ActivePrompt::ConfirmPaste { .. }
+            )
+        ) {
+            self.prompt = None;
+        }
+        self.clipboard_ask = None;
     }
 
     /// Set the status from outside (connect, close) and tell the workspace, which keeps its
@@ -793,7 +817,8 @@ impl TerminalView {
 }
 
 /// How the clipboard question describes `text`: its size ("12 characters", "3 lines"), and its
-/// start on one line, with line breaks shown as ⏎.
+/// start on one line, with line breaks shown as ⏎ and other control characters as their
+/// symbols (␍, ␛): pasted, a carriage return runs what comes before it, so it must show.
 fn clipboard_preview(text: &str) -> (String, String) {
     let lines = text.lines().count();
     let summary = if lines > 1 {
@@ -801,7 +826,14 @@ fn clipboard_preview(text: &str) -> (String, String) {
     } else {
         crate::ui::widgets::plural(text.chars().count(), "character")
     };
-    let preview: String = text.chars().take(200).map(|c| if c == '\n' { '⏎' } else if c.is_control() { ' ' } else { c }).collect();
+    let symbol = |c: char| match c {
+        '\n' => '⏎',
+        '\u{7f}' => '␡',
+        c if (c as u32) < 0x20 => char::from_u32(0x2400 + c as u32).unwrap_or('�'),
+        c if c.is_control() => '�',
+        c => c,
+    };
+    let preview: String = text.chars().take(200).map(symbol).collect();
     (summary, preview)
 }
 
@@ -1272,13 +1304,13 @@ impl Render for TerminalView {
     }
 }
 
-/// Pasted text as one line: each line break, of any kind, becomes a space.
 /// How many lines a paste sends, counted as the shell will see them: `paste_bytes` sends a
 /// bare CR as Enter too, not only LF and CRLF.
 fn pasted_lines(text: &str) -> usize {
     text.trim_end_matches(['\r', '\n']).replace("\r\n", "\n").split(['\r', '\n']).count()
 }
 
+/// Pasted text as one line: each line break, of any kind, becomes a space.
 fn one_line(text: &str) -> String {
     text.trim_end_matches(['\r', '\n']).replace("\r\n", " ").replace(['\r', '\n'], " ")
 }

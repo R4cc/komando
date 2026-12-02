@@ -6,6 +6,90 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-02
+
+### Added
+
+- **Telnet**, for switches, routers and other devices without SSH. Switch it on in **Edit host… →
+  Sessions**, with its port if it isn't 23. It opens as a **Telnet** tab of the host, and you sign
+  in at the device's own prompt. Komando sends the window size as you resize it, and the tab's
+  right-click menu has **Send break** for console servers. Telnet connects directly, not through
+  jump hosts, and is unencrypted.
+- **FTP**, for NAS boxes, web hosting and devices without SSH. Switch it on in **Edit host… →
+  Sessions** and it opens as an **FTP** tab of the host, in the same file browser as SFTP: upload,
+  download, rename, copy, move and delete files and folders. Komando requires TLS (explicit FTPS)
+  unless you switch **Require TLS** off for a server without it. A self-signed certificate is
+  shown to you once, and remembered when you trust it. The FTP user and password are the host's
+  own, saved in your vault or asked when connecting; `anonymous` needs no password. FTP connects
+  directly, not through jump hosts.
+- **Import** brings Telnet sessions over from MobaXterm and Telnet profiles from Tabby, and FTP
+  sessions from MobaXterm.
+
+### Changed
+
+- Updated dependencies.
+
+### Fixed
+
+- Reconnecting or disconnecting while a connection was still signing in no longer lets the old
+  attempt change the new one's status, questions or connection log.
+- Remembering the password for a server that asks for a key and then a password replaced the
+  saved key in your vault. Komando no longer offers to remember it after a saved key.
+- A saved password was sent to questions such as "One-time password:", and a one-time code could
+  be saved as the password.
+- With an SSH agent set up, a host that only takes passwords stopped at "Authentication failed."
+  after a rejected saved password, instead of asking for the password.
+- A startup command that waits for text could be typed into a password prompt that came right
+  after that text.
+- A server that refuses to start a shell now ends the session and says so, instead of showing an
+  empty terminal as connected.
+- Two tabs trusting changed host keys at the same time could undo one of the changes.
+- A local shell that exits at once no longer stays shown as connected, and its exit code is kept.
+- Deleting a host left its Files tabs connected.
+- After cables moved to other ports, clicking a serial port could show another cable's console.
+- Replacing a folder on the server with a local folder that has unreadable parts is refused
+  instead of losing what the server had there.
+- A download could be reported complete when writing its end to the disk failed, and could
+  replace a link of the same name that led nowhere.
+- After a folder upload failed, later uploads in that tab could wait forever.
+- A file operation that finished while another folder was loading showed the previous folder
+  again.
+- Clicking a host again while the vault unlock was open opened it twice, and reconnecting a
+  remote desktop twice connected it twice.
+- Restored tabs, and tabs waiting for the vault, opened session types their host no longer
+  offers.
+
+### Security
+
+- Double-clicking a file the server calls a program, script, shortcut or installer (or one that
+  is executable, on Linux and macOS) shows it in its folder instead of running it.
+- **Terminal here** refuses a folder whose name holds control characters, which a server could
+  use to type a command of its own into the terminal.
+- On a server whose login shell is fish, a name ending in a backslash could make copying, moving
+  or cleaning up after an upload act on another path.
+- Entries of a server's folder listing whose names hold `/` are left out: deleting one could
+  reach outside the folder.
+- Passwords and keys copied from the vault are kept out of Windows Clipboard History and cloud
+  clipboard sync, where the 30-second clearing didn't reach them.
+- A key pressed after the vault's auto-lock time, but before it locked, kept the vault unlocked.
+- A user name or password remembered while signing in or unlocking the vault is saved only if
+  that place in the route still leads to the server it was typed for. Removing or reordering jump
+  hosts meanwhile could save it for another server, which would be sent it next time.
+- Host certificates that name no host are refused, as in OpenSSH 10.3, and an `@revoked` line
+  holding a certificate revokes its key.
+- Replacing a changed host key is one write, so Komando stopping halfway can't make the host look
+  new. If Komando's list of trusted host keys can't be read, the connection stops instead of
+  asking about the key as on a first connection.
+- With agent forwarding, a server can list your agent's keys and sign with them, but no longer
+  add, remove or lock keys in it.
+- Hosts imported into an existing project that forwards the SSH agent don't forward it unless
+  the imported file says so. Startup commands with control characters are left out of Tabby and
+  MobaXterm imports too, as they are from Project Files.
+- A program in a terminal can no longer make Komando hold its title thousands of times over,
+  change the text of a clipboard question while it is shown, or add a command you never typed
+  to Command History. The clipboard question shows control characters, and a paste or copy
+  waiting for an answer is dropped when the session reconnects.
+
 ## [0.10.0] - 2026-12-02
 
 ### Added
@@ -2526,7 +2610,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/R4cc/komando/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/R4cc/komando/compare/v0.9.11...v0.10.0
 [0.9.11]: https://github.com/R4cc/komando/compare/v0.9.10...v0.9.11
 [0.9.10]: https://github.com/R4cc/komando/compare/v0.9.9...v0.9.10

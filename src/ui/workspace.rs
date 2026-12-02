@@ -163,6 +163,10 @@ enum SessionKind {
     Local { shell: LocalShell },
     /// A Host's files over SFTP, on a connection of its own without a shell.
     Files { host_id: String },
+    /// A Host's terminal over Telnet (ADR 0022).
+    Telnet { host_id: String },
+    /// A Host's files over FTP or FTPS (ADR 0023), shown like a Files Session's.
+    Ftp { host_id: String },
     /// A Host's Remote Desktop over RDP or VNC.
     Desktop { host_id: String, protocol: Protocol },
     /// A terminal on a Serial Port of this PC (ADR 0021): the port it opened ("COM3",
@@ -177,6 +181,8 @@ impl SessionKind {
         match self {
             SessionKind::Ssh { .. } | SessionKind::Local { .. } | SessionKind::Serial { .. } => Protocol::Ssh,
             SessionKind::Files { .. } => Protocol::Sftp,
+            SessionKind::Telnet { .. } => Protocol::Telnet,
+            SessionKind::Ftp { .. } => Protocol::Ftp,
             SessionKind::Desktop { protocol, .. } => *protocol,
         }
     }
@@ -184,7 +190,11 @@ impl SessionKind {
     /// The Host it connects to; `None` for a Local Shell or a Serial Port.
     fn host_id(&self) -> Option<&str> {
         match self {
-            SessionKind::Ssh { host_id } | SessionKind::Files { host_id } | SessionKind::Desktop { host_id, .. } => Some(host_id),
+            SessionKind::Ssh { host_id }
+            | SessionKind::Files { host_id }
+            | SessionKind::Telnet { host_id }
+            | SessionKind::Ftp { host_id }
+            | SessionKind::Desktop { host_id, .. } => Some(host_id),
             SessionKind::Local { .. } | SessionKind::Serial { .. } => None,
         }
     }
@@ -427,7 +437,8 @@ enum ConfirmAction {
 
 /// What waits for the Vault: done once the master password is entered.
 enum Pending {
-    /// Open a Host's terminal (`Protocol::Ssh`) or its files (`Protocol::Sftp`).
+    /// Open a Host's terminal (`Protocol::Ssh`), its files (`Protocol::Sftp`) or its FTP
+    /// Session (`Protocol::Ftp`).
     Open { project_id: String, host_id: String, protocol: Protocol },
     /// Reconnect a dropped SSH Session that signs in with a saved Credential.
     Reconnect { session: usize },
@@ -435,7 +446,7 @@ enum Pending {
     Desktop { session: usize },
     /// Save a Remote Desktop's password typed in with "Remember" ticked.
     SaveDesktop { host_id: String, protocol: Protocol, user: Option<String>, password: zeroize::Zeroizing<String> },
-    Save { session: usize, hop: usize, password: zeroize::Zeroizing<String> },
+    Save { session: usize, hop: usize, at: session::SignedInAt, password: zeroize::Zeroizing<String> },
     /// Save the open host or project form, which imports a key file into the Vault.
     Form,
 }
@@ -994,6 +1005,11 @@ impl Render for Workspace {
             .bg(p.background)
             .text_color(p.text)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // A key pressed after the auto-lock time, before the timer noticed, doesn't
+                // keep the Vault open: it locks first.
+                if this.idle_past_auto_lock() {
+                    this.lock_vault(cx);
+                }
                 this.last_activity = SystemTime::now();
                 if event.keystroke.key == "escape" && this.unlock_focused(window, cx) {
                     this.skip_unlock(window, cx);

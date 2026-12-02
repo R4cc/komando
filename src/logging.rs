@@ -69,6 +69,9 @@ impl Log for FileLogger {
         // Other crates (gpui, russh) only log warnings and errors unless KOMANDO_LOG asks for more,
         // so their chatter can't grow the file during a long session.
         let level = if metadata.target().starts_with("komando") { self.level } else { self.others };
+        // suppaftp traces every command it sends, `PASS` with the password among them: a log
+        // collected for a bug report must not carry it.
+        let level = if metadata.target().starts_with("suppaftp") { level.min(LevelFilter::Debug) } else { level };
         metadata.level() <= level
     }
 
@@ -194,6 +197,16 @@ mod tests {
         log.flush();
         assert_eq!(fs::read(&path).unwrap(), vec![b'c'; 80]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ftp_commands_stay_out_of_a_trace_log() {
+        let logger = FileLogger { file: Mutex::new(None), level: LevelFilter::Trace, others: LevelFilter::Trace };
+        let at = |level, target| logger.enabled(&Metadata::builder().level(level).target(target).build());
+        assert!(!at(log::Level::Trace, "suppaftp::async_ftp::tokio_ftp::control"), "it traces PASS with the password");
+        assert!(at(log::Level::Debug, "suppaftp::async_ftp"));
+        assert!(at(log::Level::Trace, "russh::client"));
+        assert!(at(log::Level::Trace, "komando::session"));
     }
 
     #[test]

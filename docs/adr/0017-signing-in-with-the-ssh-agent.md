@@ -53,7 +53,10 @@ Off by default. A Project Default, which each Host takes, switches on or off for
 form warns that root on the server can use the forwarded keys while the Session is connected.
 It is forwarded to the Host only, never to its Jump Hosts. Komando asks for it on the shell's
 channel (`auth-agent-req@openssh.com`), carries each agent channel the server opens to the local
-agent, and refuses agent channels on any connection it didn't ask for.
+agent, and refuses agent channels on any connection it didn't ask for. A forwarded channel may
+list keys, sign, and use the `session-bind@openssh.com` and `query` extensions; Komando answers
+anything else (adding, removing or locking keys) with a failure itself, so a server can't empty
+or lock the agent every other SSH program here uses.
 
 ## Consequences
 
@@ -63,7 +66,9 @@ agent, and refuses agent channels on any connection it didn't ask for.
   file has keys of their own.
 - Settings → Import takes `ForwardAgent yes` and `IdentityAgent none` from `~/.ssh/config`, and
   Tabby's agent forwarding. Another `IdentityAgent` path is listed as left out. The review shows
-  a host that comes over with Agent Forwarding on, with the same warning as the forms.
+  a host that comes over with Agent Forwarding on, with the same warning as the forms. A host
+  whose source doesn't say, imported into a Project that already exists and forwards, is set
+  not to forward: the review doesn't show that Project's setting.
 - On Windows, forwarded requests go to whichever of the OpenSSH agent and Pageant has keys, as
   signing in does. If both have keys, Pageant's aren't used.
 - The tests run an in-process agent on a Unix socket. Pageant and the Windows pipe are only

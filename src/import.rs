@@ -52,8 +52,9 @@ pub struct FoundGroup {
 pub struct FoundHost {
     pub name: String,
     pub address: String,
-    /// The session's protocol, port and user. Desktop sessions become a Host that opens its
-    /// Remote Desktop; these are not its SSH port or SSH user.
+    /// The session's protocol, port and user. Desktop, Telnet and FTP sessions become a Host
+    /// that opens its Remote Desktop, Telnet terminal or FTP Session; these are not its SSH
+    /// port or SSH user.
     pub protocol: Protocol,
     pub port: u16,
     pub user: Option<String>,
@@ -159,9 +160,11 @@ struct Fingerprint {
 impl Fingerprint {
     fn found(host: &FoundHost) -> Self {
         let ssh = host.protocol.is_ssh();
+        // A Telnet device signs in at its own prompt: its user isn't kept (see `apply`).
+        let user = host.user.as_deref().filter(|_| host.protocol != Protocol::Telnet);
         Self {
             name: host.name.trim().to_lowercase(),
-            login: Login::new(host.protocol, &host.address, host.port, host.user.as_deref()),
+            login: Login::new(host.protocol, &host.address, host.port, user),
             jump_hosts: host.jump_hosts.as_ref().filter(|_| ssh).map(|route| route.iter().map(without_credential).collect()),
             startup_commands: host.startup_commands.clone().filter(|_| ssh),
         }
@@ -223,6 +226,22 @@ pub fn plan(found: &Found, library: &Library) -> Plan {
                         startup_commands: None,
                     });
                 }
+                if host.telnet {
+                    prints.push(Fingerprint {
+                        name: name.clone(),
+                        login: Login::new(Protocol::Telnet, &host.address, host.telnet_port, None),
+                        jump_hosts: None,
+                        startup_commands: None,
+                    });
+                }
+                if host.ftp {
+                    prints.push(Fingerprint {
+                        name: name.clone(),
+                        login: Login::new(Protocol::Ftp, &host.address, host.ftp_server.port, host.ftp_server.user.as_deref()),
+                        jump_hosts: None,
+                        startup_commands: None,
+                    });
+                }
                 prints.into_iter().map(move |print| (print, host.name.as_str(), project.name.as_str()))
             })
         })
@@ -276,7 +295,9 @@ pub struct Applied {
 /// preset color not yet used. A host whose user is its Project's default user takes it from
 /// the Project; otherwise it gets its own, and one without a user in a group with one is
 /// asked for it. Desktop sessions instead configure a Remote Desktop with its own port and
-/// account, opening that protocol by default and leaving SSH sign-in unset. A host with known Jump Hosts, Startup Commands
+/// account, opening that protocol by default and leaving SSH sign-in unset. Telnet sessions
+/// become a Host that offers only its Telnet terminal, on the session's port and without a
+/// user, since the device asks for it. A host with known Jump Hosts, Startup Commands
 /// or Port Forwards
 /// takes the Project's when they start its own list and gets the rest as its own; otherwise
 /// it switches the Project's off and gets the whole list, so it reaches its machine the same
@@ -302,6 +323,7 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
             // An earlier group of the same name made it in this import.
             Target::New => library.projects.iter().position(|p| same_name(&p.name, &group.name)),
         };
+        let joins_existing = existing.is_some();
         let index = match existing {
             Some(index) => {
                 let id = library.projects[index].id.clone();
@@ -344,6 +366,28 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
                 if project_has_credential {
                     host.credential = Inherited::Off;
                 }
+            } else if found.protocol == Protocol::Telnet {
+                // A device without SSH: its Telnet terminal is all it offers. It signs in at its
+                // own prompt, so no user or Credential is kept.
+                host.telnet = true;
+                host.telnet_port = found.port;
+                host.terminal = false;
+                host.files = false;
+                host.opens = Protocol::Telnet;
+                host.user = Inherited::Off;
+                host.credential = Inherited::Off;
+            } else if found.protocol == Protocol::Ftp {
+                // A file server: its FTP Session is all it offers, with the session's account.
+                // TLS stays required (Komando's default) until switched off for a server
+                // without it.
+                host.ftp = true;
+                host.ftp_server.port = found.port;
+                host.ftp_server.user = found.user.clone();
+                host.terminal = false;
+                host.files = false;
+                host.opens = Protocol::Ftp;
+                host.user = Inherited::Off;
+                host.credential = Inherited::Off;
             } else {
                 let desktop = Desktop {
                     port: found.port,
@@ -353,7 +397,7 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
                 match found.protocol {
                     Protocol::Rdp => host.rdp = Some(desktop),
                     Protocol::Vnc => host.vnc = Some(desktop),
-                    Protocol::Ssh | Protocol::Sftp => unreachable!(),
+                    Protocol::Ssh | Protocol::Sftp | Protocol::Telnet | Protocol::Ftp => unreachable!(),
                 }
                 host.opens = found.protocol;
                 // Desktop users and passwords are independent of SSH and Project defaults.
@@ -374,10 +418,14 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
             }
             if found.protocol.is_ssh() {
                 // On for the Host itself, whatever its Project says. Off for the Host itself
-                // when its Project forwards, as the file says; left to the Project otherwise.
+                // when its Project forwards, as the file says, and also when the file doesn't
+                // say and the Project was already there: the review doesn't show that Project's
+                // "on", and a host from someone else's file mustn't get this computer's keys
+                // unasked. Left to the Project otherwise.
                 host.forward_agent = match found.forward_agent {
                     Some(true) => Some(true),
                     Some(false) if project_forwards_agent => Some(false),
+                    None if joins_existing && project_forwards_agent => Some(false),
                     _ => None,
                 };
                 if found.agent_off {
@@ -629,6 +677,37 @@ mod tests {
     }
 
     #[test]
+    fn telnet_sessions_become_hosts_that_offer_only_telnet() {
+        let found = mobaxterm::parse("[Bookmarks]\nSubRep=Atlas\ncore-sw=#98#1%switch.lan%2323%\n").unwrap();
+        let mut lib = library();
+        lib.projects[0].credential = Some("project-secret".into());
+        let planned = plan(&found, &lib);
+        assert_eq!(apply(&found, &planned, &all(&found), &mut lib).hosts, 1);
+        let host = lib.hosts.iter().find(|h| h.name == "core-sw").unwrap();
+        assert_eq!(host.sessions(), [Protocol::Telnet]);
+        assert_eq!((host.opens_with(), host.telnet_port, host.port), (Protocol::Telnet, 2323, 22));
+        assert_eq!((host.user.clone(), host.credential.clone()), (Inherited::Off, Inherited::Off));
+        let repeated = plan(&found, &lib);
+        assert!(repeated.groups[0].hosts.iter().all(Duplicate::is_duplicate), "re-importing finds the saved Telnet host");
+    }
+
+    #[test]
+    fn ftp_sessions_become_hosts_that_offer_only_ftp() {
+        let found = mobaxterm::parse("[Bookmarks]\nSubRep=Atlas\nnas=#130#6%nas.lan%2121%backup%\n").unwrap();
+        let mut lib = library();
+        lib.projects[0].credential = Some("project-secret".into());
+        let planned = plan(&found, &lib);
+        assert_eq!(apply(&found, &planned, &all(&found), &mut lib).hosts, 1);
+        let host = lib.hosts.iter().find(|h| h.name == "nas").unwrap();
+        assert_eq!(host.sessions(), [Protocol::Ftp]);
+        assert_eq!((host.opens_with(), host.ftp_server.port, host.ftp_server.user.as_deref()), (Protocol::Ftp, 2121, Some("backup")));
+        assert!(host.ftp_server.tls, "TLS stays required");
+        assert_eq!((host.user.clone(), host.credential.clone()), (Inherited::Off, Inherited::Off));
+        let repeated = plan(&found, &lib);
+        assert!(repeated.groups[0].hosts.iter().all(Duplicate::is_duplicate), "re-importing finds the saved FTP host");
+    }
+
+    #[test]
     fn agent_forwarding_turned_off_in_the_file_stays_off_in_a_project_that_forwards() {
         let found = Found {
             groups: vec![
@@ -657,7 +736,7 @@ mod tests {
         // `ForwardAgent no` used to come over as unsaid, and the Project's "on" applied.
         assert_eq!(forwards("bastion"), (Some(false), false));
         assert_eq!(forwards("web"), (Some(true), true));
-        assert_eq!(forwards("db"), (None, true), "unsaid: left to the Project");
+        assert_eq!(forwards("db"), (Some(false), false), "unsaid: off, not this Project's unshown \"on\"");
         // A new Project takes the file's Agent Forwarding.
         assert_eq!(forwards("api"), (None, true));
     }

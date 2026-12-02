@@ -28,7 +28,10 @@ impl TerminalView {
                 } else {
                     crate::session::drop_blank_scrollback(&mut *self.term.lock());
                 }
-                if self.startup.waiting() && !self.startup.next_waits() && !self.is_disconnected() && self.status == Status::Connected {
+                // A command whose text appeared, paused at a password question, goes once the
+                // shell is quiet again too.
+                let ready = !self.startup.next_waits() || self.startup.watching.is_none();
+                if self.startup.waiting() && ready && !self.is_disconnected() && self.status == Status::Connected {
                     self.schedule_startup(STARTUP_QUIET, window, cx);
                 }
                 self.search_output(cx);
@@ -56,7 +59,10 @@ impl TerminalView {
                     match &self.status {
                         Status::Disconnected(reason) => {
                             // A pending question can no longer be answered.
-                            if matches!(self.prompt, Some(ActivePrompt::Input { .. } | ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. })) {
+                            if matches!(
+                                self.prompt,
+                                Some(ActivePrompt::Input { .. } | ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. })
+                            ) {
                                 self.prompt = None;
                             }
                             self.startup = StartupCommands::default();
@@ -131,7 +137,7 @@ impl TerminalView {
                 }
             }
             SessionEvent::Prompt(prompt) => self.show_prompt(prompt, window, cx),
-            SessionEvent::Remember { hop, what } => cx.emit(TerminalEvent::Remember { hop, what }),
+            SessionEvent::Remember { hop, at, what } => cx.emit(TerminalEvent::Remember { hop, at, what }),
             SessionEvent::ClipboardStore(text) => self.clipboard_store(text, cx),
             SessionEvent::Appeared(id) => {
                 if self.startup.watching == Some(id) {
@@ -150,6 +156,7 @@ impl TerminalView {
             Prompt::HostKeyChanged { fingerprint, previous, algorithm, openssh, reply } => {
                 ActivePrompt::HostKeyChanged { fingerprint, previous, algorithm, openssh, reply: Some(reply) }
             }
+            Prompt::Certificate { fingerprint, previous, reply } => ActivePrompt::Certificate { fingerprint, previous, reply: Some(reply) },
             Prompt::Input { label, secret, remember, error, reply } => {
                 let input = cx.new(|cx| InputState::new(window, cx).masked(secret).placeholder(label.clone()));
                 let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
@@ -207,7 +214,8 @@ impl TerminalView {
 
     /// Answer a host key question: trust a new host's key, or replace a changed one.
     pub(super) fn answer_host_key(&mut self, trust: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ActivePrompt::HostKey { reply, .. } | ActivePrompt::HostKeyChanged { reply, .. }) = self.prompt.as_mut()
+        if let Some(ActivePrompt::HostKey { reply, .. } | ActivePrompt::HostKeyChanged { reply, .. } | ActivePrompt::Certificate { reply, .. }) =
+            self.prompt.as_mut()
             && let Some(reply) = reply.take()
         {
             let _ = reply.send(trust);
@@ -243,22 +251,20 @@ impl TerminalView {
         if !self.startup.waiting() || self.status != Status::Connected {
             return;
         }
-        if self.startup.next_waits() {
-            // Typed once its text appears, whatever the shell does in between.
-            if self.startup.watching.is_some() {
-                return;
-            }
-        } else {
-            let cursor_line = {
-                let term = self.term.lock();
-                let grid = term.grid();
-                let row = &grid[grid.cursor.point.line];
-                (0..term.columns()).map(|c| row[Column(c)].c).collect::<String>()
-            };
-            if asks_for_password(&cursor_line) {
-                self.startup.paused = true;
-                return;
-            }
+        // Typed once its text appears, whatever the shell does in between.
+        if self.startup.next_waits() && self.startup.watching.is_some() {
+            return;
+        }
+        // Never as the answer to a password question, which may follow the text waited for too.
+        let cursor_line = {
+            let term = self.term.lock();
+            let grid = term.grid();
+            let row = &grid[grid.cursor.point.line];
+            (0..term.columns()).map(|c| row[Column(c)].c).collect::<String>()
+        };
+        if asks_for_password(&cursor_line) {
+            self.startup.paused = true;
+            return;
         }
         let Some(next) = self.startup.queue.pop_front() else { return };
         // Before typing, so the output that follows can't come before the watch.

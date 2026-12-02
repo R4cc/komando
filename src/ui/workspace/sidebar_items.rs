@@ -451,6 +451,8 @@ impl Workspace {
         let in_split = self.sessions.in_split(id);
         let sidebar_focus = self.nav.focus.clone();
         let serial = session.filter(|s| matches!(s.kind(), SessionKind::Serial { .. })).and_then(|s| self.serial_menu_items(s.item(), cx));
+        // Telnet's break, which a console server passes on to the device as a serial line's.
+        let telnet_break = session.is_some_and(|s| matches!(s.kind(), SessionKind::Telnet { .. }) && matches!(s.status(), Status::Connected));
         move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let mut menu = menu.action_context(sidebar_focus.clone());
             if let Some((project, host)) = files.clone() {
@@ -477,6 +479,9 @@ impl Workspace {
             };
             if let Some(serial) = &serial {
                 menu = serial(menu, window, cx);
+            }
+            if telnet_break {
+                menu = menu.separator().item(menu_item("Send break", Some("zap"), &ws, move |this, _, cx| this.send_break(id, cx)));
             }
             if desktop.is_some() {
                 menu = menu.separator().item(if own_window {

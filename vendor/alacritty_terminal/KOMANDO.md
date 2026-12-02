@@ -241,6 +241,14 @@ only when there is one. Komando copies through it for a selection and, for rows 
 for Copy output; `a_wrapped_wide_character_is_copied_from_the_next_line` here and Komando's
 `copying_a_row_that_wraps_a_wide_character` cover both. Found by Komando's fuzzer.
 
+## Titles kept short
+
+A title comes from an OSC, which vte takes up to 4 MiB long, and `CSI 22 t` pushes a copy of
+the current title onto a stack 4,096 deep: a program printing one long title and pushing it
+again and again would make the terminal hold 16 GiB. `Term::set_title` now keeps the first
+1,024 characters (`TITLE_MAX_CHARS`), so the stack holds at most a few MiB. Komando's
+`a_long_title_is_cut_short_and_its_copies_stay_small` covers it.
+
 ## Updating alacritty_terminal
 
 Copy the new release's crate source over this folder (leaving out `Cargo.lock`, `.cargo-ok`,

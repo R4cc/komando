@@ -43,7 +43,9 @@ pub fn parse(text: &str) -> Vec<Authority> {
 /// The keys of the `@revoked` lines of a known_hosts file (`@revoked * ssh-ed25519 AAAA…`),
 /// as OpenSSH reads them: such a key is never accepted. Komando refuses it for every host,
 /// whatever hosts the line names, as a host key, as a host certificate's key and as the
-/// authority that signed one. Lines that don't parse are skipped.
+/// authority that signed one. A line may name a certificate instead of a key: as in OpenSSH,
+/// that revokes the certificate's key, and so every certificate for it. Lines that don't parse
+/// are skipped.
 pub fn parse_revoked(text: &str) -> Vec<PublicKey> {
     text.lines()
         .filter_map(|line| {
@@ -52,8 +54,13 @@ pub fn parse_revoked(text: &str) -> Vec<PublicKey> {
                 return None;
             }
             let _patterns = fields.next()?;
-            let _algorithm = fields.next()?;
-            russh::keys::parse_public_key_base64(fields.next()?).ok()
+            let algorithm = fields.next()?;
+            let base64 = fields.next()?;
+            if algorithm.contains("-cert-") {
+                let cert = Certificate::from_openssh(&format!("{algorithm} {base64}")).ok()?;
+                return Some(PublicKey::from(cert.public_key().clone()));
+            }
+            russh::keys::parse_public_key_base64(base64).ok()
         })
         .collect()
 }
@@ -96,8 +103,9 @@ fn host_matches(name: &str, patterns: &str) -> bool {
 }
 
 /// Whether `cert` proves the server is `host`: a host certificate signed by one of
-/// `authorities`, valid at `now` (Unix seconds), naming `host` among its principals (or naming
-/// none, which OpenSSH takes as any host). `Ok` holds the authority's fingerprint, `Err` why
+/// `authorities`, valid at `now` (Unix seconds), naming `host` among its principals. One that
+/// names none is refused, as OpenSSH 10.3 does: older OpenSSH took it for any host the
+/// authority covers, so a certificate issued without names by mistake would stand for all. `Ok` holds the authority's fingerprint, `Err` why
 /// the certificate isn't accepted, in a sentence's middle ("it expired on …").
 pub fn check(cert: &Certificate, host: &str, authorities: &[&PublicKey], now: u64) -> Result<String, String> {
     if cert.cert_type() != CertType::Host {
@@ -117,7 +125,10 @@ pub fn check(cert: &Certificate, host: &str, authorities: &[&PublicKey], now: u6
     // The signature, now that the authority and dates are known to be right.
     cert.validate_at(now, &trusted).map_err(|_| "its signature doesn't verify".to_string())?;
     let principals = cert.valid_principals();
-    if !principals.is_empty() && !principals.iter().any(|principal| principal.eq_ignore_ascii_case(host)) {
+    if principals.is_empty() {
+        return Err("it names no host".into());
+    }
+    if !principals.iter().any(|principal| principal.eq_ignore_ascii_case(host)) {
         return Err(format!("it is for {}, not {host}", principals.join(", ")));
     }
     // OpenSSH defines none for host certificates and refuses any: they could restrict use
@@ -187,6 +198,17 @@ mod tests {
         assert!(!is_revoked(&revoked, key(2).public_key().key_data()));
     }
 
+    /// Revoking a certificate revokes its key, and so the certificate whatever else holds.
+    #[test]
+    fn a_revoked_certificate_revokes_its_key() {
+        let (ca, host) = (key(1), key(3));
+        let cert = certificate(&ca, &host, CertType::Host, &["db"], (0, u64::MAX));
+        let revoked = parse_revoked(&format!("@revoked db {}\n", cert.to_openssh().unwrap()));
+        assert_eq!(revoked.len(), 1);
+        assert!(is_revoked(&revoked, cert.public_key()));
+        assert!(!is_revoked(&revoked, ca.public_key().key_data()), "not its authority");
+    }
+
     #[test]
     fn a_host_certificate_is_accepted_only_when_everything_holds() {
         let (ca, other_ca, host) = (key(1), key(2), key(3));
@@ -206,9 +228,9 @@ mod tests {
         assert!(refused(&stranger, "db.example.com", now).contains("isn't trusted for this host"));
         let user = certificate(&ca, &host, CertType::User, &["db.example.com"], window);
         assert!(refused(&user, "db.example.com", now).contains("user certificate"));
-        // No principals: any host, as in OpenSSH.
+        // No principals: no host, as in OpenSSH 10.3.
         let any = certificate(&ca, &host, CertType::Host, &[], window);
-        assert!(check(&any, "whatever.example.com", &trusted, now).is_ok());
+        assert_eq!(refused(&any, "whatever.example.com", now), "it names no host");
     }
 
     #[test]

@@ -165,12 +165,12 @@ impl Workspace {
     /// Read another client's settings: Tabby's, MobaXterm's or OpenSSH's.
     fn load_client(&mut self, from: Source, path: PathBuf, cx: &mut Context<Self>) {
         let (read, none) = match from {
-            Source::MobaXterm => (mobaxterm::read(&path), "There are no importable SSH, RDP or VNC sessions in this file."),
+            Source::MobaXterm => (mobaxterm::read(&path), "There are no importable SSH, Telnet, FTP, RDP or VNC sessions in this file."),
             Source::OpenSsh => (
                 openssh::read(&path),
                 "There are no hosts to import in this file. Komando imports Host blocks that name a host, not only patterns such as Host *.",
             ),
-            _ => (tabby::read(&path, &is_icon), "There are no SSH profiles in this file."),
+            _ => (tabby::read(&path, &is_icon), "There are no SSH or Telnet profiles in this file."),
         };
         self.import = match read {
             Err(err) if err.is::<tabby::Encrypted>() => ImportFlow::Encrypted { path },
@@ -340,7 +340,7 @@ impl Workspace {
             source_row(
                 "app:tabby",
                 "Tabby",
-                "SSH hosts with their icons, forwarded ports and login scripts. Tabby's groups become projects.".into(),
+                "SSH and Telnet hosts with their icons, forwarded ports and login scripts. Tabby's groups become projects.".into(),
                 import("import-tabby", Source::Tabby, tabby::find_config),
                 p,
             ),
@@ -354,7 +354,7 @@ impl Workspace {
             source_row(
                 "app:mobaxterm",
                 "MobaXterm",
-                "SSH, RDP and VNC hosts. MobaXterm's folders become projects.".into(),
+                "SSH, Telnet, FTP, RDP and VNC hosts. MobaXterm's folders become projects.".into(),
                 import("import-mobaxterm", Source::MobaXterm, mobaxterm::find_config),
                 p,
             ),

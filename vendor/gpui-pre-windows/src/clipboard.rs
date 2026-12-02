@@ -28,6 +28,16 @@ static CLIPBOARD_HASH_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("GPUI internal text hash")));
 static CLIPBOARD_METADATA_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("GPUI internal metadata")));
+// Komando: text copied with this metadata is a secret (a Vault password or key). Windows keeps
+// it out of Clipboard History and cloud sync, and clipboard monitors skip it.
+const SECRET_METADATA: &str = "komando:secret";
+static CLIPBOARD_EXCLUDE_FORMAT: LazyLock<u32> = LazyLock::new(|| {
+    register_clipboard_format(windows::core::w!("ExcludeClipboardContentFromMonitorProcessing"))
+});
+static CLIPBOARD_HISTORY_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("CanIncludeInClipboardHistory")));
+static CLIPBOARD_CLOUD_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("CanUploadToCloudClipboard")));
 static CLIPBOARD_SVG_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("image/svg+xml")));
 static CLIPBOARD_GIF_FORMAT: LazyLock<u32> =
@@ -186,6 +196,14 @@ fn write_string(item: &ClipboardString) -> Result<()> {
     };
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect_vec();
     set_clipboard_bytes(&wide, CF_UNICODETEXT.0 as u32)?;
+
+    // Komando: a secret is marked before the clipboard is closed, so no listener sees it
+    // unmarked. The two DWORD formats say "no" with 0; the exclusion format needs only to exist.
+    if item.metadata.as_deref() == Some(SECRET_METADATA) {
+        set_clipboard_bytes(&[0u32], *CLIPBOARD_HISTORY_FORMAT)?;
+        set_clipboard_bytes(&[0u32], *CLIPBOARD_CLOUD_FORMAT)?;
+        set_clipboard_bytes(&[0u32], *CLIPBOARD_EXCLUDE_FORMAT)?;
+    }
 
     if let Some(metadata) = item.metadata.as_ref() {
         let hash_bytes = ClipboardString::text_hash(&text).to_ne_bytes();

@@ -1,6 +1,6 @@
 [package]
 name = "komando"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 description = "A fast SSH, SFTP, RDP and VNC client."
 license-file = "LICENSE"
@@ -60,6 +60,13 @@ smallvec = "1"
 # Serial Ports (docs/adr/0021-serial-ports-are-detected-not-saved.md). Without libudev: on Linux
 # the ports and their USB details are read from /sys/class/tty, so nothing more is linked.
 serialport = { version = "4.10", default-features = false }
+# FTP and FTPS Sessions (docs/adr/0023-ftp-is-a-session-type-of-a-host.md): suppaftp on tokio,
+# its TLS through rustls with ring as for RDP. Server certificates are checked against the
+# system's and Mozilla's authorities, or trusted on first use (src/sftp/ftp/tls.rs).
+suppaftp = { version = "13.1", default-features = false, features = ["tokio-rustls-ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
@@ -93,8 +100,8 @@ strip = true
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["x11", "wayland"] }
 # The keyboard layout, for the key a remote desktop shortcut is sent as (src/desktop/keys/xkb.rs):
 # fetched from the X server or Wayland compositor as GPUI does, with the crates it already uses.
-xkbcommon = { version = "0.8", default-features = false, features = ["x11", "wayland"] }
-x11rb = { version = "0.13", features = ["allow-unsafe-code"] }
+xkbcommon = { version = "0.9", default-features = false, features = ["x11", "wayland"] }
+x11rb = { version = "0.14", features = ["allow-unsafe-code"] }
 wayland-client = "0.31"
 
 # Serial Ports: Mark and Space parity on Linux (src/serial.rs), which serialport doesn't set.
@@ -114,8 +121,6 @@ winresource = "0.1"
 toml_0_8 = { package = "toml", version = "0.8" }
 # Paused time for tests that measure timeouts (src/session/ssh.rs).
 tokio = { version = "1", features = ["test-util"] }
-# A TLS server for the RDP handshake tests (src/desktop/rdp.rs). IronRDP already depends on it.
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 # The text system GPUI uses on Linux, for the headless render benchmark (`render_bench_`). GPUI
 # already depends on it; this only makes it reachable from tests.

@@ -7,6 +7,7 @@
 
 pub mod agent;
 pub mod forward;
+pub mod ftp;
 pub mod host_cert;
 pub(crate) mod ledbat;
 pub mod latency;
@@ -17,11 +18,12 @@ pub mod row_pool;
 pub mod serial;
 pub mod ssh;
 mod sudo;
+pub mod telnet;
 pub mod wait_for;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
@@ -38,6 +40,14 @@ use zeroize::Zeroizing;
 
 pub type SharedTerm = Arc<FairMutex<Term<EventProxy>>>;
 
+/// The address and port a hop signed in to. A remembered user name or password is saved only
+/// if the hop still leads there: the route can change while sign-in or the Vault waits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedInAt {
+    pub address: String,
+    pub port: u16,
+}
+
 /// Messages from a backend to its tab.
 pub enum SessionEvent {
     /// New output was parsed into the grid.
@@ -51,9 +61,9 @@ pub enum SessionEvent {
     Prompt(Prompt),
     /// Progress on the way to the Host: `index` is the hop (Jump Hosts first, the Host last).
     Hop { index: usize, step: HopStep },
-    /// Signed in to hop `hop` with something typed in and ticked "Remember": save it for
-    /// that hop's Host.
-    Remember { hop: usize, what: Remembered },
+    /// Signed in to hop `hop`, at `at`, with something typed in and ticked "Remember": save
+    /// it for that hop's Host, if that is still where it leads.
+    Remember { hop: usize, at: SignedInAt, what: Remembered },
     /// A program asked to put text on the clipboard (OSC 52).
     ClipboardStore(String),
     /// The text of the wait with this id (see `EventProxy::wait_for`) appeared in the output.
@@ -111,6 +121,10 @@ pub enum Prompt {
         openssh: bool,
         reply: oneshot::Sender<bool>,
     },
+    /// An FTPS server's certificate is neither vouched for by an authority nor the one
+    /// trusted for it: trust this one? `previous` is the trusted one's fingerprint, when the
+    /// server presented another before.
+    Certificate { fingerprint: String, previous: Option<String>, reply: oneshot::Sender<bool> },
     /// Ask for text (user name) or a secret (password, key passphrase). `None` cancels.
     /// `remember` shows a "Remember for this host" checkbox, ticked or not; `None` hides it.
     Input {
@@ -142,6 +156,9 @@ pub enum InputSink {
     Local(EventLoopSender),
     Ssh(tokio::sync::mpsc::UnboundedSender<ssh::Command>),
     Serial(std::sync::mpsc::Sender<serial::Command>),
+    Telnet(tokio::sync::mpsc::UnboundedSender<telnet::Command>),
+    /// An FTP Session: nothing is typed into it, its Files browser is its use.
+    Ftp(tokio::sync::mpsc::UnboundedSender<ftp::Command>),
 }
 
 impl InputSink {
@@ -156,6 +173,10 @@ impl InputSink {
             InputSink::Serial(sender) => {
                 let _ = sender.send(serial::Command::Input(bytes));
             }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Input(bytes));
+            }
+            InputSink::Ftp(_) => {}
         }
     }
 
@@ -167,16 +188,24 @@ impl InputSink {
             InputSink::Ssh(sender) => {
                 let _ = sender.send(ssh::Command::Resize(size));
             }
-            // A serial line has no window size.
-            InputSink::Serial(_) => {}
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Resize(size));
+            }
+            // A serial line has no window size, an FTP Session no terminal.
+            InputSink::Serial(_) | InputSink::Ftp(_) => {}
         }
     }
 
-    /// Ask an SSH Session for an SFTP channel on its connection. `None` for Local Sessions
-    /// and for a Session whose connection has already ended.
+    /// Ask an SSH Session for an SFTP channel on its connection, or an FTP Session for its
+    /// server. `None` for other Sessions and for a Session whose connection has already ended.
     pub fn open_sftp(&self) -> Option<oneshot::Receiver<anyhow::Result<crate::sftp::Remote>>> {
         match self {
-            InputSink::Local(_) | InputSink::Serial(_) => None,
+            InputSink::Local(_) | InputSink::Serial(_) | InputSink::Telnet(_) => None,
+            InputSink::Ftp(sender) => {
+                let (reply, answer) = oneshot::channel();
+                sender.send(ftp::Command::OpenFiles(reply)).ok()?;
+                Some(answer)
+            }
             InputSink::Ssh(sender) => {
                 let (reply, answer) = oneshot::channel();
                 sender.send(ssh::Command::OpenSftp(reply)).ok()?;
@@ -189,7 +218,7 @@ impl InputSink {
     /// for a Session whose connection has already ended.
     pub fn open_tunnel(&self, port: u16) -> Option<oneshot::Receiver<anyhow::Result<crate::desktop::Stream>>> {
         match self {
-            InputSink::Local(_) | InputSink::Serial(_) => None,
+            InputSink::Local(_) | InputSink::Serial(_) | InputSink::Telnet(_) | InputSink::Ftp(_) => None,
             InputSink::Ssh(sender) => {
                 let (reply, answer) = oneshot::channel();
                 sender.send(ssh::Command::OpenTunnel { port, reply }).ok()?;
@@ -211,6 +240,12 @@ impl InputSink {
             InputSink::Serial(sender) => {
                 let _ = sender.send(serial::Command::Replace);
             }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Replace);
+            }
+            InputSink::Ftp(sender) => {
+                let _ = sender.send(ftp::Command::Replace);
+            }
         }
     }
 
@@ -225,13 +260,26 @@ impl InputSink {
             InputSink::Serial(sender) => {
                 let _ = sender.send(serial::Command::Close);
             }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Close);
+            }
+            InputSink::Ftp(sender) => {
+                let _ = sender.send(ftp::Command::Close);
+            }
         }
     }
 
-    /// Send a break on a Serial Session's line. Nothing for other Sessions.
+    /// Send a break on a Serial Session's line, or a Telnet Session's BRK. Nothing for other
+    /// Sessions.
     pub fn send_break(&self) {
-        if let InputSink::Serial(sender) = self {
-            let _ = sender.send(serial::Command::Break);
+        match self {
+            InputSink::Serial(sender) => {
+                let _ = sender.send(serial::Command::Break);
+            }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Break);
+            }
+            InputSink::Local(_) | InputSink::Ssh(_) | InputSink::Ftp(_) => {}
         }
     }
 
@@ -300,6 +348,15 @@ pub struct EventProxy {
     waiting: Arc<AtomicBool>,
     /// Window activation, independent of terminal focus (e.g. while browsing files).
     window_active: tokio::sync::watch::Sender<bool>,
+    /// The connection attempt in this terminal that is current: a closed or replaced one may
+    /// still be signing in, and what it says from then on is not heard.
+    attempts: Arc<AtomicU64>,
+    /// The attempt this proxy speaks for (see [`EventProxy::attempt`]); 0 for the terminal
+    /// itself, which is always heard.
+    attempt: u64,
+    /// A local shell's exit was told with its code: the terminal's own end (`Event::Exit`,
+    /// which follows) says nothing more.
+    child_exited: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -320,7 +377,27 @@ impl EventProxy {
             wait: Arc::default(),
             waiting: Arc::default(),
             window_active: tokio::sync::watch::channel(false).0,
+            attempts: Arc::default(),
+            attempt: 0,
+            child_exited: Arc::default(),
         }
+    }
+
+    /// A proxy for a new connection attempt in this terminal, which ends the earlier one's.
+    pub fn attempt(&self) -> EventProxy {
+        let attempt = self.attempts.fetch_add(1, Ordering::Relaxed) + 1;
+        EventProxy { attempt, ..self.clone() }
+    }
+
+    /// The connection attempt in this terminal was closed or replaced: nothing it still sends
+    /// is heard.
+    pub fn end_attempt(&self) {
+        self.attempts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether this proxy's attempt is still the terminal's (always, for the terminal's own).
+    pub fn is_current(&self) -> bool {
+        self.attempt == 0 || self.attempts.load(Ordering::Relaxed) == self.attempt
     }
 
     pub fn set_window_active(&self, active: bool) {
@@ -383,6 +460,11 @@ impl EventProxy {
     }
 
     pub fn send(&self, event: SessionEvent) {
+        // A closed or replaced attempt's status, questions and the like would be taken for
+        // the current one's. A question dropped unanswered reads as canceled.
+        if !self.is_current() {
+            return;
+        }
         let _ = self.tx.unbounded_send(event);
     }
 
@@ -424,9 +506,13 @@ impl EventListener for EventProxy {
                     Some(0) | None => "The shell exited.".to_string(),
                     Some(code) => format!("The shell exited with code {code}."),
                 };
+                self.child_exited.store(true, Ordering::Relaxed);
                 self.send(SessionEvent::Status(Status::Disconnected(reason)));
             }
-            Event::Exit => self.send(SessionEvent::Status(Status::Disconnected("The shell exited.".into()))),
+            // After ChildExit, which told the code, it says nothing more (it goes to `_`).
+            Event::Exit if !self.child_exited.swap(false, Ordering::Relaxed) => {
+                self.send(SessionEvent::Status(Status::Disconnected("The shell exited.".into())));
+            }
             // Reading the clipboard (OSC 52 query) is never allowed: any program, including
             // one on a remote host, could read what was copied. The terminal is configured
             // not to ask (see `new_term`).
@@ -709,6 +795,63 @@ pub fn tidy_export(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A closed or replaced connection attempt may still be signing in: what it says (its
+    /// end, its questions) mustn't reach the terminal, which belongs to the next attempt now.
+    #[test]
+    fn a_superseded_attempt_is_not_heard() {
+        use super::{EventProxy, SessionEvent, Status};
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let terminal = EventProxy::new(tx);
+        let first = terminal.attempt();
+        first.send(SessionEvent::Status(Status::Connecting));
+        let second = terminal.attempt();
+        first.send(SessionEvent::Status(Status::Disconnected("old".into())));
+        second.send(SessionEvent::Status(Status::Connected));
+        terminal.end_attempt();
+        second.send(SessionEvent::Status(Status::Disconnected("closed".into())));
+        terminal.send(SessionEvent::Wakeup);
+        let mut heard = vec![];
+        while let Ok(event) = rx.try_recv() {
+            heard.push(match event {
+                SessionEvent::Status(status) => format!("{status:?}"),
+                SessionEvent::Wakeup => "wakeup".into(),
+                _ => "other".into(),
+            });
+        }
+        assert_eq!(heard, ["Connecting", "Connected", "wakeup"], "the terminal itself is always heard");
+        assert!(!first.is_current() && !second.is_current() && terminal.is_current());
+    }
+
+    /// A local shell's exit code isn't overwritten by the terminal's own end, which follows.
+    #[test]
+    fn a_shell_exit_is_told_once_with_its_code() {
+        use alacritty_terminal::event::{Event, EventListener};
+        use super::{EventProxy, SessionEvent, Status};
+        let exit = |code: i32| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                std::process::ExitStatus::from_raw(code << 8)
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::ExitStatusExt;
+                std::process::ExitStatus::from_raw(code as u32)
+            }
+        };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let proxy = EventProxy::new(tx);
+        proxy.attempt().send_event(Event::ChildExit(exit(3)));
+        proxy.send_event(Event::Exit);
+        // Without a ChildExit (no status known), the end says it.
+        proxy.send_event(Event::Exit);
+        let mut heard = vec![];
+        while let Ok(SessionEvent::Status(Status::Disconnected(reason))) = rx.try_recv() {
+            heard.push(reason);
+        }
+        assert_eq!(heard, ["The shell exited with code 3.", "The shell exited."]);
+    }
+
     #[test]
     fn only_a_connection_that_ran_out_of_time_counts_as_timed_out() {
         use super::{Status, TIMED_OUT, TIMED_OUT_OPENING_SHELL, TIMED_OUT_SIGNING_IN};
@@ -767,6 +910,31 @@ mod tests {
         }
         assert_eq!(stored, 0, "an oversized OSC 52 copy must not reach the clipboard");
         assert_eq!(titles, ["after"]);
+    }
+
+    /// Security regression: one long title pushed onto the title stack again and again would
+    /// keep a copy each time (vendor/alacritty_terminal cuts titles short).
+    #[test]
+    fn a_long_title_is_cut_short_and_its_copies_stay_small() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let term = new_term(GridSize { cols: 20, rows: 3, cell_width: 8, cell_height: 16 }, 100, EventProxy::new(tx));
+        let mut parser: Processor = Processor::new();
+        let mut t = term.lock();
+        let title = "é".repeat(1 << 20);
+        parser.advance(&mut *t, format!("\x1b]0;{title}\x07").as_bytes());
+        for _ in 0..4096 {
+            parser.advance(&mut *t, b"\x1b[22t");
+        }
+        drop(t);
+        let mut titles = vec![];
+        while let Ok(event) = rx.try_recv() {
+            if let SessionEvent::Title(title) = event {
+                titles.push(title);
+            }
+        }
+        assert_eq!(titles.len(), 1);
+        assert_eq!(titles[0].chars().count(), 1024);
+        assert!(titles[0].chars().all(|c| c == 'é'));
     }
 
     #[test]

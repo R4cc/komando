@@ -20,8 +20,8 @@ Everything Komando does, in more detail than the [README](../README.md).
   the network.
 - **Startup commands.** `cd /srv/app`, `sudo -i` or `tmux attach`, typed for you once the shell is
   ready. A command can wait for text first, such as the root prompt after `sudo -i`.
-- **Tabs per host.** The title bar shows the host's sessions as tabs: its terminal, its files and
-  its remote desktops, each one click away, whether or not it is open yet. Choose which a host
+- **Tabs per host.** The title bar shows the host's sessions as tabs: its terminal, its files, its
+  Telnet terminal, its FTP server and its remote desktops, each one click away, whether or not it is open yet. Choose which a host
   has, and which a click on it opens, in **Edit host… → Sessions**, also under **+ → Edit
   sessions…**.
 - **Several sessions per host.** Ctrl+click a host, click **+** beside its tabs, or Ctrl+click a
@@ -56,6 +56,38 @@ Everything Komando does, in more detail than the [README](../README.md).
   to open a port that isn't listed.
 - On Linux, your user needs to be in the group that owns the port (`dialout` on Debian and
   Ubuntu, `uucp` on Arch). Komando tells you which group when the port refuses it.
+
+## Telnet
+
+- **For devices without SSH.** Switch on **Telnet** in **Edit host… → Sessions** and set its port
+  if it isn't 23. It opens as a **Telnet** tab of the host, beside its terminal and files, or on
+  its own for a device that has only Telnet. Choose **Opens with: Telnet** to open it on a click.
+- **Sign in at the device's prompt.** Komando doesn't type a user or password for Telnet; the
+  device asks for them in the terminal.
+- **Window size and terminal type** are sent to servers that ask, and the size again when you
+  resize. Until the server echoes what you type, Komando shows it itself.
+- **Send break** is in the Telnet tab's right-click menu, for console servers that pass it on to
+  the device.
+- Telnet connects straight to the host's address, not through its jump hosts, and sends everything
+  unencrypted, passwords included. Prefer SSH wherever the device has it.
+
+## FTP
+
+- **For servers without SFTP.** Switch on **FTP** in **Edit host… → Sessions**: NAS boxes, web
+  hosting, cameras and printers. It opens as an **FTP** tab of the host, in the same file browser
+  as SFTP, with uploads, downloads, copy, move, rename and delete.
+- **TLS required by default.** Komando connects with explicit FTPS (`AUTH TLS`) and refuses a
+  server that doesn't offer it, before any password is sent. Switch **Require TLS** off for a
+  server that only speaks plain FTP.
+- **Certificates trusted once.** A certificate no authority vouches for, like a NAS box's
+  self-signed one, is shown with its fingerprint the first time. Trust it and Komando remembers
+  it, and warns you if it changes.
+- **Its own account.** The FTP user and password are separate from SSH's. Save the password in
+  your vault under the FTP settings, or let Komando ask and tick **Remember**. `anonymous` signs in
+  without a password.
+- **Several transfers at once**, over up to four connections to the server.
+- FTP connects straight to the host's address, not through its jump hosts. Copying on the server
+  goes through your computer, as FTP has no copy command.
 
 ## Remote desktops
 

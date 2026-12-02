@@ -261,7 +261,7 @@ impl Workspace {
         let SessionKind::Serial { port, cable, saved } = kind else { return };
         let (term, proxy) = {
             let v = view.read(cx);
-            (v.term(), v.proxy())
+            (v.term(), v.proxy().attempt())
         };
         view.update(cx, |v, _| v.begin_connect(None, vec![], true));
         let key = ItemKey::Serial { key: saved.clone().unwrap_or_else(|| cable.clone()) };
@@ -289,7 +289,12 @@ impl Workspace {
         let on_port = || {
             self.sessions
                 .iter()
-                .find(|s| matches!(s.kind(), SessionKind::Serial { port, .. } if item.present && serial::same_port(port, &item.port)))
+                // A Session with a cable of its own only for that cable: the port it opened on
+                // may be another cable's by now.
+                .find(|s| {
+                    matches!(s.kind(), SessionKind::Serial { port, cable, .. }
+                        if item.present && serial::same_port(port, &item.port) && (cable.starts_with("port:") || *cable == item.cable))
+                })
                 .map(|s| s.id())
         };
         if let Some(id) = self.sessions.item_session(&item.key()).or_else(on_port) {

@@ -1115,7 +1115,19 @@
 +}
 --- a/src/term/mod.rs
 +++ b/src/term/mod.rs
-@@ -620,13 +620,16 @@
+@@ -41,6 +41,11 @@
+ /// Max size of the window title stack.
+ const TITLE_STACK_MAX_DEPTH: usize = 4096;
+ 
++/// Komando patch: the most characters of a title kept. An OSC may be 4 MiB long, and each
++/// `CSI 22 t` keeps another copy of the title on the stack: 4,096 of them would hold 16 GiB.
++/// A tab shows far fewer characters than this.
++const TITLE_MAX_CHARS: usize = 1024;
++
+ /// Default semantic escape characters.
+ pub const SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t";
+ 
+@@ -620,13 +625,16 @@
              text.push('\n');
          }
  
@@ -1134,7 +1146,7 @@
          }
  
          text
-@@ -1137,6 +1140,83 @@
+@@ -1137,6 +1145,83 @@
          }
      }
  
@@ -1218,7 +1230,7 @@
      #[inline]
      fn decaln(&mut self) {
          trace!("Decalnning");
-@@ -1798,12 +1878,18 @@
+@@ -1798,12 +1883,18 @@
  
                      self.vi_mode_cursor.point.line =
                          (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
@@ -1238,7 +1250,23 @@
  
                  self.vi_mode_cursor.point.line =
                      self.vi_mode_cursor.point.line.grid_clamp(self, Boundary::Cursor);
-@@ -2504,6 +2590,12 @@
+@@ -2218,9 +2309,14 @@
+     }
+ 
+     #[inline]
+-    fn set_title(&mut self, title: Option<String>) {
++    fn set_title(&mut self, mut title: Option<String>) {
+         trace!("Setting title to '{title:?}'");
+ 
++        // Komando patch: see `TITLE_MAX_CHARS`.
++        if let Some((end, _)) = title.as_deref().and_then(|t| t.char_indices().nth(TITLE_MAX_CHARS)) {
++            title.as_mut().unwrap().truncate(end);
++        }
++
+         self.title.clone_from(&title);
+ 
+         let title_event = match title {
+@@ -2504,6 +2600,12 @@
      }
  }
  
@@ -1251,7 +1279,7 @@
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -2775,7 +2867,9 @@
+@@ -2775,7 +2877,9 @@
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -1262,7 +1290,7 @@
      }
  
      #[test]
-@@ -2800,8 +2894,9 @@
+@@ -2800,8 +2904,9 @@
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  

@@ -20,6 +20,7 @@ use crate::ui::widgets::{ButtonKind, IconButtonSize, badge, button, icon_button,
 use crate::vault::{Credential, Secret};
 
 mod dialog;
+mod ftp_server;
 mod host;
 mod jump_hosts;
 mod key_files;
@@ -29,6 +30,7 @@ mod remote_desktops;
 mod startup_commands;
 
 use jump_hosts::{JumpEntry, JumpRow};
+use ftp_server::FtpRow;
 use port_forwards::ForwardRow;
 use remote_desktops::DesktopRow;
 use startup_commands::CommandRow;
@@ -172,6 +174,13 @@ pub(super) struct HostForm {
     terminal: bool,
     /// Whether it offers its files over SFTP.
     files: bool,
+    /// Whether it offers a terminal over Telnet, and on which port (empty: 23).
+    telnet: bool,
+    telnet_port: Entity<InputState>,
+    /// Telnet's settings are unfolded in the Sessions page.
+    telnet_open: bool,
+    /// Its FTP server: switched on or off, with its settings.
+    ftp: FtpRow,
     /// Its Remote Desktops: RDP, then VNC.
     desktops: [DesktopRow; 2],
     /// Opened from an unconfigured desktop's menu entry: show just that protocol's settings.
@@ -248,15 +257,26 @@ fn row_choices(commands: &[CommandRow], jumps: &[JumpRow], forwards: &[ForwardRo
 
 impl UnsavedForm for HostForm {
     fn values(&self, cx: &App) -> String {
-        let mut fields = vec![&self.name, &self.address, &self.port, &self.user, &self.key_path];
+        let mut fields = vec![
+            &self.name,
+            &self.address,
+            &self.port,
+            &self.user,
+            &self.key_path,
+            &self.telnet_port,
+            &self.ftp.port,
+            &self.ftp.user,
+            &self.ftp.password,
+        ];
         fields.extend(row_fields(&self.commands, &self.jumps, &self.forwards));
         for desktop in &self.desktops {
             fields.extend([&desktop.port, &desktop.user, &desktop.domain, &desktop.password]);
         }
         let desktops: Vec<_> =
             self.desktops.iter().map(|d| (d.on, &d.saved, d.forget_saved, d.through_ssh)).collect();
+        let ftp = (self.ftp.on, &self.ftp.saved, self.ftp.forget_saved, self.ftp.tls);
         let choices = format!(
-            "{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{desktops:?}|{:?}|{}|{}",
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}|{ftp:?}|{desktops:?}|{:?}|{}|{}",
             self.user_source,
             self.sign_in,
             self.agent,
@@ -269,6 +289,7 @@ impl UnsavedForm for HostForm {
             self.clipboard,
             self.terminal,
             self.files,
+            self.telnet,
             self.opens,
             self.icon,
             row_choices(&self.commands, &self.jumps, &self.forwards),
