@@ -62,15 +62,18 @@ impl Workspace {
         let mut missing = 0;
         let mut active = None;
         for (index, tab) in saved.tabs.iter().enumerate() {
-            let (key, name, files) = match tab {
+            let (key, name, protocol) = match tab {
                 SavedTab::Host { project, host, name } => {
-                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, false)
+                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, Protocol::Ssh)
                 }
                 SavedTab::Files { project, host, name } => {
-                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, true)
+                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, Protocol::Sftp)
+                }
+                SavedTab::Telnet { project, host, name } => {
+                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, Protocol::Telnet)
                 }
                 SavedTab::Shell { project, shell, name } => {
-                    (ItemKey::Shell { project: project.clone(), name: shell.clone() }, name, false)
+                    (ItemKey::Shell { project: project.clone(), name: shell.clone() }, name, Protocol::Ssh)
                 }
             };
             let Some(item) = items.iter().find(|item| item.key() == key).cloned() else {
@@ -80,8 +83,11 @@ impl Workspace {
             let before = self.sessions.len();
             match item {
                 // What it was, whatever the Host opens with now.
-                SidebarItem::Host { project, host } if files => self.open_files(&project.id, &host.id, window, cx),
-                SidebarItem::Host { project, host } => self.open_host(&project.id, &host.id, window, cx),
+                SidebarItem::Host { project, host } => match protocol {
+                    Protocol::Sftp => self.open_files(&project.id, &host.id, window, cx),
+                    Protocol::Telnet => self.open_telnet(&project.id, &host.id, window, cx),
+                    _ => self.open_host(&project.id, &host.id, window, cx),
+                },
                 SidebarItem::Shell { project, shell } => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),
                 // Never saved (see `Sessions::tabs`).
                 SidebarItem::Serial(_) => {}

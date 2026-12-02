@@ -44,6 +44,11 @@ impl Workspace {
                     format!("{user}{}:{}", r.address, r.port)
                 })
                 .unwrap_or_default(),
+            SessionKind::Telnet { host_id } => self
+                .library
+                .host(host_id)
+                .map(|h| format!("{}:{}", h.address, h.telnet_port))
+                .unwrap_or_default(),
             SessionKind::Local { shell } => format!("Local · {}", shell.program),
             SessionKind::Serial { port, cable, saved } => {
                 format!("{} · {}", crate::serial::short_name(port), self.serial_config(saved.as_deref(), cable).summary())
@@ -62,7 +67,7 @@ impl Workspace {
         let id = entry.id();
         let live = entry.is_live();
         let failed = entry.failed();
-        let ssh = matches!(entry.kind(), SessionKind::Ssh { .. } | SessionKind::Files { .. } | SessionKind::Serial { .. });
+        let ssh = matches!(entry.kind(), SessionKind::Ssh { .. } | SessionKind::Files { .. } | SessionKind::Telnet { .. } | SessionKind::Serial { .. });
         // The same signal bars for every connection; a Local Shell has none, only its dot.
         let indicator = match entry.kind() {
             SessionKind::Ssh { .. } | SessionKind::Files { .. } => {
@@ -71,6 +76,9 @@ impl Workspace {
             }
             SessionKind::Desktop { protocol, .. } => {
                 connection_indicator(entry.status(), None, protocol.label(), &target, cx.reduce_motion(), p).into_any_element()
+            }
+            SessionKind::Telnet { .. } => {
+                connection_indicator(entry.status(), None, "Telnet", &target, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Local { .. } | SessionKind::Serial { .. } => status_dot(match entry.status() {
                 Status::Connecting => p.warning,
@@ -461,6 +469,7 @@ impl Workspace {
                 let another = live_main.contains(&protocol) && !protocol.is_desktop();
                 let label = match (another, protocol) {
                     (true, Protocol::Ssh) => "New terminal",
+                    (true, Protocol::Telnet) => "New Telnet tab",
                     (true, _) => "New files tab",
                     (false, _) => protocol.session_label(),
                 };

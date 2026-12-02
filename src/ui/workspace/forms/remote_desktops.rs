@@ -1,5 +1,5 @@
-//! The host form's Sessions page: its terminal and files switched on or off, its remote
-//! desktop cards (RDP and VNC), and which of them a click on the Host opens.
+//! The host form's Sessions page: its terminal, files and Telnet switched on or off, its
+//! remote desktop cards (RDP and VNC), and which of them a click on the Host opens.
 
 use super::*;
 
@@ -58,6 +58,7 @@ fn form_sessions(form: &HostForm) -> Vec<Protocol> {
         .filter(|protocol| match protocol {
             Protocol::Ssh => form.terminal,
             Protocol::Sftp => form.files,
+            Protocol::Telnet => form.telnet,
             desktop => form.desktops.iter().any(|row| row.protocol == *desktop && row.on),
         })
         .collect()
@@ -113,11 +114,16 @@ impl Workspace {
         }
     }
 
-    /// Switch the Host's terminal (`Protocol::Ssh`) or files on or off in the form.
+    /// Switch the Host's terminal (`Protocol::Ssh`), files or Telnet on or off in the form.
     fn toggle_form_session(&mut self, protocol: Protocol) {
         if let Some(form) = self.host_form() {
             match protocol {
                 Protocol::Ssh => form.terminal = !form.terminal,
+                Protocol::Telnet => {
+                    form.telnet = !form.telnet;
+                    // Switched on: its port, to check. Off: nothing to show.
+                    form.telnet_open = form.telnet;
+                }
                 _ => form.files = !form.files,
             }
             form.error = None;
@@ -148,6 +154,24 @@ impl Workspace {
             cx,
             |this| this.toggle_form_session(Protocol::Sftp),
         );
+        let telnet_open = form.telnet && (form.telnet_open || (form.error.is_some() && telnet_port(form, cx).is_none()));
+        let telnet = Self::session_row(
+            Protocol::Telnet,
+            form.telnet,
+            if form.telnet { telnet_summary(form, cx) } else { TELNET_ABOUT.into() },
+            Some(Fold {
+                open: telnet_open,
+                body: telnet_open.then(|| self.telnet_settings(form, p)),
+                toggle: Box::new(|this| {
+                    if let Some(form) = this.host_form() {
+                        form.telnet_open = !form.telnet_open;
+                    }
+                }),
+            }),
+            p,
+            cx,
+            |this| this.toggle_form_session(Protocol::Telnet),
+        );
         let desktops = form.desktops.iter().enumerate().map(|(index, row)| {
             // Unfolded while it can't be saved as it is, so what needs fixing is in sight.
             let open = row.on && (row.open || (form.error.is_some() && read_desktop_row(row, cx).is_err()));
@@ -169,7 +193,7 @@ impl Workspace {
                 },
             )
         });
-        let list = group(p, [terminal, files].into_iter().chain(desktops).collect());
+        let list = group(p, [terminal, files, telnet].into_iter().chain(desktops).collect());
         div()
             .flex()
             .flex_col()
@@ -317,6 +341,17 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Telnet's settings under its row: the port its server listens on.
+    fn telnet_settings(&self, form: &HostForm, p: AppPalette) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(div().w(px(92.)).child(form_field("Port", None, Input::new(&form.telnet_port).into_any_element(), p)))
+            .child(hint_text(TELNET_HINT.into(), p))
+            .into_any_element()
+    }
+
     /// A Remote Desktop's settings: the account and port, the password, and the way there.
     /// In the Sessions page under its row, and on their own in its setup dialog.
     pub(super) fn desktop_settings(&self, index: usize, row: &DesktopRow, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
@@ -381,6 +416,29 @@ struct Fold {
     open: bool,
     body: Option<AnyElement>,
     toggle: Box<dyn Fn(&mut Workspace)>,
+}
+
+/// What Telnet is for, under its name while it is switched off.
+const TELNET_ABOUT: &str = "Switches, routers and other devices without SSH. Unencrypted.";
+
+/// What the Telnet settings say about signing in and the way there.
+const TELNET_HINT: &str =
+    "Sign in at the device's own prompt. Telnet connects straight to the host's address, not through jump hosts, and sends everything unencrypted, passwords included.";
+
+/// The Telnet port typed in the form; `None` when it isn't a port.
+pub(super) fn telnet_port(form: &HostForm, cx: &App) -> Option<u16> {
+    match form.telnet_port.read(cx).value().trim() {
+        "" => Some(Protocol::Telnet.default_port()),
+        port => port.parse::<u16>().ok().filter(|p| *p > 0),
+    }
+}
+
+/// What Telnet is set to, in a line under its name.
+fn telnet_summary(form: &HostForm, cx: &App) -> SharedString {
+    match telnet_port(form, cx) {
+        Some(port) => format!("Port {port} · Unencrypted").into(),
+        None => "Port isn't a number from 1 to 65535".into(),
+    }
 }
 
 /// What a kind of Remote Desktop is for, under its name while it is switched off.

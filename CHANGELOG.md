@@ -6,6 +6,15 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Telnet**, for switches, routers and other devices without SSH. Switch it on in **Edit host… →
+  Sessions**, with its port if it isn't 23. It opens as a **Telnet** tab of the host, and you sign
+  in at the device's own prompt. Komando sends the window size as you resize it, and the tab's
+  right-click menu has **Send break** for console servers. Telnet connects directly, not through
+  jump hosts, and is unencrypted.
+- **Import** brings Telnet sessions over from MobaXterm and Telnet profiles from Tabby.
+
 ## [0.10.0] - 2026-12-02
 
 ### Added

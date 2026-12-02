@@ -163,6 +163,8 @@ enum SessionKind {
     Local { shell: LocalShell },
     /// A Host's files over SFTP, on a connection of its own without a shell.
     Files { host_id: String },
+    /// A Host's terminal over Telnet (ADR 0022).
+    Telnet { host_id: String },
     /// A Host's Remote Desktop over RDP or VNC.
     Desktop { host_id: String, protocol: Protocol },
     /// A terminal on a Serial Port of this PC (ADR 0021): the port it opened ("COM3",
@@ -177,6 +179,7 @@ impl SessionKind {
         match self {
             SessionKind::Ssh { .. } | SessionKind::Local { .. } | SessionKind::Serial { .. } => Protocol::Ssh,
             SessionKind::Files { .. } => Protocol::Sftp,
+            SessionKind::Telnet { .. } => Protocol::Telnet,
             SessionKind::Desktop { protocol, .. } => *protocol,
         }
     }
@@ -184,7 +187,10 @@ impl SessionKind {
     /// The Host it connects to; `None` for a Local Shell or a Serial Port.
     fn host_id(&self) -> Option<&str> {
         match self {
-            SessionKind::Ssh { host_id } | SessionKind::Files { host_id } | SessionKind::Desktop { host_id, .. } => Some(host_id),
+            SessionKind::Ssh { host_id }
+            | SessionKind::Files { host_id }
+            | SessionKind::Telnet { host_id }
+            | SessionKind::Desktop { host_id, .. } => Some(host_id),
             SessionKind::Local { .. } | SessionKind::Serial { .. } => None,
         }
     }

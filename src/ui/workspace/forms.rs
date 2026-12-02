@@ -172,6 +172,11 @@ pub(super) struct HostForm {
     terminal: bool,
     /// Whether it offers its files over SFTP.
     files: bool,
+    /// Whether it offers a terminal over Telnet, and on which port (empty: 23).
+    telnet: bool,
+    telnet_port: Entity<InputState>,
+    /// Telnet's settings are unfolded in the Sessions page.
+    telnet_open: bool,
     /// Its Remote Desktops: RDP, then VNC.
     desktops: [DesktopRow; 2],
     /// Opened from an unconfigured desktop's menu entry: show just that protocol's settings.
@@ -248,7 +253,7 @@ fn row_choices(commands: &[CommandRow], jumps: &[JumpRow], forwards: &[ForwardRo
 
 impl UnsavedForm for HostForm {
     fn values(&self, cx: &App) -> String {
-        let mut fields = vec![&self.name, &self.address, &self.port, &self.user, &self.key_path];
+        let mut fields = vec![&self.name, &self.address, &self.port, &self.user, &self.key_path, &self.telnet_port];
         fields.extend(row_fields(&self.commands, &self.jumps, &self.forwards));
         for desktop in &self.desktops {
             fields.extend([&desktop.port, &desktop.user, &desktop.domain, &desktop.password]);
@@ -256,7 +261,7 @@ impl UnsavedForm for HostForm {
         let desktops: Vec<_> =
             self.desktops.iter().map(|d| (d.on, &d.saved, d.forget_saved, d.through_ssh)).collect();
         let choices = format!(
-            "{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{desktops:?}|{:?}|{}|{}",
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{}|{}|{}|{desktops:?}|{:?}|{}|{}",
             self.user_source,
             self.sign_in,
             self.agent,
@@ -269,6 +274,7 @@ impl UnsavedForm for HostForm {
             self.clipboard,
             self.terminal,
             self.files,
+            self.telnet,
             self.opens,
             self.icon,
             row_choices(&self.commands, &self.jumps, &self.forwards),

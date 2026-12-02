@@ -51,7 +51,7 @@ pub(super) fn focus_ring(radius: gpui::Pixels, p: AppPalette) -> gpui::Div {
 pub(super) fn useful_title(session: &SessionEntry) -> Option<&str> {
     let title = session.ui.title.trim();
     let useless = title.is_empty() || title == session.label().as_ref() || title.to_ascii_lowercase().ends_with(".exe");
-    (!useless && matches!(session.kind(), SessionKind::Ssh { .. } | SessionKind::Local { .. })).then_some(title)
+    (!useless && matches!(session.kind(), SessionKind::Ssh { .. } | SessionKind::Telnet { .. } | SessionKind::Local { .. })).then_some(title)
 }
 
 /// A segmented control: one choice of several.

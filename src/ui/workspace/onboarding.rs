@@ -622,12 +622,12 @@ impl Workspace {
                     source(
                         "app:tabby",
                         "Tabby",
-                        "SSH hosts with their names, addresses, ports, users, icons and login scripts. Tabby's groups become projects.",
+                        "SSH and Telnet hosts with their names, addresses, ports, users, icons and login scripts. Tabby's groups become projects.",
                     ),
                     source(
                         "app:mobaxterm",
                         "MobaXterm",
-                        "SSH, RDP and VNC hosts with their names, addresses, ports and users. MobaXterm's folders become projects.",
+                        "SSH, Telnet, RDP and VNC hosts with their names, addresses, ports and users. MobaXterm's folders become projects.",
                     ),
                     source(
                         "folder-input",

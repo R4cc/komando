@@ -100,6 +100,7 @@ impl Workspace {
         match protocol {
             Protocol::Ssh => self.open_host(project_id, host_id, window, cx),
             Protocol::Sftp => self.open_files(project_id, host_id, window, cx),
+            Protocol::Telnet => self.open_telnet(project_id, host_id, window, cx),
             desktop => self.open_desktop(project_id, host_id, desktop, window, cx),
         }
     }
@@ -299,6 +300,12 @@ impl Workspace {
         self.open_ssh(project_id, host_id, Protocol::Sftp, window, cx);
     }
 
+    /// Open a new Telnet terminal for a Host (ADR 0022). It signs in at the device's own prompt,
+    /// so the Vault stays as it is.
+    pub(super) fn open_telnet(&mut self, project_id: &str, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_host_session(project_id, host_id, Protocol::Telnet, window, cx);
+    }
+
     fn open_ssh(&mut self, project_id: &str, host_id: &str, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
         if self.host_needs_unlock(project_id, host_id) {
             self.pending.push(Pending::Open { project_id: project_id.into(), host_id: host_id.into(), protocol });
@@ -316,7 +323,8 @@ impl Workspace {
     }
 
 
-    /// A new terminal (`Protocol::Ssh`) or Files Session (`Protocol::Sftp`) for a Host, now.
+    /// A new terminal (`Protocol::Ssh`), Files Session (`Protocol::Sftp`) or Telnet terminal
+    /// (`Protocol::Telnet`) for a Host, now.
     pub(super) fn open_host_session(&mut self, project_id: &str, host_id: &str, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
         let Some(resolved) = self.library.resolve(project_id, host_id) else {
             // Nothing opens to take a waiting "Terminal here" `cd`.
@@ -326,6 +334,7 @@ impl Workspace {
         let item = ItemKey::Host { project: project_id.to_string(), host: host_id.to_string() };
         let kind = match protocol {
             Protocol::Sftp => SessionKind::Files { host_id: host_id.to_string() },
+            Protocol::Telnet => SessionKind::Telnet { host_id: host_id.to_string() },
             _ => SessionKind::Ssh { host_id: host_id.to_string() },
         };
         let view = self.add_session(item, kind, &resolved.name, window, cx);
@@ -458,6 +467,21 @@ impl Workspace {
                     files_only,
                 };
                 Some(ssh::spawn(target, size, term, proxy))
+            }
+            SessionKind::Telnet { host_id } => {
+                view.update(cx, |v, _| v.begin_connect(None, vec![], true));
+                let resolved = project_id.and_then(|p| self.library.resolve(p, host_id));
+                let (Some(host), Some(resolved)) = (self.library.host(host_id), resolved) else {
+                    proxy.send(session::SessionEvent::Status(Status::Disconnected("This host is no longer saved.".into())));
+                    return;
+                };
+                let target = session::telnet::Target {
+                    name: host.name.clone(),
+                    address: host.address.clone(),
+                    port: host.telnet_port,
+                    skips_jump_hosts: !resolved.jump_hosts.is_empty(),
+                };
+                Some(session::telnet::spawn(target, size, term, proxy))
             }
             SessionKind::Desktop { .. } => return,
             SessionKind::Serial { .. } => {

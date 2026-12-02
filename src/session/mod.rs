@@ -17,6 +17,7 @@ pub mod row_pool;
 pub mod serial;
 pub mod ssh;
 mod sudo;
+pub mod telnet;
 pub mod wait_for;
 
 use std::borrow::Cow;
@@ -142,6 +143,7 @@ pub enum InputSink {
     Local(EventLoopSender),
     Ssh(tokio::sync::mpsc::UnboundedSender<ssh::Command>),
     Serial(std::sync::mpsc::Sender<serial::Command>),
+    Telnet(tokio::sync::mpsc::UnboundedSender<telnet::Command>),
 }
 
 impl InputSink {
@@ -156,6 +158,9 @@ impl InputSink {
             InputSink::Serial(sender) => {
                 let _ = sender.send(serial::Command::Input(bytes));
             }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Input(bytes));
+            }
         }
     }
 
@@ -167,6 +172,9 @@ impl InputSink {
             InputSink::Ssh(sender) => {
                 let _ = sender.send(ssh::Command::Resize(size));
             }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Resize(size));
+            }
             // A serial line has no window size.
             InputSink::Serial(_) => {}
         }
@@ -176,7 +184,7 @@ impl InputSink {
     /// and for a Session whose connection has already ended.
     pub fn open_sftp(&self) -> Option<oneshot::Receiver<anyhow::Result<crate::sftp::Remote>>> {
         match self {
-            InputSink::Local(_) | InputSink::Serial(_) => None,
+            InputSink::Local(_) | InputSink::Serial(_) | InputSink::Telnet(_) => None,
             InputSink::Ssh(sender) => {
                 let (reply, answer) = oneshot::channel();
                 sender.send(ssh::Command::OpenSftp(reply)).ok()?;
@@ -189,7 +197,7 @@ impl InputSink {
     /// for a Session whose connection has already ended.
     pub fn open_tunnel(&self, port: u16) -> Option<oneshot::Receiver<anyhow::Result<crate::desktop::Stream>>> {
         match self {
-            InputSink::Local(_) | InputSink::Serial(_) => None,
+            InputSink::Local(_) | InputSink::Serial(_) | InputSink::Telnet(_) => None,
             InputSink::Ssh(sender) => {
                 let (reply, answer) = oneshot::channel();
                 sender.send(ssh::Command::OpenTunnel { port, reply }).ok()?;
@@ -211,6 +219,9 @@ impl InputSink {
             InputSink::Serial(sender) => {
                 let _ = sender.send(serial::Command::Replace);
             }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Replace);
+            }
         }
     }
 
@@ -225,13 +236,23 @@ impl InputSink {
             InputSink::Serial(sender) => {
                 let _ = sender.send(serial::Command::Close);
             }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Close);
+            }
         }
     }
 
-    /// Send a break on a Serial Session's line. Nothing for other Sessions.
+    /// Send a break on a Serial Session's line, or a Telnet Session's BRK. Nothing for other
+    /// Sessions.
     pub fn send_break(&self) {
-        if let InputSink::Serial(sender) = self {
-            let _ = sender.send(serial::Command::Break);
+        match self {
+            InputSink::Serial(sender) => {
+                let _ = sender.send(serial::Command::Break);
+            }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Break);
+            }
+            InputSink::Local(_) | InputSink::Ssh(_) => {}
         }
     }
 

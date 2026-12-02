@@ -109,6 +109,7 @@ pub fn parse(text: &str) -> Result<Found> {
             };
             let host = match session.kind() {
                 "0" => ssh_host(&name, &session),
+                "1" => telnet_host(&name, &session),
                 "4" | "5" => {
                     let (protocol, gateway_host) = if session.kind() == "4" { (Protocol::Rdp, 13) } else { (Protocol::Vnc, 5) };
                     if session.field(gateway_host).is_some() {
@@ -146,7 +147,7 @@ pub fn parse(text: &str) -> Result<Found> {
     groups.push(ungrouped);
     groups.retain(|g| !g.hosts.is_empty());
     if let Some(staying) = tallied(&other_types, "session stays", "sessions stay") {
-        notes.insert(0, format!("Komando imports SSH, RDP and VNC sessions: {staying} in MobaXterm."));
+        notes.insert(0, format!("Komando imports SSH, Telnet, RDP and VNC sessions: {staying} in MobaXterm."));
     }
     Ok(Found { groups, notes })
 }
@@ -249,6 +250,22 @@ fn ssh_host(name: &str, session: &Session) -> Option<FoundHost> {
         // must not pick up that Project's Startup Commands.
         startup_commands: Some(command.into_iter().map(StartupCommand::new).collect()),
         left_out,
+        ..Default::default()
+    })
+}
+
+/// Telnet sessions keep their address and port. The device asks for its user at its own
+/// prompt, so nothing else is read.
+fn telnet_host(name: &str, session: &Session) -> Option<FoundHost> {
+    let address = session.field(1)?;
+    Some(FoundHost {
+        name: if name.is_empty() { address.clone() } else { name.to_string() },
+        address,
+        protocol: Protocol::Telnet,
+        port: port(session.field(2).as_deref()).unwrap_or_else(|| Protocol::Telnet.default_port()),
+        icon: Some("router".into()),
+        jump_hosts: Some(vec![]),
+        startup_commands: Some(vec![]),
         ..Default::default()
     })
 }
@@ -420,14 +437,30 @@ mod tests {
             "[Bookmarks]\nSubRep=\n",
             "Windows=#91#4%win.lan%3389%admin%0%-1%-1%-1%-1%0%0%-1%%bastion.lan%2222%jump%0%0%%-1#MobaFont\n",
             "Console=#128#5%127.0.0.1%5901%-1%0%bastion.lan%22%jump%%-1#MobaFont\n",
-            "Telnet=#98#1%switch.lan%23%\n",
+            "Mosh=#98#10%mosh.lan%22%\n",
             "Direct=#128#5%vnc.lan%5900%-1%0%%22%%%-1#MobaFont\n",
         )).unwrap();
         assert_eq!(names(&found), [("MobaXterm", vec!["Direct"])]);
         assert_eq!(found.notes.len(), 3);
-        assert_eq!(found.notes[0], "Komando imports SSH, RDP and VNC sessions: 1 Telnet session stays in MobaXterm.");
+        assert_eq!(found.notes[0], "Komando imports SSH, Telnet, RDP and VNC sessions: 1 Mosh session stays in MobaXterm.");
         assert!(found.notes[1].starts_with("\"Windows\" (RDP) uses an SSH gateway and is left out:"));
         assert!(found.notes[2].starts_with("\"Console\" (VNC) uses an SSH gateway and is left out:"));
+    }
+
+    #[test]
+    fn telnet_sessions_keep_their_address_and_port() {
+        let found = parse(concat!(
+            "[Bookmarks]\nSubRep=Network\n",
+            "core-sw=#98#1%switch.lan%2323%\n",
+            "Router=#98#1%10.0.0.2%%\n",
+            "No host=#98#1%%23%\n",
+        ))
+        .unwrap();
+        let hosts = &found.groups[0].hosts;
+        assert_eq!(names(&found), [("Network", vec!["core-sw", "Router"])]);
+        assert_eq!((hosts[0].protocol, hosts[0].address.as_str(), hosts[0].port), (Protocol::Telnet, "switch.lan", 2323));
+        assert_eq!((hosts[1].protocol, hosts[1].port, hosts[1].user.as_deref()), (Protocol::Telnet, 23, None));
+        assert_eq!(found.notes, ["\"No host\" has no host name in MobaXterm and is left out."]);
     }
 
     #[test]
