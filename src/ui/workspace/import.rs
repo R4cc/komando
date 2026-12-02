@@ -338,21 +338,21 @@ impl Workspace {
         };
         let clients = vec![
             source_row(
-                "square-terminal",
+                "app:tabby",
                 "Tabby",
                 "SSH hosts with their icons, forwarded ports and login scripts. Tabby's groups become projects.".into(),
                 import("import-tabby", Source::Tabby, tabby::find_config),
                 p,
             ),
             source_row(
-                "file-cog",
+                "devicon:ssh",
                 "SSH config",
                 "Hosts from ~/.ssh/config and the files it includes, with their jump hosts and forwards.".into(),
                 import("import-openssh", Source::OpenSsh, openssh::find_config),
                 p,
             ),
             source_row(
-                "app-window",
+                "app:mobaxterm",
                 "MobaXterm",
                 "SSH, RDP and VNC hosts. MobaXterm's folders become projects.".into(),
                 import("import-mobaxterm", Source::MobaXterm, mobaxterm::find_config),

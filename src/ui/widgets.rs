@@ -395,7 +395,7 @@ impl gpui::RenderOnce for ShellArtwork {
 
 /// Whether an icon name is full-color artwork rather than a Lucide icon drawn in one color.
 pub fn is_artwork(name: &str) -> bool {
-    name.starts_with("shell:") || crate::icons::find(name).is_some()
+    name.starts_with("shell:") || crate::icons::find(name).is_some() || crate::icons::find_app(name).is_some()
 }
 
 /// A Lucide icon by name (e.g. "server"), drawn in `color`. `shell:` and `devicon:` IDs
@@ -403,6 +403,9 @@ pub fn is_artwork(name: &str) -> bool {
 pub fn icon_el(name: &str, size: f32, color: Hsla) -> AnyElement {
     if let Some(icon) = crate::icons::find_symbol(name) {
         return svg().data(icon.svg).size(px(size)).flex_shrink_0().text_color(color).into_any_element();
+    }
+    if let Some(logo) = crate::icons::find_app(name) {
+        return gpui::img(logo.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();
     }
     if let Some(icon) = crate::icons::find(name) {
         return gpui::img(icon.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();

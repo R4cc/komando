@@ -43,6 +43,30 @@ pub fn find(id: &str) -> Option<&'static BrandIcon> {
     ICONS.binary_search_by_key(&id, |icon| icon.id).ok().map(|i| &ICONS[i])
 }
 
+/// Another app's own logo, for the places that name that app: importing from it.
+pub struct AppLogo {
+    pub id: &'static str,
+    bytes: &'static [u8],
+    format: gpui::ImageFormat,
+    image: OnceLock<Arc<gpui::Image>>,
+}
+
+impl AppLogo {
+    pub fn image(&self) -> Arc<gpui::Image> {
+        self.image.get_or_init(|| Arc::new(gpui::Image::from_bytes(self.format, self.bytes.to_vec()))).clone()
+    }
+}
+
+/// See `assets/apps/README.md` for where each comes from.
+pub static APP_LOGOS: [AppLogo; 2] = [
+    AppLogo { id: "app:tabby", bytes: include_bytes!("../assets/apps/tabby.svg"), format: gpui::ImageFormat::Svg, image: OnceLock::new() },
+    AppLogo { id: "app:mobaxterm", bytes: include_bytes!("../assets/apps/mobaxterm.png"), format: gpui::ImageFormat::Png, image: OnceLock::new() },
+];
+
+pub fn find_app(id: &str) -> Option<&'static AppLogo> {
+    APP_LOGOS.iter().find(|logo| logo.id == id)
+}
+
 pub fn label(id: &str) -> String {
     if id == "shell:cmd" { return "Command Prompt".into(); }
     if let Some(name) = id.strip_prefix("tabler:") { return format!("{} (Tabler outline)", name.replace('-', " ")); }
@@ -115,6 +139,9 @@ mod tests {
         }
         for icon in &SYMBOLS {
             renderer.render_single_frame(icon.svg, 1.).unwrap_or_else(|e| panic!("{}: {e}", icon.id));
+        }
+        for logo in APP_LOGOS.iter().filter(|logo| logo.format == gpui::ImageFormat::Svg) {
+            renderer.render_single_frame(logo.bytes, 1.).unwrap_or_else(|e| panic!("{}: {e}", logo.id));
         }
     }
 }

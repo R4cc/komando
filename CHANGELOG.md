@@ -8,6 +8,8 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- **Import** shows each app's own logo: Tabby's, MobaXterm's, and OpenSSH's for SSH config. The
+  first-run tour shows Tabby's and MobaXterm's too.
 - **Edit host… → Sessions** is one list: each session type has its icon and switch, and a remote
   desktop's settings fold out under it, with a summary (port, password, the way there) while
   folded. What a click on the host opens is now a dropdown at the top.
