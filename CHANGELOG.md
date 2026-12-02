@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02
+
 ### Added
 
 - **Serial ports**, for a switch's or router's console cable. Plugged-in ports appear in a
@@ -2524,7 +2526,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.11...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/R4cc/komando/compare/v0.9.11...v0.10.0
 [0.9.11]: https://github.com/R4cc/komando/compare/v0.9.10...v0.9.11
 [0.9.10]: https://github.com/R4cc/komando/compare/v0.9.9...v0.9.10
 [0.9.9]: https://github.com/R4cc/komando/compare/v0.9.8...v0.9.9
