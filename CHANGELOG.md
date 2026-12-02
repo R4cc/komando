@@ -6,6 +6,52 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02
+
+### Added
+
+- **Serial ports**, for a switch's or router's console cable. Plugged-in ports appear in a
+  **Serial** section of the sidebar, and one click opens a terminal on the port. Komando
+  remembers each cable's settings, even when Windows gives it another COM number. The first time,
+  it uses 9600 baud, 8N1 and no flow control.
+- PuTTY's serial settings in **Port settings…**: speed, data bits, parity, stop bits and flow
+  control, what Enter and Backspace send, adding a CR to each LF, local echo and a pause after
+  each pasted line. A port's right-click menu has **Send break** and **Speed**, which takes effect
+  at once.
+- **Save to sidebar…** keeps a port in the sidebar under a name you choose, dimmed while its cable
+  is unplugged. When you plug the cable back in, its session reconnects by itself.
+- Type a port such as `COM5` or `/dev/ttyS0` into quick connect to open one that isn't listed.
+
+### Changed
+
+- **Import** shows each app's own logo: Tabby's, MobaXterm's, and OpenSSH's for SSH config. The
+  first-run tour shows Tabby's and MobaXterm's too.
+- **Edit host… → Sessions** is one list: each session type has its icon and switch, and a remote
+  desktop's settings fold out under it, with a summary (port, password, the way there) while
+  folded. What a click on the host opens is now a dropdown at the top.
+- The **+** beside a host's tabs lists the types the host offers first, then the ones to set up,
+  and ends with **Edit sessions…**. **New terminal** shows its shortcut, Ctrl+Shift+T.
+- A tab not opened yet is evenly padded, without the empty room for a ×, and its hover shows in
+  full.
+- **Set up RDP…** and **Set up VNC…** show only the desktop's settings, without a switch for it.
+- **Minimize to tray** is off for new installs. Switch it on in **Settings → Appearance**.
+- Themes are named for their colors: Komando Default is now **Graphite**, Sage Green **Sage**,
+  Noctua **Walnut**, AstroVista **Dusk**, QraftHive 1.0 **Berry**, Gold? **Brass**, Mint Theme
+  **Jade**, FL-Theme **Lagoon** and Salesforce **Cobalt**. Your chosen themes stay selected.
+
+### Fixed
+
+- Escape didn't close the host form when it was opened at its **Sessions** page from a menu.
+- With **Background** set to **Blur (Mica)** or **Transparent** on Windows, the title bar was
+  darker than the rest of the window.
+
+### Removed
+
+- The choice of a light or dark app icon in **Settings → Appearance**. Komando always uses its
+  dark icon.
+- The **+** on a host's row in the sidebar. Open another session with **+** beside the host's
+  tabs, Ctrl+click on the host, or Ctrl+Shift+T.
+
 ## [0.9.11] - 2026-12-01
 
 ### Added
@@ -2480,7 +2526,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.9.11...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/R4cc/komando/compare/v0.9.11...v0.10.0
 [0.9.11]: https://github.com/R4cc/komando/compare/v0.9.10...v0.9.11
 [0.9.10]: https://github.com/R4cc/komando/compare/v0.9.9...v0.9.10
 [0.9.9]: https://github.com/R4cc/komando/compare/v0.9.8...v0.9.9

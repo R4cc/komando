@@ -102,6 +102,13 @@ letters. Your hosts and vault stay in a [folder on your computer](docs/install.m
 
 See [what's supported](docs/remote-desktop.md#whats-supported) and how to set one up.
 
+### Serial consoles
+
+- **Plug in a console cable** and its port appears in the sidebar. One click opens it, with the
+  settings that cable used last.
+- **PuTTY's serial options**, plus **Send break** and the speed in the port's right-click menu.
+  Save a port you use every day under a name, and it reconnects when you plug its cable back in.
+
 ### Security
 
 - **Encrypted vault** for passwords and keys (Argon2id and XChaCha20-Poly1305), locked by your

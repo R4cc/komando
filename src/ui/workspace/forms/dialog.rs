@@ -21,7 +21,7 @@ pub(in crate::ui::workspace) fn form_error(message: String, p: AppPalette) -> An
         .into_any_element()
 }
 
-pub(super) fn form_header(badge: AnyElement, title: String, subtitle: String, p: AppPalette) -> AnyElement {
+pub(in crate::ui::workspace) fn form_header(badge: AnyElement, title: String, subtitle: String, p: AppPalette) -> AnyElement {
     div()
         .flex_shrink_0()
         .pl(px(24.))
@@ -35,16 +35,18 @@ pub(super) fn form_header(badge: AnyElement, title: String, subtitle: String, p:
         .child(badge)
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
-                .child(div().text_size(px(12.5)).text_color(p.text_muted).child(subtitle)),
+                .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
+                .child(div().truncate().text_size(px(12.5)).text_color(p.text_muted).child(subtitle)),
         )
         .into_any_element()
 }
 
-pub(super) fn form_footer(id: &'static str, ok_label: &'static str, error: Option<&str>, p: AppPalette, cx: &mut Context<Workspace>) -> AnyElement {
+pub(in crate::ui::workspace) fn form_footer(id: &'static str, ok_label: &'static str, error: Option<&str>, p: AppPalette, cx: &mut Context<Workspace>) -> AnyElement {
     let actions = div()
         .flex()
         .items_center()
@@ -261,7 +263,7 @@ pub(super) fn form_dialog(
 }
 
 /// A one-page form: header and footer stay put, the middle scrolls.
-pub(super) fn single_dialog(id: &'static str, aria: &'static str, header: AnyElement, body: AnyElement, footer: AnyElement) -> AnyElement {
+pub(in crate::ui::workspace) fn single_dialog(id: &'static str, aria: &'static str, header: AnyElement, body: AnyElement, footer: AnyElement) -> AnyElement {
     div()
         .id(SharedString::from(format!("{id}-dialog")))
         .role(gpui::Role::Dialog)

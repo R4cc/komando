@@ -33,7 +33,6 @@ impl Workspace {
         // place when Mica is picked after it.
         window.set_background_appearance(Look::Opaque);
         crate::platform::set_window_dark_mode(window, app_dark);
-        crate::platform::set_app_icon(window, self.settings.app_icon);
         let mica = crate::platform::set_backdrop(window, wanted == Some(Backdrop::Mica));
         let backdrop = match wanted {
             Some(Backdrop::Mica) if mica => Some(Backdrop::Mica),
@@ -65,8 +64,6 @@ impl Workspace {
         let app_dark = self.app_dark(window);
         let term_dark = self.terminal_dark(app_dark);
         let backdrop = self.style_window(window, app_dark);
-        #[cfg(windows)]
-        if let Some(tray) = &self.tray { tray.refresh_icon(); }
         for handle in self.own_windows() {
             let _ = handle.update(cx, |_, window, _| self.style_window(window, app_dark));
         }

@@ -34,7 +34,7 @@ use remote_desktops::DesktopRow;
 use startup_commands::CommandRow;
 
 // The rest of the workspace reaches these through `forms::`.
-pub(super) use dialog::{WIDE_FORM_WIDTH, form_error};
+pub(super) use dialog::{WIDE_FORM_WIDTH, form_error, form_footer, form_header, single_dialog};
 
 /// Where a Host takes a setting from, as picked in the host form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,7 +124,7 @@ impl FormTab {
         match (self, project) {
             (Self::SignIn, true) => Some("Defaults for its hosts. Each host can set its own instead."),
             (Self::Forwards, false) => Some("Ports carried through its SSH connection while a session is connected."),
-            (Self::Sessions, _) => Some("What the host opens: its terminal, its files and its remote desktops, each in a tab."),
+            (Self::Sessions, _) => Some("Each type switched on is one of the host's tabs in the title bar."),
             _ => None,
         }
     }
@@ -377,6 +377,10 @@ impl Workspace {
     }
 
     pub(super) fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.overlay, Some(Overlay::SerialForm(_))) {
+            self.submit_serial_form(window, cx);
+            return;
+        }
         // A key file or a Jump Host's password goes into the Vault: ask for the master
         // password first, then save.
         let (sign_in, key_path, jumps, desktops) = match &self.overlay {

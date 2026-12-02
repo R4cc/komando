@@ -620,12 +620,12 @@ impl Workspace {
                 p,
                 vec![
                     source(
-                        "terminal",
+                        "app:tabby",
                         "Tabby",
                         "SSH hosts with their names, addresses, ports, users, icons and login scripts. Tabby's groups become projects.",
                     ),
                     source(
-                        "square-terminal",
+                        "app:mobaxterm",
                         "MobaXterm",
                         "SSH, RDP and VNC hosts with their names, addresses, ports and users. MobaXterm's folders become projects.",
                     ),

@@ -62,7 +62,7 @@ pub fn themes(dark: bool) -> &'static [ThemeSpec] {
     if dark { &DARK_THEMES } else { &LIGHT_THEMES }
 }
 
-/// Removed and unknown theme IDs resolve to Komando Default in the requested mode.
+/// Removed and unknown theme IDs resolve to Graphite, the default, in the requested mode.
 pub fn theme(dark: bool, id: &str) -> &'static ThemeSpec {
     let list = themes(dark);
     list.iter().find(|t| t.id == id).unwrap_or(&list[0])
@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn catalog_has_all_nine_sources_in_both_modes() {
-        let expected = ["Komando Default", "Sage Green", "Noctua", "AstroVista", "QraftHive 1.0", "Gold?", "Mint Theme", "FL-Theme", "Salesforce"];
+        let expected = ["Graphite", "Sage", "Walnut", "Dusk", "Berry", "Brass", "Jade", "Lagoon", "Cobalt"];
         for dark in [false, true] {
             let list = themes(dark);
             assert_eq!(list.len(), 9);
@@ -672,7 +672,7 @@ mod tests {
         saved.font_family = "Cascadia Mono".into();
         let loaded: crate::model::Settings = toml::from_str(&toml::to_string(&saved).unwrap()).unwrap();
         assert_eq!(saved, loaded);
-        assert_eq!(theme(true, &loaded.dark_theme).name, "Noctua");
+        assert_eq!(theme(true, &loaded.dark_theme).name, "Walnut");
     }
 
     #[test]

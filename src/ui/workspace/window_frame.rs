@@ -6,9 +6,14 @@ use gpui::{BorderStyle, outline};
 
 use crate::theme::{AppPalette, hex};
 
+/// Whether the window has its frame: not while it fills the screen.
+pub(super) fn visible(window: &Window) -> bool {
+    !window.is_maximized() && !window.is_fullscreen()
+}
+
 /// A paint-only frame so the title bar, resize edges, and sidebar still receive pointer input.
 pub(super) fn render(palette: AppPalette, window: &mut Window, cx: &mut App) -> Option<Canvas<()>> {
-    let visible = !window.is_maximized() && !window.is_fullscreen();
+    let visible = visible(window);
     // Keep the frame near silver, with a little warmth or coolness from the app canvas.
     let (silver, line_alpha, glow_alpha) = if palette.dark {
         (0xdce0e5, 0.24, 0.16)

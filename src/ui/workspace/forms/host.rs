@@ -43,7 +43,29 @@ impl Workspace {
                 form.tab = FormTab::Sessions;
             }
         }
+        if !protocol.is_desktop() {
+            self.focus_form_page(window, cx);
+        }
         cx.notify();
+    }
+
+    /// The host form at its Sessions page, as it is: from the title bar's + menu.
+    pub(in crate::ui::workspace) fn edit_host_sessions(&mut self, project_id: String, host_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open(cx) || self.library.host(&host_id).is_none() {
+            return;
+        }
+        self.open_edit_host(project_id, host_id, window, cx);
+        if let Some(form) = self.host_form() {
+            form.tab = FormTab::Sessions;
+        }
+        self.focus_form_page(window, cx);
+        cx.notify();
+    }
+
+    /// The form opened on a page other than General: its Name field, focused as it opened, isn't
+    /// drawn there. The keyboard goes to the window instead, so Escape still cancels.
+    fn focus_form_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
     }
 
     /// Copy a Host below itself in the Project it was picked from, then open the copy's form
@@ -343,7 +365,7 @@ impl Workspace {
                     format!("{host_name} · {project_name}"),
                     p,
                 ),
-                self.desktop_card(index, row, p, cx),
+                group(p, vec![self.desktop_settings(index, row, p, cx)]),
                 form_footer("hf", "Save", form.error.as_deref(), p, cx),
             );
         }

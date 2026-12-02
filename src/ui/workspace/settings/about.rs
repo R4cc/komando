@@ -21,7 +21,7 @@ impl Workspace {
                     .child(
                         div()
                             .size(px(72.))
-                            .child(logo(self.settings.app_icon).element(72.)),
+                            .child(logo().element(72.)),
                     )
                     .child(
                         div()

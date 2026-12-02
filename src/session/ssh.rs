@@ -108,6 +108,8 @@ pub(crate) struct ConnectLog {
     /// How the last open shell ended, shared by every attempt in this terminal: the attempt
     /// that signs in again writes it, with the time it reconnected, where its log was.
     last_end: Arc<std::sync::Mutex<Option<Ended>>>,
+    /// What its lines are tagged with: "SSH", or "Serial" for a Serial Session.
+    tag: &'static str,
 }
 
 /// How an open shell's connection ended, and when.
@@ -119,7 +121,12 @@ pub(crate) struct Ended {
 
 impl ConnectLog {
     pub(crate) fn new(term: SharedTerm, proxy: EventProxy) -> Self {
-        Self { term, lines: proxy.connect_log.clone(), last_end: proxy.connect_ended.clone(), proxy, shell_open: Arc::default() }
+        Self { term, lines: proxy.connect_log.clone(), last_end: proxy.connect_ended.clone(), proxy, shell_open: Arc::default(), tag: "SSH" }
+    }
+
+    /// Its lines tagged with `tag` instead of "SSH".
+    pub(crate) fn tagged(self, tag: &'static str) -> Self {
+        Self { tag, ..self }
     }
 
     /// The shell opened: from now on the Session is connected.
@@ -157,7 +164,7 @@ impl ConnectLog {
 
     pub(crate) fn line(&self, kind: LogKind, text: &str) {
         let mut parser: Processor = Processor::new();
-        parser.advance(&mut *self.term.lock(), log_line(kind, text).as_bytes());
+        parser.advance(&mut *self.term.lock(), note_line(Some(self.tag), kind, text).as_bytes());
         self.lines.fetch_add(1, Ordering::Relaxed);
         self.proxy.send_event(Event::Wakeup);
     }
@@ -178,9 +185,9 @@ impl ConnectLog {
         if let Some(Ended { kind, reason, at }) = &ended {
             // Not counted as log lines, so no later sign-in erases them.
             let when = at.format("%H:%M:%S");
-            parser.advance(&mut *term, log_line(*kind, &format!("Disconnected at {when}: {reason}")).as_bytes());
+            parser.advance(&mut *term, note_line(Some(self.tag), *kind, &format!("Disconnected at {when}: {reason}")).as_bytes());
             let now = chrono::Local::now().format("%H:%M:%S");
-            parser.advance(&mut *term, log_line(LogKind::Good, &format!("Reconnected at {now}")).as_bytes());
+            parser.advance(&mut *term, note_line(Some(self.tag), LogKind::Good, &format!("Reconnected at {now}")).as_bytes());
         }
         drop(term);
         if rows > 0 || ended.is_some() {
@@ -210,6 +217,7 @@ fn rows_above_cursor<T>(term: &Term<T>, lines: usize) -> usize {
 
 /// One log line as terminal output: a muted "SSH" tag, a marker colored by `kind`, and the
 /// text. Plain ANSI colors, so it follows the terminal theme.
+#[cfg(test)]
 fn log_line(kind: LogKind, text: &str) -> String {
     note_line(Some("SSH"), kind, text)
 }

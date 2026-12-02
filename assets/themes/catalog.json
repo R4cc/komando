@@ -1,7 +1,7 @@
 [
   {
     "source": "https://tweakcn.com/themes/cmpj2yj9v000204l82ll1bcei",
-    "name": "Komando Default",
+    "name": "Graphite",
     "styles": {
       "light": {
         "background": "oklch(0.985 0 0)",
@@ -101,7 +101,7 @@
   },
   {
     "source": "https://tweakcn.com/themes/cmlf6yp47000104ld4ijt51m7",
-    "name": "Sage Green",
+    "name": "Sage",
     "styles": {
       "light": {
         "background": "#fdfdfd",
@@ -200,7 +200,7 @@
   },
   {
     "source": "https://tweakcn.com/themes/cmvy2jwwg000004lb905l04xs",
-    "name": "Noctua",
+    "name": "Walnut",
     "styles": {
       "light": {
         "background": "#eadfcd",
@@ -299,7 +299,7 @@
   },
   {
     "source": "https://tweakcn.com/themes/cmlk6zefr000004lbe9jygsqc",
-    "name": "AstroVista",
+    "name": "Dusk",
     "styles": {
       "light": {
         "background": "#e8ebed",
@@ -398,7 +398,7 @@
   },
   {
     "source": "https://tweakcn.com/themes/cmjgjiw79000304ji6e76e30k",
-    "name": "QraftHive 1.0",
+    "name": "Berry",
     "styles": {
       "light": {
         "background": "#e8ebed",
@@ -497,7 +497,7 @@
   },
   {
     "source": "https://tweakcn.com/themes/cmlf3ricb000004jl5z5aftbt",
-    "name": "Gold?",
+    "name": "Brass",
     "styles": {
       "light": {
         "background": "#fdfdfd",
@@ -596,7 +596,7 @@
   },
   {
     "source": "https://tweakcn.com/themes/cmpj2yj9v000204l82ll1bcei",
-    "name": "Mint Theme",
+    "name": "Jade",
     "styles": {
       "light": {
         "background": "oklch(0.985 0 0)",
@@ -695,7 +695,7 @@
   },
   {
     "source": "https://tweakcn.com/themes/cmq57ht7w000204l2axo6ho9v",
-    "name": "FL-Theme",
+    "name": "Lagoon",
     "styles": {
       "light": {
         "background": "#F1F5F8",
@@ -794,7 +794,7 @@
   },
   {
     "source": "https://tweakcn.com/themes/cmr2ok5yj000604ld7qsi1nxd",
-    "name": "Salesforce",
+    "name": "Cobalt",
     "styles": {
       "light": {
         "background": "#fafcfd",

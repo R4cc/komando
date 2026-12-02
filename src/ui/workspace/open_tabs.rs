@@ -83,6 +83,8 @@ impl Workspace {
                 SidebarItem::Host { project, host } if files => self.open_files(&project.id, &host.id, window, cx),
                 SidebarItem::Host { project, host } => self.open_host(&project.id, &host.id, window, cx),
                 SidebarItem::Shell { project, shell } => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),
+                // Never saved (see `Sessions::tabs`).
+                SidebarItem::Serial(_) => {}
             }
             // Not yet open when waiting for the Vault: that tab comes back without its name.
             if self.sessions.len() > before

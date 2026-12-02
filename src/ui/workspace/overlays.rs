@@ -31,7 +31,7 @@ impl Workspace {
         if self.modal_open(cx) {
             return;
         }
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search hosts and shells…"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search hosts, shells and serial ports…"));
         let sub = cx.subscribe_in(&query, window, |this, query, event: &InputEvent, window, cx| match event {
             // A new query starts again at its best match.
             InputEvent::Change => {
@@ -83,7 +83,7 @@ impl Workspace {
     fn picker_results(&self, query: &str) -> Vec<PickerResult> {
         let needle = query.to_lowercase();
         let found = |hay: String| needle.is_empty() || hay.to_lowercase().contains(&needle);
-        self.sidebar_items()
+        let mut results: Vec<PickerResult> = self.sidebar_items()
             .into_iter()
             .filter_map(|item| {
                 let (icon, color, name, detail) = match &item {
@@ -111,11 +111,25 @@ impl Workspace {
                         };
                         (crate::icons::shell_icon(shell).to_string(), None, shell.name.clone(), detail)
                     }
+                    SidebarItem::Serial(port) => {
+                        let product = port.product.clone().unwrap_or_default();
+                        if !found(format!("{} {} {product} serial console", port.name, port.port)) {
+                            return None;
+                        }
+                        let detail = match port.detail() {
+                            Some(detail) if detail != port.name => format!("Serial port · {detail}"),
+                            _ => "Serial port".to_string(),
+                        };
+                        ("usb".to_string(), None, port.name.clone(), detail)
+                    }
                 };
                 let open = self.sessions.of(&item.key()).next().is_some();
                 Some(PickerResult { item, icon, color, name: name.into(), detail: detail.into(), open })
             })
-            .collect()
+            .collect();
+        let extras = self.serial_picker_extras(query, &results);
+        results.extend(extras);
+        results
     }
 
     /// Open what quick connect found, and show where it is in the sidebar: its Project
@@ -299,6 +313,7 @@ impl Workspace {
                     | Overlay::ShellForm
                     | Overlay::RuleForm(_)
                     | Overlay::SetForm(_)
+                    | Overlay::SerialForm(_)
                     | Overlay::Tour(_)
                     | Overlay::UsageConsent(_)
             )
@@ -481,6 +496,7 @@ impl Workspace {
             Overlay::Tour(tour) => self.render_tour(tour, p, cx),
             Overlay::UsageConsent(consent) => self.render_usage_consent(consent, p, cx),
             Overlay::RenameSession { name, .. } => self.render_rename_session(name, p, cx),
+            Overlay::SerialForm(form) => self.render_serial_form(form, p, cx),
             Overlay::Confirm { title, body, action } => form_card(
                 p,
                 title,

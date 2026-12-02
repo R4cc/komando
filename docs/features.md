@@ -22,7 +22,8 @@ Everything Komando does, in more detail than the [README](../README.md).
   ready. A command can wait for text first, such as the root prompt after `sudo -i`.
 - **Tabs per host.** The title bar shows the host's sessions as tabs: its terminal, its files and
   its remote desktops, each one click away, whether or not it is open yet. Choose which a host
-  has, and which a click on it opens, in **Edit host… → Sessions**.
+  has, and which a click on it opens, in **Edit host… → Sessions**, also under **+ → Edit
+  sessions…**.
 - **Several sessions per host.** Ctrl+click a host, click **+** beside its tabs, or Ctrl+click a
   tab for another of that kind. Each one gets a tab of its own that you can rename.
 - **Reconnect in place**, with your output kept.
@@ -31,6 +32,30 @@ Everything Komando does, in more detail than the [README](../README.md).
 - **Local shells.** On Windows, PowerShell 7, Windows PowerShell, Command Prompt and your WSL
   distributions are detected; you can add Git Bash yourself. On Linux and macOS, your login shell
   is offered.
+
+## Serial consoles
+
+- **Plugged-in ports appear by themselves.** USB serial cables and built-in ports show in a
+  **Serial** section of the sidebar while they are connected. Click one to open a terminal on
+  it. The section is hidden when no port is plugged in or saved.
+- **Settings follow the cable.** Komando remembers the speed and the other settings for each
+  cable, even when Windows gives it another COM number. The first time, it uses 9600 baud, 8N1 and
+  no flow control.
+- **PuTTY's options.** In **Port settings…** you can set the speed, data bits, parity (including
+  Mark and Space), stop bits (including 1.5) and flow control (XON/XOFF, RTS/CTS, DSR/DTR). There
+  are also what Enter and Backspace send, a CR added to each LF, local echo, and a pause after each
+  pasted line for consoles that drop characters. Options your system can't use are switched off,
+  with the reason.
+- **Send break and speed.** Both are in the port's right-click menu, on its row and on its tab.
+  A new speed takes effect at once. The title bar shows the current speed and framing, such as
+  `9600 8N1`; click it for the port's settings.
+- **Saved ports.** **Save to sidebar…** keeps a port under a name you choose, such as "Core switch
+  console". A saved port stays in the sidebar, dimmed, while its cable is unplugged. Plug the cable
+  back in and its session reconnects by itself.
+- **Any port by name.** Type `COM5` or `/dev/ttyS0` into quick connect, or search for "serial",
+  to open a port that isn't listed.
+- On Linux, your user needs to be in the group that owns the port (`dialout` on Debian and
+  Ubuntu, `uucp` on Arch). Komando tells you which group when the port refuses it.
 
 ## Remote desktops
 
@@ -80,10 +105,6 @@ clipboard and certificate checks. See [Remote desktops](remote-desktop.md).
 ## Appearance
 
 - **Light and dark themes**, with separate app and terminal colors.
-- **A light or dark app icon**, chosen in **Settings → Appearance** independently of the theme.
-  On Windows it also updates the taskbar and notification area.
-
-![Appearance settings with the light Komando icon selected while the app stays in dark mode](../assets/screenshot-appearance.png)
 
 ## Windows-only for now
 
@@ -97,5 +118,4 @@ These are Windows-only for now:
 - Remembering the vault unlock
 - WSL and administrator shells
 - Copying text with its colors and styles, and copying a file itself to the clipboard
-- The app icon switch
 - The keyboard hook that sends Windows keys to a remote desktop

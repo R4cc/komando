@@ -1385,15 +1385,6 @@ pub enum TerminalThemeSetting {
     Dark,
 }
 
-/// The app artwork, chosen independently of the app's color theme.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum AppIcon {
-    #[default]
-    Dark,
-    Light,
-}
-
 /// What shows through Komando's window (Windows only).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1438,7 +1429,6 @@ pub const SHORTEST_AUTO_LOCK: u32 = 5;
 pub struct Settings {
     /// Dark, light, or follow Windows.
     pub app_theme: AppThemeSetting,
-    pub app_icon: AppIcon,
     pub terminal_theme: TerminalThemeSetting,
     /// The Theme (by id, see `theme::DARK_THEMES`) used in dark mode.
     pub dark_theme: String,
@@ -1503,7 +1493,7 @@ pub struct Settings {
     /// and never written.
     #[serde(skip_serializing)]
     pub background_blur: bool,
-    /// Hide minimized windows in the Windows notification area.
+    /// Hide minimized windows in the Windows notification area. Off unless switched on.
     pub minimize_to_tray: bool,
     /// Closing the window into the notification area (see `minimize_to_tray`) disconnects
     /// every Session. On unless switched off; minimizing leaves them running either way.
@@ -1686,7 +1676,6 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             app_theme: AppThemeSetting::Dark,
-            app_icon: AppIcon::Dark,
             terminal_theme: TerminalThemeSetting::Follow,
             dark_theme: crate::theme::DEFAULT_THEME.into(),
             light_theme: crate::theme::DEFAULT_THEME.into(),
@@ -1716,7 +1705,7 @@ impl Default for Settings {
             highlight_full_screen: false,
             window_background: WindowBackground::default(),
             background_blur: false,
-            minimize_to_tray: true,
+            minimize_to_tray: false,
             disconnect_on_close_to_tray: true,
             background_blur_intensity: 60,
             check_for_updates: true,
@@ -2420,22 +2409,6 @@ mod tests {
     }
 
     #[test]
-    fn app_icon_defaults_for_old_settings_and_persists_independently_of_theme() {
-        let mut settings: Settings = toml::from_str("app_theme = 'light'").unwrap();
-        assert_eq!(settings.app_icon, AppIcon::Dark);
-        settings.app_icon = AppIcon::Light;
-        settings.app_theme = AppThemeSetting::Dark;
-        let dir = std::env::temp_dir().join(format!("komando-icon-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        settings.save(&dir).unwrap();
-        assert_eq!(Settings::load(&dir).0, settings);
-        settings.app_icon = AppIcon::Dark;
-        settings.save(&dir).unwrap();
-        assert_eq!(Settings::load(&dir).0.app_icon, AppIcon::Dark);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn viewer_options_default_away_and_keep_what_is_set() {
         let plain = Desktop::new(Protocol::Vnc);
         assert!(!toml::to_string(&plain).unwrap().contains("viewer"));
@@ -2931,12 +2904,12 @@ mod tests {
     }
 
     #[test]
-    fn minimize_to_tray_defaults_on_and_remembers_opt_out() {
+    fn minimize_to_tray_defaults_off_and_remembers_opt_in() {
         let mut settings: Settings = toml::from_str("font_size = 16.0").unwrap();
-        assert!(settings.minimize_to_tray);
-        settings.minimize_to_tray = false;
+        assert!(!settings.minimize_to_tray);
+        settings.minimize_to_tray = true;
         let loaded: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-        assert!(!loaded.minimize_to_tray);
+        assert!(loaded.minimize_to_tray);
     }
 
     #[test]

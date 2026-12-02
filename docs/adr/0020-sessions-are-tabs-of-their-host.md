@@ -42,7 +42,12 @@ Key, passwords) and once it drops; the File Browser fills the pane while it is c
   session discards it. Another Session's × closes it. A Remote Desktop has only its main tab.
 - **+** opens a type's main tab, or another Session of it while the main one is connected. A
   type the Host doesn't offer opens its settings (a Remote Desktop's own setup dialog, or the
-  Sessions page with that type switched on).
+  Sessions page with that type switched on), listed after the types it offers; **Edit
+  sessions…** at the end opens the Sessions page as it is.
+- The Sessions page lists every type in one list, each with its switch; a type with settings of
+  its own (a Remote Desktop) folds them out under its row and says what they are while folded,
+  so the page stays short as types are added. What a click on the Host opens is a dropdown
+  above the list.
 - Ctrl+Tab goes through the shown Host's open tabs, no longer through every Session in sidebar
   order. Moving between Hosts is the sidebar's and quick connect's.
 - The sidebar row shows how many Sessions a Host has when it has several and all are quiet, and

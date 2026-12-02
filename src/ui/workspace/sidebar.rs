@@ -12,6 +12,12 @@ impl Workspace {
         for index in 0..shells.len() {
             rows.push(SidebarRow::Shell { index });
         }
+        // Only while a port is plugged in, saved or open (ADR 0021).
+        let ports = self.serial_items().len();
+        if ports > 0 {
+            rows.push(SidebarRow::SerialHeader);
+            rows.extend((0..ports).map(|index| SidebarRow::Serial { index }));
+        }
         rows.push(SidebarRow::ProjectsHeader);
         if self.library.projects.is_empty() {
             rows.push(SidebarRow::NoProjects);
@@ -70,6 +76,20 @@ impl Workspace {
                 )
             .into_any_element()
             }
+            SidebarRow::SerialHeader => div()
+                .pl(px(8.))
+                .pr(px(TRAILING_PAD))
+                .pt(px(12.))
+                .pb(px(2.))
+                .h(px(38.))
+                .flex()
+                .items_center()
+                .child(section_label("Serial", p))
+                .into_any_element(),
+            SidebarRow::Serial { index } => match self.serial_items().get(index).cloned() {
+                Some(port) => self.render_item(&SidebarItem::Serial(Arc::new(port)), p.brand, 8., p, cx),
+                None => div().into_any_element(),
+            },
             SidebarRow::NoProjects => {
             div()
                     .px(px(8.))
@@ -186,6 +206,7 @@ impl Workspace {
             let sessions: Vec<&SessionEntry> = self.sessions.iter().filter(|s| match s.item() {
                 ItemKey::Host { project: id, host } => id == &project.id && project.hosts.contains(host),
                 ItemKey::Shell { project: id, name } => id.as_ref() == Some(&project.id) && project.shells.iter().any(|sh| &sh.name == name),
+                ItemKey::Serial { .. } => false,
             }).collect();
             let live = sessions.iter().filter(|s| s.is_live()).count();
             let busy = sessions.iter().any(|s| self.sessions.busy_out_of_sight(s));

@@ -3,13 +3,18 @@
 
 use super::*;
 
+/// While the window has its frame, the frame's top line covers the bar's first pixel, so the
+/// bar's buttons and tabs move down half a pixel to sit evenly between it and the pane's
+/// border. Maximized, the bar starts at the screen's edge and they sit dead centre.
+const TITLE_BAR_NUDGE: f32 = 1.;
+
 impl Workspace {
     /// The kinds of Session an item offers, which have tabs even before they are opened: a
     /// Host's (see `Host::sessions`), a Local Shell's terminal.
     pub(super) fn item_offers(&self, item: &ItemKey) -> Vec<Protocol> {
         match item {
             ItemKey::Host { host, .. } => self.library.host(host).map(|h| h.sessions()).unwrap_or_default(),
-            ItemKey::Shell { .. } => vec![Protocol::Ssh],
+            ItemKey::Shell { .. } | ItemKey::Serial { .. } => vec![Protocol::Ssh],
         }
     }
 
@@ -28,7 +33,8 @@ impl Workspace {
         // A narrow window keeps each tab to its icon (and number).
         let compact = f32::from(window.bounds().size.width) - if self.sidebar_visible { self.sidebar_width(window) } else { 0. } < 760.;
         let tab_elements: Vec<AnyElement> = tabs.iter().map(|tab| self.render_tab(&item, *tab, compact, p, cx)).collect();
-        let add = self.render_new_tab_button(&item, p, cx);
+        // A Serial Port has one Session: nothing to add.
+        let add = (!matches!(item, ItemKey::Serial { .. })).then(|| self.render_new_tab_button(&item, p, cx));
         let target = match entry.kind() {
             SessionKind::Ssh { host_id } | SessionKind::Files { host_id } => entry
                 .project_id()
@@ -39,6 +45,9 @@ impl Workspace {
                 })
                 .unwrap_or_default(),
             SessionKind::Local { shell } => format!("Local · {}", shell.program),
+            SessionKind::Serial { port, cable, saved } => {
+                format!("{} · {}", crate::serial::short_name(port), self.serial_config(saved.as_deref(), cable).summary())
+            }
             SessionKind::Desktop { host_id, protocol } => {
                 entry.project_id().map(|p| self.desktop_target(p, host_id, *protocol)).unwrap_or_default()
             }
@@ -53,7 +62,7 @@ impl Workspace {
         let id = entry.id();
         let live = entry.is_live();
         let failed = entry.failed();
-        let ssh = matches!(entry.kind(), SessionKind::Ssh { .. } | SessionKind::Files { .. });
+        let ssh = matches!(entry.kind(), SessionKind::Ssh { .. } | SessionKind::Files { .. } | SessionKind::Serial { .. });
         // The same signal bars for every connection; a Local Shell has none, only its dot.
         let indicator = match entry.kind() {
             SessionKind::Ssh { .. } | SessionKind::Files { .. } => {
@@ -63,7 +72,7 @@ impl Workspace {
             SessionKind::Desktop { protocol, .. } => {
                 connection_indicator(entry.status(), None, protocol.label(), &target, cx.reduce_motion(), p).into_any_element()
             }
-            SessionKind::Local { .. } => status_dot(match entry.status() {
+            SessionKind::Local { .. } | SessionKind::Serial { .. } => status_dot(match entry.status() {
                 Status::Connecting => p.warning,
                 Status::Connected => p.success,
                 Status::Disconnected(_) => p.text_faint,
@@ -72,7 +81,40 @@ impl Workspace {
         };
         // The state's tooltip says it in words, and where it is connected: the tabs say which
         // Session it is. The signal bars have their own; a Local Shell's dot needs this one.
-        let local = matches!(entry.kind(), SessionKind::Local { .. });
+        let local = matches!(entry.kind(), SessionKind::Local { .. } | SessionKind::Serial { .. });
+        // A Serial Session's speed and framing, which a click changes.
+        let serial_settings = match entry.kind() {
+            SessionKind::Serial { port, cable, saved } => {
+                let summary = self.serial_config(saved.as_deref(), cable).summary();
+                let key = entry.item().clone();
+                let tip: SharedString = format!("{} settings", crate::serial::short_name(port)).into();
+                Some(
+                    div()
+                        .id("serial-settings")
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("{summary}, port settings"))
+                        .tab_index(0)
+                        .flex_shrink_0()
+                        .h(px(24.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(p.corner(6.))
+                        .cursor_pointer()
+                        .font_family(p.mono_family)
+                        .text_size(px(11.5))
+                        .text_color(p.text_muted)
+                        .hover(|s| s.bg(p.hover).text_color(p.text))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            let item = this.serial_item(&key);
+                            this.open_serial_settings(item, super::serial_ports::SerialFocus::None, window, cx)
+                        }))
+                        .child(summary),
+                )
+            }
+            _ => None,
+        };
         let tip: SharedString = if target.is_empty() { status_text.into() } else { format!("{status_text} · {target}").into() };
         Some(
             div()
@@ -99,13 +141,14 @@ impl Workspace {
                         .gap(px(2.))
                         .children(tab_elements),
                 )
-                .child(div().flex_shrink_0().child(add))
+                .children(add.map(|add| div().flex_shrink_0().child(add)))
                 // The empty middle stays draggable: only the controls above catch the mouse.
                 .child(div().flex_1().min_w(px(8.)))
                 // Left of the state, so the forwards appearing as it connects don't move it:
                 // everything from the state rightwards keeps its place while a Session connects
                 // and disconnects.
                 .children(forwards_button)
+                .children(serial_settings)
                 .child(
                     div()
                         .id("session-state")
@@ -166,7 +209,7 @@ impl Workspace {
         let label = self.sessions.tab_label(item, tab);
         let sidebar_item = self.item_for_key(item);
         let icon: String = match (&sidebar_item, item) {
-            (Some(shell @ SidebarItem::Shell { .. }), _) => shell.icon(),
+            (Some(own @ (SidebarItem::Shell { .. } | SidebarItem::Serial(_))), _) => own.icon(),
             _ => protocol.icon().to_string(),
         };
         let color = match &sidebar_item {
@@ -182,12 +225,15 @@ impl Workspace {
             Status::Disconnected(_) if s.failed() => Some(p.danger),
             Status::Disconnected(_) => None,
         });
+        // Not opened yet: there, but fainter than one that is closed or dropped.
         let text_color = if active {
             p.active_text
         } else if live {
             p.text_muted
-        } else {
+        } else if session.is_some() {
             p.text_faint
+        } else {
+            p.text_faint.opacity(0.6)
         };
         let icon_color = match &sidebar_item {
             Some(shell @ SidebarItem::Shell { .. }) => shell.icon_color(&icon, color, p),
@@ -232,7 +278,9 @@ impl Workspace {
             .flex_shrink_0()
             .h(px(28.))
             .pl(px(9.))
-            .pr(px(4.))
+            // Not opened yet, it has no ×: even on both sides. Opening it is a click on it, so
+            // its growing then moves nothing the pointer is on its way to.
+            .pr(px(if session.is_some() { 4. } else { 10. }))
             .flex()
             .items_center()
             .gap(px(7.))
@@ -241,8 +289,6 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(text_color)
             .cursor_pointer()
-            // Not opened yet: there, but faint.
-            .when(session.is_none(), |el| el.opacity(0.5))
             .map(|el| {
                 if active {
                     el.bg(p.active)
@@ -292,9 +338,9 @@ impl Workspace {
                 (true, None) => el,
             })
             .when(own_window, |el| el.child(icon_el("app-window", 12., p.text_faint)))
-            // The ×'s room is always there, empty when there's nothing to close, so a tab keeps
-            // its width as its Session connects and disconnects.
-            .child(match close.zip(id) {
+            // The ×'s room is always there once it is opened, empty when there's nothing to
+            // close, so a tab keeps its width as its Session connects and disconnects.
+            .when(session.is_some(), |el| el.child(match close.zip(id) {
                 Some(((request, tip), id)) => {
                     let tip: SharedString = tip.into();
                     div()
@@ -325,7 +371,7 @@ impl Workspace {
                         .into_any_element()
                 }
                 None => div().flex_shrink_0().size(px(20.)).into_any_element(),
-            });
+            }));
         match menu {
             Some(menu) => tab.context_menu(menu).into_any_element(),
             None => tab.into_any_element(),
@@ -347,7 +393,7 @@ impl Workspace {
                 }
             }
             (ItemKey::Host { project, host }, _) => self.open_kind(&project.clone(), &host.clone(), protocol, another, window, cx),
-            (ItemKey::Shell { .. }, _) => {
+            (ItemKey::Shell { .. } | ItemKey::Serial { .. }, _) => {
                 if let Some(shell) = self.item_for_key(item) {
                     self.activate_item(shell, true, window, cx);
                 }
@@ -381,9 +427,10 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The + menu: each kind of Session, in tab order. One the Host offers opens its main tab,
-    /// or another of its kind while that one is connected (a desktop only ever has its main
-    /// tab); one it doesn't offer opens its settings.
+    /// The + menu: the kinds of Session the Host offers, in tab order, then those it doesn't,
+    /// then Edit sessions…. One it offers opens its main tab, or another of its kind while that
+    /// one is connected (a desktop only ever has its main tab); one it doesn't offer opens its
+    /// settings.
     fn open_new_tab_menu(&mut self, item: &ItemKey, x: gpui::Pixels, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open(cx) {
             return;
@@ -401,28 +448,38 @@ impl Workspace {
             .filter(|&protocol| self.sessions.main_of(item, protocol).and_then(|id| self.sessions.get(id)).is_some_and(|s| s.is_live()))
             .collect();
         let ws = cx.entity().downgrade();
+        // Shortcut hints resolve against the Workspace (see `toggle_main_menu`).
+        let workspace_focus = self.focus.clone();
         let position = gpui::point(x - px(12.), px(TITLE_BAR_HEIGHT - 4.));
-        self.tab_menu = crate::ui::popup::Popup::open(position, |this: &mut Workspace| &mut this.tab_menu, window, cx, move |mut menu, _, _| {
-            for protocol in Protocol::ALL {
+        self.tab_menu = crate::ui::popup::Popup::open(position, |this: &mut Workspace| &mut this.tab_menu, window, cx, move |menu, _, _| {
+            let mut menu = menu.action_context(workspace_focus).min_w(px(200.));
+            // What it offers, in tab order, then what it could: a group each, so the list
+            // reads the same however many kinds there are.
+            let (offered, not_offered): (Vec<Protocol>, Vec<Protocol>) = Protocol::ALL.into_iter().partition(|&protocol| saved.offers(protocol));
+            for protocol in offered {
                 let (pr, hr) = (project.clone(), host.clone());
-                let name = protocol.session_label();
-                menu = if saved.offers(protocol) {
-                    let another = live_main.contains(&protocol) && !protocol.is_desktop();
-                    let label = match (another, protocol) {
-                        (true, Protocol::Ssh) => "New terminal",
-                        (true, _) => "New files tab",
-                        (false, _) => name,
-                    };
-                    menu.item(menu_item(label, Some(protocol.icon()), &ws, move |this, window, cx| {
-                        this.open_kind(&pr, &hr, protocol, another, window, cx)
-                    }))
-                } else {
-                    menu.item(menu_item(format!("Set up {name}…"), Some(protocol.icon()), &ws, move |this, window, cx| {
-                        this.set_up_session(pr.clone(), hr.clone(), protocol, window, cx)
-                    }))
+                let another = live_main.contains(&protocol) && !protocol.is_desktop();
+                let label = match (another, protocol) {
+                    (true, Protocol::Ssh) => "New terminal",
+                    (true, _) => "New files tab",
+                    (false, _) => protocol.session_label(),
                 };
+                let item = menu_item(label, Some(protocol.icon()), &ws, move |this, window, cx| this.open_kind(&pr, &hr, protocol, another, window, cx));
+                // Ctrl+Shift+T opens another terminal: the same as this entry.
+                menu = menu.item(if another && protocol == Protocol::Ssh { item.action(Box::new(NewSession)) } else { item });
             }
-            menu
+            if !not_offered.is_empty() {
+                menu = menu.separator();
+            }
+            for protocol in not_offered {
+                let (pr, hr) = (project.clone(), host.clone());
+                menu = menu.item(menu_item(format!("Set up {}…", protocol.session_label()), Some(protocol.icon()), &ws, move |this, window, cx| {
+                    this.set_up_session(pr.clone(), hr.clone(), protocol, window, cx)
+                }));
+            }
+            menu.separator().item(menu_item("Edit sessions…", Some("layers"), &ws, move |this, window, cx| {
+                this.edit_host_sessions(project.clone(), host.clone(), window, cx)
+            }))
         });
         cx.notify();
     }
@@ -432,6 +489,7 @@ impl Workspace {
     /// background is the canvas, so on Windows Mica shows through it like everywhere else.
     /// `minimal` (the unlock screen) shows only the window buttons.
     pub(super) fn render_title_bar(&self, minimal: bool, p: AppPalette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let nudge = px(if window_frame::visible(window) { TITLE_BAR_NUDGE } else { 0. });
         let strip = match (&self.page, minimal) {
             (Page::Sessions, false) => self.render_session_strip(p, window, cx),
             _ => None,
@@ -443,9 +501,10 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .items_center()
-            // No cover for DWM's own caption buttons is needed: with Mica on, the window has
-            // no native caption for DWM to draw them in (see `platform::set_backdrop`).
-            .bg(p.canvas)
+            // No background of its own: the window's is behind it already, and a second coat of
+            // a translucent canvas (Mica, Transparent) would make the bar darker than the rest.
+            // No cover for DWM's own caption buttons is needed either: with Mica on, the window
+            // has no native caption for DWM to draw them in (see `platform::set_backdrop`).
             // Windows: the bar is the window's caption, so dragging, double-click to maximize
             // and snapping work as with any window. Buttons inside take their clicks.
             .window_control_area(WindowControlArea::Drag)
@@ -460,6 +519,7 @@ impl Workspace {
                     .when(self.sidebar_visible || minimal, |el| el.w(px(self.sidebar_width(window) + ISLAND_GAP * 2.)))
                     .flex_shrink_0()
                     .h_full()
+                    .pt(nudge)
                     .pl(px(ISLAND_GAP + 8. + TRAFFIC_LIGHTS_WIDTH))
                     .pr(px(ISLAND_GAP))
                     .flex()
@@ -468,7 +528,7 @@ impl Workspace {
                     .when(!minimal, |el| el.children(self.render_main_menu_buttons(p, cx)))
                     .when(crate::elevate::is_elevated(), |el| el.child(admin_badge(p))),
             )
-            .child(div().flex_1().min_w_0().h_full().flex().items_center().children(strip))
+            .child(div().flex_1().min_w_0().h_full().pt(nudge).flex().items_center().children(strip))
             // macOS has its traffic lights instead.
             .when(!cfg!(target_os = "macos"), |el| el.child(window_controls(p, window)))
             .into_any_element()

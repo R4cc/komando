@@ -41,7 +41,7 @@ A saved local shell, such as PowerShell or cmd on Windows or the login shell on 
 _Avoid_: Local profile
 
 **Session**:
-A terminal, Files or Remote Desktop running for a Host, or a terminal running for a Local Shell; either can have several Sessions. A disconnected Session keeps its terminal output, connection log or last desktop picture and reconnects in place.
+A terminal, Files or Remote Desktop running for a Host, or a terminal running for a Local Shell or a Serial Port; a Host or Local Shell can have several Sessions. A disconnected Session keeps its terminal output, connection log or last desktop picture and reconnects in place.
 _Avoid_: Connection, shell, instance
 
 **Session Type**:
@@ -61,6 +61,21 @@ _Avoid_: SFTP session, file manager
 
 **Local Session**:
 A Session of a Local Shell, running on this computer itself.
+
+**Serial Port**:
+A serial port on this PC, usually a USB-to-serial cable to a device's console port, listed in
+the sidebar's Serial section while it is plugged in. Its settings (speed, data bits, parity…)
+are remembered for the cable.
+_Avoid_: COM port (that is its name on Windows), console port (that is the device's end)
+
+**Saved Serial Port**:
+A Serial Port saved to the sidebar with a name, shown even while its cable is out. It never
+belongs to a Project.
+_Avoid_: Serial profile, serial host
+
+**Serial Session**:
+A terminal Session on a Serial Port. A port has at most one.
+_Avoid_: Serial connection, console session
 
 **Remote Desktop**:
 A Host's graphical desktop reached over RDP or VNC, directly or through that Host's SSH connection (its terminal's or its files'). Each Remote Desktop runs in its own Session, one of the Host's tabs. It can be shown in the main window or in a window of its own.
@@ -154,7 +169,7 @@ Light or dark mode for Komando's chrome: sidebar, dialogs and settings. (Setting
 
 **Theme**:
 A named appearance for one mode, covering the app's colors, default fonts, corner rounding
-and shadows (Komando Default, Noctua, Sage Green, …). The user picks a Theme for each mode;
+and shadows (Graphite, Walnut, Sage, …). The user picks a Theme for each mode;
 a separately chosen terminal font takes precedence.
 
 **Terminal Colors**:

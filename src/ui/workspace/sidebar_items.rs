@@ -70,7 +70,8 @@ impl Workspace {
         let history = self.settings.command_history;
         let completion_ids: Vec<usize> = sessions.iter().map(|s| s.id()).collect();
         let linked = linked.is_some();
-        move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+        let serial = self.serial_menu_items(&key, cx);
+        move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let item = menu_item_src.clone();
             let (open, another) = (item.clone(), item.clone());
             // Hint the sidebar's row actions, rather than global New/Close, which act on
@@ -80,6 +81,7 @@ impl Workspace {
             let terminal = match &item {
                 SidebarItem::Host { host, .. } => host.offers(Protocol::Ssh).then_some("New terminal"),
                 SidebarItem::Shell { .. } => Some("New session"),
+                SidebarItem::Serial(_) => None,
             };
             if let Some(label) = terminal {
                 menu = menu.item(
@@ -124,6 +126,9 @@ impl Workspace {
                 }
             }
             menu = notifications::completion_menu(menu, &ws, &completion_ids, cx);
+            if let Some(serial) = &serial {
+                menu = serial(menu, window, cx);
+            }
             if let SidebarItem::Host { project, host } = &item {
                 let (pa, ha) = (project.id.clone(), host.id.clone());
                 let (pb, hb) = (project.id.clone(), host.id.clone());
@@ -203,14 +208,17 @@ impl Workspace {
         let item_menu = self.item_menu(item, cx);
 
         let item_for_click = item.clone();
-        let item_for_new = item.clone();
         let click_key = key.clone();
-        let is_host = matches!(item, SidebarItem::Host { .. });
         let focused = self.nav_focus_on(&NavTarget::Item(key.clone()));
         let menu_open = self.row_menu_open(&NavTarget::Item(key.clone()));
         let dragged = self.dragged(item, None, color);
         // Shell identities stay clear while idle; their labels and status carry activity.
         let dim = !(active || live) && is_artwork(&icon) && matches!(item, SidebarItem::Host { .. });
+        // A Serial Port's adapter, or that its cable is out: it is dimmed then.
+        let (detail, unplugged) = match item {
+            SidebarItem::Serial(port) => (port.detail().filter(|d| *d != port.name), port.unplugged && !live),
+            _ => (None, false),
+        };
         let show_status = status.is_some();
         // The Session the row stands for closes from the row: its status dot turns into × on
         // hover, and a middle-click closes it, as Settings → Close from the sidebar says.
@@ -225,11 +233,6 @@ impl Workspace {
         // of all rows line up in one column with the Project chevrons and the header's button.
         let trailing: f32 = TRAILING_SLOT + 4.;
         let pad_right = TRAILING_PAD;
-        let can_add = match item {
-            SidebarItem::Host { host, .. } => host.offers(Protocol::Ssh),
-            SidebarItem::Shell { .. } => true,
-        };
-        let new_tip: SharedString = if is_host { "New terminal (Ctrl+click)".into() } else { "New session (Ctrl+click)".into() };
         let more = self.menu_popover(
             SharedString::from(format!("more-{key:?}")),
             NavTarget::Item(key.clone()),
@@ -248,9 +251,10 @@ impl Workspace {
             .id(SharedString::from(format!("item-{key:?}")))
             .group("item-row")
             .role(gpui::Role::TreeItem)
-            .aria_label(match &session_name {
-                Some(name) => format!("{}, {name}", item.label()),
-                None => item.label().to_string(),
+            .aria_label(match (&session_name, &detail) {
+                (Some(name), _) => format!("{}, {name}", item.label()),
+                (None, Some(detail)) => format!("{}, {detail}", item.label()),
+                (None, None) => item.label().to_string(),
             })
             .aria_level(if indent > 10. { 2 } else { 1 })
             .aria_selected(active)
@@ -284,6 +288,7 @@ impl Workspace {
             })
             // Drag it onto the terminal area to open it beside, or onto another Project.
             .on_drag(dragged, self.drag_preview(cx))
+            .when(unplugged, |el| el.opacity(0.6))
             .child(
                 div()
                     .flex_shrink_0()
@@ -301,11 +306,24 @@ impl Workspace {
                         div()
                             .min_w_0()
                             .flex_shrink_1()
+                            // Its name keeps its room before the port's details do.
+                            .when(detail.is_some() && session_name.is_none(), |el| el.flex_shrink_0().max_w(gpui::relative(0.7)))
                             .truncate()
                             .text_color(label_color)
                             .when(!active, |el| el.group_hover("item-row", |s| s.text_color(p.hover_text)))
                             .child(item.label().to_string()),
                     )
+                    .when_some(detail.filter(|_| session_name.is_none()), |el, detail| {
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .flex_shrink(100.)
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(if active { p.active_text.opacity(0.75) } else { p.text_faint })
+                                .child(detail),
+                        )
+                    })
                     .when_some(session_name, |el, name| {
                         el.child(
                             div()
@@ -370,8 +388,9 @@ impl Workspace {
                     }),
             )
             .child(
-                // Just + and ⋯: disconnecting and the other kinds of Session are in the menu
-                // (⋯ or a right-click) and the title bar's tabs, which keeps the row calm.
+                // Just ⋯: another Session, disconnecting and the other kinds of Session are in
+                // the menu (⋯ or a right-click), the title bar's tabs and their +, and Ctrl+click,
+                // which keeps the row calm.
                 // Opaque sidebar color under the row's translucent hover color, so the
                 // buttons' backdrop matches the row and covers the end of a long label. Also
                 // shown on the keyboard cursor's row, and while its menu is open.
@@ -390,18 +409,6 @@ impl Workspace {
                             .gap(px(2.))
                             .rounded(p.corner(7.))
                             .bg(if active { p.active } else { p.hover })
-                            .when(can_add, |el| {
-                                el.child(
-                                    row_action_button(SharedString::from(format!("another-{key:?}")), "plus", p)
-                                        .aria_label(new_tip.clone())
-                                        .size(px(24.))
-                                        .tooltip(move |window, cx| Tooltip::new(new_tip.clone()).build(window, cx))
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                            cx.stop_propagation();
-                                            this.activate_item(item_for_new.clone(), true, window, cx);
-                                        })),
-                                )
-                            })
                             .child(more),
                     ),
             )
@@ -443,7 +450,8 @@ impl Workspace {
         });
         let in_split = self.sessions.in_split(id);
         let sidebar_focus = self.nav.focus.clone();
-        move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+        let serial = session.filter(|s| matches!(s.kind(), SessionKind::Serial { .. })).and_then(|s| self.serial_menu_items(s.item(), cx));
+        move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let mut menu = menu.action_context(sidebar_focus.clone());
             if let Some((project, host)) = files.clone() {
                 menu = menu.item(menu_item("Open files", Some("folder"), &ws, move |this, window, cx| {
@@ -467,6 +475,9 @@ impl Workspace {
             } else {
                 live_session_items(menu, id, &ws)
             };
+            if let Some(serial) = &serial {
+                menu = serial(menu, window, cx);
+            }
             if desktop.is_some() {
                 menu = menu.separator().item(if own_window {
                     menu_item("Show its window", None, &ws, move |this, window, cx| this.activate(id, window, cx))
