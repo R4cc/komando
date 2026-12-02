@@ -987,13 +987,14 @@ impl Download<'_> {
         self.copy_from(0, output, remote, local, progress).await
     }
 
-    /// Check the end of the previous attempt before appending to it.
-    async fn matches_overlap(&mut self, start: u64, expected: &[u8], remote: &str) -> Result<bool, OpError> {
+    /// Check the end of the previous attempt before appending to it. Its reads are watched like
+    /// the download's: the paced channel has no request deadline of its own.
+    async fn matches_overlap(&mut self, start: u64, expected: &[u8], remote: &str, progress: &Progress) -> Result<bool, OpError> {
         match self {
-            Download::Plain(input, _) => {
+            Download::Plain(input, activity) => {
                 input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
                 let mut bytes = vec![0; expected.len()];
-                let matched = match input.read_exact(&mut bytes).await {
+                let matched = match download_watch::read(progress, Some(*activity), input.read_exact(&mut bytes)).await? {
                     Ok(_) => bytes == expected,
                     Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
                     Err(e) => return Err(OpError::remote_io(&e).at(remote)),
@@ -1007,7 +1008,8 @@ impl Download<'_> {
                 let mut checked = 0;
                 while checked < expected.len() {
                     let len = ((expected.len() - checked) as u32).min(file.channel.max_read);
-                    let reply = file.channel.raw.read(&file.handle.name, start + checked as u64, len).await;
+                    let read = file.channel.raw.read(&file.handle.name, start + checked as u64, len);
+                    let reply = download_watch::read(progress, Some(&file.channel.receive_activity), read).await?;
                     match reply {
                         Ok(reply) if !reply.data.is_empty() && expected[checked..].starts_with(&reply.data) => {
                             checked += reply.data.len();
@@ -1746,7 +1748,7 @@ impl Sftp {
         let partial = if let Some(partial) = state.reusable(local_dir, "sftp", remote_path, revision.as_ref())
             && let Some((start, overlap)) = partial.overlap(false).await?
         {
-            input.matches_overlap(start, &overlap, remote_path).await?.then_some(partial)
+            input.matches_overlap(start, &overlap, remote_path, progress).await?.then_some(partial)
         } else {
             None
         };

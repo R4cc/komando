@@ -117,3 +117,59 @@ async fn paced_download_bounds_read_ahead_while_the_first_reply_is_delayed() {
     assert!(ahead >= 1024 * 1024, "the later requests kept the connection busy");
     assert!(ahead <= MAX_AHEAD, "requested {ahead} bytes before writing the first reply");
 }
+
+/// A resume's overlap check runs on the paced channel, which has no request deadline: an
+/// unanswered read must still end at the stall limit, or at once when canceled.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_paced_overlap_check_stalls_or_cancels() {
+    for cancel in [false, true] {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let server = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            assert!(matches!(request(&mut server).await, Packet::Init(_)));
+            reply(&mut server, SSH_FXP_VERSION, &Version::new()).await;
+            let Packet::Open(open) = request(&mut server).await else { panic!("expected an open request") };
+            reply(&mut server, SSH_FXP_HANDLE, &Handle { id: open.id, handle: "file".into() }).await;
+            // Take the overlap read and every later request, but never answer them.
+            loop {
+                request(&mut server).await;
+            }
+        });
+
+        let (client, receive_activity) = super::download_watch::Watched::new(client);
+        let raw = Arc::new(RawSftpSession::new_with_config(
+            client,
+            russh_sftp::client::Config { request_timeout_secs: u32::MAX.into(), ..Default::default() },
+        ));
+        raw.init().await.unwrap();
+        let channel = PacedChannel {
+            raw,
+            receive_activity,
+            down: Arc::default(),
+            up: Arc::default(),
+            max_read: flow::MAX_REQUEST,
+            max_write: flow::MAX_REQUEST,
+        };
+        let handle = channel.open_file("/file", OpenFlags::READ).await.unwrap();
+        let mut input = Download::Paced(PacedFile { channel: &channel, handle, size: Some(FILE_LEN) });
+        let progress = Progress::default();
+        let started = tokio::time::Instant::now();
+        let checking = tokio::time::timeout(Duration::from_secs(120), input.matches_overlap(1024, &[0; 64], "/file", &progress));
+        let (result, ()) = tokio::join!(checking, async {
+            if cancel {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                progress.cancel();
+            }
+        });
+        let err = result.expect("the overlap check never ended").unwrap_err();
+        if cancel {
+            assert_eq!(err.kind, ErrorKind::Canceled);
+            assert!(started.elapsed() < Duration::from_secs(2));
+        } else {
+            assert_eq!(err.kind, ErrorKind::Connection, "{err}");
+            assert!(started.elapsed() >= Duration::from_secs(60));
+        }
+        drop(input);
+        server.abort();
+    }
+}
