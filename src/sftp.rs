@@ -2085,7 +2085,14 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
                     error
                 }
             })?;
-            Ok(LocalReservation { target, partial, file, folder, handed_off: false })
+            let reserved = LocalReservation { target, partial, file, folder, handed_off: false };
+            // A download of this name may have renamed its partial onto the target between
+            // the check above and the claim, freeing the partial name. Look again, or this
+            // reservation would later be renamed over that file or onto a name another took.
+            if reserved.target.try_exists()? {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            Ok(reserved)
         };
         // Most names are unused: don't enumerate a potentially huge folder for those.
         match claim(&name) {
@@ -2807,6 +2814,30 @@ mod tests {
         drop(file);
         assert!(create_download_file(&path).await.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"first file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn downloads_of_one_name_finishing_together_keep_their_own_files() {
+        // A download finishing renames its partial file onto the name it reserved. One
+        // reserving at that moment must not take the same name (and later replace a file).
+        let dir = std::env::temp_dir().join(format!("komando-sftp-{}", crate::model::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let jobs = (0..400).map(|id| {
+            let dir = dir.clone();
+            tokio::spawn(async move {
+                let (target, partial, file) = reserve_local(&dir, "same.txt", false).await.unwrap();
+                let mut file = file.unwrap();
+                file.write_all(id.to_string().as_bytes()).await.unwrap();
+                file.flush().await.unwrap();
+                drop(file);
+                (id, finish_local(&partial, &target).await.unwrap())
+            })
+        });
+        let saved = futures::future::try_join_all(jobs).await.unwrap();
+        for (id, path) in &saved {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), id.to_string(), "{}", path.display());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
