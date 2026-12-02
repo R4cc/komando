@@ -449,9 +449,10 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .items_center()
-            // No cover for DWM's own caption buttons is needed: with Mica on, the window has
-            // no native caption for DWM to draw them in (see `platform::set_backdrop`).
-            .bg(p.canvas)
+            // No background of its own: the window's is behind it already, and a second coat of
+            // a translucent canvas (Mica, Transparent) would make the bar darker than the rest.
+            // No cover for DWM's own caption buttons is needed either: with Mica on, the window
+            // has no native caption for DWM to draw them in (see `platform::set_backdrop`).
             // Windows: the bar is the window's caption, so dragging, double-click to maximize
             // and snapping work as with any window. Buttons inside take their clicks.
             .window_control_area(WindowControlArea::Drag)

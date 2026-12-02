@@ -10,6 +10,11 @@ All notable changes to Komando are listed here. The format follows
 
 - **Minimize to tray** is off for new installs. Switch it on in **Settings → Appearance**.
 
+### Fixed
+
+- With **Background** set to **Blur (Mica)** or **Transparent** on Windows, the title bar was
+  darker than the rest of the window.
+
 ### Removed
 
 - The choice of a light or dark app icon in **Settings → Appearance**. Komando always uses its

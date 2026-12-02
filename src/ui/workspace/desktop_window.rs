@@ -90,7 +90,7 @@ impl Render for DesktopWindow {
             .items_center()
             .gap(px(7.))
             .pl(px(ISLAND_GAP + 10. + TRAFFIC_LIGHTS_WIDTH))
-            .bg(p.canvas)
+            // On the window's own background: a second coat would darken it (see the main bar).
             .window_control_area(WindowControlArea::Drag)
             .when(cfg!(not(windows)), |el| {
                 el.on_mouse_down(MouseButton::Left, |event, window, _| {
