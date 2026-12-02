@@ -30,7 +30,7 @@ const MIN_REQUEST: u32 = 16 * 1024;
 const MIN_WINDOW: u64 = 64 * 1024;
 /// Never more: the SSH window (`WINDOW` in `session::ssh`) stops the server there anyway. A Host
 /// far behind Jump Hosts gets a larger SSH window, but its downloads still stop here.
-const MAX_WINDOW: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_WINDOW: u64 = 8 * 1024 * 1024;
 const START_WINDOW: u64 = 128 * 1024;
 /// How long one lowest-delay record covers, and how many are kept: the link's own delay is
 /// the lowest of the last minute, so a route that gets slower is learned within a minute.
@@ -95,8 +95,8 @@ impl Flow {
     }
 
     /// Wait until something in flight arrives (or is given up), which may make room.
-    pub(crate) async fn room(&self) {
-        self.room.notified().await
+    pub(crate) fn room(&self) -> impl Future<Output = ()> + '_ {
+        self.room.notified()
     }
 
     /// A read of `len` bytes finished after `rtt`. `rtt` is `None` for a read that failed,
@@ -161,6 +161,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::FutureExt as _;
 
     /// Downloads through a link of `rate` bytes/s and `delay` round trip, with a queue in
     /// front of it, for `seconds`. Returns the window and the average queueing delay over the
@@ -236,5 +237,14 @@ mod tests {
             flow.done(MIN_REQUEST, None);
         }
         assert!(flow.try_reserve(10).is_some_and(|len| len == 10), "never more than asked for");
+    }
+
+    #[test]
+    fn room_is_signalled_even_before_the_reader_starts_waiting() {
+        let flow = Flow::default();
+        let len = flow.try_reserve(MAX_REQUEST).unwrap();
+        let room = flow.room();
+        flow.done(len, None);
+        assert!(room.now_or_never().is_some());
     }
 }

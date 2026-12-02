@@ -18,6 +18,8 @@ mod download;
 mod download_watch;
 mod flow;
 pub mod ftp;
+#[cfg(test)]
+mod download_tests;
 
 pub use download::DownloadRetry;
 use download::{DownloadState, Revision};
@@ -1086,7 +1088,17 @@ impl PacedFile<'_> {
         };
         loop {
             progress.check()?;
-            while limit.is_none_or(|limit| next <= limit)
+            // Pacing gives back room as replies arrive. A delayed reply can still hold up
+            // writes, so keep at most two full network windows plus one request ahead of disk:
+            // one window would stop a link whose pacing has reached it (8 MiB in flight)
+            // whenever the oldest reply is merely late, rather than held up.
+            let first_unwritten = pending.front().map_or(next, |(offset, _, _)| *offset);
+            let can_read = |next| {
+                next - first_unwritten <= 2 * flow::MAX_WINDOW && limit.is_none_or(|limit| next <= limit)
+            };
+            // Listen before reserving so a reply arriving in between can make room.
+            let room = flow.room();
+            while can_read(next)
                 && let Some(len) = flow.try_reserve(at_most(next, limit))
             {
                 pending.push_back((next, len, self.read(next, len)));
@@ -1114,7 +1126,7 @@ impl PacedFile<'_> {
                 reply = &mut pending.front_mut().expect("not empty").2.0 => reply,
                 stalled = idle.wait(activity) => return Err(stalled),
                 // Room for more reads.
-                _ = flow.room() => continue,
+                _ = room, if can_read(next) => continue,
             };
             let (offset, len, _) = pending.pop_front().expect("not empty");
             let mut reply = reply.map_err(|_| OpError::connection())?;

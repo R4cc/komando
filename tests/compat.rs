@@ -1401,3 +1401,55 @@ fn compat_many_projects_connections_and_downloads() {
     }
     eprintln!("mixed load complete, all 32 terminals and downloads verified: {:?}", start.elapsed());
 }
+
+/// Time one SFTP download on a fresh connection per link, including the final disk flush.
+#[test]
+#[ignore]
+fn compat_sftp_single_file_download() {
+    use komando::sftp::{self, Progress};
+    use std::io::Write as _;
+
+    let Some(sshd) = LocalSshd::start("sftp-single", 4) else { return };
+    let mib = 1024 * 1024;
+    let big = sshd.dir.join("big.bin");
+    let slow = sshd.dir.join("slow.bin");
+    for (path, size) in [(&big, 128), (&slow, 16)] {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        for i in 0..size {
+            file.write_all(&noise(mib, i + 1)).unwrap();
+        }
+    }
+
+    for (ms, rate, size, source) in [
+        (0, None, 128, &big),
+        (25, None, 128, &big),
+        (25, Some(mib as u64), 16, &slow),
+        (100, None, 128, &big),
+    ] {
+        let proxy = (ms > 0).then(|| DelayProxy::start(sshd.port, Duration::from_millis(ms), rate));
+        let mut hop = sshd.hop("local", "127.0.0.1");
+        if let Some(proxy) = &proxy {
+            hop.port = proxy.port;
+        }
+        let size_grid = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+        let mut r = sshd.connect(vec![hop], size_grid);
+        r.settle();
+        r.text("echo download-ready\r");
+        r.wait_text("download-ready");
+        let answer = r.sink.open_sftp().expect("an SSH session opens SFTP");
+        let remote = futures::executor::block_on(answer).expect("reply").expect("SFTP starts");
+        let local = sshd.dir.join("downloads");
+        let path = source.to_string_lossy().into_owned();
+        let (got, elapsed) = futures::executor::block_on(sftp::spawn(async move {
+            let start = Instant::now();
+            let got = remote.download(&path, &local, &Progress::default()).await.unwrap();
+            (got, start.elapsed().as_secs_f64())
+        }))
+        .unwrap();
+        let link = if rate.is_some() { ", 1 MiB/s cap" } else { "" };
+        eprintln!("[{ms} ms one-way{link}] {size} MiB in {elapsed:.3} s ({:.2} MiB/s)", size as f64 / elapsed);
+        assert!(same_file(&got, source), "download is byte-identical");
+        std::fs::remove_file(got).unwrap();
+        r.sink.close();
+    }
+}
