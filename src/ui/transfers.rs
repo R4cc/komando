@@ -546,7 +546,9 @@ impl Transfers {
             // Count queued bytes straight away. The download checks each size again.
             progress.total.store(entry.size.unwrap_or(0), Ordering::Relaxed);
             progress.waiting.store(1, Ordering::Relaxed);
-            requests.push(DownloadRequest { id, path: entry.path.clone(), progress: progress.clone() });
+            // Shared with the row, so a retry resumes what this attempt got (see `run`).
+            let download_retry = Arc::<DownloadRetry>::default();
+            requests.push(DownloadRequest { id, path: entry.path.clone(), progress: progress.clone(), retry: download_retry.clone() });
             let is_dir = entry.is_dir();
             started.push(Transfer {
                 id,
@@ -560,8 +562,7 @@ impl Transfers {
                 seen: false,
                 in_burst: true,
                 rate: Rate::default(),
-                // A retry of one of these runs on its own and can resume (see `run`).
-                download_retry: Arc::default(),
+                download_retry,
                 attempt: 1,
                 retry: None,
             });

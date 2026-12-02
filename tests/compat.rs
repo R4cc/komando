@@ -637,7 +637,7 @@ fn compat_sftp_on_the_sessions_connection() {
             let progress = Arc::new(Progress::default());
             progress.cancel.store(id == 1, std::sync::atomic::Ordering::Relaxed);
             let path = if id == 0 { format!("{b}/absent") } else { format!("{b}/app.conf") };
-            DownloadRequest { id, path, progress }
+            DownloadRequest { id, path, progress, retry: Arc::default() }
         }).collect();
         let outcomes = futures::StreamExt::collect::<Vec<_>>(rm.download_many(&batch, requests)).await;
         assert_eq!(outcomes.len(), 10);
@@ -1064,7 +1064,7 @@ fn compat_sftp_many_selected_files() {
     let requests: Vec<_> = (0..count).map(|id| {
         let path = source.join(format!("file{id:05}"));
         std::fs::write(&path, noise(len(id), id as u64)).unwrap();
-        DownloadRequest { id, path: path.to_str().unwrap().into(), progress: Arc::default() }
+        DownloadRequest { id, path: path.to_str().unwrap().into(), progress: Arc::default(), retry: Arc::default() }
     }).collect();
     let proxy = (ms > 0).then(|| DelayProxy::start(sshd.port, Duration::from_millis(ms), None));
     let mut hop = sshd.hop("local", "127.0.0.1");

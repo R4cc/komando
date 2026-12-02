@@ -640,6 +640,8 @@ pub struct DownloadRequest {
     pub id: usize,
     pub path: String,
     pub progress: Arc<Progress>,
+    /// The Transfer's own retry state, so a file cut off here resumes when it is retried.
+    pub retry: Arc<DownloadRetry>,
 }
 
 #[derive(Clone, Copy)]
@@ -826,13 +828,24 @@ impl Remote {
         };
         futures::stream::once(async move {
             let files = self.list_download_selection(&requests).await;
+            // Every request waits for its turn here rather than in the stream's buffer, so
+            // one canceled behind thousands of others ends at once instead of on its turn.
+            let turns = Arc::new(tokio::sync::Semaphore::new(parallel));
             futures::stream::iter(requests).map(move |request| {
                 let info = files.get(file_name(&request.path)).copied();
+                let turns = turns.clone();
                 async move {
-                    let result = self.download_selected(&request, local_dir, info).await;
+                    let turn = tokio::select! {
+                        turn = turns.acquire_owned() => turn.ok(),
+                        () = request.progress.cancelled() => None,
+                    };
+                    let result = match turn {
+                        Some(_turn) => self.download_selected(&request, local_dir, info).await,
+                        None => Err(OpError::canceled()),
+                    };
                     (request.id, result)
                 }
-            }).buffer_unordered(parallel)
+            }).buffer_unordered(usize::MAX)
         }).flatten()
     }
 
@@ -864,13 +877,12 @@ impl Remote {
         local_dir: &Path,
         info: Option<DownloadMetadata>,
     ) -> Result<PathBuf, OpError> {
-        let DownloadRequest { path, progress, .. } = request;
+        let DownloadRequest { path, progress, retry, .. } = request;
         progress.waiting.store(0, Ordering::Relaxed);
         progress.check()?;
-        let Some(info) = info else { return self.download(path, local_dir, progress).await };
-        match &self.backend {
-            Backend::Sftp(sftp) => sftp.download(path, local_dir, progress).await,
-            Backend::Ftp(ftp) => ftp.download_listed_file(path, local_dir, progress, info).await,
+        match (&self.backend, info) {
+            (Backend::Ftp(ftp), Some(info)) => ftp.download_listed_file(path, local_dir, progress, info).await,
+            _ => self.download_with_retry(path, local_dir, progress, retry).await,
         }
     }
 

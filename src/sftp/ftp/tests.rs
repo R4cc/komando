@@ -488,7 +488,7 @@ fn selection_downloads_keep_each_outcome_with_mlsd_and_list() {
             let progress = Arc::new(Progress::default());
             progress.cancel.store(id == 1, Ordering::Relaxed);
             let path = if id == 0 { "/tree/absent" } else { "/tree/file" }.into();
-            DownloadRequest { id, path, progress }
+            DownloadRequest { id, path, progress, retry: Arc::default() }
         }).collect();
         let outcomes = runtime.block_on(remote.download_many(&local, requests).collect::<Vec<_>>());
         assert_eq!(outcomes.len(), 10);
@@ -505,6 +505,58 @@ fn selection_downloads_keep_each_outcome_with_mlsd_and_list() {
             }
         }
     }
+    std::fs::remove_dir_all(local).unwrap();
+}
+
+#[test]
+fn a_queued_selection_file_ends_as_soon_as_it_is_canceled() {
+    use crate::sftp::{DownloadRequest, Remote};
+    use fake::Node::{Dir, File};
+    use futures::StreamExt as _;
+    use std::sync::Arc;
+
+    // More files than the selection starts at once (eight on FTP), each in its own folder
+    // so none waits for a shared listing.
+    let mut nodes = vec![];
+    for id in 0..9 {
+        nodes.push((format!("/d{id}"), Dir));
+        nodes.push((format!("/d{id}/file"), File(b"data".to_vec())));
+    }
+    let nodes: Vec<_> = nodes.iter().map(|(path, node)| (path.as_str(), node.clone())).collect();
+    let fs = Arc::new(Mutex::new(fake::Fs::with(&nodes)));
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    let remote = Arc::new(Remote::ftp(Arc::new(ftp)));
+    let local = std::env::temp_dir().join(format!("komando-ftp-queued-{}", crate::model::new_id()));
+    let progress: Vec<Arc<Progress>> = (0..9).map(|_| Arc::default()).collect();
+    let requests = progress.iter().enumerate().map(|(id, progress)| {
+        DownloadRequest { id, path: format!("/d{id}/file"), progress: progress.clone(), retry: Arc::default() }
+    }).collect::<Vec<_>>();
+    // The server answers nothing while this is held: the first eight files stay in flight.
+    let server = fs.lock().unwrap();
+    let (send, mut outcomes) = tokio::sync::mpsc::unbounded_channel();
+    let (task_remote, task_local) = (remote.clone(), local.clone());
+    let task = runtime.spawn(async move {
+        let stream = task_remote.download_many(&task_local, requests);
+        futures::pin_mut!(stream);
+        while let Some(outcome) = stream.next().await {
+            let _ = send.send(outcome);
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    progress[8].cancel();
+    let first = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), outcomes.recv()).await });
+    drop(server);
+    let (id, result) = first.expect("the canceled file ends while the others still run").unwrap();
+    assert_eq!(id, 8);
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Canceled);
+    runtime.block_on(task).unwrap();
+    let mut rest = vec![];
+    while let Ok((id, result)) = outcomes.try_recv() {
+        assert_eq!(std::fs::read(result.unwrap()).unwrap(), b"data");
+        rest.push(id);
+    }
+    rest.sort();
+    assert_eq!(rest, (0..8).collect::<Vec<_>>());
     std::fs::remove_dir_all(local).unwrap();
 }
 
@@ -527,7 +579,7 @@ fn ftp_many_selected_files() {
     let requests: Vec<_> = (0..count).map(|id| {
         let path = format!("/files/file{id:05}");
         fs.nodes.insert(path.clone(), File(vec![id as u8; len(id)]));
-        DownloadRequest { id, path, progress: Arc::default() }
+        DownloadRequest { id, path, progress: Arc::default(), retry: Arc::default() }
     }).collect();
     let port = fake::serve(Arc::new(Mutex::new(fs)));
     let proxy = (ms > 0).then(|| delay_proxy::DelayProxy::start(port, Duration::from_millis(ms), None));
@@ -703,6 +755,38 @@ fn retrying_ftp_transfers_only_the_remaining_bytes_and_overlap() {
         eprintln!("FTP (MLST={mlsd}): retry payload {} -> {} bytes", bytes.len(), transfers[1].1);
         std::fs::remove_dir_all(&local).unwrap();
     }
+}
+
+#[test]
+fn a_selection_file_cut_off_resumes_on_retry() {
+    use futures::StreamExt as _;
+    use std::sync::Arc;
+
+    let bytes: Vec<_> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+    let cut = 192 * 1024;
+    let fs = Arc::new(Mutex::new(fake::Fs::with(&[
+        ("/a", fake::Node::File(bytes.clone())),
+        ("/b", fake::Node::File(b"small".to_vec())),
+    ])));
+    fs.lock().unwrap().interrupt = Some(cut);
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    let remote = crate::sftp::Remote::ftp(Arc::new(ftp));
+    let local = std::env::temp_dir().join(format!("komando-ftp-selection-resume-{}", crate::model::new_id()));
+    let (progress, retry) = (Arc::new(Progress::default()), Arc::new(crate::sftp::DownloadRetry::default()));
+    let requests = vec![
+        crate::sftp::DownloadRequest { id: 0, path: "/a".into(), progress: progress.clone(), retry: retry.clone() },
+        crate::sftp::DownloadRequest { id: 1, path: "/b".into(), progress: Arc::default(), retry: Arc::default() },
+    ];
+    let mut outcomes = runtime.block_on(remote.download_many(&local, requests).collect::<Vec<_>>());
+    outcomes.sort_by_key(|(id, _)| *id);
+    assert_eq!(outcomes[0].1.as_ref().unwrap_err().kind, ErrorKind::Connection);
+    assert_eq!(std::fs::read(outcomes[1].1.as_ref().unwrap()).unwrap(), b"small");
+    // The Transfers panel retries a failed file on its own, with the same retry state.
+    let saved = runtime.block_on(remote.download_with_retry("/a", &local, &progress, &retry)).unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    let first_byte = fs.lock().unwrap().downloads.last().unwrap().0;
+    assert!(first_byte > 0, "the retry fetched the whole file again");
+    std::fs::remove_dir_all(&local).unwrap();
 }
 
 #[test]
