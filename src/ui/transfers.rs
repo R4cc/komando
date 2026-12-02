@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
+use futures::{SinkExt as _, StreamExt as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, MouseDownEvent, SharedString, WeakEntity,
@@ -14,7 +15,7 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 
-use crate::sftp::{self, DownloadRetry, ErrorKind, OpError, Progress, Remote, format_size};
+use crate::sftp::{self, DownloadRequest, DownloadRetry, Entry, ErrorKind, OpError, Progress, Remote, format_size};
 use crate::theme::{AppPalette, Appearance};
 use crate::ui::file_browser::{BrowserEvent, FileBrowser};
 use crate::ui::popup::{self, Popup};
@@ -515,6 +516,90 @@ impl Transfers {
         self.run(id, remote, cx);
     }
 
+    pub fn start_downloads(
+        &mut self,
+        entries: Vec<Entry>,
+        dir: PathBuf,
+        host: SharedString,
+        source: WeakEntity<FileBrowser>,
+        remote: Arc<Remote>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_active() {
+            for t in &mut self.items {
+                t.in_burst = false;
+            }
+        }
+        let first = self.next_id;
+        let mut requests = Vec::with_capacity(entries.len());
+        let mut started = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = self.next_id;
+            self.next_id += 1;
+            let progress = Arc::new(Progress::default());
+            // Count queued bytes straight away. The download checks each size again.
+            progress.total.store(entry.size.unwrap_or(0), Ordering::Relaxed);
+            progress.waiting.store(1, Ordering::Relaxed);
+            requests.push(DownloadRequest { id, path: entry.path.clone(), progress: progress.clone() });
+            let is_dir = entry.is_dir();
+            started.push(Transfer {
+                id,
+                job: Job::Download { remote_path: entry.path, dir: dir.clone(), open_after: false },
+                name: entry.name,
+                host: host.clone(),
+                is_dir,
+                source: source.clone(),
+                progress,
+                state: State::Active,
+                seen: false,
+                in_burst: true,
+                rate: Rate::default(),
+                // A retry of one of these runs on its own and can resume (see `run`).
+                download_retry: Arc::default(),
+                attempt: 1,
+                retry: None,
+            });
+        }
+        let ids = first..self.next_id;
+        self.items.splice(..0, started.into_iter().rev());
+        let (mut send, receive) = futures::channel::mpsc::channel(128);
+        let task = sftp::spawn(async move {
+            let outcomes = remote.download_many(&dir, requests);
+            futures::pin_mut!(outcomes);
+            while let Some(outcome) = outcomes.next().await {
+                let _ = send.send(outcome).await;
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let mut chunks = receive.ready_chunks(64);
+            while let Some(chunk) = chunks.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    for (id, result) in chunk {
+                        this.finish_item(id, result.map(|path| (Some(path), None)), cx);
+                    }
+                    cx.emit(TransfersChanged);
+                    cx.notify();
+                });
+            }
+            if let Err(err) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    for id in ids {
+                        if let Some(ix) = this.transfer_index(id)
+                            && matches!(this.items[ix].state, State::Active)
+                        {
+                            this.finish_item(id, Err(err.clone()), cx);
+                        }
+                    }
+                    cx.emit(TransfersChanged);
+                    cx.notify();
+                });
+            }
+        }).detach();
+        self.tick(cx);
+        cx.emit(TransfersChanged);
+        cx.notify();
+    }
+
     fn run(&mut self, id: usize, remote: Arc<Remote>, cx: &mut Context<Self>) {
         // Nothing else running: this one starts a new burst.
         if !self.items.iter().any(|t| t.id != id && matches!(t.state, State::Active)) {
@@ -563,7 +648,19 @@ impl Transfers {
     }
 
     fn finish(&mut self, id: usize, result: Result<(Option<PathBuf>, Option<String>), OpError>, cx: &mut Context<Self>) {
-        let Some(t) = self.items.iter_mut().find(|t| t.id == id) else { return };
+        self.finish_item(id, result, cx);
+        cx.emit(TransfersChanged);
+        cx.notify();
+    }
+
+    fn transfer_index(&self, id: usize) -> Option<usize> {
+        // IDs increase on insert, and rows are always kept newest first.
+        self.items.binary_search_by(|t| id.cmp(&t.id)).ok()
+    }
+
+    fn finish_item(&mut self, id: usize, result: Result<(Option<PathBuf>, Option<String>), OpError>, cx: &mut Context<Self>) {
+        let Some(ix) = self.transfer_index(id) else { return };
+        let t = &mut self.items[ix];
         t.retry = None;
         let at = Local::now();
         match result {
@@ -605,7 +702,7 @@ impl Transfers {
         // The browser shows the change when it is in a folder that changed. Before a failed
         // job forgets its finished items, which changed folders too.
         let dirs = t.changed_dirs();
-        if let Some(browser) = t.source.upgrade() {
+        if !dirs.is_empty() && let Some(browser) = t.source.upgrade() {
             browser.update(cx, |b, cx| dirs.iter().for_each(|dir| b.changed_on_server(dir, cx)));
         }
         // A retry picks up at the item that failed (or wasn't reached).
@@ -613,8 +710,6 @@ impl Transfers {
             let done = (t.progress.done.load(Ordering::Relaxed) as usize).min(items.len());
             items.drain(..done);
         }
-        cx.emit(TransfersChanged);
-        cx.notify();
     }
 
     /// Repaint progress a few times a second while anything is running.

@@ -31,10 +31,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use zeroize::Zeroizing;
 
 use super::{
-    Access, Allowed, DownloadState, Entry, ErrorKind, Kind, Listing, OpError, PARTIAL_SUFFIX, Progress, Revision,
-    S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
+    Access, Allowed, DownloadMetadata, DownloadState, Entry, ErrorKind, Kind, Listing, OpError, PARTIAL_SUFFIX, Progress,
+    Revision, S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
     all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, is_within, join, join_rel,
-    local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, unread_error,
+    local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, unread_error, walk_download_dirs,
 };
 use download::{read_data, receive};
 pub use tls::Tls;
@@ -44,7 +44,7 @@ pub type Stream = suppaftp::tokio::AsyncRustlsFtpStream;
 type DataStream = suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>;
 
 /// The most connections kept to one server: one to browse with while transfers use the rest.
-const MAX_CONNECTIONS: usize = 4;
+pub(super) const MAX_CONNECTIONS: usize = 4;
 /// How long reaching the server may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the server may take to answer a command, including setup and completion of
@@ -432,9 +432,14 @@ impl Ftp {
         c.settle(result).map_err(|err| ftp_error(err).at(path))?;
         let result = timed(c.pwd()).await;
         let dir = c.settle(result).ok().filter(|dir| dir.starts_with('/')).unwrap_or_else(|| path.to_string());
+        let (entries, access) = self.list_current_on(c, &dir).await?;
+        Ok((dir, entries, access))
+    }
+
+    async fn list_current_on(&self, c: &mut Conn<'_>, dir: &str) -> Result<(Vec<Raw>, Access), OpError> {
         if self.features.mlsd {
             let result = timed(c.mlsd(None)).await;
-            let lines = c.settle(result).map_err(|err| ftp_error(err).at(&dir))?;
+            let lines = c.settle(result).map_err(|err| ftp_error(err).at(dir))?;
             let mut access = Access::UNKNOWN;
             let mut entries = vec![];
             for line in &lines {
@@ -446,10 +451,10 @@ impl Ftp {
                     }
                 }
             }
-            return Ok((dir, entries, access));
+            return Ok((entries, access));
         }
-        let lines = self.list_lines(c, &dir).await?;
-        Ok((dir, lines.iter().filter_map(|line| parse_list_line(line)).collect(), Access::UNKNOWN))
+        let lines = self.list_lines(c, dir).await?;
+        Ok((lines.iter().filter_map(|line| parse_list_line(line)).collect(), Access::UNKNOWN))
     }
 
     /// LIST of the current folder, `LIST -a` where the server takes it: many Unix servers
@@ -669,13 +674,16 @@ impl Ftp {
     pub(super) async fn download_attempt(
         &self, remote_path: &str, local_dir: &Path, progress: &Progress, state: &mut DownloadState,
     ) -> Result<PathBuf, OpError> {
+        // A pooled connection may have been left in any directory by its last operation.
+        let absolute = (!remote_path.starts_with('/')).then(|| join(&self.home, remote_path));
+        let remote_path = absolute.as_deref().unwrap_or(remote_path);
         let mut c = self.conn().await?;
         let raw = self.stat_on(&mut c, remote_path).await?.ok_or_else(|| OpError::not_found().at(remote_path))?;
-        let name = local_file_name(file_name(remote_path));
         match raw.seen {
             Seen::Dir => {
                 drop(c);
                 state.discard().await;
+                let name = local_file_name(file_name(remote_path));
                 return self.download_dir(remote_path, local_dir, &name, progress).await;
             }
             Seen::Other => {
@@ -683,13 +691,44 @@ impl Ftp {
             }
             Seen::File | Seen::Link => {}
         }
-        let revision = if state.keep { Self::download_revision(&mut c, remote_path, &raw).await? } else { None };
-        // SIZE describes a binary transfer's actual bytes; listing sizes may be estimates.
-        let size = match &revision {
-            Some(revision) => Some(revision.size),
-            None => c.download_size(remote_path).await?,
+        let info = DownloadMetadata { size: raw.size, mode: raw.mode };
+        self.download_file(c, remote_path, local_dir, progress, info, Some(&raw), state).await
+    }
+
+    /// A file of a large selection, with what the folder's listing said of it: no STAT, SIZE
+    /// or MDTM of its own. A first attempt keeps no partial file; a retry of it goes through
+    /// `download_attempt`, which can resume.
+    pub(super) async fn download_listed_file(
+        &self, remote_path: &str, local_dir: &Path, progress: &Progress, info: DownloadMetadata,
+    ) -> Result<PathBuf, OpError> {
+        let c = self.conn().await?;
+        let mut state = DownloadState::default();
+        progress.start_at(0);
+        let result = self.download_file(c, remote_path, local_dir, progress, info, None, &mut state).await;
+        state.after(&result, progress).await;
+        result
+    }
+
+    /// `raw`: the file's own STAT, for the revision a resume is checked against. Without it
+    /// (a listed file) SIZE isn't asked either, and the listing's size only shows progress.
+    #[allow(clippy::too_many_arguments)]
+    async fn download_file(
+        &self, mut c: Conn<'_>, remote_path: &str, local_dir: &Path, progress: &Progress, info: DownloadMetadata,
+        raw: Option<&Raw>, state: &mut DownloadState,
+    ) -> Result<PathBuf, OpError> {
+        progress.check()?;
+        let name = local_file_name(file_name(remote_path));
+        let revision = match raw {
+            Some(raw) if state.keep => Self::download_revision(&mut c, remote_path, raw).await?,
+            _ => None,
         };
-        progress.total.store(size.or(raw.size).unwrap_or(0), Ordering::Relaxed);
+        // SIZE describes a binary transfer's actual bytes; listing sizes may be estimates.
+        let size = match (&revision, raw) {
+            (Some(revision), _) => Some(revision.size),
+            (None, Some(_)) => c.download_size(remote_path).await?,
+            (None, None) => None,
+        };
+        progress.total.store(size.or(info.size).unwrap_or(0), Ordering::Relaxed);
         let keep = state.keep;
         if let Some(partial) = state.reusable(local_dir, "ftp", remote_path, revision.as_ref())
             && let Some(size) = size
@@ -705,7 +744,9 @@ impl Ftp {
                         let (output, local) = partial.writer();
                         let result = receive(&mut c, input, output, remote_path, local, progress, Some(size), true).await;
                         if matches!(result, Ok(true)) {
-                            return state.finish(raw.mode, progress).await;
+                            // The connection is free for the next file while this one syncs.
+                            drop(c);
+                            return state.finish(info.mode, progress).await;
                         }
                         // Until RETR ends at the expected size, a matching overlap could be a
                         // coincidence on a server that ignored REST. Keep the known prefix only.
@@ -738,7 +779,8 @@ impl Ftp {
             partial.checkpoint(progress).await?;
             return Err(OpError::new(ErrorKind::Connection, "The file ended before its reported size").at(remote_path));
         }
-        state.finish(raw.mode, progress).await
+        drop(c);
+        state.finish(info.mode, progress).await
     }
 
     /// LIST's times may be rounded or inferred. Ask for the file's actual size and
@@ -761,43 +803,42 @@ impl Ftp {
     }
 
     async fn download_dir(&self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress) -> Result<PathBuf, OpError> {
-        // Walk first: an unreadable folder fails before anything is written, and the progress
-        // bar knows the total. Links to folders are skipped (they can loop).
-        let mut files: Vec<(String, u64)> = vec![];
-        let mut modes = std::collections::HashMap::new();
-        let mut dirs = vec![String::new()];
-        {
+        // Walk first: an unreadable folder fails before anything is written, and the
+        // progress bar knows the total. Each listing holds one pool connection at a time.
+        let (dirs, raws) = walk_download_dirs(progress, MAX_CONNECTIONS, |rel| async move {
             let mut c = self.conn().await?;
-            let mut queue = vec![String::new()];
-            while let Some(rel) = queue.pop() {
+            let dir = if rel.is_empty() { remote_path.to_string() } else { join(remote_path, &rel) };
+            let result = timed(c.cwd(dir.as_str())).await;
+            c.settle(result).map_err(|err| ftp_error(err).at(&dir))?;
+            // PWD is only needed to show the resolved path in the File Browser. Every
+            // job here uses an absolute path, even when the previous listing followed a link.
+            let (raws, _) = self.list_current_on(&mut c, &dir).await?;
+            let mut children = Vec::with_capacity(raws.len());
+            for mut raw in raws {
                 progress.check()?;
-                let dir = if rel.is_empty() { remote_path.to_string() } else { join(remote_path, &rel) };
-                let (_, raws, _) = self.list_on(&mut c, &dir).await?;
-                for mut raw in raws {
-                    let child_rel = if rel.is_empty() { raw.name.clone() } else { format!("{rel}/{}", raw.name) };
-                    if raw.seen == Seen::Link {
-                        raw.seen = match self.follow_on(&mut c, &join(&dir, &raw.name)).await? {
-                            Seen::Dir => continue,
-                            seen => seen,
-                        };
-                    }
-                    match raw.seen {
-                        Seen::Dir => {
-                            dirs.push(child_rel.clone());
-                            queue.push(child_rel);
-                        }
-                        Seen::File => {
-                            if let Some(mode) = raw.mode {
-                                modes.insert(child_rel.clone(), mode);
-                            }
-                            files.push((child_rel, raw.size.unwrap_or(0)));
-                        }
-                        Seen::Link | Seen::Other => {}
-                    }
+                let child = join(&rel, &raw.name);
+                if raw.seen == Seen::Link {
+                    raw.seen = match self.follow_on(&mut c, &join(&dir, &raw.name)).await? {
+                        Seen::Dir => continue,
+                        seen => seen,
+                    };
+                }
+                match raw.seen {
+                    Seen::Dir => children.push((child, None)),
+                    Seen::File => children.push((child, Some((raw.size.unwrap_or(0), raw.mode)))),
+                    Seen::Link | Seen::Other => {}
                 }
             }
+            Ok(children)
+        }).await?;
+        let mut files = Vec::with_capacity(raws.len());
+        let mut modes = std::collections::HashMap::new();
+        for (rel, (size, mode)) in raws {
+            if let Some(mode) = mode {
+                modes.insert(rel.clone(), mode);
+            }
+            files.push((rel, size));
         }
-        dirs.sort_by_key(|rel| depth(rel));
         // Sizes as the server says: added up without overflowing.
         progress.total.store(files.iter().fold(0u64, |sum, (_, size)| sum.saturating_add(*size)), Ordering::Relaxed);
         tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
@@ -806,23 +847,23 @@ impl Ftp {
         let result = async {
             create_download_dirs(&partial, &local_dirs).await?;
             let (partial, modes) = (&partial, &modes);
-            let jobs: Vec<_> = local_files
-                .iter()
+            let jobs = local_files
+                .into_iter()
                 .map(|(rel, local_rel, _)| async move {
                     let mut c = self.conn().await?;
                     progress.check()?;
-                    let remote = join(remote_path, rel);
-                    let local = join_rel(partial, local_rel);
+                    let remote = join(remote_path, &rel);
+                    let local = join_rel(partial, &local_rel);
                     let input = c.start_download(&remote, 0).await?;
                     let mut output = create_download_file(&local).await?;
                     receive(&mut c, input, &mut output, &remote, &local, progress, None, false).await?;
+                    drop(c);
                     output.flush().await.map_err(|e| OpError::local(&e, &local))?;
                     drop(output);
-                    set_local_mode(&local, modes.get(rel).copied()).await;
+                    set_local_mode(&local, modes.get(&rel).copied()).await;
                     Ok(())
-                })
-                .collect();
-            all(jobs, MAX_CONNECTIONS).await?;
+                });
+            all(jobs, MAX_CONNECTIONS * 2).await?;
             finish_local(partial, &target).await
         }
         .await;

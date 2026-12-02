@@ -872,6 +872,10 @@ impl FileBrowser {
             return;
         }
         self.transfers.update(cx, |t, cx| {
+            if wanted.len() > 1 && !open_after {
+                t.start_downloads(wanted, dir, host, source, remote, cx);
+                return;
+            }
             for entry in wanted {
                 let job = Job::Download { remote_path: entry.path.clone(), dir: dir.clone(), open_after: open_after && !entry.is_dir() };
                 t.start(job, entry.name.clone(), entry.is_dir(), host.clone(), source.clone(), remote.clone(), cx);

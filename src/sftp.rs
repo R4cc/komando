@@ -22,7 +22,7 @@ pub mod ftp;
 pub use download::DownloadRetry;
 use download::{DownloadState, Revision};
 use std::future::Future;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -633,6 +633,19 @@ pub struct Progress {
     canceled: tokio::sync::Notify,
 }
 
+/// A selection download still reports progress and an outcome for each file or folder.
+pub struct DownloadRequest {
+    pub id: usize,
+    pub path: String,
+    pub progress: Arc<Progress>,
+}
+
+#[derive(Clone, Copy)]
+struct DownloadMetadata {
+    size: Option<u64>,
+    mode: Option<u32>,
+}
+
 impl Progress {
     pub fn completed(&self) -> u64 {
         self.resumed.load(Ordering::Relaxed).saturating_add(self.done.load(Ordering::Relaxed))
@@ -795,6 +808,68 @@ impl Remote {
         };
         state.after(&result, progress).await;
         result
+    }
+
+    /// Download a selection with bounded work in flight. One failed item leaves the rest running.
+    pub fn download_many<'a>(
+        &'a self,
+        local_dir: &'a Path,
+        requests: Vec<DownloadRequest>,
+    ) -> impl futures::Stream<Item = (usize, Result<PathBuf, OpError>)> + 'a {
+        let parallel = match &self.backend {
+            // Leave room to look up metadata while all file slots are busy.
+            Backend::Sftp(_) => PARALLEL * 2,
+            // A file can finish its local writes while its connection starts the next one.
+            Backend::Ftp(_) => ftp::MAX_CONNECTIONS * 2,
+        };
+        futures::stream::once(async move {
+            let files = self.list_download_selection(&requests).await;
+            futures::stream::iter(requests).map(move |request| {
+                let info = files.get(file_name(&request.path)).copied();
+                async move {
+                    let result = self.download_selected(&request, local_dir, info).await;
+                    (request.id, result)
+                }
+            }).buffer_unordered(parallel)
+        }).flatten()
+    }
+
+    async fn list_download_selection(&self, requests: &[DownloadRequest]) -> HashMap<String, DownloadMetadata> {
+        // FTP returns a full listing in one data transfer, saving a command per sibling.
+        // SFTP reads one batch per round trip, so keep its pipelined per-path checks.
+        if !matches!(self.backend, Backend::Ftp(_)) {
+            return HashMap::new();
+        }
+        let Some(dir) = requests.first().filter(|_| requests.len() >= 8).and_then(|request| parent(&request.path)) else {
+            return HashMap::new();
+        };
+        let prefix = if dir == "/" { dir.clone() } else { format!("{dir}/") };
+        if dir.starts_with('/')
+            && requests.iter().all(|request| request.path.strip_prefix(&prefix).is_some_and(one_name))
+            && requests.iter().any(|request| request.progress.check().is_ok())
+            && let Ok(listing) = self.list(&dir).await
+        {
+            return listing.entries.into_iter().filter(|entry| entry.kind == Kind::File && !entry.link)
+                .map(|entry| (entry.name, DownloadMetadata { size: entry.size, mode: entry.mode }))
+                .collect();
+        }
+        HashMap::new()
+    }
+
+    async fn download_selected(
+        &self,
+        request: &DownloadRequest,
+        local_dir: &Path,
+        info: Option<DownloadMetadata>,
+    ) -> Result<PathBuf, OpError> {
+        let DownloadRequest { path, progress, .. } = request;
+        progress.waiting.store(0, Ordering::Relaxed);
+        progress.check()?;
+        let Some(info) = info else { return self.download(path, local_dir, progress).await };
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.download(path, local_dir, progress).await,
+            Backend::Ftp(ftp) => ftp.download_listed_file(path, local_dir, progress, info).await,
+        }
     }
 
     /// Upload a local file or folder into `remote_dir` as `name`.
@@ -1004,6 +1079,9 @@ impl PacedFile<'_> {
         let mut limit = self.size;
         let at_most = |next: u64, limit: Option<u64>| match limit {
             Some(limit) if next < limit => (limit - next).min(self.channel.max_read as u64) as u32,
+            // A one-byte EOF probe leaves room for other small files in the window. If the
+            // file grew, the loop sees that byte and continues reading past the listed size.
+            Some(limit) if next == limit && limit <= 16 * 1024 => 1,
             _ => self.channel.max_read,
         };
         loop {
@@ -1646,7 +1724,8 @@ impl Sftp {
             return Err(OpError::new(ErrorKind::Unsupported, format!("\"{}\" is not a regular file, so it can't be downloaded.", file_name(remote_path))));
         }
         // Wait for room among the connection's other transfers before opening anything.
-        let _room = self.take_room(attrs.size.unwrap_or(0), progress).await?;
+        let room = self.take_room(attrs.size.unwrap_or(0), progress).await?;
+        progress.check()?;
         // Open the remote file before creating anything here: no access, no file.
         let mut input = self.open_download(remote_path, attrs.size).await?;
         progress.total.store(attrs.size.unwrap_or(0), Ordering::Relaxed);
@@ -1676,6 +1755,9 @@ impl Sftp {
                 Ok(())
             }
         });
+        // The read handle closed with `input`. Free the slot so the next file can start while
+        // this one syncs locally.
+        drop(room);
         if let Err(e) = result {
             if keep && !matches!(e.kind, ErrorKind::Canceled | ErrorKind::Local) {
                 partial.checkpoint(progress).await?;
@@ -1723,32 +1805,25 @@ impl Sftp {
 
     async fn download_dir(&self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress) -> Result<PathBuf, OpError> {
         // Walk first: an unreadable folder fails before anything is written, and the
-        // progress bar knows the total. A level of folders at a time, listed together.
+        // progress bar knows the total. Open the transfer channel during the scan so a
+        // cold folder download doesn't wait for the channel and the scan back to back.
+        progress.check()?;
+        if !self.paced.initialized() {
+            // Let the SSH channel open finish even if the scan fails or finds no files.
+            let (paced, handle) = (self.paced.clone(), self.handle.clone());
+            tokio::spawn(async move { paced.get_or_init(|| Self::open_paced_channel(&handle)).await; });
+        }
+        let (dirs, attrs) = self.plan_download_dir(remote_path, progress).await?;
         let mut files: Vec<(String, u64)> = vec![];
         // The remote mode of each file, by its path in the folder.
         let mut modes: HashMap<String, u32> = HashMap::new();
-        let mut dirs = vec![String::new()];
-        let mut level = vec![String::new()];
-        while !level.is_empty() {
-            progress.check()?;
-            let listed: Vec<Vec<(String, FileAttributes)>> = futures::stream::iter(level)
-                .map(|rel| self.walk_dir(remote_path, rel))
-                .buffer_unordered(PARALLEL)
-                .try_collect()
-                .await?;
-            level = vec![];
-            for (child_rel, attrs) in listed.into_iter().flatten() {
-                if is_dir_mode(attrs.permissions) {
-                    dirs.push(child_rel.clone());
-                    level.push(child_rel);
-                } else if attrs.permissions.is_none_or(|m| m & S_IFMT == S_IFREG) {
-                    if let Some(mode) = attrs.permissions {
-                        modes.insert(child_rel.clone(), mode);
-                    }
-                    files.push((child_rel, attrs.size.unwrap_or(0)));
-                }
+        for (rel, attrs) in attrs {
+            if let Some(mode) = attrs.permissions {
+                modes.insert(rel.clone(), mode);
             }
+            files.push((rel, attrs.size.unwrap_or(0)));
         }
+        progress.check()?;
         // Sizes as the server says: added up without overflowing.
         progress.total.store(files.iter().fold(0u64, |sum, (_, s)| sum.saturating_add(*s)), Ordering::Relaxed);
         tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
@@ -1759,25 +1834,25 @@ impl Sftp {
             create_download_dirs(&partial, &local_dirs).await?;
             let partial = &partial;
             let modes = &modes;
-            let jobs: Vec<_> = local_files
-                .iter()
+            let jobs = local_files
+                .into_iter()
                 .map(|(rel, local_rel, size)| async move {
-                    let _room = self.take_room(*size, progress).await?;
+                    let room = self.take_room(size, progress).await?;
                     progress.check()?;
-                    let remote = join(remote_path, rel);
-                    let local = join_rel(partial, local_rel);
-                    let input = self.open_download(&remote, Some(*size)).await?;
+                    let remote = join(remote_path, &rel);
+                    let local = join_rel(partial, &local_rel);
+                    let input = self.open_download(&remote, Some(size)).await?;
                     let mut output = create_download_file(&local).await?;
                     input.copy_to(&mut output, &remote, &local, progress).await?;
+                    drop(room);
                     // Written and closed before the folder is renamed (Windows can't rename a
                     // folder with an open file in it). Not synced to disk one by one: with
                     // thousands of small files that costs more than the transfer.
                     output.flush().await.map_err(|e| OpError::local(&e, &local))?;
                     drop(output);
-                    set_local_mode(&local, modes.get(rel).copied()).await;
+                    set_local_mode(&local, modes.get(&rel).copied()).await;
                     Ok(())
-                })
-                .collect();
+                });
             all(jobs, PARALLEL).await?;
             finish_local(partial, &target).await
         }
@@ -1788,23 +1863,39 @@ impl Sftp {
         result
     }
 
-    /// One folder of a download: its entries as (path relative to `root`, attributes), links
-    /// to files followed, links to folders skipped (they can loop).
-    async fn walk_dir(&self, root: &str, rel: String) -> Result<Vec<(String, FileAttributes)>, OpError> {
-        let dir = if rel.is_empty() { root.to_string() } else { join(root, &rel) };
-        let read = self.read_dir_in_turn(&dir).await?;
-        let mut out = vec![];
-        for (child_name, mut attrs) in entries(read) {
-            let child_rel = if rel.is_empty() { child_name.clone() } else { format!("{rel}/{child_name}") };
+    /// Gather relative paths and file attributes. Links can never add folders to the walk.
+    async fn plan_download_dir(&self, root: &str, progress: &Progress) -> Result<(Vec<String>, Vec<(String, FileAttributes)>), OpError> {
+        let (dirs, mut files) = walk_download_dirs(progress, PARALLEL, |rel| async move {
+            let dir = if rel.is_empty() { root.to_string() } else { join(root, &rel) };
+            let read = self.read_dir_in_turn(&dir).await?;
+            Ok(entries(read).map(|(name, attrs)| {
+                let file = (!is_dir_mode(attrs.permissions)).then_some(attrs);
+                (join(&rel, &name), file)
+            }).collect())
+        }).await?;
+        // Resolve links in parallel after the scan. A long list of links in one folder
+        // should neither delay other listings nor cost one round trip per link.
+        let mut links = vec![];
+        files.retain(|(rel, attrs)| {
             if is_link_mode(attrs.permissions) {
-                match self.sftp.metadata(join(&dir, &child_name)).await {
-                    Ok(target) if !is_dir_mode(target.permissions) => attrs = target,
-                    _ => continue,
-                }
+                links.push(rel.clone());
+                false
+            } else {
+                true
             }
-            out.push((child_rel, attrs));
-        }
-        Ok(out)
+        });
+        let targets = futures::stream::iter(links)
+            .map(|rel| async move {
+                progress.check()?;
+                Ok::<_, OpError>(self.sftp.metadata(join(root, &rel)).await.ok().map(|attrs| (rel, attrs)))
+            })
+            .buffer_unordered(PARALLEL)
+            .try_filter_map(|target| futures::future::ready(Ok(target)))
+            .try_collect::<Vec<_>>()
+            .await?;
+        files.extend(targets);
+        files.retain(|(_, attrs)| attrs.permissions.is_none_or(|m| m & S_IFMT == S_IFREG));
+        Ok((dirs, files))
     }
 
     // ---- uploads ------------------------------------------------------------------
@@ -2013,8 +2104,49 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
 }
 
 /// Run `jobs`, up to `at_once` at a time; the first error stops the rest.
-async fn all<F: Future<Output = Result<(), OpError>>>(jobs: Vec<F>, at_once: usize) -> Result<(), OpError> {
+async fn all<F: Future<Output = Result<(), OpError>>>(jobs: impl IntoIterator<Item = F>, at_once: usize) -> Result<(), OpError> {
     futures::stream::iter(jobs).buffer_unordered(at_once).try_collect::<Vec<()>>().await.map(drop)
+}
+
+/// Plan a folder download, starting more listings as soon as any of them finishes.
+/// `list` gives each child as a path relative to the root, with `None` for folders.
+async fn walk_download_dirs<T, F>(
+    progress: &Progress,
+    at_once: usize,
+    list: impl Fn(String) -> F,
+) -> Result<(Vec<String>, Vec<(String, T)>), OpError>
+where
+    F: Future<Output = Result<Vec<(String, Option<T>)>, OpError>>,
+{
+    progress.check()?;
+    let mut dirs = vec![String::new()];
+    let mut files = vec![];
+    let mut queued = VecDeque::new();
+    let mut active = futures::stream::FuturesUnordered::new();
+    active.push(list(String::new()));
+    while let Some(result) = active.next().await {
+        let entries = match result.and_then(|entries| progress.check().map(|()| entries)) {
+            Ok(entries) => entries,
+            Err(err) => {
+                // Let started listings close their directory handles before returning.
+                while active.next().await.is_some() {}
+                return Err(err);
+            }
+        };
+        for (rel, file) in entries {
+            if let Some(file) = file {
+                files.push((rel, file));
+            } else {
+                queued.push_back(rel.clone());
+                dirs.push(rel);
+            }
+        }
+        while active.len() < at_once {
+            let Some(rel) = queued.pop_front() else { break };
+            active.push(list(rel));
+        }
+    }
+    Ok((dirs, files))
 }
 
 /// How deep a relative path is: 0 for the top ("").
@@ -2620,6 +2752,33 @@ mod tests {
         let rels: Vec<_> = plan.unwrap().into_iter().map(|(rel, _)| rel).collect();
         assert_eq!(rels, ["", "b.txt", "real", "real/a.txt"]);
         assert!(!linked || reported_as_link);
+    }
+
+    #[tokio::test]
+    async fn folder_planning_does_not_wait_for_the_whole_level() {
+        let reached = tokio::sync::Notify::new();
+        let progress = Progress::default();
+        let (mut dirs, files) = tokio::time::timeout(Duration::from_secs(2), walk_download_dirs(&progress, 2, |rel| {
+            let reached = &reached;
+            async move {
+                Ok(match rel.as_str() {
+                    "" => vec![("slow".into(), None), ("fast".into(), None)],
+                    "slow" => {
+                        reached.notified().await;
+                        vec![]
+                    }
+                    "fast" => vec![("fast/nested".into(), None)],
+                    "fast/nested" => {
+                        reached.notify_one();
+                        vec![("fast/nested/file".into(), Some(5))]
+                    }
+                    _ => unreachable!(),
+                })
+            }
+        })).await.expect("a child starts while its parent's sibling is still listing").unwrap();
+        dirs.sort();
+        assert_eq!(dirs, ["", "fast", "fast/nested", "slow"]);
+        assert_eq!(files, [(String::from("fast/nested/file"), 5)]);
     }
 
     #[tokio::test]

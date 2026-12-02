@@ -11,7 +11,7 @@ use tokio_rustls::rustls::{self, HandshakeKind, ServerConfig};
 use super::*;
 
 #[path = "../../../../tests/support/delay_proxy.rs"]
-mod delay_proxy;
+pub(super) mod delay_proxy;
 
 // A localhost certificate and key generated with OpenSSL for this fixture.
 const CERT: &str = "MIIBoDCCAUagAwIBAgIUUdz6NJPUkh65ToeGi8e+SWD9bHYwCgYIKoZIzj0EAwIwHDEaMBgGA1UEAwwRa29tYW5kby10ZXN0LWZ0cHMwIBcNMjYxMjAyMjEzNDM5WhgPMjEyNjExMDgyMTM0MzlaMBwxGjAYBgNVBAMMEWtvbWFuZG8tdGVzdC1mdHBzMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5yv/14U3lEllZDHgw6I25TvvyGMVjfcZw9TY+cqR6/JtjIbf3Mfp9gUqAtFlByLN8f0JQYaAxcRQRbF8+DGyH6NkMGIwHQYDVR0OBBYEFMHuffwqjmnt7QQ8V6TFEJtmGSgSMB8GA1UdIwQYMBaAFMHuffwqjmnt7QQ8V6TFEJtmGSgSMA8GA1UdEwEB/wQFMAMBAf8wDwYDVR0RBAgwBocEfwAAATAKBggqhkjOPQQDAgNIADBFAiB7hzdPquL8R0rHfSpAHZgjUx/XzSS8mtNG2CBJQkfflgIhAPbGv51mTS6Jw/Naa0SM0lRU84TwFV6+8ML0labL62Q2";

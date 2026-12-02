@@ -414,6 +414,10 @@ mod fake {
 
 fn fake_ftp(fs: &std::sync::Arc<std::sync::Mutex<fake::Fs>>, mlsd: bool) -> (tokio::runtime::Runtime, Ftp) {
     let port = fake::serve(fs.clone());
+    fake_ftp_at(port, mlsd)
+}
+
+fn fake_ftp_at(port: u16, mlsd: bool) -> (tokio::runtime::Runtime, Ftp) {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let ftp = runtime.block_on(async {
         let server = Server { address: "127.0.0.1".into(), port, tls: None };
@@ -424,6 +428,186 @@ fn fake_ftp(fs: &std::sync::Arc<std::sync::Mutex<fake::Fs>>, mlsd: bool) -> (tok
         Ftp::new(server, login, features, stream).await
     });
     (runtime, ftp)
+}
+
+#[test]
+fn folder_downloads_start_from_home_and_keep_the_complete_tree() {
+    use fake::Node::{Dir, File, Link};
+    use std::sync::Arc;
+
+    let local = std::env::temp_dir().join(format!("komando-ftp-folders-{}", crate::model::new_id()));
+    for mlsd in [true, false] {
+        let mut fs = fake::Fs::with(&[
+            ("/other", Dir),
+            ("/tree", Dir),
+            ("/tree/a", Dir),
+            ("/tree/a/deep", Dir),
+            ("/tree/a/deep/file", File(b"data".to_vec())),
+            ("/tree/b", Dir),
+            ("/tree/b/.hidden", File(b"hidden".to_vec())),
+            ("/tree/empty", Dir),
+        ]);
+        if !mlsd {
+            fs.nodes.insert("/tree/shortcut".into(), Link("/other".into()));
+        }
+        let fs = Arc::new(Mutex::new(fs));
+        let (runtime, ftp) = fake_ftp(&fs, mlsd);
+        runtime.block_on(async {
+            ftp.list("/other").await.unwrap();
+            let progress = Progress::default();
+            let saved = ftp.download("tree", &local, &progress).await.unwrap();
+            assert_eq!(std::fs::read(saved.join("a/deep/file")).unwrap(), b"data");
+            assert_eq!(std::fs::read(saved.join("b/.hidden")).unwrap(), b"hidden");
+            assert!(saved.join("empty").is_dir());
+            assert!(!saved.join("shortcut").exists());
+            assert_eq!(progress.done.load(Ordering::Relaxed), 10);
+            assert_eq!(progress.total.load(Ordering::Relaxed), 10);
+        });
+    }
+    std::fs::remove_dir_all(local).unwrap();
+}
+
+use downloads::delay_proxy;
+
+#[test]
+fn selection_downloads_keep_each_outcome_with_mlsd_and_list() {
+    use crate::sftp::{DownloadRequest, Remote};
+    use fake::Node::{Dir, File};
+    use futures::StreamExt as _;
+    use std::sync::Arc;
+
+    let local = std::env::temp_dir().join(format!("komando-ftp-selection-{}", crate::model::new_id()));
+    for mlsd in [true, false] {
+        let fs = Arc::new(Mutex::new(fake::Fs::with(&[
+            ("/tree", Dir),
+            ("/tree/file", File(b"data".to_vec())),
+        ])));
+        let (runtime, ftp) = fake_ftp(&fs, mlsd);
+        let remote = Remote::ftp(Arc::new(ftp));
+        let requests = (0..10).map(|id| {
+            let progress = Arc::new(Progress::default());
+            progress.cancel.store(id == 1, Ordering::Relaxed);
+            let path = if id == 0 { "/tree/absent" } else { "/tree/file" }.into();
+            DownloadRequest { id, path, progress }
+        }).collect();
+        let outcomes = runtime.block_on(remote.download_many(&local, requests).collect::<Vec<_>>());
+        assert_eq!(outcomes.len(), 10);
+        let mut saved = HashSet::new();
+        for (id, result) in outcomes {
+            match id {
+                0 => assert_eq!(result.unwrap_err().kind, ErrorKind::NotFound),
+                1 => assert_eq!(result.unwrap_err().kind, ErrorKind::Canceled),
+                _ => {
+                    let path = result.unwrap();
+                    assert_eq!(std::fs::read(&path).unwrap(), b"data");
+                    assert!(saved.insert(path));
+                }
+            }
+        }
+    }
+    std::fs::remove_dir_all(local).unwrap();
+}
+
+/// Uses the `KOMANDO_MANY_FILES_*` settings from `compat_sftp_many_selected_files`.
+/// Latency is on the FTP control connection, with passive data on loopback.
+#[test]
+#[ignore = "selection download benchmark"]
+fn ftp_many_selected_files() {
+    use crate::sftp::{DownloadRequest, Remote};
+    use fake::Node::{Dir, File};
+    use futures::StreamExt as _;
+    use std::sync::Arc;
+
+    let ms = std::env::var("KOMANDO_MANY_FILES_LATENCY_MS").map_or(25, |value| value.parse::<u64>().unwrap());
+    let count = std::env::var("KOMANDO_MANY_FILES_COUNT").map_or(5_000, |value| value.parse::<usize>().unwrap());
+    let baseline = std::env::var_os("KOMANDO_MANY_FILES_BASELINE").is_some();
+    let mut fs = fake::Fs::default();
+    fs.nodes.insert("/files".into(), Dir);
+    let len = |id| 1024 + id * 73 % (15 * 1024 + 1);
+    let requests: Vec<_> = (0..count).map(|id| {
+        let path = format!("/files/file{id:05}");
+        fs.nodes.insert(path.clone(), File(vec![id as u8; len(id)]));
+        DownloadRequest { id, path, progress: Arc::default() }
+    }).collect();
+    let port = fake::serve(Arc::new(Mutex::new(fs)));
+    let proxy = (ms > 0).then(|| delay_proxy::DelayProxy::start(port, Duration::from_millis(ms), None));
+    let (runtime, ftp) = fake_ftp_at(proxy.map_or(port, |p| p.port), true);
+    let remote = Remote::ftp(Arc::new(ftp));
+    let local = std::env::temp_dir().join(format!("komando-ftp-selection-{}", crate::model::new_id()));
+    runtime.block_on(async {
+        let start = Instant::now();
+        let outcomes = if baseline {
+            futures::future::join_all(requests.iter().map(|request| async {
+                (request.id, remote.download(&request.path, &local, &request.progress).await)
+            })).await
+        } else {
+            remote.download_many(&local, requests).collect::<Vec<_>>().await
+        };
+        eprintln!("[FTP {ms}ms control, baseline={baseline}] selected {count}: {:?}", start.elapsed());
+        assert_eq!(outcomes.len(), count);
+        for (id, result) in outcomes {
+            let path = result.unwrap_or_else(|err| panic!("file {id}: {err}"));
+            assert_eq!(std::fs::read(path).unwrap(), vec![id as u8; len(id)]);
+        }
+    });
+    std::fs::remove_dir_all(local).unwrap();
+}
+
+/// Time both folder shapes with latency on the control connection. Passive data stays local.
+#[test]
+#[ignore = "folder download benchmark"]
+fn ftp_folder_downloads() {
+    use fake::Node::{Dir, File};
+    use std::sync::Arc;
+
+    let mut fs = fake::Fs::default();
+    for (tree, mixed) in [("small", false), ("mixed", true)] {
+        fs.nodes.insert(format!("/{tree}"), Dir);
+        for d in 0..20 {
+            let dir = format!("/{tree}/dir{d:02}");
+            fs.nodes.insert(dir.clone(), Dir);
+            fs.nodes.insert(format!("{dir}/nested"), Dir);
+            for f in 0..50 {
+                let i = d * 50 + f;
+                fs.nodes.insert(format!("{dir}/nested/file{f:03}"), File(vec![i as u8; i * 37 % 8192]));
+            }
+        }
+        if mixed {
+            for i in 0..3 {
+                fs.nodes.insert(format!("/{tree}/big{i}"), File(vec![i; 4 * 1024 * 1024]));
+            }
+        }
+    }
+    let fs = Arc::new(Mutex::new(fs));
+    let port = fake::serve(fs.clone());
+    let local = std::env::temp_dir().join(format!("komando-ftp-folders-{}", crate::model::new_id()));
+    for ms in [0, 25, 100] {
+        let proxy = (ms > 0).then(|| delay_proxy::DelayProxy::start(port, Duration::from_millis(ms), None));
+        let (runtime, ftp) = fake_ftp_at(proxy.map_or(port, |p| p.port), true);
+        for tree in ["small", "mixed"] {
+            let remote = format!("/{tree}");
+            let progress = Progress::default();
+            let start = Instant::now();
+            let saved = runtime.block_on(ftp.download(&remote, &local, &progress)).unwrap();
+            eprintln!("[FTP {ms}ms control] {tree}: {:?}", start.elapsed());
+            let mut size = 0;
+            for (path, node) in &fs.lock().unwrap().nodes {
+                if let Some(rel) = path.strip_prefix(&format!("{remote}/")) {
+                    match node {
+                        Dir => assert!(saved.join(rel).is_dir()),
+                        File(bytes) => {
+                            assert_eq!(&std::fs::read(saved.join(rel)).unwrap(), bytes);
+                            size += bytes.len() as u64;
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            assert_eq!(progress.done.load(Ordering::Relaxed), size);
+            assert_eq!(progress.total.load(Ordering::Relaxed), size);
+        }
+    }
+    std::fs::remove_dir_all(local).unwrap();
 }
 
 /// Deleting never reaches through a link into what it points at: a link that can't be deleted
