@@ -604,8 +604,11 @@ impl FileBrowser {
         let mut rows: Vec<usize> =
             (0..self.entries.len()).filter(|&i| self.show_hidden || !self.entries[i].is_hidden()).collect();
         let entries = &self.entries;
-        rows.sort_by(|&a, &b| {
-            let (a, b) = (&entries[a], &entries[b]);
+        // Permissions sort by their text; worked out once per entry, not on every comparison.
+        let modes: Vec<String> =
+            if key == SortKey::Perms { entries.iter().map(|e| e.mode_string()).collect() } else { Vec::new() };
+        rows.sort_by(|&ia, &ib| {
+            let (a, b) = (&entries[ia], &entries[ib]);
             // Folders first, whichever way the list is sorted.
             let dirs = b.is_dir().cmp(&a.is_dir());
             let by_name = || natural_cmp(&a.name, &b.name);
@@ -613,7 +616,7 @@ impl FileBrowser {
                 SortKey::Name => by_name(),
                 SortKey::Size => a.size.cmp(&b.size).then_with(by_name),
                 SortKey::Modified => a.mtime.cmp(&b.mtime).then_with(by_name),
-                SortKey::Perms => a.mode_string().cmp(&b.mode_string()).then_with(by_name),
+                SortKey::Perms => modes[ia].cmp(&modes[ib]).then_with(by_name),
             };
             dirs.then(if asc { order } else { order.reverse() })
         });
@@ -1582,39 +1585,40 @@ fn names_in(dir: &str, cwd: Option<&str>, entries: &[Entry], existing: &[String]
     taken
 }
 
-/// Case-insensitive, with numbers compared by value ("file2" before "file10").
+/// Case-insensitive, with numbers compared by value ("file2" before "file10"). Walks both names
+/// in place: sorting a large folder calls this some n·log n times, and building a `String` per
+/// digit run made it the bulk of the work.
 fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+    use std::cmp::Ordering;
+    let digits_end = |s: &[u8], from: usize| from + s[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let without_zeros = |s: &[u8]| s.iter().take_while(|&&c| c == b'0').count();
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0, 0);
     loop {
-        match (a.peek().copied(), b.peek().copied()) {
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            (Some(_), None) => return std::cmp::Ordering::Greater,
+        let order = match (ab.get(i), bb.get(j)) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let mut na = String::new();
-                while let Some(c) = a.peek().copied().filter(char::is_ascii_digit) {
-                    na.push(c);
-                    a.next();
-                }
-                let mut nb = String::new();
-                while let Some(c) = b.peek().copied().filter(char::is_ascii_digit) {
-                    nb.push(c);
-                    b.next();
-                }
-                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
-                let order = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
-                if order != std::cmp::Ordering::Equal {
-                    return order;
-                }
+                let (end_a, end_b) = (digits_end(ab, i), digits_end(bb, j));
+                let (na, nb) = (&ab[i..end_a], &bb[j..end_b]);
+                let (na, nb) = (&na[without_zeros(na)..], &nb[without_zeros(nb)..]);
+                (i, j) = (end_a, end_b);
+                na.len().cmp(&nb.len()).then_with(|| na.cmp(nb))
             }
-            (Some(x), Some(y)) => {
-                let order = x.to_lowercase().cmp(y.to_lowercase());
-                if order != std::cmp::Ordering::Equal {
-                    return order;
-                }
-                a.next();
-                b.next();
+            (Some(&x), Some(&y)) if x.is_ascii() && y.is_ascii() => {
+                (i, j) = (i + 1, j + 1);
+                x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase())
             }
+            _ => {
+                // `i` and `j` only ever move by whole characters.
+                let (x, y) = (a[i..].chars().next().unwrap_or_default(), b[j..].chars().next().unwrap_or_default());
+                (i, j) = (i + x.len_utf8(), j + y.len_utf8());
+                x.to_lowercase().cmp(y.to_lowercase())
+            }
+        };
+        if order != Ordering::Equal {
+            return order;
         }
     }
 }
@@ -3262,6 +3266,11 @@ mod tests {
         let mut names = vec!["file10", "File2", "file1", "alpha", "Beta"];
         names.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(names, ["alpha", "Beta", "file1", "File2", "file10"]);
+
+        // Leading zeros don't count, and the comparison goes on after an equal number.
+        let mut names = vec!["v010b", "v9", "v10a", "v0010", "Ärger", "über", "ärger2", "z"];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(names, ["v9", "v0010", "v10a", "v010b", "z", "Ärger", "ärger2", "über"]);
     }
 
     #[test]
