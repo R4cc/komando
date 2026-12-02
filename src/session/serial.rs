@@ -290,8 +290,13 @@ mod tests {
         let (mut device, mut line) = (0, 0);
         // SAFETY: openpty writes two descriptors it opened; the names and sizes may be null.
         assert_eq!(unsafe { libc::openpty(&mut device, &mut line, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) }, 0);
-        // SAFETY: `line` is open; the name is copied at once.
-        let name = unsafe { std::ffi::CStr::from_ptr(libc::ttyname(line)) }.to_string_lossy().into_owned();
+        // ttyname_r, not ttyname: tests run in parallel, and ttyname's one static buffer can be
+        // overwritten by another test's call mid-read.
+        let mut buf = [0 as libc::c_char; 128];
+        // SAFETY: `line` is open and `buf` is writable for its length.
+        assert_eq!(unsafe { libc::ttyname_r(line, buf.as_mut_ptr(), buf.len()) }, 0);
+        // SAFETY: ttyname_r succeeded, so `buf` holds a NUL-terminated name.
+        let name = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned();
         // SAFETY: both were just opened; the line's own descriptor closes here, the port has its own.
         let (device, _) = unsafe { (std::fs::File::from_raw_fd(device), std::fs::File::from_raw_fd(line)) };
         (serial::open(&name, &SerialConfig::default()).unwrap_or_else(|err| panic!("opening {name}: {err}")), device)
