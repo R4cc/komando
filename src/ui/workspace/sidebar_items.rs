@@ -434,7 +434,7 @@ impl Workspace {
     fn close_row(&mut self, close: &RowClose, window: &mut Window, cx: &mut Context<Self>) {
         match close {
             RowClose::Session(id) => self.end_session(*id, EndRequest::Close, window, cx),
-            RowClose::All(key) => self.end_item_sessions(key, false, window, cx),
+            RowClose::All(key) => self.close_row_sessions(key, window, cx),
         }
     }
 

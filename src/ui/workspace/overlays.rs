@@ -222,6 +222,15 @@ impl Workspace {
                 self.end_item_sessions(key, true, window, cx);
                 return;
             }
+            ConfirmAction::CloseRow { key, dont_ask } => {
+                if *dont_ask {
+                    self.settings.confirm_close_all = false;
+                    self.save_settings_and_notify(cx);
+                }
+                // Asked already, printing output or not.
+                self.end_item_sessions(key, true, window, cx);
+                return;
+            }
             ConfirmAction::DeleteAllHistory => {
                 self.delete_all_history(cx);
                 self.focus_active(window, cx);
@@ -286,7 +295,8 @@ impl Workspace {
             | ConfirmAction::ForgetCertificates
             | ConfirmAction::Disconnect(_)
             | ConfirmAction::Close(_)
-            | ConfirmAction::CloseAll(_) => {}
+            | ConfirmAction::CloseAll(_)
+            | ConfirmAction::CloseRow { .. } => {}
         }
         self.focus_active(window, cx);
         cx.notify();
@@ -617,7 +627,26 @@ impl Workspace {
             Overlay::Confirm { title, body, action } => form_card(
                 p,
                 title,
-                div().text_size(px(13.)).line_height(px(20.)).text_color(p.text_muted).child(body.clone()).into_any_element(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(div().text_size(px(13.)).line_height(px(20.)).text_color(p.text_muted).child(body.clone()))
+                    .when_some(match action {
+                        ConfirmAction::CloseRow { dont_ask, .. } => Some(*dont_ask),
+                        _ => None,
+                    }, |el, ticked| {
+                        let ws = cx.entity().downgrade();
+                        el.child(crate::ui::widgets::labeled_checkbox("confirm-dont-ask", "Don't ask again", ticked, p, move |_, _, cx| {
+                            let _ = ws.update(cx, |this, cx| {
+                                if let Some(Overlay::Confirm { action: ConfirmAction::CloseRow { dont_ask, .. }, .. }) = &mut this.overlay {
+                                    *dont_ask = !*dont_ask;
+                                }
+                                cx.notify();
+                            });
+                        }))
+                    })
+                    .into_any_element(),
                 vec![
                     button("confirm-cancel", "Cancel", ButtonKind::Ghost, p)
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
@@ -625,6 +654,7 @@ impl Workspace {
                     button("confirm-ok", match action {
                         ConfirmAction::Disconnect(_) => "Disconnect",
                         ConfirmAction::Close(_) | ConfirmAction::CloseAll(_) => "Close",
+                        ConfirmAction::CloseRow { .. } => "Close all",
                         ConfirmAction::InstallUpdate => "Update and restart",
                         ConfirmAction::RestartForUpdate => "Restart now",
                         ConfirmAction::ForgetCertificates => "Forget all",

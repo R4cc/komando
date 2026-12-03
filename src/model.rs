@@ -1596,6 +1596,8 @@ pub struct Settings {
     pub sidebar_auto_hide: bool,
     /// How a sidebar row closes its Session without opening its menu.
     pub quick_close: QuickClose,
+    /// Ask before a sidebar row's × or middle-click closes more than one Session.
+    pub confirm_close_all: bool,
     /// List Bluetooth serial ports in the sidebar's Serial section. Off, they open by name
     /// from quick connect: most stay paired long after their device is out of reach.
     pub detect_bluetooth_serial: bool,
@@ -1796,6 +1798,7 @@ impl Default for Settings {
             sidebar_width: 264.,
             sidebar_auto_hide: false,
             quick_close: QuickClose::default(),
+            confirm_close_all: true,
             detect_bluetooth_serial: false,
             collapsed_projects: BTreeSet::new(),
             sftp_show_hidden: true,
