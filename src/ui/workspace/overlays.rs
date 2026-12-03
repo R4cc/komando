@@ -74,7 +74,9 @@ impl Workspace {
         }
         let current = (*selected).min(count - 1);
         *selected = if down { (current + 1) % count } else { (current + count - 1) % count };
-        scroll.scroll_to_item(*selected);
+        // The cards stay above the list; only the Hosts scroll.
+        let local = local_results(results);
+        scroll.scroll_to_item(selected.saturating_sub(local));
         cx.notify();
     }
 
@@ -129,6 +131,12 @@ impl Workspace {
             .collect();
         let extras = self.serial_picker_extras(query, &results);
         results.extend(extras);
+        // What runs on this PC first, as cards over the Hosts: shells, then serial ports.
+        results.sort_by_key(|r| match r.item {
+            SidebarItem::Shell { .. } => 0,
+            SidebarItem::Serial(_) => 1,
+            SidebarItem::Host { .. } => 2,
+        });
         results
     }
 
@@ -385,25 +393,118 @@ impl Workspace {
     }
 }
 
+/// How many of quick connect's results, from the first, are shells and serial ports: the
+/// cards at its top (see `Workspace::picker_results`).
+fn local_results(results: &[PickerResult]) -> usize {
+    results.iter().take_while(|r| !matches!(r.item, SidebarItem::Host { .. })).count()
+}
+
+/// Quick connect's width in a window `window` wide: half of it, within bounds.
+fn picker_width(window: f32) -> f32 {
+    (window * 0.5).clamp(600., 860.)
+}
+
 impl Workspace {
-    /// `wide`: the window has room for forms laid out in two columns.
-    pub(super) fn render_overlay(&self, wide: bool, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// `window_size`: forms take two columns where it is wide enough, and quick connect grows
+    /// with it.
+    pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let wide = f32::from(window_size.width) >= WIDE_FORM_MIN_WINDOW;
         let overlay = self.overlay.as_ref()?;
         let asking_discard = overlay.unsaved_form().is_some_and(|form| form.unsaved().asking_discard);
         let body = match overlay {
             Overlay::Picker { query, results, selected, scroll } => {
                 let count = results.len();
                 let selected = (*selected).min(count.saturating_sub(1));
+                let local = local_results(results);
                 let title = "Quick connect".to_string();
                 let enter_label = if results.get(selected).is_some_and(|r| r.open) { "Switch to tab" } else { "Open" };
+                let width = picker_width(f32::from(window_size.width));
+                // The Hosts' list takes about half the window's height.
+                let list_height = (f32::from(window_size.height) * 0.5).clamp(280., 620.);
+                let option = |i: usize, name: &SharedString, detail: &SharedString, open: bool, el: gpui::Stateful<gpui::Div>| {
+                    el.role(gpui::Role::ListBoxOption)
+                        .aria_label(if open { format!("{name}, {detail}, switch to tab") } else { format!("{name}, {detail}") })
+                        .aria_selected(i == selected)
+                        .aria_position_in_set(i + 1)
+                        .aria_size_of_set(count)
+                        .cursor_pointer()
+                        // As the sidebar: the selection in the active color, the one under the
+                        // pointer in the lighter hover one.
+                        .when(i == selected, |el| el.bg(p.active))
+                        .when(i != selected, |el| el.hover(|s| s.bg(p.hover)))
+                };
+
+                // Shells and serial ports, side by side in as many columns as fit.
+                const CARD_GAP: f32 = 8.;
+                const CARD_MIN: f32 = 170.;
+                let inner = width - 2. * 14.;
+                let columns = ((inner + CARD_GAP) / (CARD_MIN + CARD_GAP)).floor().max(1.);
+                let card_width = ((inner - CARD_GAP * (columns - 1.)) / columns).floor();
+                let cards = (local > 0).then(|| {
+                    div()
+                        .id("picker-local")
+                        .role(gpui::Role::ListBox)
+                        .aria_label("Local shells and serial ports")
+                        .px(px(14.))
+                        .pt(px(12.))
+                        .pb(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(section_label("This PC", p))
+                        .child(div().flex().flex_wrap().gap(px(CARD_GAP)).children(results[..local].iter().enumerate().map(
+                            |(i, PickerResult { item, icon, color, name, detail, open })| {
+                                let color = color.unwrap_or_else(|| shell_icon_color(icon, p));
+                                let item = item.clone();
+                                // The kind is the card's look; what's left says which one.
+                                let short: SharedString = match &item {
+                                    // "Serial port…", for a port typed in by name.
+                                    SidebarItem::Serial(port) if port.port.is_empty() => "Open one by name".into(),
+                                    _ => detail.strip_prefix("Local shell · ").map(|s| s.to_string().into()).unwrap_or_else(|| detail.clone()),
+                                };
+                                option(i, name, detail, *open, div().id(("pick", i)))
+                                    .relative()
+                                    .w(px(card_width))
+                                    .h(px(56.))
+                                    .px(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .rounded(p.corner(10.))
+                                    .border_1()
+                                    .border_color(if i == selected { p.brand.opacity(0.5) } else { p.border })
+                                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                        this.pick(item.clone(), event.modifiers().control, window, cx)
+                                    }))
+                                    .child(badge(icon, color, 28.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name.clone()))
+                                            .child(div().truncate().text_size(px(11.5)).text_color(p.text_faint).child(short)),
+                                    )
+                                    // Open already: picking it shows its tab (the footer says so).
+                                    .when(*open, |el| {
+                                        el.child(div().absolute().top(px(7.)).right(px(7.)).size(px(7.)).rounded_full().bg(p.success))
+                                    })
+                            },
+                        )))
+                });
+
+                let hosts = &results[local..];
                 let mut list = div()
                     .id("picker-list")
                     .role(gpui::Role::ListBox)
-                    .aria_label("Hosts and local shells")
+                    .aria_label("Hosts")
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .max_h(px(380.))
+                    .max_h(px(list_height))
+                    .min_h_0()
+                    .flex_shrink_1()
                     .overflow_y_scroll()
                     .track_scroll(scroll)
                     .p(px(6.));
@@ -416,28 +517,18 @@ impl Workspace {
                     };
                     list = list.child(div().p(px(16.)).text_size(px(13.)).text_color(p.text_faint).child(hint));
                 }
-                for (i, PickerResult { item, icon, color, name, detail, open }) in results.iter().enumerate() {
+                for (n, PickerResult { item, icon, color, name, detail, open }) in hosts.iter().enumerate() {
+                    let i = local + n;
                     let color = color.unwrap_or_else(|| shell_icon_color(icon, p));
                     let item = item.clone();
                     list = list.child(
-                        div()
-                            .id(("pick", i))
+                        option(i, name, detail, *open, div().id(("pick", i)))
                             .h(px(44.))
                             .px(px(10.))
                             .flex()
                             .items_center()
                             .gap(px(12.))
                             .rounded(p.corner(8.))
-                            .cursor_pointer()
-                            .role(gpui::Role::ListBoxOption)
-                            .aria_label(if *open { format!("{name}, {detail}, switch to tab") } else { format!("{name}, {detail}") })
-                            .aria_selected(i == selected)
-                            .aria_position_in_set(i + 1)
-                            .aria_size_of_set(count)
-                            // As the sidebar: the selection in the active color, the row under
-                            // the pointer in the lighter hover one.
-                            .when(i == selected, |el| el.bg(p.active))
-                            .when(i != selected, |el| el.hover(|s| s.bg(p.hover)))
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 this.pick(item.clone(), event.modifiers().control, window, cx)
                             }))
@@ -456,15 +547,19 @@ impl Workspace {
                             .when(*open, |el| el.child(switch_to_tab_badge(i == selected, p))),
                     );
                 }
+                let show_list = !hosts.is_empty() || results.is_empty();
                 div()
                     .key_context(PICKER_CONTEXT)
                     .on_action(cx.listener(|this, _: &PickerUp, _, cx| this.step_picker(false, cx)))
                     .on_action(cx.listener(|this, _: &PickerDown, _, cx| this.step_picker(true, cx)))
-                    .w(px(520.))
+                    .w(px(width))
+                    .max_w_full()
+                    .max_h_full()
                     .flex()
                     .flex_col()
                     .child(
                         div()
+                            .flex_shrink_0()
                             .p(px(14.))
                             .pt(px(12.))
                             .flex()
@@ -476,11 +571,18 @@ impl Workspace {
                             .child(div().h(px(30.)).flex().items_center().child(section_label(&title, p)))
                             .child(Input::new(query)),
                     )
-                    .child(list)
+                    .children(cards.map(|cards| div().flex_shrink_0().child(cards)))
+                    .when(local > 0 && !hosts.is_empty(), |el| {
+                        el.child(div().flex_shrink_0().px(px(14.)).pt(px(10.)).child(section_label("Hosts", p)))
+                    })
+                    .when(show_list, |el| el.child(list))
+                    // Room under the cards when no Host matches.
+                    .when(!show_list, |el| el.child(div().h(px(10.))))
                     // How to open another Session from here, which isn't obvious. Kept, faded,
                     // while nothing matches, so the card doesn't change height.
                     .child(
                             div()
+                                .flex_shrink_0()
                                 .when(count == 0, |el| el.opacity(0.4))
                                 .px(px(14.))
                                 .py(px(8.))

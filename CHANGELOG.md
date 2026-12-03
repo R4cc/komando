@@ -26,6 +26,8 @@ All notable changes to Komando are listed here. The format follows
   the theme pickers they control. The RDP switch is now **RDP: resize the desktop to the
   window**, which says what it changes. **Paste as one line** now comes before **Ask before
   pasting several lines**, which it skips.
+- Quick connect shows local shells and serial ports as cards side by side at its top, above
+  the hosts. It is larger, and grows with the window.
 - **Forget all** trusted RDP certificates now asks before forgetting them.
 - Prompts to trust a server's host key now offer **Don't connect**, as certificate prompts do.
 - In the file browser, **Copy as path** is now **Copy path**, and **Copy current path** is now

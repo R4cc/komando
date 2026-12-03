@@ -1196,7 +1196,7 @@ impl Render for Workspace {
             .child(title_bar)
             .child(page)
             .children(downloads)
-            .children(self.render_overlay(f32::from(window.bounds().size.width) >= WIDE_FORM_MIN_WINDOW, p, cx))
+            .children(self.render_overlay(window.bounds().size, p, cx))
             .children(self.render_prompt_modal(p, cx))
             .children(self.main_menu.render())
             .children(self.tab_menu.render())
