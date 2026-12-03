@@ -15,6 +15,8 @@ All notable changes to Komando are listed here. The format follows
 
 ### Fixed
 
+- Disconnecting an SSH, Telnet, FTP or serial session with its tab's **×** shows the
+  "Disconnected" line in the terminal again, with how to reconnect.
 - **Resizing the window on Windows** is smoother:
   - With Energy Saver on, the window's content keeps up with the edge you drag instead of
     redrawing only about 30 times a second.

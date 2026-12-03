@@ -770,6 +770,9 @@ impl TerminalView {
             sink.close();
         }
         self.end_attempt();
+        // The closed attempt is no longer heard, so a backend that writes its own end
+        // (an SSH Session's log) can't say it ended: the terminal says it instead.
+        self.tells_end = false;
     }
 
     /// End the connection for a new one in this terminal (see `InputSink::replace`).
