@@ -144,8 +144,44 @@ pub struct DesktopView {
     /// The text last passed through the clipboard, either way, with this PC's line breaks:
     /// what is already on both sides isn't sent again, nor sent back where it came from.
     clipboard_seen: Option<String>,
+    /// A Vault password or key on this PC's clipboard, kept from the desktop until its toolbar
+    /// button shares it: "password" or "key".
+    withheld: Option<&'static str>,
     _window_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The Vault password or key last copied, while it may still be on the clipboard (Settings →
+/// Vault takes it off after 30 seconds). Desktops share it only when asked. Kept as a hash, so
+/// the secret isn't held here too.
+#[derive(Default)]
+pub struct CopiedSecret(Option<([u8; 32], &'static str)>);
+
+impl gpui::Global for CopiedSecret {}
+
+impl CopiedSecret {
+    fn hash(text: &str) -> [u8; 32] {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(text.as_bytes()).into()
+    }
+
+    /// `text`, a "password" or "key", was copied from the Vault.
+    pub fn copied(text: &str, kind: &'static str, cx: &mut App) {
+        cx.set_global(Self(Some((Self::hash(text), kind))));
+    }
+
+    /// `text` is off the clipboard, unless a newer secret was copied since.
+    pub fn cleared(text: &str, cx: &mut App) {
+        if cx.try_global::<Self>().and_then(|s| s.0).is_some_and(|(hash, _)| hash == Self::hash(text)) {
+            cx.set_global(Self(None));
+        }
+    }
+
+    /// Whether `text` is the copied secret, and which kind.
+    fn kind_of(text: &str, cx: &App) -> Option<&'static str> {
+        let (hash, kind) = cx.try_global::<Self>()?.0?;
+        (hash == Self::hash(text)).then_some(kind)
+    }
 }
 
 impl Focusable for DesktopView {
@@ -192,9 +228,19 @@ impl DesktopView {
             _captured: None,
             toolbar_out: false,
             clipboard_seen: None,
+            withheld: None,
             _window_subscriptions: vec![],
             _subscriptions: vec![],
         };
+        // The copied secret was cleared or replaced: the button that shares it may go.
+        let secret = cx.observe_global::<CopiedSecret>(|this, cx| {
+            if this.withheld.is_some() {
+                let text = cx.read_from_clipboard().and_then(|item| item.text());
+                this.withheld = text.and_then(|text| CopiedSecret::kind_of(&text, cx));
+                cx.notify();
+            }
+        });
+        this._subscriptions.push(secret);
         this.bind(window, cx);
         this
     }
@@ -490,15 +536,35 @@ impl DesktopView {
     /// Offer the text on this PC's clipboard to the desktop, unless it is already there.
     /// View only sends nothing to the desktop, the clipboard included.
     fn offer_clipboard(&mut self, cx: &mut Context<Self>) {
-        if !self.options.shares_clipboard() || !self.accepts_input() {
-            return;
+        self.offer_clipboard_with(false, cx);
+    }
+
+    /// Offer the clipboard's text, a Vault password or key too if `secret`. Otherwise one
+    /// waits for the toolbar's button: a desktop can be focused on the way to somewhere else,
+    /// and once offered, its server can read the text whether or not anything is pasted.
+    fn offer_clipboard_with(&mut self, secret: bool, cx: &mut Context<Self>) {
+        let was = self.withheld.take();
+        if self.options.shares_clipboard() && self.accepts_input() {
+            let text = cx.read_from_clipboard().and_then(|item| item.text()).filter(|text| !text.is_empty());
+            if let Some(text) = text.filter(|text| self.clipboard_seen.as_ref() != Some(text)) {
+                match CopiedSecret::kind_of(&text, cx).filter(|_| !secret) {
+                    Some(kind) => self.withheld = Some(kind),
+                    None => {
+                        self.send(DesktopInput::Clipboard(text.clone()));
+                        self.clipboard_seen = Some(text);
+                    }
+                }
+            }
         }
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()).filter(|text| !text.is_empty()) else { return };
-        if self.clipboard_seen.as_ref() == Some(&text) {
-            return;
+        if self.withheld != was {
+            cx.notify();
         }
-        self.send(DesktopInput::Clipboard(text.clone()));
-        self.clipboard_seen = Some(text);
+    }
+
+    /// Share the withheld Vault password or key, and give the desktop the keyboard to paste it.
+    fn share_withheld(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.offer_clipboard_with(true, cx);
+        window.focus(&self.focus, cx);
     }
 
     /// Text copied on the desktop: onto this PC's clipboard.

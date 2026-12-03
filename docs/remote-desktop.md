@@ -25,9 +25,10 @@ Ctrl+Z on a German keyboard is Ctrl+Z there too. VNC sends the character itself.
 
 A desktop connects either directly or through a tunnel on the host's SSH connection, which
 reaches the desktop port on that same machine: its terminal's, or its files' if it has no
-terminal. VNC uses the tunnel by default, because classic VNC sends screen traffic unencrypted.
-Connect the terminal (or files) first; a desktop that's waiting for it then connects
-automatically.
+terminal. New desktops connect directly, like other viewers, because many SSH servers refuse
+tunnels. Classic VNC sends the screen, your keystrokes and the clipboard unencrypted, so turn on
+**Through the host's SSH session** for a VNC desktop on a network you don't trust. Connect the
+terminal (or files) first; a desktop that's waiting for it then connects automatically.
 
 ## Shared clipboard
 
@@ -35,6 +36,9 @@ Copy and paste plain text between your computer and an RDP or VNC desktop.
 
 - **Share text with this PC** in the desktop toolbar switches sharing off for that desktop.
 - **View only** pauses sharing.
+- A password or key copied from the vault isn't shared on its own: the desktop's server could
+  read it without anything being pasted. Click **Share copied password** (or key) in the
+  desktop toolbar to paste it there.
 - VNC servers may differ in how they handle non-ASCII text.
 
 ## Security

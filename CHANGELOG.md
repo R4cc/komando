@@ -32,6 +32,21 @@ All notable changes to Komando are listed here. The format follows
 - A host's menu in the sidebar no longer has **Set up RDP…** and **Set up VNC…**. Set up a
   remote desktop from the **+** in the host's tab bar, or with **Edit host…**.
 
+### Fixed
+
+- The remote desktop guide said VNC desktops connect through SSH by default. They connect
+  directly unless **Through the host's SSH session** is on.
+
+### Security
+
+- A password or key copied from the vault is no longer handed to a remote desktop just because
+  it got the keyboard, where its server could read it without anything being pasted. Click
+  **Share copied password** (or key) in the desktop's toolbar to paste it there.
+- Hosts imported from an SSH config or Tabby into a project you already have no longer run that
+  project's startup commands, which the import's review didn't show and which can answer a
+  password question. Turn on **Run the project's commands first** in a host's settings to run
+  them.
+
 ## [0.10.4] - 2026-12-03
 
 ### Changed

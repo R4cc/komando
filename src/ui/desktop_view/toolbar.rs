@@ -180,10 +180,24 @@ impl DesktopView {
         // The toolbar's buttons in the text color, like the rest of the chrome. A ghost button
         // takes the theme's secondary foreground, an accent (orange) in some light themes.
         let plain = ButtonCustomVariant::new(cx).foreground(p.text).hover(p.hover).active(p.active);
+        // A Vault secret on the clipboard waits to be asked for (see `offer_clipboard_with`).
+        let withheld = self.withheld.filter(|_| input && options.shares_clipboard());
         let controls = div()
             .flex()
             .items_center()
             .gap(px(2.))
+            .when_some(withheld, |el, kind| {
+                el.child(
+                    Button::new("rd-share-secret")
+                        .custom(plain)
+                        .small()
+                        .icon(icon("key-round"))
+                        .label(format!("Share copied {kind}"))
+                        .tooltip(format!("The {kind} you copied from the vault stays off this desktop's clipboard until you share it"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.share_withheld(window, cx))),
+                )
+                .child(divider(p))
+            })
             .child(
                 Button::new("rd-scaling")
                     .custom(plain)
