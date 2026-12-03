@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-03
+
 ### Added
 
 - **Show Bluetooth serial ports** in Settings → Appearance lists Bluetooth serial ports, such
