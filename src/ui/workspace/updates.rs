@@ -42,6 +42,11 @@ fn manual_update_steps() -> &'static str {
 /// open for days.
 const USAGE_PING_EVERY: Duration = Duration::from_secs(60 * 60);
 
+
+/// What checking for updates does, in Settings and in the welcome tour.
+pub(super) const UPDATE_CHECK_HINT: &str =
+    "Look for a new version on GitHub when Komando starts. Nothing is downloaded or installed without asking.";
+
 impl Workspace {
     /// Send the usage ping shortly after start, then look again every hour (see `crate::usage`).
     pub(super) fn start_usage_ping(&mut self, cx: &mut Context<Self>) {
@@ -398,12 +403,7 @@ impl Workspace {
                 "Checking GitHub…".into(),
                 p.text_muted,
                 // Not a live button while it works: no pointer, no hover.
-                button("update-checking", "Checking…", ButtonKind::Secondary, p)
-                    .opacity(0.6)
-                    .cursor_default()
-                    .hover(|s| s)
-                    .active(|s| s)
-                    .into_any_element(),
+                crate::ui::widgets::button_enabled("update-checking", "Checking…", ButtonKind::Secondary, false, p).into_any_element(),
             ),
             UpdateState::UpToDate => (
                 format!("Komando {VERSION}"),
@@ -494,11 +494,16 @@ impl Workspace {
                     .flex_col()
                     .gap(px(3.))
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
-                    .child(div().text_size(px(12.)).line_height(px(17.)).text_color(hint_color).child(hint))
+                    // Tabular: the download's "12.3 of 45.6 MB" ticks in place.
+                    .child(crate::ui::widgets::tabular(div()).text_size(px(12.)).line_height(px(17.)).text_color(hint_color).child(hint))
                     .when_some(notes, |el, url| {
                         el.child(
                             div()
                                 .id("update-notes")
+                                .role(gpui::Role::Link)
+                                .aria_label("What's new")
+                                .tab_index(0)
+                                .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
                                 .text_size(px(12.))
                                 .text_color(p.brand)
                                 .cursor_pointer()
@@ -508,7 +513,9 @@ impl Workspace {
                         )
                     }),
             )
-            .child(div().flex_shrink_0().child(control))
+            // As wide as the widest control (the download's bar), so the button's left edge
+            // stays put from "Check for updates" to "Checking…" to "Update and restart".
+            .child(div().flex_shrink_0().min_w(px(180.)).flex().justify_end().child(control))
             .into_any_element();
         let auto_row = div()
             .flex()
@@ -526,7 +533,7 @@ impl Workspace {
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(p.text_muted)
-                            .child("Look for a new version when Komando starts. Nothing is downloaded without asking."),
+                            .child(UPDATE_CHECK_HINT),
                     ),
             )
             .child(Self::setting_switch(
@@ -539,15 +546,6 @@ impl Workspace {
                 Self::save_settings_and_notify,
             ))
             .into_any_element();
-        div()
-            .rounded(p.corner(12.))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.background)
-            .flex()
-            .flex_col()
-            .child(div().px(px(18.)).py(px(14.)).border_b_1().border_color(p.border).child(status_row))
-            .child(div().px(px(18.)).py(px(14.)).child(auto_row))
-            .into_any_element()
+        settings::group(p, vec![status_row, auto_row])
     }
 }

@@ -122,7 +122,7 @@ impl Render for DesktopWindow {
             )
             .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(p.border))
             .child(
-                strip_action("desktop-close", "unplug", if live { "Disconnect" } else { "Close session" }, true, p).on_click(cx.listener(
+                strip_action("desktop-close", if live { "unplug" } else { "x" }, if live { "Disconnect" } else { "Close session" }, true, p).on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         this.on_workspace(cx, move |ws, window, cx| {
                             if live { ws.end_session(id, EndRequest::Disconnect, window, cx) } else { ws.end_session(id, EndRequest::CloseNow, window, cx) }

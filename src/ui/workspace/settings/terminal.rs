@@ -356,8 +356,7 @@ impl Workspace {
                             el.child(div().text_size(px(13.)).text_color(p.text_muted).child(format!("{history_hosts} hosts")))
                         })
                         .child(
-                            button("delete-all-history", "Delete all", ButtonKind::Secondary, p)
-                                .when(history_hosts == 0, |el| el.opacity(0.5))
+                            crate::ui::widgets::button_enabled("delete-all-history", "Delete all", ButtonKind::Secondary, history_hosts > 0, p)
                                 .when(history_hosts > 0, |el| {
                                     el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_delete_all_history(cx)))
                                 }),

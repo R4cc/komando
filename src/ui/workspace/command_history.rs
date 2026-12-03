@@ -19,6 +19,9 @@ pub(super) struct HistoryPanel {
     entries: Vec<history::Entry>,
     /// What the list shows, for the filter (see `history::rows`).
     rows: Vec<Row>,
+    /// How many rows the list has unfiltered: its height, kept while filtering so the
+    /// dialog doesn't change size with each letter typed.
+    all_rows: usize,
     /// The Host's address now, to tell commands entered on an earlier one.
     current: String,
     scroll: UniformListScrollHandle,
@@ -30,6 +33,11 @@ impl HistoryPanel {
     fn refresh(&mut self, cx: &App) {
         let filter = self.filter.read(cx).value().to_string();
         self.rows = history::rows(&self.entries, &self.current, &filter);
+        self.all_rows = if filter.trim().is_empty() {
+            self.rows.len()
+        } else {
+            history::rows(&self.entries, &self.current, "").len()
+        };
     }
 }
 
@@ -60,6 +68,7 @@ impl Workspace {
             filter,
             entries: history::load(&self.data_dir, host_id),
             rows: vec![],
+            all_rows: 0,
             current,
             scroll: UniformListScrollHandle::new(),
             confirm_clear: None,
@@ -217,7 +226,7 @@ impl Workspace {
             (1, true) => format!("{shown} of 1 command"),
             (n, true) => format!("{shown} of {n} commands"),
         };
-        let height = (panel.rows.len() as f32 * ROW_HEIGHT).clamp(ROW_HEIGHT * 3., LIST_MAX_HEIGHT);
+        let height = (panel.all_rows as f32 * ROW_HEIGHT).clamp(ROW_HEIGHT * 3., LIST_MAX_HEIGHT);
         let list = if panel.rows.is_empty() {
             div()
                 .h(px(height))
@@ -283,19 +292,22 @@ impl Workspace {
                     .border_color(p.border)
                     .when(total > 0, |el| {
                         el.child(
+                            // As wide as its longer label, so arming it doesn't move it.
                             button("history-clear", if confirming { "Click again to delete" } else { "Delete history" }, if confirming { ButtonKind::Danger } else { ButtonKind::Ghost }, p)
+                                .min_w(px(160.))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_history(cx))),
                         )
                     })
                     .child(div().flex_1())
-                    .when(has_shown, |el| {
+                    // Kept, faded, while nothing matches the filter, so the footer doesn't change.
+                    .when(total > 0, |el| {
                         el.child(
-                            icon_text_button("history-copy-text", "copy", "Copy", ButtonKind::Secondary, p)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_history_text(cx))),
+                            crate::ui::widgets::icon_text_button_enabled("history-copy-text", "copy", "Copy", ButtonKind::Secondary, has_shown, p)
+                                .when(has_shown, |el| el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_history_text(cx)))),
                         )
                         .child(
-                            icon_text_button("history-copy-file", "file-text", "Copy as .txt", ButtonKind::Primary, p)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_history_file(cx))),
+                            crate::ui::widgets::icon_text_button_enabled("history-copy-file", "file-text", "Copy as .txt", ButtonKind::Primary, has_shown, p)
+                                .when(has_shown, |el| el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_history_file(cx)))),
                         )
                     }),
             )

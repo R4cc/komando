@@ -36,7 +36,7 @@ use remote_desktops::DesktopRow;
 use startup_commands::CommandRow;
 
 // The rest of the workspace reaches these through `forms::`.
-pub(super) use dialog::{WIDE_FORM_WIDTH, form_error, form_footer, form_header, single_dialog};
+pub(super) use dialog::{WIDE_FORM_WIDTH, footer_row, form_footer, form_header, single_dialog};
 
 /// Where a Host takes a setting from, as picked in the host form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

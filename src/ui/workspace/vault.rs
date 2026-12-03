@@ -5,6 +5,10 @@ use super::*;
 /// Under a new master password, the one sentence that must not be skimmed past.
 const NO_RECOVERY: &str = "There is no recovery: forget it and saved passwords are lost. Projects and hosts are kept.";
 
+/// What a new master password is for, and the one rule it must follow (see `Vault::create`).
+pub(super) const MASTER_PASSWORD_HINT: &str =
+    "At least 8 characters. Protects the passwords and keys Komando saves; it is not a server's password.";
+
 /// A line under a password field, with its icon: an error, or what the password is for.
 pub(super) fn field_note(icon: &str, text: impl IntoElement, color: Hsla) -> gpui::Div {
     div()
@@ -82,32 +86,51 @@ impl Workspace {
         }
         password.update(cx, |state, cx| state.focus(window, cx));
         let focus = cx.focus_handle();
-        self.unlock = Some(UnlockState { creating, focus, password, confirm, error: None, reason: reason.into() });
+        self.unlock = Some(UnlockState { creating, focus, password, confirm, error: None, busy: false, reason: reason.into() });
         cx.notify();
     }
 
     fn submit_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.unlock.as_mut() else { return };
-        let password = state.password.read(cx).value().to_string();
-        let result = if state.creating {
-            let confirm = state.confirm.read(cx).value().to_string();
-            if password != confirm {
-                Err(anyhow::anyhow!("The two passwords don't match."))
-            } else {
-                Vault::create(&self.data_dir, &password)
-            }
-        } else {
-            Vault::unlock(&self.data_dir, &password)
-        };
+        if state.busy {
+            return;
+        }
+        let password = zeroize::Zeroizing::new(state.password.read(cx).value().to_string());
+        let creating = state.creating;
+        if creating && *password != *state.confirm.read(cx).value() {
+            state.error = Some("The two passwords don't match.".into());
+            cx.notify();
+            return;
+        }
+        state.busy = true;
+        state.error = None;
+        cx.notify();
+        let dir = self.data_dir.clone();
+        let task = cx.background_spawn(async move {
+            if creating { Vault::create(&dir, &password) } else { Vault::unlock(&dir, &password) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| this.finish_unlock(result, window, cx));
+        })
+        .detach();
+    }
+
+    /// The master password was checked (or the new Vault made). The popover may have been
+    /// dismissed meanwhile: a right password still unlocks, and whatever waits for a popover
+    /// opened again since goes ahead.
+    fn finish_unlock(&mut self, result: anyhow::Result<Vault>, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = self.unlock.is_some();
         match result {
+            Ok(_) if self.vault.is_some() => {}
             Ok(vault) => {
                 self.vault = Some(vault);
                 self.vault_exists = true;
                 self.unlock = None;
                 self.last_activity = SystemTime::now();
-                let pending = std::mem::take(&mut self.pending);
+                let pending = if asked { std::mem::take(&mut self.pending) } else { vec![] };
                 self.sync_remembered_unlock_with_notice(cx);
-                if pending.is_empty() {
+                if asked && pending.is_empty() {
                     self.focus_active(window, cx);
                 }
                 for job in pending {
@@ -126,11 +149,15 @@ impl Workspace {
                 }
             }
             Err(err) => {
-                // A vault created elsewhere since the dialog opened: ask for its password now.
-                if state.creating && Vault::exists(&self.data_dir) {
-                    state.creating = false;
+                let exists = Vault::exists(&self.data_dir);
+                if let Some(state) = self.unlock.as_mut().filter(|state| state.busy) {
+                    state.busy = false;
+                    // A vault created elsewhere since the dialog opened: ask for its password now.
+                    if state.creating && exists {
+                        state.creating = false;
+                    }
+                    state.error = Some(err.to_string());
                 }
-                state.error = Some(err.to_string());
             }
         }
         cx.notify();
@@ -259,7 +286,7 @@ impl Workspace {
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.active_text)
-            .hover(|s| s.bg(p.brand_soft))
+            .hover(move |s| s.bg(p.interactive_surface(p.brand_soft, p.active_text, false)))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 if this.unlock.is_some() {
                     this.skip_unlock(window, cx);
@@ -300,13 +327,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.brand)
-                            .child("KOMANDO VAULT"),
-                    )
+                    .child(crate::ui::widgets::eyebrow("Komando vault", p.brand, p))
                     .child(
                         div()
                             .text_size(px(15.))
@@ -342,16 +363,16 @@ impl Workspace {
             // instead of reaching past it.
             .child(div().px(px(3.)).child(password_input(&state.password, p)))
             .when(creating, |el| el.child(div().px(px(3.)).child(password_input(&state.confirm, p))))
-            // Under the field: a wrong password, or what a new one is for.
-            .children(match &state.error {
-                Some(error) => Some(field_note("circle-alert", error.clone(), p.danger)),
-                None if creating => Some(field_note(
-                    "key-round",
-                    "Protects the passwords and keys Komando saves. It is not a server's password.",
-                    p.text_faint,
-                )),
-                None => None,
-            });
+            // Under the field, always one note so a wrong password doesn't move the card: the
+            // error, or else what the password is for. The new-password hint takes two lines,
+            // and the slot keeps them for a shorter error.
+            .child(
+                div().when(creating, |el| el.min_h(px(34.))).child(match &state.error {
+                    Some(error) => field_note("circle-alert", error.clone(), p.danger),
+                    None if creating => field_note("key-round", MASTER_PASSWORD_HINT, p.text_muted),
+                    None => field_note("key-round", "The password for Komando's vault, not a server's.", p.text_muted),
+                }),
+            );
 
         // The one sentence that must not be skimmed past.
         let warning = creating.then(|| no_recovery_warning(p));
@@ -372,8 +393,21 @@ impl Workspace {
             )
             .child(div().flex_1())
             .child(
-                button("unlock", if creating { "Create vault" } else { "Unlock" }, ButtonKind::Primary, p)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit_unlock(window, cx))),
+                // Wide enough for every label, so it doesn't change size while it works.
+                crate::ui::widgets::button_enabled(
+                    "unlock",
+                    match (creating, state.busy) {
+                        (true, false) => "Create vault",
+                        (true, true) => "Creating…",
+                        (false, false) => "Unlock",
+                        (false, true) => "Unlocking…",
+                    },
+                    ButtonKind::Primary,
+                    !state.busy,
+                    p,
+                )
+                .min_w(px(110.))
+                .on_click(cx.listener(|this, _, window, cx| this.submit_unlock(window, cx))),
             );
 
         let card = div()

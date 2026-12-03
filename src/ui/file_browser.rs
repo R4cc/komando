@@ -1865,7 +1865,8 @@ impl FileBrowser {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(&self.path_input).small().prefix(icon_el("hard-drive", 13., p.text_faint)))
+                // As tall as the breadcrumbs it replaces, so the toolbar doesn't shrink.
+                .child(Input::new(&self.path_input).small().h(px(30.)).prefix(icon_el("hard-drive", 13., p.text_faint)))
                 .into_any_element()
         } else {
             let segments = self.cwd.as_deref().map(sftp::segments).unwrap_or_default();
@@ -1995,9 +1996,13 @@ impl FileBrowser {
                         },
                     )),
             )
-            .child(tool_button("sftp-refresh", "refresh-cw", "Refresh (F5)", connected, p).on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| this.refresh(cx),
-            )))
+            // Bordered as the buttons around it are.
+            .child(
+                div().flex_shrink_0().rounded(p.corner(8.)).border_1().border_color(p.border).child(
+                    tool_button("sftp-refresh", "refresh-cw", "Refresh (F5)", connected, p)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx))),
+                ),
+            )
             .child(
                 labeled_button("sftp-upload", "upload", "Upload", wide, can_upload, p).on_click(cx.listener(
                     move |this, event: &ClickEvent, window, cx| {
@@ -2269,6 +2274,9 @@ impl FileBrowser {
                 .child(
                     div()
                         .id(("row-more", ix))
+                        .role(gpui::Role::Button)
+                        .aria_label("More")
+                        .tooltip(|window, cx| Tooltip::new("More").build(window, cx))
                         .size(px(20.))
                         .flex()
                         .flex_shrink_0()
@@ -2285,7 +2293,8 @@ impl FileBrowser {
                             this.open_entry_menu(event.position(), window, cx);
                             cx.notify();
                         }))
-                        .child(icon_el("ellipsis-vertical", 14., p.text_muted)),
+                        // The ⋯ of the header and the transfers.
+                        .child(icon_el("ellipsis", 14., p.text_muted)),
                 );
             let ctx_view = view.clone();
             out.push(
@@ -2415,7 +2424,7 @@ impl FileBrowser {
                                 .flex()
                                 .gap(px(8.))
                                 .child(
-                                    button("sftp-retry", "Retry", ButtonKind::Secondary, p)
+                                    button("sftp-retry", "Try again", ButtonKind::Secondary, p)
                                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx))),
                                 )
                                 .when(has_parent, |el| {
@@ -2548,8 +2557,15 @@ impl FileBrowser {
                 .id("sftp-notice")
                 .role(if notice.error { gpui::Role::Alert } else { gpui::Role::Status })
                 .aria_label(notice.text.clone())
-                .mx(px(10.))
-                .mb(px(6.))
+                .border_1()
+                .border_color(fg.opacity(0.3))
+                .shadow(vec![gpui::BoxShadow {
+                    color: gpui::black().opacity(if p.dark { 0.35 } else { 0.12 }),
+                    offset: gpui::point(px(0.), px(4.)),
+                    blur_radius: px(12.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
                 .pl(px(10.))
                 .pr(px(4.))
                 .py(px(4.))
@@ -2557,7 +2573,8 @@ impl FileBrowser {
                 .items_start()
                 .gap(px(8.))
                 .rounded(p.corner(8.))
-                .bg(bg)
+                // Opaque, over the files: the tint on the pane's own background.
+                .bg(p.background.blend(bg))
                 .text_size(px(12.))
                 .line_height(px(17.))
                 .text_color(if notice.error { fg } else { p.text })
@@ -2997,24 +3014,14 @@ impl FileBrowser {
                 .px(px(16.))
                 .rounded(p.corner(12.))
                 .bg(crate::theme::alpha(0x000000, if p.dark { 0.4 } else { 0.15 }))
+                // The card the terminal's and desktop's questions use, narrower for a pane.
                 .child(
-                    div()
+                    crate::ui::widgets::dialog_card(title.clone(), body, actions, p)
                         .id("sftp-dialog-card")
                         .role(gpui::Role::Dialog)
                         .aria_label(title.clone())
                         .w_full()
-                        .max_w(px(380.))
-                        .p(px(16.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.))
-                        .rounded(p.corner(12.))
-                        .bg(p.surface)
-                        .border_1()
-                        .border_color(p.border)
-                        .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
-                        .child(body)
-                        .child(div().flex().justify_end().gap(px(8.)).children(actions)),
+                        .max_w(px(380.)),
                 )
                 .into_any_element(),
         )
@@ -3125,7 +3132,7 @@ fn entry_menu(
     menu = menu
         .item(item(view, if single { "Delete".into() } else { format!("Delete {} items", targets.len()) }, Some("trash"), can_change, move |this, _, cx| this.ask_delete(p3.clone(), cx)))
         .separator()
-        .item(item(view, if single { "Copy as path" } else { "Copy as paths" }, None, true, move |this, _, cx| this.copy_paths(p4.clone(), cx)));
+        .item(item(view, if single { "Copy path" } else { "Copy paths" }, None, true, move |this, _, cx| this.copy_paths(p4.clone(), cx)));
     if single {
         let e = first.clone();
         if terminal {
@@ -3166,7 +3173,7 @@ fn folder_menu(menu: PopupMenu, view: &WeakEntity<FileBrowser>, cwd: Option<Stri
         let (a, b, c) = (cwd.clone(), cwd.clone(), cwd);
         menu = menu
             .separator()
-            .item(popup::item("Copy current path", None, view, move |this, _, cx| this.copy_paths(vec![a.clone()], cx)))
+            .item(popup::item("Copy folder path", None, view, move |this, _, cx| this.copy_paths(vec![a.clone()], cx)))
             .item(popup::item("Add to favorites", Some("star"), view, move |this, _, cx| this.add_favorite(b.clone(), false, cx)))
             .item(popup::item("Add to favorites for this host", None, view, move |this, _, cx| this.add_favorite(c.clone(), true, cx)));
     }
@@ -3222,8 +3229,9 @@ impl Render for FileBrowser {
             })
             .child(self.render_header(p, cx))
             .child(self.render_toolbar(p, cx))
-            .children(self.render_notice(p, cx))
-            .when(state.is_none(), |el| el.child(self.render_columns(p, cx)))
+            // Once a folder is open, also over an empty one or its error, so the header doesn't
+            // come and go between folders.
+            .when(state.is_none() || (self.remote().is_some() && self.cwd.is_some()), |el| el.child(self.render_columns(p, cx)))
             .children(self.render_new_folder_row(p, cx).map(|row| div().pt(px(4.)).child(row)))
             .child(
                 div()
@@ -3247,6 +3255,11 @@ impl Render for FileBrowser {
                     .context_menu(move |menu, _, _| folder_menu(menu, &body_view, cwd.clone(), show_hidden, connected)),
             )
             .child(self.render_footer(p, cx))
+            // Over the list, just above the footer: a note coming and going doesn't move the
+            // files under the pointer.
+            .children(self.render_notice(p, cx).map(|notice| {
+                div().absolute().left(px(10.)).right(px(10.)).bottom(px(28. + 6.)).child(notice)
+            }))
             .children(self.render_favorites(p, cx))
             .children(self.render_dialog(p, cx))
             .children(self.popup.render())

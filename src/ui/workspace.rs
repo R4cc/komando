@@ -429,6 +429,8 @@ enum ConfirmAction {
     DeleteAllHistory,
     /// A saved password or key (Settings → Vault).
     DeleteCredential(model::CredentialId),
+    /// Every trusted RDP certificate (Settings → Security).
+    ForgetCertificates,
     /// Download and install the update, after which Komando closes (see `install_update`).
     InstallUpdate,
     /// Restart into the update already in place.
@@ -617,6 +619,9 @@ struct UnlockState {
     password: Entity<InputState>,
     confirm: Entity<InputState>,
     error: Option<String>,
+    /// The master password is being checked (or the new Vault made) in the background: Argon2id
+    /// takes a moment, which must not freeze the window.
+    busy: bool,
     /// Why it's asked, in a sentence: "To remember the password for web01, Komando saves it in
     /// your vault." Empty when what the user just did says it (opening a Host).
     reason: String,
@@ -1173,11 +1178,16 @@ impl Render for Workspace {
                 .into_any_element()),
         };
         // Transfers: floats above the sidebar's footer, from any page.
+        // Above the vault row too while the sidebar shows it (see `render_vault_row`): its
+        // 34px, the 6px under it and the footer's 2px gap.
+        let vault_row = self.sidebar_visible
+            && !matches!(self.page, Page::Settings(_))
+            && (self.unlock.is_some() || (self.vault.is_none() && self.vault_exists));
         let downloads = self.transfers.read(cx).is_open().then(|| {
             div()
                 .absolute()
                 .left(px(ISLAND_GAP))
-                .bottom(px(ISLAND_GAP + 16. + 2. * 34. + 6.))
+                .bottom(px(ISLAND_GAP + 16. + 2. * 34. + 6. + if vault_row { 34. + 6. + 2. } else { 0. }))
                 .w(px(480.))
                 .max_w(window.bounds().size.width - px(ISLAND_GAP * 2.))
                 .child(self.transfers.clone())

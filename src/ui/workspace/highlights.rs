@@ -346,6 +346,8 @@ impl Workspace {
         let delete = editing.then(|| {
             let confirming = form.confirm_delete.is_some();
             button("hl-rule-delete", if confirming { "Click again to delete" } else { "Delete rule" }, if confirming { ButtonKind::Danger } else { ButtonKind::Ghost }, p)
+                // As wide as its longer label, so arming it doesn't move what's beside it.
+                .min_w(px(160.))
                 // Red even before the second click: it is the one thing here that can't be undone.
                 .when(!confirming, |el| el.text_color(p.danger))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -486,8 +488,13 @@ impl Workspace {
                             .child(div().flex_shrink_0().text_size(px(12.)).text_color(p.text_muted).child(count)),
                     ),
             )
-            .when_some(error, |el, error| el.child(div().text_size(px(12.)).text_color(p.danger).child(error)))
-            .when(no_match, |el| el.child(hint(&status, p)))
+            // Room for two lines kept under the preview, so a message coming and going as
+            // the pattern is typed doesn't move what is below.
+            .child(div().min_h(px(34.)).map(|el| match error {
+                Some(error) => el.child(super::vault::field_note("circle-alert", error, p.danger)),
+                None if no_match => el.child(hint(&status, p)),
+                None => el,
+            }))
             .into_any_element()
     }
 
@@ -664,43 +671,32 @@ fn form_dialog(
         .flex_col()
         .child(
             div()
-                .p(px(24.))
-                .pb(px(18.))
-                .pr(px(52.))
                 .flex_shrink_0()
+                .pl(px(24.))
+                // Room for the dialog's close button in the top-right corner.
+                .pr(px(56.))
+                .pt(px(22.))
+                .pb(px(18.))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
+                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
                 .when_some(subtitle, |el, subtitle| {
                     el.child(div().text_size(px(12.5)).text_color(p.text_muted).truncate().child(format!("In {subtitle}")))
                 }),
         )
         .child(div().id(SharedString::from(format!("{id}-body"))).flex_1().min_h_0().overflow_y_scroll().px(px(24.)).pb(px(22.)).child(body))
-        .child(
-            div()
-                .p(px(16.))
-                .border_t_1()
-                .border_color(p.border)
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .when_some(error, |el, error| el.child(super::forms::form_error(error, p)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .children(left)
-                        .child(div().flex_1())
-                        .child(
-                            button(SharedString::from(format!("{id}-cancel")), "Cancel", ButtonKind::Ghost, p)
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx))),
-                        )
-                        .child(primary),
-                ),
-        )
+        .child(super::forms::footer_row(
+            error.as_deref(),
+            left,
+            [
+                button(SharedString::from(format!("{id}-cancel")), "Cancel", ButtonKind::Ghost, p)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
+                    .into_any_element(),
+                primary,
+            ],
+            p,
+        ))
         .into_any_element()
 }
 

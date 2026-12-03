@@ -163,6 +163,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    // As tall as "Hide all", so the list doesn't move when it appears.
+                    .h(px(32.))
                     .child(
                         div()
                             .flex_1()

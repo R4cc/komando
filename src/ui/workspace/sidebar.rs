@@ -262,6 +262,9 @@ impl Workspace {
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text)
+                            // A long name ends before "Move here", which is wider than the
+                            // chevron it shows over.
+                            .when(move_here, |el| el.mr(px(30.)))
                             .child(project.name.clone()),
                     )
                     // When collapsed, show how many Sessions are live inside. It gives way to the
@@ -276,6 +279,8 @@ impl Workspace {
                                 .text_size(px(11.))
                                 .text_color(p.text_faint)
                                 .group_hover("project-row", |s| s.invisible())
+                                // "Move here" takes its place during a drag.
+                                .when(move_here, |el| el.invisible())
                                 .when(busy, |el| el.child(activity_icon(p)))
                                 .child(format!("{live} live")),
                         )
@@ -303,26 +308,31 @@ impl Workspace {
                                 ),
                             ),
                     )
-                    .map(|el| {
-                        if move_here {
-                            el.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(split::drop_color())
-                                    .child("Move here"),
-                            )
-                        } else {
-                            el.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .w(px(TRAILING_SLOT))
-                                    .flex()
-                                    .justify_center()
-                                    .child(icon_el(if collapsed { "chevron-right" } else { "chevron-down" }, 14., p.text_faint)),
-                            )
-                        }
+                    // The chevron keeps its slot during a drag, so the name doesn't move when
+                    // "Move here" shows over the row's right end instead.
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(TRAILING_SLOT))
+                            .flex()
+                            .justify_center()
+                            .when(move_here, |el| el.invisible())
+                            .child(icon_el(if collapsed { "chevron-right" } else { "chevron-down" }, 14., p.text_faint)),
+                    )
+                    .when(move_here, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right(px(TRAILING_PAD))
+                                .flex()
+                                .items_center()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(split::drop_color())
+                                .child("Move here"),
+                        )
                     })
                     .children(self.row_menu_anchor(NavTarget::Project(project.id.clone()), cx))
                     .when(focused, |el| el.child(focus_ring(p.corner(8.), p)))
@@ -565,7 +575,8 @@ impl Workspace {
                                 footer_row("settings", "settings", "Settings".into())
                                     .flex_1().min_w_0()
                                     .child(div().flex_1())
-                                    .child(kbd("Ctrl ,", p))
+                                    // As Quick connect's: left out where the sidebar is narrow.
+                                    .when(!compact, |el| el.child(kbd("Ctrl ,", p)))
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                         this.open_settings(SettingsSection::General, window, cx)
                                     })),

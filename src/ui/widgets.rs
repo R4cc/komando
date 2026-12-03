@@ -75,8 +75,16 @@ pub enum ButtonKind {
 
 /// A 32px-high text button. Hit area is the full surface.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: ButtonKind, p: AppPalette) -> Stateful<gpui::Div> {
+    button_enabled(id, label, kind, true, p)
+}
+
+/// A [`button`] that may be unavailable: then it is faded, has no pointer or hover and is
+/// skipped by Tab. Its click handler still runs, so it must check (or not be attached).
+pub fn button_enabled(
+    id: impl Into<ElementId>, label: impl Into<SharedString>, kind: ButtonKind, enabled: bool, p: AppPalette,
+) -> Stateful<gpui::Div> {
     let label = label.into();
-    button_shell(id, kind, p).0.aria_label(label.clone()).child(label)
+    button_shell(id, kind, enabled, p).0.aria_label(label.clone()).child(label)
 }
 
 /// A text button with a leading icon, drawn in the label's color.
@@ -87,13 +95,25 @@ pub fn icon_text_button(
     kind: ButtonKind,
     p: AppPalette,
 ) -> Stateful<gpui::Div> {
-    let (el, fg) = button_shell(id, kind, p);
+    icon_text_button_enabled(id, icon, label, kind, true, p)
+}
+
+/// An [`icon_text_button`] that may be unavailable, as [`button_enabled`].
+pub fn icon_text_button_enabled(
+    id: impl Into<ElementId>,
+    icon: &str,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+    enabled: bool,
+    p: AppPalette,
+) -> Stateful<gpui::Div> {
+    let (el, fg) = button_shell(id, kind, enabled, p);
     let label = label.into();
     el.aria_label(label.clone()).gap(px(8.)).child(icon_el(icon, 15., fg)).child(label)
 }
 
 /// A button's surface without its content, and the color its content is drawn in.
-fn button_shell(id: impl Into<ElementId>, kind: ButtonKind, p: AppPalette) -> (Stateful<gpui::Div>, Hsla) {
+fn button_shell(id: impl Into<ElementId>, kind: ButtonKind, enabled: bool, p: AppPalette) -> (Stateful<gpui::Div>, Hsla) {
     let (bg, fg, hover, border) = match kind {
         ButtonKind::Primary => (p.brand, p.on_brand, p.interactive_surface(p.brand, p.on_brand, false), None),
         ButtonKind::Secondary => (p.secondary, p.on_secondary, p.interactive_surface(p.secondary, p.on_secondary, false), Some(p.border)),
@@ -104,8 +124,7 @@ fn button_shell(id: impl Into<ElementId>, kind: ButtonKind, p: AppPalette) -> (S
     let el = div()
         .id(id)
         .role(gpui::Role::Button)
-        .tab_index(0)
-        .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
+        .when(enabled, |el| el.tab_index(0).focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus)))
         .h(px(32.))
         .px(px(14.))
         .flex()
@@ -119,9 +138,13 @@ fn button_shell(id: impl Into<ElementId>, kind: ButtonKind, p: AppPalette) -> (S
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed));
+        .map(|el| {
+            if enabled {
+                el.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed))
+            } else {
+                el.opacity(0.5).cursor_default()
+            }
+        });
     (el, fg)
 }
 
@@ -260,8 +283,8 @@ pub fn row_action_button(id: impl Into<ElementId>, icon: &str, p: AppPalette) ->
         )
 }
 
-/// A sidebar row's × button: like `icon_button`, but it turns red under the pointer, icon
-/// and all, since it disconnects or discards.
+/// A sidebar row's or a tab's × button: like `icon_button`, but it turns red under the
+/// pointer, icon and all, since it disconnects or discards.
 pub fn close_button(id: impl Into<ElementId>, size: f32, p: AppPalette) -> Stateful<gpui::Div> {
     let id: ElementId = id.into();
     let group = SharedString::from(format!("close-button-{id}"));
@@ -281,7 +304,8 @@ pub fn close_button(id: impl Into<ElementId>, size: f32, p: AppPalette) -> State
         .child(
             svg()
                 .path("icons/x.svg")
-                .size(px(16.))
+                // 14px in the 20px of a row or tab, leaving its red hover a margin.
+                .size(px((size * 0.7).round()))
                 .flex_shrink_0()
                 .text_color(p.text_muted)
                 .group_hover(group, move |s| s.text_color(p.danger)),
@@ -744,7 +768,45 @@ pub fn dialog_card(title: impl Into<SharedString>, body: AnyElement, actions: Ve
         .font_family(p.font_family)
         .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.into()))
         .child(body)
-        .when(!actions.is_empty(), |el| el.child(div().flex().justify_end().gap(px(8.)).children(actions)))
+        .when(!actions.is_empty(), |el| el.child(div().flex().items_center().justify_end().gap(px(8.)).children(actions)))
+}
+
+/// An error in a dialog, as tall as the buttons it sits beside (a dialog's footer or a
+/// [`dialog_card`]'s actions), so a short one appearing doesn't move them. A long one wraps.
+pub fn error_box(message: impl Into<SharedString>, p: AppPalette) -> AnyElement {
+    let message = message.into();
+    div()
+        .id("form-error")
+        .role(gpui::Role::Alert)
+        .aria_label(message.clone())
+        .min_h(px(32.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(p.corner(8.))
+        .bg(p.danger.opacity(0.1))
+        .text_size(px(12.5))
+        .line_height(px(17.))
+        .text_color(p.danger)
+        .child(icon_el("circle-alert", 14., p.danger))
+        .child(div().flex_1().min_w_0().child(message))
+        .into_any_element()
+}
+
+/// A [`dialog_card`]'s actions with `error` before them, filling the row's left.
+pub fn actions_with_error(error: Option<String>, mut actions: Vec<AnyElement>, p: AppPalette) -> Vec<AnyElement> {
+    if let Some(error) = error {
+        actions.insert(0, div().flex_1().min_w_0().flex().child(error_box(error, p)).into_any_element());
+    }
+    actions
+}
+
+/// Figures of one width, for numbers that change in place (a speed, a count, a zoom), so
+/// the text around them doesn't jiggle as they tick.
+pub fn tabular<E: Styled>(el: E) -> E {
+    el.font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
 }
 
 /// A paragraph in a `dialog_card`.
@@ -784,7 +846,12 @@ pub fn focus_outline(s: gpui::StyleRefinement, color: Hsla) -> gpui::StyleRefine
 
 /// Small uppercase section label. Copy stays in natural case; it is uppercased here.
 pub fn section_label(text: &str, p: AppPalette) -> impl IntoElement {
-    tracked(&text.to_uppercase(), 10.5, FontWeight::SEMIBOLD, 0.6, p.text_faint, p.font_family)
+    eyebrow(text, p.text_faint, p)
+}
+
+/// [`section_label`] in another color: the small uppercase line over a dialog's title.
+pub fn eyebrow(text: &str, color: Hsla, p: AppPalette) -> gpui::Div {
+    tracked(&text.to_uppercase(), 10.5, FontWeight::SEMIBOLD, 0.6, color, p.font_family)
 }
 
 /// Width of the logo per pixel of height.

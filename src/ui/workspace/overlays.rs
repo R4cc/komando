@@ -224,6 +224,14 @@ impl Workspace {
                 self.focus_active(window, cx);
                 return;
             }
+            ConfirmAction::ForgetCertificates => {
+                match std::fs::remove_file(self.data_dir.join(crate::desktop::trust::FILE)) {
+                    Ok(()) => self.show_toast("Trusted RDP certificates forgotten.", cx),
+                    Err(err) => self.show_toast(format!("Couldn't forget the certificates: {err}"), cx),
+                }
+                self.focus_active(window, cx);
+                return;
+            }
             ConfirmAction::InstallUpdate => {
                 self.install_update(cx);
                 self.focus_active(window, cx);
@@ -267,6 +275,7 @@ impl Workspace {
             | ConfirmAction::DeleteCredential(_)
             | ConfirmAction::InstallUpdate
             | ConfirmAction::RestartForUpdate
+            | ConfirmAction::ForgetCertificates
             | ConfirmAction::Disconnect(_)
             | ConfirmAction::Close(_)
             | ConfirmAction::CloseAll(_) => {}
@@ -425,8 +434,10 @@ impl Workspace {
                             .aria_selected(i == selected)
                             .aria_position_in_set(i + 1)
                             .aria_size_of_set(count)
-                            .when(i == selected, |el| el.bg(p.hover))
-                            .hover(|s| s.bg(p.active))
+                            // As the sidebar: the selection in the active color, the row under
+                            // the pointer in the lighter hover one.
+                            .when(i == selected, |el| el.bg(p.active))
+                            .when(i != selected, |el| el.hover(|s| s.bg(p.hover)))
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 this.pick(item.clone(), event.modifiers().control, window, cx)
                             }))
@@ -466,10 +477,11 @@ impl Workspace {
                             .child(Input::new(query)),
                     )
                     .child(list)
-                    // How to open another Session from here, which isn't obvious.
-                    .when(count > 0, |el| {
-                        el.child(
+                    // How to open another Session from here, which isn't obvious. Kept, faded,
+                    // while nothing matches, so the card doesn't change height.
+                    .child(
                             div()
+                                .when(count == 0, |el| el.opacity(0.4))
                                 .px(px(14.))
                                 .py(px(8.))
                                 .flex()
@@ -479,10 +491,11 @@ impl Workspace {
                                 .border_color(p.border)
                                 .text_size(px(11.5))
                                 .text_color(p.text_faint)
-                                .child(div().flex().items_center().gap(px(6.)).child(kbd("Enter", p)).child(enter_label))
+                                // As wide as its longer label, so the next hint doesn't slide
+                                // as the selection moves between open and closed hosts.
+                                .child(div().min_w(px(120.)).flex().items_center().gap(px(6.)).child(kbd("Enter", p)).child(enter_label))
                                 .child(div().flex().items_center().gap(px(6.)).child(kbd("Ctrl Enter", p)).child("New session")),
-                        )
-                    })
+                    )
                     .into_any_element()
             }
             Overlay::HostForm(form) => self.render_host_form(form, wide, p, cx),
@@ -508,6 +521,7 @@ impl Workspace {
                         ConfirmAction::Close(_) | ConfirmAction::CloseAll(_) => "Close",
                         ConfirmAction::InstallUpdate => "Update and restart",
                         ConfirmAction::RestartForUpdate => "Restart now",
+                        ConfirmAction::ForgetCertificates => "Forget all",
                         _ => "Delete",
                     }, if matches!(action, ConfirmAction::InstallUpdate | ConfirmAction::RestartForUpdate) {
                         // Nothing is lost for good: the restart is what was asked for.

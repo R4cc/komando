@@ -1076,9 +1076,11 @@ impl Transfers {
                             .text_color(p.text)
                             .child(t.name.clone()),
                     )
+                    // While it runs, one line: sizes and speeds changing each second would
+                    // otherwise wrap and unwrap it. The tooltip has the rest.
                     .child(
-                        div()
-                            .whitespace_normal()
+                        crate::ui::widgets::tabular(div())
+                            .map(|el| if active { el.whitespace_nowrap().truncate() } else { el.whitespace_normal() })
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(if failed && color == p.danger { p.danger.opacity(0.9) } else { p.text_faint })
@@ -1102,7 +1104,10 @@ impl Transfers {
                                 .mt(px(3.))
                                 .child(progress_bar(("transfer-bar", id), shown, 3., p.hover, p.brand, reduce_motion)),
                         )
-                    }),
+                    })
+                    // The bar's room stays once it is done, so the row (and the panel's top,
+                    // which is anchored at its bottom) doesn't move as a transfer ends.
+                    .when(!active, |el| el.child(div().mt(px(3.)).h(px(3.)))),
             )
             .child(actions)
             .into_any_element()
@@ -1233,7 +1238,9 @@ impl Render for Transfers {
                         el.child(div().py(px(28.)).text_center().text_size(px(12.)).text_color(p.text_faint).child(empty_label))
                     }),
             )
-            .when(finished, |el| {
+            // There while the list has anything, faded until something finishes, so the panel
+            // doesn't grow (and its top move) when the first transfer ends.
+            .when(!self.items.is_empty(), |el| {
                 let label = match self.filter {
                     Filter::All => "Clear finished",
                     Filter::Successful => "Clear successful",
@@ -1245,16 +1252,18 @@ impl Render for Transfers {
                             .id("transfers-clear")
                             .role(gpui::Role::Button)
                             .aria_label(label)
-                            .tab_index(0)
-                            .focus_visible(move |s| focus_outline(s, p.focus))
                             .px(px(4.))
                             .rounded(p.corner(5.))
                             .text_size(px(11.5))
-                            .text_color(p.text_faint)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(p.text))
-                            .tooltip(|window, cx| Tooltip::new("Removes them from this list. Downloaded files are kept.").build(window, cx))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_finished(window, cx)))
+                            .text_color(if finished { p.text_faint } else { crate::ui::widgets::disabled_color(p) })
+                            .when(finished, |el| {
+                                el.tab_index(0)
+                                    .focus_visible(move |s| focus_outline(s, p.focus))
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(p.text))
+                                    .tooltip(|window, cx| Tooltip::new("Removes them from this list. Downloaded files are kept.").build(window, cx))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear_finished(window, cx)))
+                            })
                             .child(label),
                     ),
                 )

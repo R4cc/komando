@@ -56,6 +56,9 @@ impl Workspace {
         let sessions_live = main.is_some_and(|s| s.is_live());
         let open_session = self.sessions.item_session(&key).and_then(|id| sessions.iter().find(|s| s.id() == id));
         let open_live = open_session.is_some_and(|s| s.is_live());
+        // A dropped Session reconnects in place: "Reconnect", as its tab's menu and the
+        // title bar say.
+        let open_dropped = open_session.is_some_and(|s| !s.is_live());
         let visible = self.page == Page::Sessions && open_session.is_some_and(|s| {
             !s.own_window() && (Some(s.id()) == self.sessions.active() || self.sessions.shown_split().is_some_and(|split| split.contains(s.id())))
         });
@@ -100,13 +103,20 @@ impl Workspace {
             }
             // A dropped Session still needs Connect, even with its retained output visible.
             if !open_live || !visible {
-                menu = menu.item(menu_item(if open_live { "Show session" } else { "Connect" }, None, &ws, move |this, window, cx| {
+                let label = if open_live {
+                    "Show session"
+                } else if open_dropped {
+                    "Reconnect"
+                } else {
+                    "Connect"
+                };
+                menu = menu.item(menu_item(label, None, &ws, move |this, window, cx| {
                     this.activate_item(open.clone(), false, window, cx)
                 }));
             }
             if count > 1 {
                 let all = menu_key.clone();
-                menu = menu.item(menu_item(format!("Close all {count}"), None, &ws, move |this, window, cx| {
+                menu = menu.item(menu_item(format!("Close all {count} sessions"), None, &ws, move |this, window, cx| {
                     this.end_item_sessions(&all, false, window, cx)
                 }));
             }
@@ -117,7 +127,7 @@ impl Workspace {
                         .action(Box::new(nav::NavEdit)),
                 );
                 if live {
-                    menu = live_session_items(menu, id, &ws);
+                    menu = live_session_items(menu, id, true, &ws);
                 } else {
                     menu = menu.item(
                         menu_item("Close session", None, &ws, move |this, window, cx| this.end_session(id, EndRequest::CloseNow, window, cx))
@@ -335,7 +345,7 @@ impl Workspace {
                                 .min_w_0()
                                 .flex_shrink_1()
                                 .truncate()
-                                .text_size(px(12.5))
+                                .text_size(px(12.))
                                 .text_color(if active { p.active_text.opacity(0.75) } else { p.text_faint })
                                 .child(format!("· {name}")),
                         )
@@ -466,12 +476,12 @@ impl Workspace {
             _ => None,
         });
         let in_split = self.sessions.in_split(id);
-        let sidebar_focus = self.nav.focus.clone();
         let serial = session.filter(|s| matches!(s.kind(), SessionKind::Serial { .. })).and_then(|s| self.serial_menu_items(s.item(), cx));
         // Telnet's break, which a console server passes on to the device as a serial line's.
         let telnet_break = session.is_some_and(|s| matches!(s.kind(), SessionKind::Telnet { .. }) && matches!(s.status(), Status::Connected));
         move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
-            let mut menu = menu.action_context(sidebar_focus.clone());
+            // No key hints: the sidebar's F2 and Delete act on its cursor's row, not this tab.
+            let mut menu = menu;
             if let Some((project, host)) = files.clone() {
                 menu = menu.item(menu_item("Open files", Some("folder"), &ws, move |this, window, cx| {
                     this.open_kind(&project, &host, Protocol::Sftp, false, window, cx)
@@ -480,19 +490,16 @@ impl Workspace {
             if in_split {
                 menu = menu.item(menu_item("Close split view", Some("columns-2"), &ws, |this, window, cx| this.close_split(window, cx)));
             }
-            menu = menu.item(
-                menu_item("Rename session…", None, &ws, move |this, window, cx| this.open_rename_session(id, window, cx))
-                    .action(Box::new(nav::NavEdit)),
-            );
+            menu = menu.item(menu_item("Rename session…", None, &ws, move |this, window, cx| this.open_rename_session(id, window, cx)));
             menu = menu.separator();
             let mut menu = if dropped {
                 menu.item(menu_item("Reconnect", Some("refresh-cw"), &ws, move |this, window, cx| {
                     this.activate(id, window, cx);
                     this.reconnect(id, window, cx);
                 }))
-                .item(menu_item("Close session", None, &ws, move |this, window, cx| this.end_session(id, EndRequest::CloseNow, window, cx)).action(Box::new(nav::NavDelete)))
+                .item(menu_item("Close session", None, &ws, move |this, window, cx| this.end_session(id, EndRequest::CloseNow, window, cx)))
             } else {
-                live_session_items(menu, id, &ws)
+                live_session_items(menu, id, false, &ws)
             };
             if let Some(serial) = &serial {
                 menu = serial(menu, window, cx);

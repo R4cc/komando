@@ -26,6 +26,38 @@ All notable changes to Komando are listed here. The format follows
   the theme pickers they control. The RDP switch is now **RDP: resize the desktop to the
   window**, which says what it changes. **Paste as one line** now comes before **Ask before
   pasting several lines**, which it skips.
+- **Forget all** trusted RDP certificates now asks before forgetting them.
+- Prompts to trust a server's host key now offer **Don't connect**, as certificate prompts do.
+- In the file browser, **Copy as path** is now **Copy path**, and **Copy current path** is now
+  **Copy folder path**.
+
+### Fixed
+
+- Less of Komando jumps around as things change:
+  - A wrong master password, a wrong server or remote desktop password, or an error in a dialog
+    no longer pushes the buttons down or moves the card. Errors now show beside the buttons.
+  - Unlocking the vault no longer freezes the window while the password is checked; the
+    button says **Unlocking…** meanwhile.
+  - The welcome tour keeps one height on every step, and its buttons no longer spill over the
+    step dots.
+  - A failed connection through jump hosts no longer moves the title and hosts up, and the
+    title now says it couldn't connect.
+  - File browser notes such as "Path copied." float above the footer instead of pushing the
+    files down, the column header stays for empty folders, and the path bar keeps its height
+    while you type a path.
+  - Transfers no longer change height as they finish, and their sizes, speeds and times left
+    tick in place, as do the search count and a remote desktop's zoom.
+  - The title bar's buttons stay in place when a split view opens or closes, and a remote
+    desktop's buttons sit where a terminal's do.
+  - Command history keeps its height while you filter it, Quick connect's hints no longer slide
+    as you move through results, and **Hide all** in Settings → Vault and the update button in
+    Settings → About no longer move what's around them.
+- The Transfers panel no longer covers the sidebar's vault row.
+- The right-click menu of a tab no longer shows F2 and Delete, which act on the sidebar instead.
+- A dropped session's sidebar menu says **Reconnect**, as its tab does.
+- In Quick connect, the selected row is highlighted more strongly than the one under the pointer.
+- Buttons that can't be used look and behave the same everywhere, and are skipped by Tab.
+- Dialog titles, footers and × buttons are drawn alike across Komando.
 
 ## [0.10.3] - 2026-12-03
 

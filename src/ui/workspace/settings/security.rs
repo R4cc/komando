@@ -38,14 +38,19 @@ impl Workspace {
                         1 => "1 server.".to_string(),
                         n => format!("{n} servers."),
                     },
-                    button("rdp-forget-certificates", "Forget all", ButtonKind::Secondary, p)
-                        .when(trusted_rdp == 0, |el| el.opacity(0.5).cursor_default().hover(|s| s).active(|s| s))
+                    crate::ui::widgets::button_enabled("rdp-forget-certificates", "Forget all", ButtonKind::Secondary, trusted_rdp > 0, p)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if trusted_rdp > 0 {
-                                match std::fs::remove_file(this.data_dir.join(crate::desktop::trust::FILE)) {
-                                    Ok(()) => this.show_toast("Trusted RDP certificates forgotten.", cx),
-                                    Err(err) => this.show_toast(format!("Couldn't forget the certificates: {err}"), cx),
-                                }
+                            if trusted_rdp > 0 && !this.prompt_open(cx) {
+                                let body = match trusted_rdp {
+                                    1 => "Komando asks again before connecting to the 1 server whose certificate you trusted.".to_string(),
+                                    n => format!("Komando asks again before connecting to the {n} servers whose certificates you trusted."),
+                                };
+                                this.overlay = Some(Overlay::Confirm {
+                                    title: "Forget trusted RDP certificates?".into(),
+                                    body,
+                                    action: ConfirmAction::ForgetCertificates,
+                                });
+                                cx.notify();
                             }
                         }))
                         .into_any_element(),

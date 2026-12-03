@@ -430,7 +430,11 @@ impl TerminalView {
             (None, None) => (format!("{} found", thousands(bar.matches.total)), p.text_muted),
         };
         let can_step = count > 0;
-        let status = div()
+        // At least as wide as a usual count, right-aligned, so "9 of 17" becoming "10 of 17"
+        // doesn't resize the field beside it.
+        let status = crate::ui::widgets::tabular(div())
+            .min_w(px(64.))
+            .text_right()
             .max_w(px(150.))
             .overflow_hidden()
             .text_ellipsis()
