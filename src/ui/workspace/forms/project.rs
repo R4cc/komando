@@ -188,6 +188,9 @@ impl Workspace {
             tabs: &tabs,
             current: form.tab,
             project: true,
+            width: None,
+            action: None,
+            fill: false,
         };
         let footer = form_footer("pf", ok_label, form.error.as_deref(), p, cx);
         form_dialog(frame, wide, pane, footer, p, cx, |this, tab| {

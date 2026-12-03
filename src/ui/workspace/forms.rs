@@ -36,7 +36,7 @@ use remote_desktops::DesktopRow;
 use startup_commands::CommandRow;
 
 // The rest of the workspace reaches these through `forms::`.
-pub(super) use dialog::{WIDE_FORM_WIDTH, footer_row, form_footer, form_header, single_dialog};
+pub(super) use dialog::{HOST_FORM_WIDTH, WIDE_FORM_WIDTH, footer_row, form_footer, form_header, single_dialog};
 
 /// Where a Host takes a setting from, as picked in the host form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -126,7 +126,7 @@ impl FormTab {
         match (self, project) {
             (Self::SignIn, true) => Some("Defaults for its hosts. Each host can set its own instead."),
             (Self::Forwards, false) => Some("Ports carried through its SSH connection while a session is connected."),
-            (Self::Sessions, _) => Some("Each type switched on is one of the host's tabs in the title bar."),
+            (Self::Sessions, _) => Some("What the host opens. Each session switched on is a tab in the title bar."),
             _ => None,
         }
     }
@@ -177,8 +177,6 @@ pub(super) struct HostForm {
     /// Whether it offers a terminal over Telnet, and on which port (empty: 23).
     telnet: bool,
     telnet_port: Entity<InputState>,
-    /// Telnet's settings are unfolded in the Sessions page.
-    telnet_open: bool,
     /// Its FTP server: switched on or off, with its settings.
     ftp: FtpRow,
     /// Its Remote Desktops: RDP, then VNC.
@@ -187,6 +185,12 @@ pub(super) struct HostForm {
     desktop_setup: Option<Protocol>,
     /// Its default Session: what a click on the Host opens.
     opens: Protocol,
+    /// The kinds of Session in the Sessions page's list, in tab order: those it offered when
+    /// the form opened and those added since. Switching one off keeps it there; Remove takes
+    /// it out.
+    listed: Vec<Protocol>,
+    /// The one picked in that list, its settings beside it.
+    session: Protocol,
     icon: String,
     icon_query: Entity<InputState>,
     /// The page shown.

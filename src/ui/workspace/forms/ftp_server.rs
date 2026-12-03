@@ -1,4 +1,4 @@
-//! The host form's FTP row (ADR 0023): the port its FTP server listens on, the account and
+//! The host form's FTP session (ADR 0023): the port its FTP server listens on, the account and
 //! password it signs in with, and whether TLS is required.
 
 use super::*;
@@ -15,8 +15,6 @@ pub(in crate::ui::workspace) struct FtpRow {
     pub(super) saved: Option<CredentialId>,
     pub(super) forget_saved: bool,
     pub(super) tls: bool,
-    /// Its settings are unfolded in the Sessions page.
-    pub(super) open: bool,
 }
 
 /// The FTP server read from the host form, with a new password to put in the Vault.
@@ -74,7 +72,6 @@ impl Workspace {
             saved: server.credential.clone(),
             forget_saved: false,
             tls: server.tls,
-            open: false,
         }
     }
 
@@ -85,22 +82,17 @@ impl Workspace {
         }
     }
 
-    /// FTP's settings under its row: the account and port, the password, and TLS.
-    pub(super) fn ftp_settings(&self, row: &FtpRow, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    /// FTP's account and port, and the password.
+    pub(super) fn ftp_connection(&self, row: &FtpRow, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let password_hint = match (&row.saved, row.forget_saved) {
             (Some(_), false) => "Saved in your vault. Type a new one to replace it.",
             _ => "Asked when connecting, unless you type it here to save it in your vault. Anonymous needs none.",
-        };
-        let tls_hint = if row.tls {
-            "Encrypted, and the server's certificate checked. A server without TLS is refused."
-        } else {
-            "Plain FTP: the password and the files cross the network unencrypted. Only for servers without TLS."
         };
         let account = div()
             .flex()
             .gap(px(10.))
             .child(div().flex_1().min_w_0().child(form_field("User", None, Input::new(&row.user).into_any_element(), p)))
-            .child(div().w(px(92.)).flex_shrink_0().child(form_field("Port", None, Input::new(&row.port).into_any_element(), p)));
+            .child(div().w(px(120.)).flex_shrink_0().child(form_field("Port", None, Input::new(&row.port).into_any_element(), p)));
         let password = div()
             .flex()
             .flex_col()
@@ -119,18 +111,27 @@ impl Workspace {
                     }),
             )
             .child(hint_text(password_hint.into(), p));
-        let tls = switch("hf-ftp-tls".into(), "Require TLS", row.tls, p).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.update_ftp_row(|row| row.tls = !row.tls);
-            cx.notify();
-        }));
         div()
             .flex()
             .flex_col()
             .gap(px(18.))
             .child(account)
             .child(password)
-            .child(setting_row(p, "Require TLS", tls_hint, tls.into_any_element()))
             .child(hint_text("FTP connects straight to the host's address, not through jump hosts.".into(), p))
             .into_any_element()
+    }
+
+    /// Whether FTP requires TLS.
+    pub(super) fn ftp_security(&self, row: &FtpRow, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let tls_hint = if row.tls {
+            "Encrypted, and the server's certificate checked. A server without TLS is refused."
+        } else {
+            "Plain FTP: the password and the files cross the network unencrypted. Only for servers without TLS."
+        };
+        let tls = switch("hf-ftp-tls".into(), "Require TLS", row.tls, p).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.update_ftp_row(|row| row.tls = !row.tls);
+            cx.notify();
+        }));
+        setting_row(p, "Require TLS", tls_hint, tls.into_any_element())
     }
 }

@@ -600,7 +600,11 @@ impl Workspace {
                     )
                     .into_any_element()
             }
-            Overlay::HostForm(form) => self.render_host_form(form, wide, p, cx),
+            Overlay::HostForm(form) => {
+                // As wide as the window allows, up to its own width.
+                let width = (f32::from(window_size.width) - 60.).clamp(forms::WIDE_FORM_WIDTH, forms::HOST_FORM_WIDTH);
+                self.render_host_form(form, wide, width, p, cx)
+            }
             Overlay::ProjectForm(form) => self.render_project_form(form, wide, p, cx),
             Overlay::ShellForm => self.render_shell_form(p, cx),
             Overlay::RuleForm(form) => self.render_rule_form(form, p, cx),

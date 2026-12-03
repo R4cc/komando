@@ -19,6 +19,14 @@ All notable changes to Komando are listed here. The format follows
   title bar; picking one shows it and closes the panel, and you can close tabs there without it
   closing. The shown session's tab always stays in view.
 
+### Changed
+
+- The host form's **Sessions** page is redesigned. The host's sessions are listed on the left
+  and the one you pick shows its settings on the right, grouped into Connection and Security.
+  **Add session** adds a terminal, files, Telnet, FTP or a remote desktop; each session's **…**
+  menu makes it the one a click on the host opens, or removes it. The terminal and files link to
+  the pages that hold their settings. The host form is larger to fit.
+
 ### Removed
 
 - A host's menu in the sidebar no longer has **Set up RDP…** and **Set up VNC…**. Set up a

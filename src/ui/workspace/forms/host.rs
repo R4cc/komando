@@ -6,7 +6,7 @@ use super::jump_hosts::{Hop, read_jump_rows, route_preview, typed_hops};
 use super::key_files::{key_file_hint, key_file_row};
 use super::port_forwards::read_forward_rows;
 use super::ftp_server::read_ftp_row;
-use super::remote_desktops::{read_desktop_row, telnet_port};
+use super::remote_desktops::{add_form_session, first_invalid_session, read_desktop_row, telnet_port};
 use super::startup_commands::{COMMANDS_HINT, commands_preview, read_command_rows};
 
 /// Why a Host can't be saved offering nothing.
@@ -33,23 +33,15 @@ impl Workspace {
         self.open_edit_host(project_id, host_id, window, cx);
         if let Some(form) = self.host_form() {
             match protocol {
-                Protocol::Ssh => form.terminal = true,
-                Protocol::Sftp => form.files = true,
-                Protocol::Telnet => {
-                    form.telnet = true;
-                    form.telnet_open = true;
-                }
-                Protocol::Ftp => {
-                    form.ftp.on = true;
-                    form.ftp.open = true;
-                }
-                desktop => {
+                desktop if desktop.is_desktop() => {
                     form.desktop_setup = Some(desktop);
                     if let Some(row) = form.desktops.iter_mut().find(|row| row.protocol == desktop) {
                         row.on = true;
                         row.password.update(cx, |field, cx| field.focus(window, cx));
                     }
                 }
+                // Added to the Sessions page's list, switched on and picked, its settings beside it.
+                other => add_form_session(form, other),
             }
             if !protocol.is_desktop() {
                 form.tab = FormTab::Sessions;
@@ -164,11 +156,12 @@ impl Workspace {
             files: h.files,
             telnet: h.telnet,
             telnet_port,
-            telnet_open: false,
             ftp,
             desktops,
             desktop_setup: None,
             opens: h.opens_with(),
+            listed: h.sessions(),
+            session: h.opens_with(),
             icon: h.icon.unwrap_or_else(|| "server".into()),
             icon_query,
             tab: FormTab::General,
@@ -209,6 +202,13 @@ impl Workspace {
 
     pub(super) fn submit_host_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = self.save_host_form(cx);
+        // A Session's setting at fault: that Session is picked, so the setting is in sight.
+        if let Err((Some(FormTab::Sessions), _)) = &result
+            && let Some(Overlay::HostForm(form)) = self.overlay.as_mut()
+            && let Some(bad) = first_invalid_session(form, cx)
+        {
+            form.session = bad;
+        }
         self.refresh_session_highlights(cx);
         let result = self.show_failed_tab(result);
         self.finish_form(result, window, cx);
@@ -393,7 +393,8 @@ impl Workspace {
         result.map_err(|message| (None, message))
     }
 
-    pub(in crate::ui::workspace) fn render_host_form(&self, form: &HostForm, wide: bool, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    /// `width`: the form's width while the window is wide enough for its rail's labels.
+    pub(in crate::ui::workspace) fn render_host_form(&self, form: &HostForm, wide: bool, width: f32, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let project = self.library.project(&form.project_id);
         // No project yet (the first connection, from the start screen): the host goes into a
         // new one, created when it is saved.
@@ -425,7 +426,7 @@ impl Workspace {
             FormTab::JumpHosts => self.host_jump_pane(form, project, color, p, cx),
             FormTab::Forwards => self.host_forward_pane(form, project, p, cx),
             FormTab::Terminal => self.host_terminal_pane(form, project, p, cx),
-            FormTab::Sessions => self.host_sessions_pane(form, p, cx),
+            FormTab::Sessions => self.host_sessions_pane(form, project, wide, p, cx),
         };
         // The rail says what each page holds, so it is found without opening every page.
         let project_jumps = if form.use_project_jumps { project.map_or(0, |pr| pr.jump_hosts.len()) } else { 0 };
@@ -456,6 +457,9 @@ impl Workspace {
             tabs: &tabs,
             current: form.tab,
             project: false,
+            width: Some(width),
+            action: (form.tab == FormTab::Sessions).then(|| self.add_session_button(form, cx)),
+            fill: form.tab == FormTab::Sessions,
         };
         let ok_label = if form.editing.is_some() { "Save" } else { "Add host" };
         let footer = form_footer("hf", ok_label, form.error.as_deref(), p, cx);
