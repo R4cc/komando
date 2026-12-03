@@ -1,5 +1,5 @@
-//! Settings → Terminal: font, cursor, scrollback and the minimap, and applying them to open
-//! terminals.
+//! Settings → Terminal: font, cursor, scrollback, the minimap and command history, and
+//! applying them to open terminals.
 
 use super::*;
 
@@ -156,8 +156,6 @@ impl Workspace {
 
     pub(super) fn settings_terminal(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let scrollback = self.settings.scrollback_lines;
-        let windows_selection = self.settings.windows_selection;
-        let option_as_meta = self.settings.option_as_meta;
         let cursor_blink = self.settings.cursor_blink;
         use crate::model::TerminalCursor;
         const CURSOR_SHAPES: [(TerminalCursor, &str); 3] =
@@ -201,13 +199,13 @@ impl Workspace {
                 cx.notify();
             },
         );
-        group(
+        let text_and_cursor = group(
             p,
             vec![
                 setting_row(
                     p,
                     "Font",
-                    "Empty uses the theme’s font.",
+                    &format!("Empty uses the bundled font, {}.", crate::theme::TERMINAL_FONT),
                     self.font_field(font_input, p, cx),
                 ),
                 setting_row(
@@ -247,20 +245,11 @@ impl Workspace {
                     "",
                     Self::setting_switch("cursor-blink", "Blinking cursor", cursor_blink, p, cx, |s, on| s.cursor_blink = on, Self::apply_terminal_settings),
                 ),
-                setting_row(
-                    p,
-                    "Windows-style keyboard selection",
-                    "Select output with Shift+arrows and Ctrl+A, as in a text field. Replaces the shell's shortcuts for these keys.",
-                    Self::setting_switch(
-                        "windows-selection",
-                        "Windows-style keyboard selection",
-                        windows_selection,
-                        p,
-                        cx,
-                        |s, on| s.windows_selection = on,
-                        Self::apply_terminal_settings,
-                    ),
-                ),
+            ],
+        );
+        let output = group(
+            p,
+            vec![
                 setting_row(
                     p,
                     "Scrollback",
@@ -296,7 +285,7 @@ impl Workspace {
             .chain((minimap && placement == MinimapPlacement::Over).then(|| {
                 setting_row(
                     p,
-                    "Open after",
+                    "Minimap hover delay",
                     "",
                     delay_choice,
                 )
@@ -317,15 +306,65 @@ impl Workspace {
                     ),
                 )
             }))
-            .chain(cfg!(target_os = "macos").then(|| {
+            .collect(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .child(settings_block("Text and cursor", p, text_and_cursor))
+            .child(settings_block("Scrollback and navigation", p, output))
+            .child(settings_block("Command history", p, self.command_history_settings(p, cx)))
+            .into_any_element()
+    }
+
+    /// Settings → Terminal → Command history: whether commands are kept, and deleting them all.
+    fn command_history_settings(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let history = self.settings.command_history;
+        let history_hosts = crate::history::hosts_with_history(&self.data_dir);
+        group(
+            p,
+            vec![
                 setting_row(
                     p,
-                    "Use Option as Meta key",
-                    "Option+B and Option+F move by word in the shell, as Alt does elsewhere. Off, Option types characters such as @ and |.",
-                    Self::setting_switch("option-as-meta", "Use Option as Meta key", option_as_meta, p, cx, |s, on| s.option_as_meta = on, Self::apply_terminal_settings),
-                )
-            }))
-            .collect(),
+                    "Keep command history",
+                    "Saves the commands you type in SSH sessions, per host on this PC. Right-click a host to see it. \
+                     Commands typed after a space are skipped.",
+                    Self::setting_switch(
+                        "command-history",
+                        "Keep command history",
+                        history,
+                        p,
+                        cx,
+                        |s, on| s.command_history = on,
+                        Self::apply_terminal_settings,
+                    ),
+                ),
+                setting_row(
+                    p,
+                    "Saved command history",
+                    match history_hosts {
+                        0 => "None.",
+                        1 => "1 host, in plain text like a shell's history.",
+                        _ => "Plain text, like a shell's history.",
+                    },
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .when(history_hosts > 1, |el| {
+                            el.child(div().text_size(px(13.)).text_color(p.text_muted).child(format!("{history_hosts} hosts")))
+                        })
+                        .child(
+                            button("delete-all-history", "Delete all", ButtonKind::Secondary, p)
+                                .when(history_hosts == 0, |el| el.opacity(0.5))
+                                .when(history_hosts > 0, |el| {
+                                    el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_delete_all_history(cx)))
+                                }),
+                        )
+                        .into_any_element(),
+                ),
+            ],
         )
     }
 

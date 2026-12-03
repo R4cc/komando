@@ -70,8 +70,8 @@ pub(super) struct Tour {
     error: Option<String>,
 }
 
-/// The usage ping's switch, in the usage question after the tour and in Settings → About
-/// (see `crate::usage`).
+/// The usage ping's switch, in the usage question after the tour and in Settings →
+/// Security & privacy (see `crate::usage`).
 pub(super) const USAGE_PING_LABEL: &str = "Share usage statistics";
 
 /// What the usage ping sends, under its switch.
@@ -91,7 +91,7 @@ pub(super) struct UsageConsent {
     then: TourThen,
 }
 
-/// Lock-after choices offered in the tour: a shorter list than Settings → Security's.
+/// Lock-after choices offered in the tour: a shorter list than Settings → Vault's.
 const TOUR_AUTO_LOCK: [(u32, &str); 5] = [(15, "15 min"), (60, "1 h"), (8 * 60, "8 h"), (24 * 60, "1 day"), (0, "Until restart")];
 
 /// Whether this start should show the tour: never seen, and nothing set up yet. `None` means
@@ -801,7 +801,7 @@ impl Workspace {
             .child(tip("list-tree", "Sidebar by keyboard", Some("Ctrl+Shift+H"), "Arrows move and fold, Enter connects, Ctrl+Enter opens another session, F2 renames, Shift+F10 opens the menu, Escape goes back."))
             .child(tip("folder-tree", "Files", Some("Ctrl+Shift+E"), "Browse, upload and download over SFTP in the host's Files tab. Ctrl+Shift+E switches between its terminal and its files."))
             .child(tip("columns-2", "Split view", None, "Drag a host or a tab onto the terminal to open it beside the session you're in."))
-            .child(tip("highlighter", "Highlights", None, "Errors, warnings, addresses and more are colored in the output. Edit the rules in Settings → Highlights."))
+            .child(tip("highlighter", "Highlights", None, "Errors, warnings, addresses and more are colored in the output. Edit the rules in Settings → Highlight rules."))
             .child(tip("waypoints", "Jump hosts", None, "Reach hosts behind a bastion: add jump hosts in a host's or a project's form."))
             .child(tip("terminal", "Startup commands", None, "Lines Komando types once the shell is ready, such as sudo -i, set per project or host."))
             .child(tip("share-2", "Share a project", None, "Right-click a project and choose Share project… to hand its hosts to a colleague, without passwords."))

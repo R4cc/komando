@@ -1,4 +1,4 @@
-//! Settings → Highlights: the dialogs that add and edit Highlight Rules and name Highlight
+//! Settings → Highlight rules: the dialogs that add and edit Highlight Rules and name Highlight
 //! Sets, and the edits they make. The list of sets and rules is drawn in
 //! `settings/highlight_sets.rs`.
 

@@ -172,8 +172,8 @@ separately and survive.
 <summary><b>Does Komando send anything over the internet?</b></summary>
 <br>
 
-Apart from your own connections, two things, each of which you can switch in
-**Settings → About**. See [Privacy](docs/privacy.md) for the details.
+Apart from your own connections, two things you can switch off: the update check in
+**Settings → About** and usage statistics in **Settings → Security & privacy**. See [Privacy](docs/privacy.md) for the details.
 
 - **Update checks**, on by default. A few seconds after it starts, Komando asks GitHub for the
   latest release. Updates also download from GitHub, and nothing is installed without asking.

@@ -6,6 +6,27 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Settings are reorganized so each setting sits where you'd look for it. Your choices are kept.
+  - A new **General** page, where Settings now opens, holds Restore tabs on start, the sidebar
+    settings (including Show Bluetooth serial ports) and, on Windows, Minimize to tray. They
+    were under Appearance.
+  - **Mouse & clipboard** is now **Terminal input**. It also has keyboard selection and, on
+    macOS, Option as Meta (from Terminal), and whether programs may copy to the clipboard (from
+    Security).
+  - **Command history** moved from Security to **Terminal**.
+  - The **Vault** page now shows whether the vault is locked, with Lock now, Unlock or Set up,
+    and when it locks by itself (from Security).
+  - **Security** is now **Security & privacy**, with the SSH agent, trusted SSH host keys,
+    trusted RDP certificates (from Remote desktop) and Share usage statistics (from About).
+  - **Highlights** is now **Highlight rules**. **About** shows updates right under the version.
+  - When there isn't room to list every page, the Settings page list scrolls.
+- Clearer names in Settings. On Appearance, **App mode** and **Terminal mode** now come before
+  the theme pickers they control. The RDP switch is now **RDP: resize the desktop to the
+  window**, which says what it changes. **Paste as one line** now comes before **Ask before
+  pasting several lines**, which it skips.
+
 ## [0.10.3] - 2026-12-03
 
 ### Added

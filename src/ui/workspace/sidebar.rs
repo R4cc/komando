@@ -567,7 +567,7 @@ impl Workspace {
                                     .child(div().flex_1())
                                     .child(kbd("Ctrl ,", p))
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.open_settings(SettingsSection::Appearance, window, cx)
+                                        this.open_settings(SettingsSection::General, window, cx)
                                     })),
                             )
                             .children(self.render_update_button(p, cx)),

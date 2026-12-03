@@ -30,8 +30,8 @@ and, by its own account, doesn't store the address
 ([Aptabase privacy policy](https://aptabase.com/legal/privacy)).
 
 Komando never sends terminal commands or output, credentials, hosts, addresses, user names or a
-lasting device ID. Change your choice at any time in **Settings → About → Share usage
-statistics**. Builds made without an Aptabase app key, such as your own builds, never send it.
+lasting device ID. Change your choice at any time in **Settings → Security & privacy → Share
+usage statistics**. Builds made without an Aptabase app key, such as your own builds, never send it.
 
 ## What Komando keeps on your computer
 
@@ -43,7 +43,7 @@ opens it.
 - **The vault**: saved passwords and keys, encrypted with your master password.
 - **Trusted server keys** (`known_hosts`) and trusted remote desktop certificates.
 - **Command history**, if switched on: the commands you type in each host's sessions, in plain
-  text. Switch it off or delete it in **Settings → Security**.
+  text. Switch it off or delete it in **Settings → Terminal**.
 - **Logs** (`logs/komando.log`), for troubleshooting.
 
 None of it leaves your computer unless you share it yourself, for example by exporting a

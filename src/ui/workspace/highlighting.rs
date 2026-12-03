@@ -155,7 +155,7 @@ impl Workspace {
     }
 
     /// Turn off the rule that colored a word right-clicked in a terminal. It stays in its
-    /// set, off, so it can be turned back on in Settings → Highlights.
+    /// set, off, so it can be turned back on in Settings → Highlight rules.
     pub(super) fn unhighlight(&mut self, hit: &highlight::RuleHit, cx: &mut Context<Self>) {
         let source = &hit.source;
         let Some(rule) = self.highlights.iter_mut().find(|s| s.id == source.set).and_then(|s| s.keywords.get_mut(source.index))
@@ -171,9 +171,9 @@ impl Workspace {
         self.save_highlights(cx);
         let word = hit.matched.trim();
         let message = if just_this {
-            format!("“{word}” is no longer highlighted. Turn it back on in Settings → Highlights.")
+            format!("“{word}” is no longer highlighted. Turn it back on in Settings → Highlight rules.")
         } else {
-            format!("Turned off the rule that highlighted “{word}”, along with what else it matched. Turn it back on in Settings → Highlights.")
+            format!("Turned off the rule that highlighted “{word}”, along with what else it matched. Turn it back on in Settings → Highlight rules.")
         };
         self.show_toast_for(message, Duration::from_secs(6), cx);
         cx.notify();

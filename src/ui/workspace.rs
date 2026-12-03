@@ -397,7 +397,7 @@ enum Overlay {
     ProjectForm(forms::ProjectForm),
     /// Add or edit a standalone Local Shell from Settings.
     ShellForm,
-    /// Add or edit a Highlight Rule from Settings → Highlights.
+    /// Add or edit a Highlight Rule from Settings → Highlight rules.
     RuleForm(Box<highlights::RuleForm>),
     /// Create or rename a Highlight Set.
     SetForm(highlights::SetForm),
@@ -425,7 +425,7 @@ enum ConfirmAction {
     Close(usize),
     /// Close all of an item's Sessions, some still printing output.
     CloseAll(ItemKey),
-    /// Every Host's Command History (Settings → Security).
+    /// Every Host's Command History (Settings → Terminal).
     DeleteAllHistory,
     /// A saved password or key (Settings → Vault).
     DeleteCredential(model::CredentialId),
@@ -552,9 +552,9 @@ pub struct Workspace {
     /// A theme menu is open and shows the entry under the keyboard or pointer: the saved
     /// theme settings, put back when it closes without a pick.
     theme_preview: Option<settings::ThemePreview>,
-    /// Settings → Mouse & clipboard: the characters that end a double-clicked word.
+    /// Settings → Terminal input: the characters that end a double-clicked word.
     word_separators_input: Option<Entity<InputState>>,
-    /// Settings → Security's "SSH agent" path.
+    /// Settings → Security & privacy's "SSH agent" path.
     ssh_agent_input: Option<Entity<InputState>>,
     /// Settings → Terminal: the regular and bold font weight fields.
     weight_inputs: Option<[Entity<InputState>; 2]>,
@@ -1119,7 +1119,7 @@ impl Render for Workspace {
                 if matches!(this.page, Page::Settings(_)) {
                     this.close_settings(window, cx);
                 } else {
-                    this.open_settings(SettingsSection::Appearance, window, cx);
+                    this.open_settings(SettingsSection::General, window, cx);
                 }
             }));
 

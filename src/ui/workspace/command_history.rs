@@ -108,7 +108,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Settings → Security: ask before deleting every Host's history.
+    /// Settings → Terminal: ask before deleting every Host's history.
     pub(super) fn confirm_delete_all_history(&mut self, cx: &mut Context<Self>) {
         if self.prompt_open(cx) {
             return;

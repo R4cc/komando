@@ -1,7 +1,8 @@
-//! Settings → Vault: every saved password and key, what signs in with it, and ways to see,
-//! copy or delete it. Shown only while the Vault is unlocked.
+//! Settings → Vault: whether the Vault is locked and when it locks by itself, then every
+//! saved password and key, what signs in with it, and ways to see, copy or delete it (shown
+//! only while the Vault is unlocked).
 
-use super::settings::{group, settings_block};
+use super::settings::{group, setting_row, setting_row_below, settings_block};
 use super::*;
 use crate::model::CredentialId;
 use crate::vault::Secret;
@@ -9,23 +10,86 @@ use crate::vault::Secret;
 /// A copied secret is taken off the clipboard after this, if it is still there.
 const CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
 
+/// Idle time before the vault locks, in minutes; 0 keeps it unlocked until Komando closes.
+const AUTO_LOCK_CHOICES: [(u32, &str); 8] = [
+    (crate::model::SHORTEST_AUTO_LOCK, "5 min"),
+    (15, "15 min"),
+    (30, "30 min"),
+    (60, "1 h"),
+    (8 * 60, "8 h"),
+    (24 * 60, "1 day"),
+    (7 * 24 * 60, "7 days"),
+    (0, "Until restart"),
+];
+
 impl Workspace {
+    /// Save a new lock-after time, and keep a remembered unlock in step with it.
+    pub(super) fn save_auto_lock(&mut self, cx: &mut Context<Self>) {
+        self.save_settings(cx);
+        self.sync_remembered_unlock_with_notice(cx);
+        cx.notify();
+    }
+
     pub(super) fn settings_vault(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .child(self.vault_lock_settings(p, cx))
+            .child(self.vault_items(p, cx))
+            .into_any_element()
+    }
+
+    /// The Vault's state with the one action it offers (lock, unlock or set up), and auto-lock.
+    fn vault_lock_settings(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let (state, action) = if self.vault.is_some() {
+            (
+                "Unlocked.",
+                button("vault-lock", "Lock now", ButtonKind::Secondary, p)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.lock_vault(cx)))
+                    .into_any_element(),
+            )
+        } else if self.vault_exists {
+            (
+                "Locked.",
+                button("vault-unlock", "Unlock", ButtonKind::Primary, p)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.show_unlock("Unlock to connect with your saved passwords and keys and see them here.", window, cx)
+                    }))
+                    .into_any_element(),
+            )
+        } else {
+            (
+                "Not set up yet.",
+                button("vault-set-up", "Set up", ButtonKind::Secondary, p)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.show_unlock("Choose a master password to keep passwords and keys in the vault.", window, cx)
+                    }))
+                    .into_any_element(),
+            )
+        };
+        let minutes = self.settings.auto_lock_minutes;
+        let auto_lock =
+            Self::setting_choice("auto-lock", &AUTO_LOCK_CHOICES, minutes, p, cx, |s, minutes| s.auto_lock_minutes = minutes, Self::save_auto_lock);
+        group(
+            p,
+            vec![
+                setting_row(p, "Vault", state, action),
+                setting_row_below(
+                    p,
+                    "Lock the vault after",
+                    "How long the vault stays unlocked without use. Open sessions stay connected when it locks.",
+                    auto_lock,
+                ),
+            ],
+        )
+    }
+
+    /// The saved passwords and keys, grouped by the Projects that use them.
+    fn vault_items(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let Some(vault) = &self.vault else {
             return if self.vault_exists {
-                vault_message(
-                    "lock",
-                    "The vault is locked",
-                    "Unlock it with your master password to see what's saved.",
-                    Some(
-                        button("vault-page-unlock", "Unlock", ButtonKind::Primary, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.show_unlock("Unlock to see your saved passwords and keys.", window, cx)
-                            }))
-                            .into_any_element(),
-                    ),
-                    p,
-                )
+                vault_message("lock", "The vault is locked", "Unlock it with your master password to see what's saved.", None, p)
             } else {
                 nothing_saved(p)
             };
@@ -115,11 +179,7 @@ impl Workspace {
                                 },
                             )),
                         )
-                    })
-                    .child(
-                        button("vault-page-lock", "Lock now", ButtonKind::Secondary, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.lock_vault(cx))),
-                    ),
+                    }),
             )
             .children(sections)
             .into_any_element()

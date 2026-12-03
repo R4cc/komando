@@ -156,7 +156,7 @@ pub const SWATCHES: [(&str, &str); 6] = [
     ("#A6ADB9", "Quiet"),
 ];
 
-/// A Highlight Rule as the rule editor in Settings → Highlights holds it: what the form shows,
+/// A Highlight Rule as the rule editor in Settings → Highlight rules holds it: what the form shows,
 /// before it is checked. `build` turns it into a rule or says what's wrong with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuleDraft {

@@ -66,7 +66,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Settings → Appearance → Expand sidebar on hover, also in the ☰ menu.
+    /// Settings → General → Expand sidebar on hover, also in the ☰ menu.
     pub(super) fn set_sidebar_auto_hide(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.sidebar_auto_hide = on;
         self.sidebar_visible = !on;
@@ -146,7 +146,7 @@ impl Workspace {
                 menu
             };
             menu.item(
-                menu_item("Settings", Some("settings"), &ws, |this, window, cx| this.open_settings(SettingsSection::Appearance, window, cx))
+                menu_item("Settings", Some("settings"), &ws, |this, window, cx| this.open_settings(SettingsSection::General, window, cx))
                     .action(Box::new(OpenSettings)),
             )
             .item(menu_item("Welcome tour", None, &ws, |this, window, cx| this.start_tour(window, cx)))

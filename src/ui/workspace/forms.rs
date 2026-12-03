@@ -593,7 +593,7 @@ fn host_choice<T: Copy + PartialEq + 'static>(
 }
 
 /// Under "Highlight output", while the Project lets its Hosts highlight.
-const HIGHLIGHT_HINT: &str = "Marks what your highlight rules match. The rules are in Settings → Highlights.";
+const HIGHLIGHT_HINT: &str = "Marks what your highlight rules match. The rules are in Settings → Highlight rules.";
 
 /// A count in the form's rail; nothing for none.
 fn count_note(n: usize) -> Option<String> {

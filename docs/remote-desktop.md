@@ -42,7 +42,8 @@ Copy and paste plain text between your computer and an RDP or VNC desktop.
 RDP certificates are checked before any credentials are sent. New or changed certificates ask
 for your trust.
 
-**Settings → Remote desktop** controls RDP resizing, VNC sharing and remembered certificates.
+**Settings → Remote desktop** controls RDP resizing and VNC sharing. Remembered certificates are
+in **Settings → Security & privacy**.
 
 ## What's supported
 

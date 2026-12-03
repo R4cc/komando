@@ -20,7 +20,7 @@ pub const OPENSSH_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
 /// approval, KeePassXC with a locked database), so this is generous.
 const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Where Komando reaches the SSH Agent, as Settings → Security's "SSH agent" names it.
+/// Where Komando reaches the SSH Agent, as Settings → Security & privacy's "SSH agent" names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Agent {
     /// A Unix socket at this path, or on Windows a named pipe.
