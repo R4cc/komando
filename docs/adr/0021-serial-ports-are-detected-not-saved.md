@@ -21,7 +21,11 @@ name from quick connect. One that is used every day can be saved to the sidebar 
 - **Detected while plugged in.** The ports are looked up every 2 seconds; `serialport` has no
   notification of a cable plugged in or out on every platform. USB adapters and real built-in
   ports are listed. Bluetooth serial ports and Linux's `/dev/ttyS*` placeholders are not, as
-  most of them have no device behind them; they open by name. On macOS only the `/dev/cu.*`
+  most of them have no device behind them; they open by name. A Bluetooth port stays as long
+  as its device is paired, in reach or not. Settings → Appearance → Show Bluetooth serial ports
+  lists them too, for console adapters reached over Bluetooth. `serialport` marks Bluetooth
+  ports only on Linux and macOS; on Windows they are the ones whose device in
+  `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM` is `\Device\BthModem*`. On macOS only the `/dev/cu.*`
   side of each port is listed, the one for calling out.
 - **Settings follow the cable.** They are remembered per cable, by its USB serial number when it
   has one, else by its USB vendor and product id and the port's name, else by the port's name,

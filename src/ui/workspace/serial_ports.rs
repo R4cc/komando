@@ -200,10 +200,10 @@ impl Workspace {
     pub(super) fn watch_serial_ports(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
-                let Ok(names) = this.update(cx, |this, _| this.serial_names()) else { break };
+                let Ok((names, bluetooth)) = this.update(cx, |this, _| (this.serial_names(), this.settings.detect_bluetooth_serial)) else { break };
                 let found = cx
                     .background_executor()
-                    .spawn(async move { (serial::detect(), names.into_iter().filter(|name| exists(name)).collect::<Vec<_>>()) })
+                    .spawn(async move { (serial::detect(bluetooth), names.into_iter().filter(|name| exists(name)).collect::<Vec<_>>()) })
                     .await;
                 if this.update(cx, |this, cx| this.serial_ports_found(found, cx)).is_err() {
                     break;
