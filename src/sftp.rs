@@ -2083,31 +2083,15 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
                 return Err(std::io::ErrorKind::AlreadyExists.into());
             }
             let partial = partial_path(&target);
-            let create = || {
-                if folder {
-                    std::fs::create_dir(&partial).map(|()| None)
-                } else {
-                    std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&partial).map(Some)
-                }
-            };
-            let mut created = create();
-            // Windows reports AccessDenied while a just-removed partial of this name is
-            // still being deleted (another download gave the name up, and a scanner may
-            // hold it open). Give the deletion a moment instead of failing the download.
-            for _ in 0..50 {
-                match &created {
-                    Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && !partial.try_exists().unwrap_or(false) => {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                        created = create();
-                    }
-                    _ => break,
-                }
-            }
-            let file = created.map_err(|error| {
-                // Windows also reports AccessDenied when CREATE_NEW races with a directory
+            let file = if folder {
+                std::fs::create_dir(&partial).map(|()| None)
+            } else {
+                std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&partial).map(Some)
+            }.map_err(|error| {
+                // Windows reports AccessDenied when CREATE_NEW races with a directory
                 // claiming the partial path. Confirm the collision before choosing a new
                 // name; genuine permission errors must still reach the user.
-                if error.kind() == std::io::ErrorKind::PermissionDenied && partial.try_exists().unwrap_or(true) {
+                if error.kind() == std::io::ErrorKind::PermissionDenied && partial.try_exists().unwrap_or(false) {
                     std::io::Error::from(std::io::ErrorKind::AlreadyExists)
                 } else {
                     error
@@ -2122,10 +2106,20 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
             }
             Ok(reserved)
         };
+        // On Windows, a name that other downloads are giving up or renaming onto at this
+        // moment can be refused with AccessDenied for a while (a file pending deletion, or
+        // one a scanner holds). Move on to another name then, but not forever: a folder
+        // that refuses every name is a real permission problem the user must see.
+        let mut refused = 0;
+        let mut skip = |e: &std::io::Error| {
+            let busy = cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && refused < 16;
+            refused += usize::from(busy);
+            e.kind() == std::io::ErrorKind::AlreadyExists || busy
+        };
         // Most names are unused: don't enumerate a potentially huge folder for those.
         match claim(&name) {
             Ok(reserved) => return Ok(reserved),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if skip(&e) => {}
             Err(e) => return Err(OpError::local(&e, &dir.join(&name))),
         }
         // One directory snapshot instead of two metadata calls per existing name on
@@ -2141,7 +2135,7 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
             });
             match claim(&candidate) {
                 Ok(reserved) => return Ok(reserved),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(e) if skip(&e) => {
                     taken.insert(std::ffi::OsString::from(candidate));
                 }
                 Err(e) => return Err(OpError::local(&e, &dir.join(candidate))),
