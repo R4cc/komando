@@ -1596,6 +1596,9 @@ pub struct Settings {
     pub sidebar_auto_hide: bool,
     /// How a sidebar row closes its Session without opening its menu.
     pub quick_close: QuickClose,
+    /// List Bluetooth serial ports in the sidebar's Serial section. Off, they open by name
+    /// from quick connect: most stay paired long after their device is out of reach.
+    pub detect_bluetooth_serial: bool,
     /// Projects folded away in the sidebar, remembered across app launches.
     pub collapsed_projects: BTreeSet<ProjectId>,
     /// The SFTP browser lists files starting with a dot.
@@ -1630,8 +1633,8 @@ pub struct Settings {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum QuickClose {
-    /// The status dot of a row with one Session turns into × on hover, and a middle-click on
-    /// a row closes its Session.
+    /// A row's status dot or Session count turns into × on hover, and a middle-click on a
+    /// row closes its Sessions.
     #[default]
     HoverAndMiddleClick,
     HoverOnly,
@@ -1793,6 +1796,7 @@ impl Default for Settings {
             sidebar_width: 264.,
             sidebar_auto_hide: false,
             quick_close: QuickClose::default(),
+            detect_bluetooth_serial: false,
             collapsed_projects: BTreeSet::new(),
             sftp_show_hidden: true,
             sftp_menu_rename: false,

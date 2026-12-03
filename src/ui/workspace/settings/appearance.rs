@@ -380,8 +380,22 @@ impl Workspace {
         behavior_rows.push(setting_row(
             p,
             "Close from the sidebar",
-            "On hover, the status dot of a row with one session turns into ×. A middle-click on a row closes its session.",
+            "On hover, a row's status dot or session count turns into ×. A middle-click on a row closes its sessions.",
             self.quick_close_dropdown(p, cx),
+        ));
+        behavior_rows.push(setting_row(
+            p,
+            "Show Bluetooth serial ports",
+            "Lists them under Serial in the sidebar. They stay listed for as long as their device is paired, in reach or not. Off, they still open by name from quick connect.",
+            Self::setting_switch(
+                "detect-bluetooth-serial",
+                "Show Bluetooth serial ports",
+                self.settings.detect_bluetooth_serial,
+                p,
+                cx,
+                |s, on| s.detect_bluetooth_serial = on,
+                Self::save_settings_and_notify,
+            ),
         ));
         if cfg!(windows) {
             behavior_rows.push(setting_row(

@@ -354,15 +354,19 @@ pub fn short_name(name: &str) -> &str {
     name.strip_prefix("/dev/").unwrap_or(name)
 }
 
-/// The Serial Ports on this PC now, in name order (COM3 before COM10). Bluetooth ports and
-/// Linux's `/dev/ttyS*` placeholders are left out; on macOS only the `cu.` side is listed.
-pub fn detect() -> Vec<DetectedPort> {
+/// The Serial Ports on this PC now, in name order (COM3 before COM10). Linux's `/dev/ttyS*`
+/// placeholders are left out, and Bluetooth ports unless `bluetooth`; on macOS only the `cu.`
+/// side is listed.
+pub fn detect(bluetooth: bool) -> Vec<DetectedPort> {
     // Without libudev, serialport reads `/sys/class/tty` and panics when it isn't there.
     #[cfg(target_os = "linux")]
     if !Path::new("/sys/class/tty").is_dir() {
         return vec![];
     }
     let Ok(ports) = serialport::available_ports() else { return vec![] };
+    // `serialport` reports Bluetooth ports only on Linux and macOS; on Windows they are told
+    // apart by the device behind them.
+    let windows_bluetooth = if cfg!(windows) && !bluetooth { windows_bluetooth_ports() } else { Vec::new() };
     let mut found: Vec<DetectedPort> = ports
         .into_iter()
         .filter_map(|info| {
@@ -370,8 +374,11 @@ pub fn detect() -> Vec<DetectedPort> {
             if cfg!(target_os = "macos") && !name.starts_with("/dev/cu.") {
                 return None;
             }
+            if windows_bluetooth.iter().any(|port| same_port(port, &name)) {
+                return None;
+            }
             match info.port_type {
-                serialport::SerialPortType::BluetoothPort => None,
+                serialport::SerialPortType::BluetoothPort if !bluetooth => None,
                 serialport::SerialPortType::UsbPort(usb) => {
                     let cable = match usb.serial_number.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                         Some(serial) => format!("usb:{:04x}:{:04x}:{serial}", usb.vid, usb.pid),
@@ -389,6 +396,65 @@ pub fn detect() -> Vec<DetectedPort> {
     found.dedup_by(|a, b| a.name == b.name);
     distinguish_cables(&mut found);
     found
+}
+
+/// The COM ports of Windows' own Bluetooth stack. Each paired device that offers a serial
+/// port gets one or two ("Standard Serial over Bluetooth link"), listed until it is unpaired
+/// whether or not it is in reach; opening one connects to the device, or waits for it.
+#[cfg(windows)]
+fn windows_bluetooth_ports() -> Vec<String> {
+    use windows::Win32::System::Registry::*;
+    use windows::core::{PWSTR, w};
+    let mut key = HKEY::default();
+    let mut ports = Vec::new();
+    // What each port's driver registered, as "\Device\BthModem0" = "COM7".
+    unsafe {
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, w!("HARDWARE\\DEVICEMAP\\SERIALCOMM"), None, KEY_READ, &mut key).is_err() {
+            return ports;
+        }
+        for index in 0..1024 {
+            let mut device = [0u16; 256];
+            let mut device_len = device.len() as u32;
+            let mut port = [0u16; 64];
+            let mut port_bytes = std::mem::size_of_val(&port) as u32;
+            let mut kind = 0u32;
+            let result = RegEnumValueW(
+                key,
+                index,
+                Some(PWSTR(device.as_mut_ptr())),
+                &mut device_len,
+                None,
+                Some(&mut kind),
+                Some(port.as_mut_ptr().cast()),
+                Some(&mut port_bytes),
+            );
+            if result == windows::Win32::Foundation::ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if result.is_err() || REG_VALUE_TYPE(kind) != REG_SZ {
+                continue;
+            }
+            let device = String::from_utf16_lossy(&device[..device_len as usize]);
+            let port = &port[..(port_bytes as usize / 2).min(port.len())];
+            let end = port.iter().position(|&c| c == 0).unwrap_or(port.len());
+            if is_bluetooth_device(&device) {
+                ports.push(String::from_utf16_lossy(&port[..end]).trim().to_string());
+            }
+        }
+        let _ = RegCloseKey(key);
+    }
+    ports
+}
+
+#[cfg(not(windows))]
+fn windows_bluetooth_ports() -> Vec<String> {
+    Vec::new()
+}
+
+/// A device in Windows' list of serial ports that belongs to its Bluetooth stack.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn is_bluetooth_device(device: &str) -> bool {
+    device.to_ascii_lowercase().starts_with("\\device\\bthmodem")
 }
 
 /// Adapters that claim the same USB serial number (cloned chips do) are told apart by their
@@ -656,6 +722,15 @@ mod tests {
         assert_eq!(names, ["COM1", "COM3", "COM10"]);
         assert_eq!(product_name("USB Serial Port (COM3)", "COM3"), "USB Serial Port");
         assert_eq!(product_name("FT232R USB UART", "/dev/ttyUSB0"), "FT232R USB UART");
+    }
+
+    #[test]
+    fn tells_windows_bluetooth_ports_by_their_device() {
+        assert!(is_bluetooth_device(r"\Device\BthModem0"));
+        assert!(is_bluetooth_device(r"\Device\BTHMODEM12"));
+        assert!(!is_bluetooth_device(r"\Device\VCP0"));
+        assert!(!is_bluetooth_device(r"\Device\Serial0"));
+        assert!(!is_bluetooth_device(r"\Device\USBSER000"));
     }
 
     #[test]
