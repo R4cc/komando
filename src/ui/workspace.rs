@@ -62,6 +62,7 @@ mod settings;
 mod sidebar;
 mod sidebar_items;
 mod split;
+mod tab_strip;
 mod updates;
 mod vault;
 mod vault_page;
@@ -534,6 +535,12 @@ pub struct Workspace {
     tab_menu: crate::ui::popup::Popup,
     /// The + menu was open when the button was pressed: the click only closes it.
     tab_menu_open_at_press: bool,
+    /// The tabs that fit in the title bar, and the panel of all of them.
+    tab_strip: tab_strip::TabStrip,
+    /// A menu of the host form's Sessions page: Add session's, or a session's ⋯.
+    form_menu: crate::ui::popup::Popup,
+    /// That menu was open when its button was pressed: the click only closes it.
+    form_menu_open_at_press: bool,
     /// The ☰ menu was open when the mouse went down on its button. The press itself closes
     /// the menu (it is a click outside it), so the click that follows must not reopen it.
     main_menu_open_at_press: bool,
@@ -554,6 +561,8 @@ pub struct Workspace {
     /// A theme menu is open and shows the entry under the keyboard or pointer: the saved
     /// theme settings, put back when it closes without a pick.
     theme_preview: Option<settings::ThemePreview>,
+    /// The search field above the Settings list, and what it found.
+    settings_search: settings::SettingsSearch,
     /// Settings → Terminal input: the characters that end a double-clicked word.
     word_separators_input: Option<Entity<InputState>>,
     /// Settings → Security & privacy's "SSH agent" path.
@@ -777,6 +786,9 @@ impl Workspace {
             presentation_slider: None,
             main_menu: Default::default(),
             tab_menu: Default::default(),
+            tab_strip: Default::default(),
+            form_menu: Default::default(),
+            form_menu_open_at_press: false,
             tab_menu_open_at_press: false,
             main_menu_open_at_press: false,
             forwards_menu: Default::default(),
@@ -785,6 +797,7 @@ impl Workspace {
             font_input: None,
             font_names: None,
             font_suggest: None,
+            settings_search: Default::default(),
             word_separators_input: None,
             ssh_agent_input: None,
             appearance_other_mode: false,
@@ -994,6 +1007,7 @@ impl Render for Workspace {
         crate::perf::count("workspace render (frame)");
         self.remember_tabs();
         self.close_stale_forwards_menu(window, cx);
+        self.close_stale_tab_panel(window, cx);
         if !self.modal_open(cx) {
             self.nav.after_dialog.set(false);
         }
@@ -1033,7 +1047,21 @@ impl Render for Workspace {
                     }
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && matches!(this.page, Page::Settings(_)) {
-                    this.close_settings(window, cx);
+                    // A search is emptied first, as in a browser's settings.
+                    if this.settings_search.has_text() {
+                        this.clear_settings_search(window, cx);
+                    } else {
+                        this.close_settings(window, cx);
+                    }
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "f"
+                    && matches!(this.page, Page::Settings(_))
+                    && event.keystroke.modifiers.secondary(cx)
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt
+                    && !this.modal_open(cx)
+                {
+                    this.focus_settings_search(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -1198,9 +1226,11 @@ impl Render for Workspace {
             .children(downloads)
             .children(self.render_overlay(window.bounds().size, p, cx))
             .children(self.render_prompt_modal(p, cx))
+            .children(self.render_tab_panel(p, window, cx))
             .children(self.main_menu.render())
             .children(self.tab_menu.render())
             .children(self.forwards_menu.render())
+            .children(self.form_menu.render())
             .children(toast)
             .children(frame)
             .into_any_element()

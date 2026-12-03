@@ -5,6 +5,7 @@
 use super::settings::{group, setting_row, setting_row_below, settings_block};
 use super::*;
 use crate::model::CredentialId;
+use crate::ui::desktop_view::CopiedSecret;
 use crate::vault::Secret;
 
 /// A copied secret is taken off the clipboard after this, if it is still there.
@@ -205,6 +206,8 @@ impl Workspace {
         // Marked secret: Windows keeps it out of Clipboard History and cloud sync, where the
         // 30 seconds below wouldn't reach it.
         cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_metadata(text.clone(), "komando:secret".into()));
+        // Remote desktops share it only when asked.
+        CopiedSecret::copied(&text, if what == "Password" { "password" } else { "key" }, cx);
         self.show_toast(format!("{what} copied. It's cleared from the clipboard in 30 seconds."), cx);
         let text = zeroize::Zeroizing::new(text);
         cx.spawn(async move |_, cx| {
@@ -213,6 +216,7 @@ impl Workspace {
                 if cx.read_from_clipboard().and_then(|item| item.text()).is_some_and(|now| now == *text) {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
                 }
+                CopiedSecret::cleared(&text, cx);
             });
         })
         .detach();
@@ -319,9 +323,7 @@ fn credential_row(
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_secret(&copy_id, cx))),
         )
         .child(
-            icon_button(SharedString::from(format!("vault-delete-{id}")), "trash", p)
-                .aria_label(format!("Delete {noun}: {label}"))
-                .hover(move |s| s.bg(p.danger.opacity(0.12)))
+            crate::ui::widgets::delete_button(SharedString::from(format!("vault-delete-{id}")), format!("Delete {noun}: {label}"), p)
                 .tooltip(|window, cx| Tooltip::new("Delete").build(window, cx))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.confirm_delete_credential(delete_id.clone(), cx))),
         );

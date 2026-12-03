@@ -144,25 +144,19 @@ impl Workspace {
                 let (pb, hb) = (project.id.clone(), host.id.clone());
                 let (pd, hd) = (project.id.clone(), host.id.clone());
                 let hc = host.id.clone();
-                // Each kind of Session it offers, as its tabs do. A Remote Desktop switched on
-                // but not set up yet opens its settings.
+                // Each kind of Session it offers, as its tabs do. Setting one up is the tab
+                // bar's + (ADR 0020).
                 menu = menu.separator();
-                for protocol in Protocol::ALL {
+                for protocol in host.sessions() {
                     let (pr, hr) = (project.id.clone(), host.id.clone());
-                    if host.offers(protocol) {
-                        let label = match protocol {
-                            Protocol::Ssh => "Open terminal".to_string(),
-                            Protocol::Sftp => "Open files".to_string(),
-                            desktop => format!("Open {}", desktop.label()),
-                        };
-                        menu = menu.item(menu_item(label, Some(protocol.icon()), &ws, move |this, window, cx| {
-                            this.open_kind(&pr, &hr, protocol, false, window, cx)
-                        }));
-                    } else if protocol.is_desktop() && host.session_enabled(protocol) {
-                        menu = menu.item(menu_item(format!("Set up {}…", protocol.label()), Some(protocol.icon()), &ws, move |this, window, cx| {
-                            this.set_up_session(pr.clone(), hr.clone(), protocol, window, cx)
-                        }));
-                    }
+                    let label = match protocol {
+                        Protocol::Ssh => "Open terminal".to_string(),
+                        Protocol::Sftp => "Open files".to_string(),
+                        desktop => format!("Open {}", desktop.label()),
+                    };
+                    menu = menu.item(menu_item(label, Some(protocol.icon()), &ws, move |this, window, cx| {
+                        this.open_kind(&pr, &hr, protocol, false, window, cx)
+                    }));
                 }
                 menu = menu
                     .separator()

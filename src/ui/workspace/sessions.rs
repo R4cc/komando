@@ -186,7 +186,7 @@ pub(super) struct Removed<P> {
 }
 
 /// One of an item's tabs in the title bar (see `Sessions::tabs_of`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Tab {
     /// A kind of Session the item offers, or has its main Session open: it stays while that
     /// Session is closed, and a click opens it again.

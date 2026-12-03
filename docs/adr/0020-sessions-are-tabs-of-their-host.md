@@ -44,10 +44,16 @@ Key, passwords) and once it drops; the File Browser fills the pane while it is c
   type the Host doesn't offer opens its settings (a Remote Desktop's own setup dialog, or the
   Sessions page with that type switched on), listed after the types it offers; **Edit
   sessions…** at the end opens the Sessions page as it is.
-- The Sessions page lists every type in one list, each with its switch; a type with settings of
-  its own (a Remote Desktop) folds them out under its row and says what they are while folded,
-  so the page stays short as types are added. What a click on the Host opens is a dropdown
-  above the list.
+- The Sessions page lists the Host's types on the left, in tab order, and the picked one's
+  settings on the right: its switch, whether a click on the Host opens it, and its connection and
+  security. **Add session** adds a type not listed yet; a type switched off stays listed until
+  removed. The terminal and files have no settings of their own there: they link to the pages
+  that hold theirs (Sign-in, Jump hosts, Port forwards, Terminal). The host form is larger than
+  the project form to fit the two columns, on every page so it doesn't jump between them.
+- Tabs that don't fit drop to their icons first, then the strip keeps as many as fit, always
+  with the shown one, and a "+N" chip opens a panel of all of them over the Session. The panel
+  lies over the pane rather than making the title bar taller, so the terminal is never resized
+  for looking at tabs.
 - Ctrl+Tab goes through the shown Host's open tabs, no longer through every Session in sidebar
   order. Moving between Hosts is the sidebar's and quick connect's.
 - The sidebar row shows how many Sessions a Host has when it has several and all are quiet, and

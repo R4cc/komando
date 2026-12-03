@@ -303,7 +303,9 @@ pub struct Applied {
 /// it switches the Project's off and gets the whole list, so it reaches its machine the same
 /// way in a Project with other defaults. No Credential is ever set, and none is inherited: in
 /// a Project with a saved password or key, an imported host asks instead, so a file can't
-/// point a host at its own server and receive that Project's password.
+/// point a host at its own server and receive that Project's password. For the same reason a
+/// host whose file says nothing of Startup Commands doesn't run those of a Project that was
+/// already here.
 pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Library) -> Applied {
     let mut applied = Applied::default();
     let mut extended: Vec<ProjectId> = vec![];
@@ -324,6 +326,8 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
             Target::New => library.projects.iter().position(|p| same_name(&p.name, &group.name)),
         };
         let joins_existing = existing.is_some();
+        // A Project that was here before the import, not one this file made.
+        let was_here = matches!(planned.target, Target::Existing { .. });
         let index = match existing {
             Some(index) => {
                 let id = library.projects[index].id.clone();
@@ -412,6 +416,11 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
             }
             if let Some(commands) = &found.startup_commands {
                 (host.run_project_commands, host.startup_commands) = split_off_project(commands, &project_commands);
+            } else if was_here && !project_commands.is_empty() {
+                // The file doesn't say. A Project that was already here keeps its Startup
+                // Commands to its own hosts: the review doesn't show them, and they can answer
+                // a password question, which a host from someone else's file mustn't be sent.
+                host.run_project_commands = false;
             }
             if let Some(forwards) = found.port_forwards.as_ref().filter(|_| found.protocol.is_ssh()) {
                 (host.use_project_forwards, host.port_forwards) = split_off_project(forwards, &project_forwards);
@@ -639,6 +648,24 @@ mod tests {
         let host = lib.hosts.last().unwrap();
         assert!(!host.run_project_commands);
         assert!(host.startup_commands.is_empty());
+    }
+
+    #[test]
+    fn hosts_whose_file_says_nothing_of_commands_skip_those_of_a_project_already_here() {
+        let found = Found { groups: vec![group("Atlas", None, vec![found_host("new", "new.lan", None)])], notes: vec![] };
+        let mut lib = library();
+        lib.projects[0].startup_commands = vec![StartupCommand::after("Password:", "hunter2")];
+        apply(&found, &plan(&found, &lib), &all(&found), &mut lib);
+        let host = lib.hosts.last().unwrap();
+        assert!(!host.run_project_commands && host.startup_commands.is_empty());
+        assert_eq!(lib.hosts[0].run_project_commands, true, "the Project's own hosts keep running them");
+
+        // A Project the file makes runs the commands the review showed for it.
+        let mut found = Found { groups: vec![group("Hermes", None, vec![found_host("api", "api.lan", None)])], notes: vec![] };
+        found.groups[0].startup_commands = vec!["cd /srv".into()];
+        let mut lib = library();
+        apply(&found, &plan(&found, &lib), &all(&found), &mut lib);
+        assert!(lib.hosts.last().unwrap().run_project_commands);
     }
 
     #[test]

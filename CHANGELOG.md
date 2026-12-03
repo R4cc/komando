@@ -6,6 +6,49 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.5] - 2026-12-03
+
+### Added
+
+- **Search settings** from the field above the Settings page list, or press Ctrl+F (Cmd+F on
+  macOS) on the Settings page. It searches setting names and their explanations on every page.
+  Matches are grouped by page, and pages with no matches are dimmed. Click a result, or use the
+  arrow keys and Enter, to go to that setting; its page scrolls to it and highlights it for a
+  moment. Escape clears the search.
+- **More sessions than fit in the title bar** are no longer cut off. The tabs first drop to their
+  icons, then a **+N** button after them says how many are out of view, with a dot when one of
+  them is connecting, failed or has new output. Click it to see every tab in a panel below the
+  title bar; picking one shows it and closes the panel, and you can close tabs there without it
+  closing. The shown session's tab always stays in view.
+
+### Changed
+
+- The host form's **Sessions** page is redesigned. The host's sessions are listed on the left
+  and the one you pick shows its settings on the right, grouped into Connection and Security.
+  **Add session** adds a terminal, files, Telnet, FTP or a remote desktop; each session's **…**
+  menu makes it the one a click on the host opens, or removes it. The terminal and files link to
+  the pages that hold their settings. The host form is larger to fit.
+
+### Removed
+
+- A host's menu in the sidebar no longer has **Set up RDP…** and **Set up VNC…**. Set up a
+  remote desktop from the **+** in the host's tab bar, or with **Edit host…**.
+
+### Fixed
+
+- The remote desktop guide said VNC desktops connect through SSH by default. They connect
+  directly unless **Through the host's SSH session** is on.
+
+### Security
+
+- A password or key copied from the vault is no longer handed to a remote desktop just because
+  it got the keyboard, where its server could read it without anything being pasted. Click
+  **Share copied password** (or key) in the desktop's toolbar to paste it there.
+- Hosts imported from an SSH config or Tabby into a project you already have no longer run that
+  project's startup commands, which the import's review didn't show and which can answer a
+  password question. Turn on **Run the project's commands first** in a host's settings to run
+  them.
+
 ## [0.10.4] - 2026-12-03
 
 ### Changed
@@ -2722,7 +2765,10 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.5...HEAD
+[0.10.5]: https://github.com/R4cc/komando/compare/v0.10.4...v0.10.5
+[0.10.4]: https://github.com/R4cc/komando/compare/v0.10.3...v0.10.4
+[0.10.3]: https://github.com/R4cc/komando/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/R4cc/komando/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/R4cc/komando/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/R4cc/komando/compare/v0.9.11...v0.10.0

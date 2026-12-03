@@ -73,6 +73,12 @@ const NARROW_FORM_WIDTH: f32 = 560.;
 /// dialog jump; a shorter window shrinks it and the page scrolls.
 const FORM_HEIGHT: f32 = 600.;
 
+/// The host form, wider and taller on every page: its Sessions page has a list of the host's
+/// sessions beside the one picked. A window too narrow for it gets it as wide as fits, down
+/// to `WIDE_FORM_WIDTH`.
+pub(in crate::ui::workspace) const HOST_FORM_WIDTH: f32 = 1080.;
+const HOST_FORM_HEIGHT: f32 = 720.;
+
 const RAIL_WIDTH: f32 = 220.;
 
 const NARROW_RAIL_WIDTH: f32 = 60.;
@@ -90,6 +96,13 @@ pub(super) struct FormFrame<'a> {
     pub(super) current: FormTab,
     /// A project's form rather than a host's.
     pub(super) project: bool,
+    /// Wider than `WIDE_FORM_WIDTH`, and taller, while the rail is labelled (the host form).
+    pub(super) width: Option<f32>,
+    /// A button on the right of the page's title, for the page as a whole.
+    pub(super) action: Option<AnyElement>,
+    /// The page fills the room under its title and scrolls its own parts, rather than
+    /// scrolling as a whole.
+    pub(super) fill: bool,
 }
 
 /// A host or project form: a rail on the left with what is edited and its pages, the open
@@ -200,6 +213,16 @@ pub(super) fn form_dialog(
         .when(wide, |el| el.child(keys));
 
     let current = frame.current;
+    let titles = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        // Without the rail's labels, say here what is edited.
+        .when(!wide, |el| el.child(div().text_size(px(12.)).text_color(p.text_faint).child(frame.title.clone())))
+        .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(current.label()))
+        .children(current.about(frame.project).map(|about| div().text_size(px(12.5)).line_height(px(18.)).text_color(p.text_muted).child(about)));
     let header = div()
         .flex_shrink_0()
         .pl(px(24.))
@@ -208,12 +231,11 @@ pub(super) fn form_dialog(
         .pt(px(22.))
         .pb(px(18.))
         .flex()
-        .flex_col()
-        .gap(px(4.))
-        // Without the rail's labels, say here what is edited.
-        .when(!wide, |el| el.child(div().text_size(px(12.)).text_color(p.text_faint).child(frame.title.clone())))
-        .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(current.label()))
-        .children(current.about(frame.project).map(|about| div().text_size(px(12.5)).line_height(px(18.)).text_color(p.text_muted).child(about)));
+        .items_end()
+        .gap(px(16.))
+        .child(titles)
+        .children(frame.action.map(|action| div().flex_shrink_0().child(action)));
+    let fill = frame.fill;
     let page = div()
         .flex_1()
         .min_w_0()
@@ -229,10 +251,7 @@ pub(super) fn form_dialog(
                 .aria_label(current.label())
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .px(px(24.))
-                .pt(px(2.))
-                .pb(px(28.))
+                .map(|el| if fill { el.flex().flex_col().overflow_hidden() } else { el.overflow_y_scroll().px(px(24.)).pt(px(2.)).pb(px(28.)) })
                 .child(page),
         )
         .child(footer);
@@ -241,8 +260,12 @@ pub(super) fn form_dialog(
         .role(gpui::Role::Dialog)
         .aria_label(frame.title)
         .tab_group()
-        .w(px(if wide { WIDE_FORM_WIDTH } else { NARROW_FORM_WIDTH }))
-        .h(px(FORM_HEIGHT))
+        .w(px(match (wide, frame.width) {
+            (true, Some(width)) => width,
+            (true, None) => WIDE_FORM_WIDTH,
+            (false, _) => NARROW_FORM_WIDTH,
+        }))
+        .h(px(if frame.width.is_some() { HOST_FORM_HEIGHT } else { FORM_HEIGHT }))
         .flex_shrink(1.)
         .min_h_0()
         .flex()
