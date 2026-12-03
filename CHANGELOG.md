@@ -13,6 +13,16 @@ All notable changes to Komando are listed here. The format follows
   before closing several sessions.
 - The settings search field now sits in the Settings sidebar, under its heading.
 
+### Fixed
+
+- **Resizing the window on Windows** is smoother:
+  - With Energy Saver on, the window's content keeps up with the edge you drag instead of
+    redrawing only about 30 times a second.
+  - Terminals with a long Scrollback no longer stall the edge while they rewrap. They keep
+    their width while you drag and rewrap once you let go.
+  - Busy terminals no longer hold the edge still.
+  - Large windows no longer reallocate graphics memory at every step.
+
 ## [0.10.5] - 2026-12-03
 
 ### Added
