@@ -44,13 +44,15 @@ fn dropdown_renders_opens_previews_and_selects_a_named_theme_by_keyboard() {
     gpui_platform::application().with_assets(gpui_kit_assets::AllAssets).run(move |cx: &mut App| {
         komando::init(cx);
         let fonts = cx.text_system().all_font_names();
-        for t in komando::theme::themes(false).iter().chain(komando::theme::themes(true)) {
-            assert!(fonts.iter().any(|name| name == t.font_sans), "UI font {} must be bundled or available", t.font_sans);
-            assert!(fonts.iter().any(|name| name == t.font_mono), "terminal font {} must be bundled", t.font_mono);
-            let font = cx.text_system().resolve_font(&gpui::font(t.font_mono));
+        // Every theme shares these fonts (see `komando::theme`); all of them are bundled.
+        let sans = komando::theme::SANS_FONT;
+        assert!(fonts.iter().any(|name| name == sans), "UI font {sans} must be bundled");
+        for mono in [komando::theme::MONO_FONT, komando::theme::TERMINAL_FONT] {
+            assert!(fonts.iter().any(|name| name == mono), "monospace font {mono} must be bundled");
+            let font = cx.text_system().resolve_font(&gpui::font(mono));
             let a = cx.text_system().advance(font, px(14.), 'i').unwrap().width;
             let b = cx.text_system().advance(font, px(14.), 'W').unwrap().width;
-            assert!((f32::from(a - b)).abs() < 0.01, "{} must be fixed width", t.font_mono);
+            assert!((f32::from(a - b)).abs() < 0.01, "{mono} must be fixed width");
         }
         gpui_component::Theme::update(cx, |theme| AppPalette::dark().apply_components(theme));
         let display = cx.displays().into_iter().nth(display_index).expect("test display");
