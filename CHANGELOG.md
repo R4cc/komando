@@ -8,6 +8,11 @@ All notable changes to Komando are listed here. The format follows
 
 ### Added
 
+- **Search settings** from the field above the Settings page list, or press Ctrl+F (Cmd+F on
+  macOS) on the Settings page. It searches setting names and their explanations on every page.
+  Matches are grouped by page, and pages with no matches are dimmed. Click a result, or use the
+  arrow keys and Enter, to go to that setting; its page scrolls to it and highlights it for a
+  moment. Escape clears the search.
 - **More sessions than fit in the title bar** are no longer cut off. The tabs first drop to their
   icons, then a **+N** button after them says how many are out of view, with a dot when one of
   them is connecting, failed or has new output. Click it to see every tab in a panel below the

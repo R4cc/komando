@@ -557,6 +557,8 @@ pub struct Workspace {
     /// A theme menu is open and shows the entry under the keyboard or pointer: the saved
     /// theme settings, put back when it closes without a pick.
     theme_preview: Option<settings::ThemePreview>,
+    /// The search field above the Settings list, and what it found.
+    settings_search: settings::SettingsSearch,
     /// Settings → Terminal input: the characters that end a double-clicked word.
     word_separators_input: Option<Entity<InputState>>,
     /// Settings → Security & privacy's "SSH agent" path.
@@ -789,6 +791,7 @@ impl Workspace {
             font_input: None,
             font_names: None,
             font_suggest: None,
+            settings_search: Default::default(),
             word_separators_input: None,
             ssh_agent_input: None,
             appearance_other_mode: false,
@@ -1038,7 +1041,21 @@ impl Render for Workspace {
                     }
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && matches!(this.page, Page::Settings(_)) {
-                    this.close_settings(window, cx);
+                    // A search is emptied first, as in a browser's settings.
+                    if this.settings_search.has_text() {
+                        this.clear_settings_search(window, cx);
+                    } else {
+                        this.close_settings(window, cx);
+                    }
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "f"
+                    && matches!(this.page, Page::Settings(_))
+                    && event.keystroke.modifiers.secondary(cx)
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt
+                    && !this.modal_open(cx)
+                {
+                    this.focus_settings_search(window, cx);
                     cx.stop_propagation();
                 }
             }))

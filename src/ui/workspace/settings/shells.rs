@@ -252,9 +252,7 @@ impl Workspace {
                             }))
                             .into_any_element()
                     } else {
-                        icon_button(SharedString::from(format!("shell-remove-{name}")), "trash", p)
-                            .aria_label(format!("Remove shell: {name}"))
-                            .hover(move |s| s.bg(p.danger.opacity(0.12)))
+                        crate::ui::widgets::delete_button(SharedString::from(format!("shell-remove-{name}")), format!("Remove shell: {name}"), p)
                             .tooltip(|window, cx| Tooltip::new("Remove").build(window, cx))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.confirm_remove_shell.arm(n_remove.clone());

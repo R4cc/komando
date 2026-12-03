@@ -12,6 +12,7 @@ mod file_browser;
 mod general;
 mod highlight_sets;
 mod remote_desktop;
+mod search;
 mod security;
 mod shells;
 mod terminal;
@@ -22,6 +23,7 @@ use terminal::{FontWeightKind, font_matches};
 // The rest of the workspace reaches these through `settings::`.
 pub(super) use about::VERSION;
 pub(super) use appearance::ThemePreview;
+pub(super) use search::SettingsSearch;
 pub(super) use shells::ShellEditor;
 pub(super) use terminal::MINIMAP_PLACEMENTS;
 
@@ -122,6 +124,8 @@ impl Workspace {
         self.vault_revealed.clear();
         self.overlay = None;
         self.confirm_delete_set.clear();
+        // Picking a page, or a result, leaves the search.
+        self.clear_settings_search(window, cx);
         self.page = Page::Settings(section);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -130,12 +134,14 @@ impl Workspace {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::Sessions;
         self.vault_revealed.clear();
+        self.clear_settings_search(window, cx);
         self.focus_active(window, cx);
         cx.notify();
     }
 
     /// Sliders and inputs keep their own state, so they are created once and reused.
     fn ensure_settings_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_settings_search(window, cx);
         if self.blur_slider.is_none() {
             let value = self.settings.background_blur_intensity as f32;
             self.blur_slider = Some(self.settings_slider(0., 100., 5., value, window, cx, |this, value, window, cx| {
@@ -375,16 +381,35 @@ impl Workspace {
         cx.notify();
     }
 
+    /// `section`'s page, below its title.
+    fn settings_body(&self, section: SettingsSection, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        match section {
+            SettingsSection::General => self.settings_general(p, cx),
+            SettingsSection::Appearance => self.settings_appearance(p, cx),
+            SettingsSection::Terminal => self.settings_terminal(p, cx),
+            SettingsSection::TerminalInput => self.settings_terminal_input(p, cx),
+            SettingsSection::Highlights => self.settings_highlights(p, cx),
+            SettingsSection::Shells => self.settings_shells(p, cx),
+            SettingsSection::FileBrowser => self.settings_file_browser(p, cx),
+            SettingsSection::RemoteDesktop => self.settings_remote_desktop(p, cx),
+            SettingsSection::Vault => self.settings_vault(p, cx),
+            SettingsSection::Security => self.settings_security(p, cx),
+            SettingsSection::Import => self.settings_import(p, cx),
+            SettingsSection::About => self.settings_about(p, cx),
+        }
+    }
+
     pub(super) fn render_settings(&self, section: SettingsSection, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let searching = self.settings_search.searching();
         let nav = {
         let p = p.navigation();
         island(p)
             .id("settings-navigation")
             .role(gpui::Role::TabList)
             .aria_label("Settings")
-            .w(px(SIDEBAR_WIDTH))
-            .h_full()
-            .flex_shrink_0()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .p(px(8.))
@@ -425,7 +450,9 @@ impl Workspace {
                     .flex_col()
                     .gap(px(2.))
                     .children(SettingsSection::ALL.into_iter().map(|s| {
-                let active = s == section;
+                // While searching, no page is open, and pages with nothing found fade.
+                let active = s == section && !searching;
+                let found = self.settings_search.matches_in(s);
                 div()
                     .id(SharedString::from(format!("settings-{}", s.label())))
                     .role(gpui::Role::Tab)
@@ -445,6 +472,7 @@ impl Workspace {
                     .when(active, |el| el.bg(p.active).text_color(p.active_text).font_weight(FontWeight::MEDIUM))
                     .when(!active, |el| el.hover(|st| st.bg(p.hover).text_color(p.hover_text)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_settings(s, window, cx)))
+                    .when(!found, |el| el.opacity(0.45))
                     .flex_shrink_0()
                     .child(icon_el(s.icon(), 16., if active { p.active_text } else { p.text_faint }))
                     .child(s.label())
@@ -464,44 +492,72 @@ impl Workspace {
             })
         };
 
-        let body = {
-        let p = p.panel();
-        match section {
-            SettingsSection::General => self.settings_general(p, cx),
-            SettingsSection::Appearance => self.settings_appearance(p, cx),
-            SettingsSection::Terminal => self.settings_terminal(p, cx),
-            SettingsSection::TerminalInput => self.settings_terminal_input(p, cx),
-            SettingsSection::Highlights => self.settings_highlights(p, cx),
-            SettingsSection::Shells => self.settings_shells(p, cx),
-            SettingsSection::FileBrowser => self.settings_file_browser(p, cx),
-            SettingsSection::RemoteDesktop => self.settings_remote_desktop(p, cx),
-            SettingsSection::Vault => self.settings_vault(p, cx),
-            SettingsSection::Security => self.settings_security(p, cx),
-            SettingsSection::Import => self.settings_import(p, cx),
-            SettingsSection::About => self.settings_about(p, cx),
-        }
-        };
-        // Buttons that must stay in view below a long page, such as the import's.
-        let footer = match section {
-            SettingsSection::Import => self.settings_import_footer(p.panel(), cx),
-            _ => None,
-        };
+        // The search field sits above the list, on the window's background.
+        let nav = div()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(ISLAND_GAP))
+            .children(self.render_settings_search(p, cx))
+            .child(nav);
+
         let content = island(p)
             .id("settings-content")
             .role(gpui::Role::TabPanel)
-            .aria_label(section.label())
+            .aria_label(if searching { "Search results" } else { section.label() })
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .overflow_hidden()
+            .overflow_hidden();
+        let content = if searching {
+            content.child(self.render_settings_results(p.panel(), cx))
+        } else {
+            self.render_settings_section(section, content, p, cx)
+        };
+
+        div()
+            .id("settings-page")
+            .tab_group()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .gap(px(ISLAND_GAP))
+            // The title bar above is the top margin.
+            .px(px(ISLAND_GAP))
+            .pb(px(ISLAND_GAP))
+            // With the sidebar set to expand on hover, Settings keeps its own list in view.
+            .when(self.sidebar_visible || self.settings.sidebar_auto_hide, |el| el.child(nav))
+            .child(content)
+            .into_any_element()
+    }
+
+    /// `section`'s title and page in `content`, with the buttons that stay below it.
+    fn render_settings_section(
+        &self,
+        section: SettingsSection,
+        content: gpui::Stateful<gpui::Div>,
+        p: AppPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let body = self.settings_body_revealing(section, p.panel(), cx);
+        // Buttons that must stay in view below a long page, such as the import's.
+        let footer = match section {
+            SettingsSection::Import => self.settings_import_footer(p.panel(), cx),
+            _ => None,
+        };
+        content
             .child(
                 div()
                     .id("settings-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.settings_search.page_scroll)
                     .child(
                 div()
                     .max_w(px(760.))
@@ -537,23 +593,7 @@ impl Workspace {
                     .border_t_1()
                     .border_color(p.border)
                     .child(div().max_w(px(760.)).px(px(40.)).py(px(14.)).child(footer))
-            }));
-
-        div()
-            .id("settings-page")
-            .tab_group()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .gap(px(ISLAND_GAP))
-            // The title bar above is the top margin.
-            .px(px(ISLAND_GAP))
-            .pb(px(ISLAND_GAP))
-            // With the sidebar set to expand on hover, Settings keeps its own list in view.
-            .when(self.sidebar_visible || self.settings.sidebar_auto_hide, |el| el.child(nav))
-            .child(content)
-            .into_any_element()
+            }))
     }
 }
 
@@ -583,7 +623,7 @@ pub(super) fn settings_block(title: &str, p: AppPalette, content: AnyElement) ->
         .flex()
         .flex_col()
         .gap(px(10.))
-        .child(div().px(px(2.)).child(section_label(title, p)))
+        .child(search::found(title, "", div()).px(px(2.)).child(section_label(title, p)))
         .child(content)
         .into_any_element()
 }
@@ -632,7 +672,7 @@ fn label_and_hint(p: AppPalette, label: &str, hint: &str) -> gpui::Div {
 
 /// A setting's name and explanation, for a group's row whose controls go below them.
 pub(super) fn stacked(label: &str, hint: &str, p: AppPalette) -> gpui::Div {
-    div().flex().flex_col().gap(px(12.)).child(label_and_hint(p, label, hint))
+    search::found(label, hint, div()).flex().flex_col().gap(px(12.)).child(label_and_hint(p, label, hint))
 }
 
 /// Label and explanation above, the control below: for a control too wide to sit beside them.
@@ -642,7 +682,7 @@ pub(super) fn setting_row_below(p: AppPalette, label: &str, hint: &str, control:
 
 /// Label and explanation on the left, the control on the right.
 pub(super) fn setting_row(p: AppPalette, label: &str, hint: &str, control: AnyElement) -> AnyElement {
-    div()
+    search::found(label, hint, div())
         .flex()
         .items_center()
         .gap(px(24.))

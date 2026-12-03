@@ -237,6 +237,21 @@ pub fn icon_button_sized(
     id: impl Into<ElementId>, icon: &str, label: impl Into<SharedString>, size: IconButtonSize, enabled: bool,
     p: AppPalette,
 ) -> Stateful<gpui::Div> {
+    icon_button_lit(id, icon, label, size, enabled, p.hover, p)
+}
+
+/// A trash button for deleting what its row shows, named `label` for screen readers: an
+/// `icon_button` that turns the danger color under the pointer.
+pub fn delete_button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: AppPalette) -> Stateful<gpui::Div> {
+    icon_button_lit(id, "trash", label, IconButtonSize::Regular, true, p.danger.opacity(0.12), p)
+}
+
+/// An icon button with `hover` behind it under the pointer. An element takes one hover style,
+/// so a different one has to be chosen here rather than added after.
+fn icon_button_lit(
+    id: impl Into<ElementId>, icon: &str, label: impl Into<SharedString>, size: IconButtonSize, enabled: bool, hover: Hsla,
+    p: AppPalette,
+) -> Stateful<gpui::Div> {
     let (side, icon_size, radius) = size.metrics();
     div()
         .id(id)
@@ -249,7 +264,7 @@ pub fn icon_button_sized(
         .justify_center()
         .rounded(p.corner(radius))
         .text_color(p.text_muted)
-        .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(p.hover).text_color(p.hover_text)))
+        .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(hover).text_color(p.hover_text)))
         .child(icon_el(icon, icon_size, if enabled { p.text_muted } else { disabled_color(p) }))
 }
 

@@ -319,9 +319,7 @@ fn credential_row(
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_secret(&copy_id, cx))),
         )
         .child(
-            icon_button(SharedString::from(format!("vault-delete-{id}")), "trash", p)
-                .aria_label(format!("Delete {noun}: {label}"))
-                .hover(move |s| s.bg(p.danger.opacity(0.12)))
+            crate::ui::widgets::delete_button(SharedString::from(format!("vault-delete-{id}")), format!("Delete {noun}: {label}"), p)
                 .tooltip(|window, cx| Tooltip::new("Delete").build(window, cx))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.confirm_delete_credential(delete_id.clone(), cx))),
         );

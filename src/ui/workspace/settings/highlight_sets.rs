@@ -99,9 +99,7 @@ impl Workspace {
                             }))
                             .into_any_element()
                     } else {
-                        icon_button(SharedString::from(format!("hl-delete-{}", set.id)), "trash", p)
-                            .aria_label(format!("Delete highlight set: {}", set.name))
-                            .hover(move |s| s.bg(p.danger.opacity(0.12)))
+                        crate::ui::widgets::delete_button(SharedString::from(format!("hl-delete-{}", set.id)), format!("Delete highlight set: {}", set.name), p)
                             .tooltip(|window, cx| Tooltip::new("Delete set").build(window, cx))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
