@@ -6,6 +6,12 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A sidebar row with several sessions open now shows × on hover in place of its count, and
+  middle-clicking it closes them, as it already did for a row with one session. You're asked
+  first if any of them is still printing output.
+
 ## [0.10.2] - 2026-12-02
 
 ### Added

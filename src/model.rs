@@ -1630,8 +1630,8 @@ pub struct Settings {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum QuickClose {
-    /// The status dot of a row with one Session turns into × on hover, and a middle-click on
-    /// a row closes its Session.
+    /// A row's status dot or Session count turns into × on hover, and a middle-click on a
+    /// row closes its Sessions.
     #[default]
     HoverAndMiddleClick,
     HoverOnly,

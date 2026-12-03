@@ -220,13 +220,18 @@ impl Workspace {
             _ => (None, false),
         };
         let show_status = status.is_some();
-        // The Session the row stands for closes from the row: its status dot turns into × on
-        // hover, and a middle-click closes it, as Settings → Close from the sidebar says.
+        // The row's Sessions close from the row: its status dot (or count) turns into × on
+        // hover, and a middle-click closes them, as Settings → Close from the sidebar says.
+        // With several, both close all of them, asking first as "Close all" does.
         let quick_close = self.settings.quick_close;
-        let row_session = main.filter(|_| show_status).map(|s| s.id());
-        let hover_close = row_session.filter(|_| quick_close.on_hover());
-        let middle_close = row_session.filter(|_| quick_close.on_middle_click());
-        let close_tip: SharedString = "Close session".into();
+        let row_close = match main {
+            Some(s) => show_status.then_some(RowClose::Session(s.id())),
+            None => (sessions.len() > 1).then(|| RowClose::All(key.clone())),
+        };
+        let hover_close = row_close.clone().filter(|_| quick_close.on_hover());
+        let middle_close = row_close.filter(|_| quick_close.on_middle_click());
+        let close_tip: SharedString =
+            if sessions.len() > 1 { format!("Close all {} sessions", sessions.len()).into() } else { "Close session".into() };
         // Several Sessions, none needing a look: how many, in place of the dot.
         let count = (sessions.len() > 1 && matches!(status, Some(Status::Connected)) && !busy).then_some(sessions.len());
         // Every row keeps the state's slot at its end, empty without a Session: the status dots
@@ -278,11 +283,11 @@ impl Workspace {
                 this.nav_clicked(NavTarget::Item(click_key.clone()));
                 this.activate_item(item_for_click.clone(), event.modifiers().control, window, cx)
             }))
-            .when_some(middle_close, |el, id| {
+            .when_some(middle_close, |el, close| {
                 el.on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     if event.is_middle_click() {
                         cx.stop_propagation();
-                        this.end_session(id, EndRequest::Close, window, cx);
+                        this.close_row(&close, window, cx);
                     }
                 }))
             })
@@ -366,8 +371,12 @@ impl Workspace {
                                 }),
                         )
                     })
-                    .when_some(hover_close, |el, id| {
+                    .when_some(hover_close, |el, close| {
                         let tip = close_tip.clone();
+                        let button_id = match &close {
+                            RowClose::Session(id) => SharedString::from(format!("row-close-{id}")),
+                            RowClose::All(key) => SharedString::from(format!("row-close-all-{key:?}")),
+                        };
                         el.child(
                             div()
                                 .absolute()
@@ -376,12 +385,12 @@ impl Workspace {
                                 .invisible()
                                 .group_hover("item-row", |s| s.visible())
                                 .child(
-                                    close_button(SharedString::from(format!("row-close-{id}")), 20., p)
+                                    close_button(button_id, 20., p)
                                         .aria_label(tip.clone())
                                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                             cx.stop_propagation();
-                                            this.end_session(id, EndRequest::Close, window, cx);
+                                            this.close_row(&close, window, cx);
                                         })),
                                 ),
                         )
@@ -415,6 +424,14 @@ impl Workspace {
             .when(focused, |el| el.child(focus_ring(p.corner(8.), p)))
             .context_menu(item_menu)
             .into_any_element()
+    }
+
+    /// Close what a sidebar row's × or middle-click closes: its one Session, or all of them.
+    fn close_row(&mut self, close: &RowClose, window: &mut Window, cx: &mut Context<Self>) {
+        match close {
+            RowClose::Session(id) => self.end_session(*id, EndRequest::Close, window, cx),
+            RowClose::All(key) => self.end_item_sessions(key, false, window, cx),
+        }
     }
 
     /// The link on a sidebar row whose Session is in the remembered split, shown or not: the
@@ -521,4 +538,13 @@ impl Workspace {
         })
         .detach();
     }
+}
+
+/// What a sidebar row's × and middle-click close.
+#[derive(Clone)]
+enum RowClose {
+    /// The row's only Session.
+    Session(usize),
+    /// Every Session of the row's item.
+    All(ItemKey),
 }

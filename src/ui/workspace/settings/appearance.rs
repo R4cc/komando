@@ -380,7 +380,7 @@ impl Workspace {
         behavior_rows.push(setting_row(
             p,
             "Close from the sidebar",
-            "On hover, the status dot of a row with one session turns into ×. A middle-click on a row closes its session.",
+            "On hover, a row's status dot or session count turns into ×. A middle-click on a row closes its sessions.",
             self.quick_close_dropdown(p, cx),
         ));
         if cfg!(windows) {
