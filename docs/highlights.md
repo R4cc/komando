@@ -1,6 +1,6 @@
 # Highlights
 
-Manage rule sets in **Settings → Highlights**. The included **Linux & RHEL** set has 62 rules
+Manage rule sets in **Settings → Highlight rules**. The included **Linux & RHEL** set has 62 rules
 for Linux logs and common Red Hat Enterprise Linux administration tools.
 
 The default palette uses vivid red for failures, bright amber for warnings, sage for successful states,
@@ -67,7 +67,7 @@ Rules use word boundaries to avoid matches inside unrelated words such as `ERRAT
 
 ## Editing rules
 
-Open a set in **Settings → Highlights** and click a rule to edit it, or **Add rule** below
+Open a set in **Settings → Highlight rules** and click a rule to edit it, or **Add rule** below
 the set's rules. **New set** creates an empty set; the pencil on a set renames it.
 
 The rule editor shows a line of output colored as the terminal will color it, and updates

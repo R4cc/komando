@@ -54,12 +54,12 @@ The same Ctrl+Shift shortcuts work, and so do the usual Cmd shortcuts:
 | Settings | Cmd+, |
 | Quit | Cmd+Q |
 
-Option types characters such as @ and |. **Settings → Terminal** can make it the Meta key
+Option types characters such as @ and |. **Settings → Terminal input** can make it the Meta key
 instead. In a remote desktop, Cmd is sent as Ctrl.
 
-## Windows-style keyboard selection
+## Selecting output with the keyboard
 
-**Settings → Terminal → Windows-style keyboard selection** is off by default. When it's on:
+**Settings → Terminal input → Select output with the keyboard** is off by default. When it's on:
 
 | Action | Keys |
 |---|---|

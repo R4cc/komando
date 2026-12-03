@@ -2,22 +2,23 @@
 
 use super::*;
 
-pub(in crate::ui::workspace) fn form_error(message: String, p: AppPalette) -> AnyElement {
+/// A dialog's footer: an optional action on the left, the error in the room between (on the
+/// buttons' row, so it appearing doesn't move them), then the buttons.
+pub(in crate::ui::workspace) fn footer_row(
+    error: Option<&str>, left: Option<AnyElement>, buttons: impl IntoIterator<Item = AnyElement>, p: AppPalette,
+) -> AnyElement {
     div()
-        .id("form-error")
-        .role(gpui::Role::Alert)
-        .aria_label(message.clone())
+        .flex_shrink_0()
+        .px(px(24.))
+        .py(px(14.))
         .flex()
         .items_center()
         .gap(px(8.))
-        .px(px(12.))
-        .py(px(9.))
-        .rounded(p.corner(8.))
-        .bg(p.danger.opacity(0.1))
-        .text_size(px(12.5))
-        .text_color(p.danger)
-        .child(icon_el("circle-alert", 14., p.danger))
-        .child(div().flex_1().min_w_0().child(message))
+        .border_t_1()
+        .border_color(p.border)
+        .children(left)
+        .child(div().flex_1().min_w_0().flex().children(error.map(|message| crate::ui::widgets::error_box(message.to_string(), p))))
+        .children(buttons)
         .into_any_element()
 }
 
@@ -47,31 +48,19 @@ pub(in crate::ui::workspace) fn form_header(badge: AnyElement, title: String, su
 }
 
 pub(in crate::ui::workspace) fn form_footer(id: &'static str, ok_label: &'static str, error: Option<&str>, p: AppPalette, cx: &mut Context<Workspace>) -> AnyElement {
-    let actions = div()
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(8.))
-        .child(
+    footer_row(
+        error,
+        None,
+        [
             button((id, 1usize), "Cancel", ButtonKind::Ghost, p)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_overlay(window, cx))),
-        )
-        .child(
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_overlay(window, cx)))
+                .into_any_element(),
             button((id, 2usize), ok_label, ButtonKind::Primary, p)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit_form(window, cx))),
-        );
-    div()
-        .flex_shrink_0()
-        .px(px(24.))
-        .py(px(14.))
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .border_t_1()
-        .border_color(p.border)
-        .children(error.map(|message| form_error(message.to_string(), p)))
-        .child(actions)
-        .into_any_element()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit_form(window, cx)))
+                .into_any_element(),
+        ],
+        p,
+    )
 }
 
 /// Width of the tabbed forms with their rail labeled; narrower windows get

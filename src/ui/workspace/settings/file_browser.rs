@@ -1,4 +1,4 @@
-//! Settings → File browser.
+//! Settings → File browser: what the SFTP and FTP file browsers' context menu offers.
 
 use super::*;
 
@@ -6,12 +6,12 @@ impl Workspace {
     pub(super) fn settings_file_browser(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let (rename, copy_to, move_to) =
             (self.settings.sftp_menu_rename, self.settings.sftp_menu_copy_to, self.settings.sftp_menu_move_to);
-        group(
+        let menu = group(
             p,
             vec![
                 setting_row(
                     p,
-                    "\"Rename\" in the menu",
+                    "Rename",
                     "F2 renames either way.",
                     Self::setting_switch(
                         "sftp-menu-rename",
@@ -25,7 +25,7 @@ impl Workspace {
                 ),
                 setting_row(
                     p,
-                    "\"Copy to…\" in the menu",
+                    "Copy to…",
                     "",
                     Self::setting_switch(
                         "sftp-menu-copy-to",
@@ -39,7 +39,7 @@ impl Workspace {
                 ),
                 setting_row(
                     p,
-                    "\"Move to…\" in the menu",
+                    "Move to…",
                     "",
                     Self::setting_switch(
                         "sftp-menu-move-to",
@@ -52,7 +52,8 @@ impl Workspace {
                     ),
                 ),
             ],
-        )
+        );
+        settings_block("Context menu", p, menu)
     }
 
     fn apply_sftp_menu_settings(&mut self, cx: &mut Context<Self>) {

@@ -165,6 +165,13 @@ impl Workspace {
                 // and disconnects.
                 .children(forwards_button)
                 .children(serial_settings)
+                // Also left of the state, so opening or closing a split doesn't move it.
+                .when(self.sessions.shown_split().is_some(), |el| {
+                    el.child(
+                        strip_action("close-split", "columns-2", "Close split view", false, p)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_split(window, cx))),
+                    )
+                })
                 .child(
                     div()
                         .id("session-state")
@@ -197,12 +204,7 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.reconnect(id, window, cx))),
                     )
                 })
-                .when(self.sessions.shown_split().is_some(), |el| {
-                    el.child(
-                        strip_action("close-split", "columns-2", "Close split view", false, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_split(window, cx))),
-                    )
-                })
+                // In the same place as a terminal's disconnect and reconnect.
                 .children(desktop_buttons)
                 // Room between the session's actions and the window buttons.
                 .child(div().w(px(12.)).h(px(16.)).mr(px(6.)).border_r_1().border_color(p.border))
@@ -359,31 +361,15 @@ impl Workspace {
             .when(session.is_some(), |el| el.child(match close.zip(id) {
                 Some(((request, tip), id)) => {
                     let tip: SharedString = tip.into();
-                    div()
-                        .id(SharedString::from(format!("tab-close-{id}")))
-                        .group("tab-close")
-                        .role(gpui::Role::Button)
+                    // The sidebar row's ×, so the two look and act alike.
+                    crate::ui::widgets::close_button(SharedString::from(format!("tab-close-{id}")), 20., p)
                         .aria_label(tip.clone())
                         .flex_shrink_0()
-                        .size(px(20.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(p.corner(6.))
-                        .hover(move |s| s.bg(p.danger.opacity(0.14)))
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.end_session(id, request, window, cx);
                         }))
-                        .child(
-                            gpui::svg()
-                                .path("icons/x.svg")
-                                .size(px(12.))
-                                .flex_shrink_0()
-                                .text_color(p.text_faint)
-                                .group_hover("tab-close", move |s| s.text_color(p.danger)),
-                        )
                         .into_any_element()
                 }
                 None => div().flex_shrink_0().size(px(20.)).into_any_element(),

@@ -262,7 +262,7 @@ impl TerminalView {
                     .child(mono(fingerprint.clone()))
                     .into_any_element(),
                 vec![
-                    button("hk-cancel", "Cancel", ButtonKind::Ghost, p)
+                    button("hk-cancel", "Don't connect", ButtonKind::Ghost, p)
                         .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(false, window, cx)))
                         .into_any_element(),
                     button("hk-trust", "Trust and connect", ButtonKind::Primary, p)
@@ -293,7 +293,7 @@ impl TerminalView {
                     })
                     .into_any_element(),
                 vec![
-                    button("hkc-cancel", "Cancel", ButtonKind::Ghost, p)
+                    button("hkc-cancel", "Don't connect", ButtonKind::Ghost, p)
                         .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(false, window, cx)))
                         .into_any_element(),
                     button("hkc-replace", "Replace key and connect", ButtonKind::Danger, p)
@@ -341,9 +341,6 @@ impl TerminalView {
                     .flex_col()
                     .gap(px(8.))
                     .child(if *secret { password_input(input, p).into_any_element() } else { Input::new(input).into_any_element() })
-                    .when_some(error.clone(), |el, error| {
-                        el.child(div().text_size(px(12.)).text_color(p.danger).child(error))
-                    })
                     .when_some(*remember, |el, ticked| {
                         let view = cx.entity().downgrade();
                         el.child(crate::ui::widgets::labeled_checkbox("in-remember", "Remember for this host", ticked, p, move |clicked, window, cx| {
@@ -351,14 +348,19 @@ impl TerminalView {
                         }))
                     })
                     .into_any_element(),
-                vec![
-                    button("in-cancel", "Cancel", ButtonKind::Ghost, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.answer_input(false, window, cx)))
-                        .into_any_element(),
-                    button("in-ok", "Continue", ButtonKind::Primary, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.answer_input(true, window, cx)))
-                        .into_any_element(),
-                ],
+                // A wrong password shows beside the buttons, so they don't move.
+                crate::ui::widgets::actions_with_error(
+                    error.clone(),
+                    vec![
+                        button("in-cancel", "Cancel", ButtonKind::Ghost, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.answer_input(false, window, cx)))
+                            .into_any_element(),
+                        button("in-ok", "Continue", ButtonKind::Primary, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.answer_input(true, window, cx)))
+                            .into_any_element(),
+                    ],
+                    p,
+                ),
             ),
             ActivePrompt::ConfirmPaste { lines, .. } => card(
                 &format!("Paste {lines} lines?"),

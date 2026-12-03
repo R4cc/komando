@@ -254,6 +254,7 @@ impl Workspace {
                     } else {
                         icon_button(SharedString::from(format!("shell-remove-{name}")), "trash", p)
                             .aria_label(format!("Remove shell: {name}"))
+                            .hover(move |s| s.bg(p.danger.opacity(0.12)))
                             .tooltip(|window, cx| Tooltip::new("Remove").build(window, cx))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.confirm_remove_shell.arm(n_remove.clone());
@@ -363,33 +364,33 @@ impl Workspace {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().p(px(24.)).pr(px(52.)).flex_shrink_0().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
-            .child(div().id("shell-form-body").flex_1().min_h_0().overflow_y_scroll().px(px(24.)).pb(px(22.)).child(body))
             .child(
                 div()
-                    .p(px(16.))
-                    .border_t_1()
-                    .border_color(p.border)
                     .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .when_some(editor.error.clone(), |el, error| el.child(super::super::forms::form_error(error, p)))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .child(
-                                button("shell-cancel", "Cancel", ButtonKind::Ghost, p)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx))),
-                            )
-                            .child(
-                                button("shell-save", if editor.editing.is_some() { "Save" } else { "Add shell" }, ButtonKind::Primary, p)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save_shell(window, cx))),
-                            ),
-                    ),
+                    .pl(px(24.))
+                    // Room for the dialog's close button in the top-right corner.
+                    .pr(px(56.))
+                    .pt(px(22.))
+                    .pb(px(18.))
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(title),
             )
+            .child(div().id("shell-form-body").flex_1().min_h_0().overflow_y_scroll().px(px(24.)).pb(px(22.)).child(body))
+            .child(super::super::forms::footer_row(
+                editor.error.as_deref(),
+                None,
+                [
+                    button("shell-cancel", "Cancel", ButtonKind::Ghost, p)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
+                        .into_any_element(),
+                    button("shell-save", if editor.editing.is_some() { "Save" } else { "Add shell" }, ButtonKind::Primary, p)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save_shell(window, cx)))
+                        .into_any_element(),
+                ],
+                p,
+            ))
             .into_any_element()
     }
 }

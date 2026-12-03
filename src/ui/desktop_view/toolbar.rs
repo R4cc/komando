@@ -66,7 +66,7 @@ impl DesktopView {
             .child(tag(protocol.label(), p))
             .when(w > 0 && h > 0, |el| {
                 el.child(
-                    div()
+                    crate::ui::widgets::tabular(div())
                         .flex_shrink_0()
                         .text_size(px(12.))
                         .text_color(p.text_muted)
@@ -74,7 +74,7 @@ impl DesktopView {
                 )
             })
             .when_some(zoom, |el, zoom| {
-                el.child(div().flex_shrink_0().text_size(px(12.)).text_color(p.text_faint).child(format!("{zoom}%")))
+                el.child(crate::ui::widgets::tabular(div()).flex_shrink_0().text_size(px(12.)).text_color(p.text_faint).child(format!("{zoom}%")))
             });
 
         // Display: how the picture fills the pane, and how much detail it has.
@@ -230,7 +230,9 @@ impl DesktopView {
                         .role(gpui::Role::RadioButton)
                         .aria_label(label)
                         .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-                        .h(px(22.))
+                        // With the capsule's 2px around it, as tall as the small buttons beside
+                        // it (24px).
+                        .h(px(20.))
                         .px(px(8.))
                         .flex()
                         .items_center()

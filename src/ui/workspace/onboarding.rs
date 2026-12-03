@@ -24,6 +24,9 @@ pub(super) enum Step {
     More,
 }
 
+/// The welcome tour's height on every step (as the tabbed forms do).
+const TOUR_HEIGHT: f32 = 600.;
+
 impl Step {
     pub(super) const ALL: [Step; 6] =
         [Self::Essentials, Self::Vault, Self::Import, Self::Minimap, Self::RemoteDesktop, Self::More];
@@ -70,8 +73,8 @@ pub(super) struct Tour {
     error: Option<String>,
 }
 
-/// The usage ping's switch, in the usage question after the tour and in Settings → About
-/// (see `crate::usage`).
+/// The usage ping's switch, in the usage question after the tour and in Settings →
+/// Security & privacy (see `crate::usage`).
 pub(super) const USAGE_PING_LABEL: &str = "Share usage statistics";
 
 /// What the usage ping sends, under its switch.
@@ -91,7 +94,7 @@ pub(super) struct UsageConsent {
     then: TourThen,
 }
 
-/// Lock-after choices offered in the tour: a shorter list than Settings → Security's.
+/// Lock-after choices offered in the tour: a shorter list than Settings → Vault's.
 const TOUR_AUTO_LOCK: [(u32, &str); 5] = [(15, "15 min"), (60, "1 h"), (8 * 60, "8 h"), (24 * 60, "1 day"), (0, "Until restart")];
 
 /// Whether this start should show the tour: never seen, and nothing set up yet. `None` means
@@ -260,13 +263,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.brand)
-                            .child(format!("WELCOME TOUR · {} OF {count}", tour.step + 1)),
-                    )
+                    .child(crate::ui::widgets::eyebrow(&format!("Welcome tour · {} of {count}", tour.step + 1), p.brand, p))
                     .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(step.title()))
                     .child(div().text_size(px(13.)).line_height(px(19.)).text_color(p.text_muted).child(step.subtitle())),
             );
@@ -282,7 +279,7 @@ impl Workspace {
 
         // One dot per step; the current one is a longer bar. A click goes to that step. Each dot
         // sits in a larger invisible target, which also spaces the dots 6px apart.
-        let dots = div().flex_1().flex().justify_center().items_center().children((0..count).map(|i| {
+        let dots = div().flex_none().flex().justify_center().items_center().children((0..count).map(|i| {
             let current = i == tour.step;
             div()
                 .id(("tour-dot", i))
@@ -324,7 +321,7 @@ impl Workspace {
         };
         // Creating a vault is optional: Komando asks for one when something first needs it.
         let later = creating.then(|| {
-            button("tour-vault-later", "Not now", ButtonKind::Secondary, p)
+            button("tour-vault-later", "Not now", ButtonKind::Ghost, p)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.tour_go(next_step, window, cx)))
         });
         let footer = div()
@@ -335,15 +332,17 @@ impl Workspace {
             .py(px(14.))
             .border_t_1()
             .border_color(p.border)
+            // Two equal sides keep the dots centered, and each side fits its widest step's
+            // buttons (Back, Not now and Create vault).
             .child(
-                div().w(px(170.)).flex().child(
+                div().flex_1().min_w_0().flex().child(
                     button("tour-skip", if last { "Close" } else { "Skip tour" }, ButtonKind::Ghost, p)
                         .ml(px(-6.))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::Nothing, window, cx))),
                 ),
             )
             .child(dots)
-            .child(div().w(px(170.)).flex().justify_end().gap(px(8.)).children(back).children(later).child(primary));
+            .child(div().flex_1().min_w_0().flex().justify_end().gap(px(8.)).children(back).children(later).child(primary));
 
         div()
             .id("tour")
@@ -351,7 +350,10 @@ impl Workspace {
             .aria_label("Welcome tour")
             .tab_group()
             .w(px(640.))
-            .flex_1()
+            // One height on every step, so Next and Back stay put; a shorter window shrinks it
+            // and the step scrolls.
+            .h(px(TOUR_HEIGHT))
+            .flex_shrink(1.)
             .min_h_0()
             .flex()
             .flex_col()
@@ -424,7 +426,7 @@ impl Workspace {
                     .child(div().pt(px(4.)).flex().child(privacy)),
             )
             .child(div().flex_shrink_0().child(toggle));
-        let footer = div().flex().justify_end().px(px(24.)).py(px(16.)).child(
+        let footer = div().flex().justify_end().px(px(24.)).py(px(14.)).child(
             button("usage-consent-finish", "Finish setup", ButtonKind::Secondary, p)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.finish_usage_consent(window, cx))),
         );
@@ -514,7 +516,7 @@ impl Workspace {
                 p,
                 "refresh-cw",
                 "Check for updates",
-                "Look for a new version on GitHub when Komando starts. Nothing is installed without asking.",
+                super::updates::UPDATE_CHECK_HINT,
                 Self::setting_switch("tour-updates", "Check for updates", updates, p, cx, |s, on| s.check_for_updates = on, Self::save_settings_and_notify),
             ),
         ];
@@ -525,11 +527,11 @@ impl Workspace {
                 tour_row(
                     p,
                     "minimize-2",
-                    "Minimize to the notification area",
+                    "Minimize to tray",
                     "A minimized Komando leaves the taskbar and waits in the notification area, sessions still connected.",
                     Self::setting_switch(
                         "tour-tray",
-                        "Minimize to the notification area",
+                        "Minimize to tray",
                         tray,
                         p,
                         cx,
@@ -584,7 +586,7 @@ impl Workspace {
         } else {
             let message = match &tour.error {
                 Some(error) => field_note("circle-alert", error.clone(), p.danger),
-                None => field_note("key-round", "At least 8 characters. This is Komando's password, not a server's.", p.text_faint),
+                None => field_note("key-round", super::vault::MASTER_PASSWORD_HINT, p.text_muted),
             };
             div()
                 .flex()
@@ -801,7 +803,7 @@ impl Workspace {
             .child(tip("list-tree", "Sidebar by keyboard", Some("Ctrl+Shift+H"), "Arrows move and fold, Enter connects, Ctrl+Enter opens another session, F2 renames, Shift+F10 opens the menu, Escape goes back."))
             .child(tip("folder-tree", "Files", Some("Ctrl+Shift+E"), "Browse, upload and download over SFTP in the host's Files tab. Ctrl+Shift+E switches between its terminal and its files."))
             .child(tip("columns-2", "Split view", None, "Drag a host or a tab onto the terminal to open it beside the session you're in."))
-            .child(tip("highlighter", "Highlights", None, "Errors, warnings, addresses and more are colored in the output. Edit the rules in Settings → Highlights."))
+            .child(tip("highlighter", "Highlights", None, "Errors, warnings, addresses and more are colored in the output. Edit the rules in Settings → Highlight rules."))
             .child(tip("waypoints", "Jump hosts", None, "Reach hosts behind a bastion: add jump hosts in a host's or a project's form."))
             .child(tip("terminal", "Startup commands", None, "Lines Komando types once the shell is ready, such as sudo -i, set per project or host."))
             .child(tip("share-2", "Share a project", None, "Right-click a project and choose Share project… to hand its hosts to a colleague, without passwords."))

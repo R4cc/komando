@@ -1,4 +1,4 @@
-//! Settings → Highlights: Highlight Sets and their rules.
+//! Settings → Highlight rules: Highlight Sets and their rules.
 
 use super::*;
 
@@ -101,6 +101,7 @@ impl Workspace {
                     } else {
                         icon_button(SharedString::from(format!("hl-delete-{}", set.id)), "trash", p)
                             .aria_label(format!("Delete highlight set: {}", set.name))
+                            .hover(move |s| s.bg(p.danger.opacity(0.12)))
                             .tooltip(|window, cx| Tooltip::new("Delete set").build(window, cx))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
@@ -340,7 +341,7 @@ impl Workspace {
                             .flex_1()
                             .text_size(px(12.))
                             .text_color(p.text_faint)
-                            .child(format!("{} active.", crate::ui::widgets::plural(self.active_rule_count(), "rule"))),
+                            .child(format!("{} enabled.", crate::ui::widgets::plural(self.active_rule_count(), "rule"))),
                     )
                     .child(
                         button("hl-new-set", "New set", ButtonKind::Primary, p)
@@ -348,7 +349,7 @@ impl Workspace {
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_set_form(None, window, cx))),
                     )
                     .child(
-                        button("hl-import", "Import…", ButtonKind::Secondary, p)
+                        button("hl-import", "Import sets…", ButtonKind::Secondary, p)
                             .flex_shrink_0()
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.import_highlights(window, cx))),
                     ),

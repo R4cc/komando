@@ -520,7 +520,7 @@ impl Workspace {
         let no_agent = Agent::from_setting(&self.settings.ssh_agent).is_none();
         let hint = match form.agent {
             AgentChoice::Off => "The SSH agent isn't used for this host.",
-            _ if no_agent => "There is no SSH agent to use: Settings → Security says where Komando looks for one.",
+            _ if no_agent => "There is no SSH agent to use: Settings → Security & privacy says where Komando looks for one.",
             AgentChoice::Any => {
                 "Signs in with the keys your SSH agent holds, such as 1Password's or a YubiKey's. A key or password saved for the host goes first."
             }
@@ -772,7 +772,7 @@ impl Workspace {
         let clipboard = setting_row(
             p,
             "Programs may copy to the clipboard",
-            "When a program on the host, such as tmux or vim, copies text to your clipboard (OSC 52). Settings → Security has the default.",
+            "When a program on the host, such as tmux or vim, copies text to your clipboard (OSC 52). Settings → Terminal input has the default.",
             segmented("hf-clipboard", &labels, p, cx, |this, i, _, cx| {
                 if let Some(form) = this.host_form() {
                     form.clipboard = CLIPBOARD[i].1;

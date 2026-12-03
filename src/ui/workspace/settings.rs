@@ -9,12 +9,13 @@ use crate::model::MinimapPlacement;
 mod about;
 mod appearance;
 mod file_browser;
+mod general;
 mod highlight_sets;
-mod mouse_clipboard;
 mod remote_desktop;
 mod security;
 mod shells;
 mod terminal;
+mod terminal_input;
 
 use terminal::{FontWeightKind, font_matches};
 
@@ -26,78 +27,84 @@ pub(super) use terminal::MINIMAP_PLACEMENTS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SettingsSection {
+    General,
     Appearance,
     Terminal,
-    MouseClipboard,
+    TerminalInput,
+    Highlights,
+    Shells,
     FileBrowser,
     RemoteDesktop,
-    Shells,
-    Highlights,
-    Import,
     Vault,
     Security,
+    Import,
     About,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 11] = [
+    /// In the order the Settings page lists them.
+    pub const ALL: [SettingsSection; 12] = [
+        Self::General,
         Self::Appearance,
         Self::Terminal,
-        Self::MouseClipboard,
+        Self::TerminalInput,
+        Self::Highlights,
+        Self::Shells,
         Self::FileBrowser,
         Self::RemoteDesktop,
-        Self::Shells,
-        Self::Highlights,
-        Self::Import,
         Self::Vault,
         Self::Security,
+        Self::Import,
         Self::About,
     ];
 
     fn label(self) -> &'static str {
         match self {
+            Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Terminal => "Terminal",
-            Self::MouseClipboard => "Mouse & clipboard",
+            Self::TerminalInput => "Terminal input",
+            Self::Highlights => "Highlight rules",
+            Self::Shells => "Local shells",
             Self::FileBrowser => "File browser",
             Self::RemoteDesktop => "Remote desktop",
-            Self::Shells => "Local shells",
-            Self::Highlights => "Highlights",
-            Self::Import => "Import",
             Self::Vault => "Vault",
-            Self::Security => "Security",
+            Self::Security => "Security & privacy",
+            Self::Import => "Import",
             Self::About => "About",
         }
     }
 
     fn icon(self) -> &'static str {
         match self {
+            Self::General => "sliders-horizontal",
             Self::Appearance => "palette",
             Self::Terminal => "square-terminal",
-            Self::MouseClipboard => "mouse-pointer-click",
+            Self::TerminalInput => "keyboard",
+            Self::Highlights => "highlighter",
+            Self::Shells => "terminal",
             Self::FileBrowser => "folder-open",
             Self::RemoteDesktop => "monitor",
-            Self::Shells => "terminal",
-            Self::Highlights => "highlighter",
-            Self::Import => "import",
             Self::Vault => "key-round",
             Self::Security => "shield",
+            Self::Import => "import",
             Self::About => "info",
         }
     }
 
     fn description(self) -> &'static str {
         match self {
+            Self::General => "",
             Self::Appearance => "",
             Self::Terminal => "",
-            Self::MouseClipboard => "",
-            Self::FileBrowser => "",
-            Self::RemoteDesktop => "",
+            Self::TerminalInput => "The keyboard, the mouse, and copy and paste in terminals.",
+            Self::Highlights => "Colors what the rules match in terminal output, such as errors, warnings and addresses.",
             Self::Shells => "The shells listed at the top of the sidebar.",
-            Self::Highlights => "",
-            Self::Import => "Passwords and keys stay behind. Nothing is saved until you confirm the review.",
-            Self::Vault => "",
+            Self::FileBrowser => "For SFTP and FTP sessions.",
+            Self::RemoteDesktop => "Defaults for RDP and VNC connections. Choices made in a desktop's toolbar are kept for its host.",
+            Self::Vault => "Your saved passwords and keys, encrypted with your master password.",
             Self::Security => "",
+            Self::Import => "Passwords and keys stay behind. Nothing is saved until you confirm the review.",
             Self::About => "",
         }
     }
@@ -406,7 +413,18 @@ impl Workspace {
                     .child(kbd("Esc", p)),
             )
             .child(div().px(px(8.)).pt(px(4.)).pb(px(6.)).child(section_label("Settings", p)))
-            .children(SettingsSection::ALL.into_iter().map(|s| {
+            // The list scrolls on its own when the window is too short for every section,
+            // keeping the Vault row and the version below it in view.
+            .child(
+                div()
+                    .id("settings-sections")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children(SettingsSection::ALL.into_iter().map(|s| {
                 let active = s == section;
                 div()
                     .id(SharedString::from(format!("settings-{}", s.label())))
@@ -427,10 +445,11 @@ impl Workspace {
                     .when(active, |el| el.bg(p.active).text_color(p.active_text).font_weight(FontWeight::MEDIUM))
                     .when(!active, |el| el.hover(|st| st.bg(p.hover).text_color(p.hover_text)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_settings(s, window, cx)))
+                    .flex_shrink_0()
                     .child(icon_el(s.icon(), 16., if active { p.active_text } else { p.text_faint }))
                     .child(s.label())
-            }))
-            .child(div().flex_1())
+            })),
+            )
             // Keep the Vault and its upward-opening popover at the bottom on every page.
             .children(self.render_vault_row(false, p, cx).map(|row| div().mb(px(6.)).child(row)))
             .when(section != SettingsSection::About, |el| {
@@ -448,16 +467,17 @@ impl Workspace {
         let body = {
         let p = p.panel();
         match section {
+            SettingsSection::General => self.settings_general(p, cx),
             SettingsSection::Appearance => self.settings_appearance(p, cx),
             SettingsSection::Terminal => self.settings_terminal(p, cx),
-            SettingsSection::MouseClipboard => self.settings_mouse_clipboard(p, cx),
+            SettingsSection::TerminalInput => self.settings_terminal_input(p, cx),
+            SettingsSection::Highlights => self.settings_highlights(p, cx),
+            SettingsSection::Shells => self.settings_shells(p, cx),
             SettingsSection::FileBrowser => self.settings_file_browser(p, cx),
             SettingsSection::RemoteDesktop => self.settings_remote_desktop(p, cx),
-            SettingsSection::Shells => self.settings_shells(p, cx),
-            SettingsSection::Highlights => self.settings_highlights(p, cx),
-            SettingsSection::Import => self.settings_import(p, cx),
             SettingsSection::Vault => self.settings_vault(p, cx),
             SettingsSection::Security => self.settings_security(p, cx),
+            SettingsSection::Import => self.settings_import(p, cx),
             SettingsSection::About => self.settings_about(p, cx),
         }
         };
@@ -616,7 +636,7 @@ pub(super) fn stacked(label: &str, hint: &str, p: AppPalette) -> gpui::Div {
 }
 
 /// Label and explanation above, the control below: for a control too wide to sit beside them.
-fn setting_row_below(p: AppPalette, label: &str, hint: &str, control: AnyElement) -> AnyElement {
+pub(super) fn setting_row_below(p: AppPalette, label: &str, hint: &str, control: AnyElement) -> AnyElement {
     stacked(label, hint, p).child(div().flex().child(control)).into_any_element()
 }
 
@@ -642,3 +662,18 @@ fn value_label(text: String, p: AppPalette) -> AnyElement {
         .into_any_element()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::SettingsSection;
+    use gpui::AssetSource as _;
+
+    #[test]
+    fn every_section_has_a_label_and_an_icon() {
+        for section in SettingsSection::ALL {
+            assert!(!section.label().is_empty(), "{section:?}");
+            let icon = format!("icons/{}.svg", section.icon());
+            assert!(crate::Assets.load(&icon).unwrap().is_some(), "{icon}, used by Settings → {}", section.label());
+        }
+    }
+}

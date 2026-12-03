@@ -310,8 +310,7 @@ impl Workspace {
                 button("import-cancel", "Cancel", ButtonKind::Ghost, p)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_import(cx)))
                     .into_any_element(),
-                button("import-next", format!("Review {}", hosts_label(picked)), ButtonKind::Primary, p)
-                    .when(picked == 0, |el| el.opacity(0.5).cursor_default().hover(|s| s).active(|s| s))
+                crate::ui::widgets::button_enabled("import-next", format!("Review {}", hosts_label(picked)), ButtonKind::Primary, picked > 0, p)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_step(true, cx)))
                     .into_any_element(),
             ]

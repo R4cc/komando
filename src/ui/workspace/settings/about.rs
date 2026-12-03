@@ -1,4 +1,5 @@
-//! Settings → About: the version, the source code, the data folder and the usage ping.
+//! Settings → About: the version and updates, the source code, the data folder and the
+//! welcome tour.
 
 use super::*;
 
@@ -32,6 +33,8 @@ impl Workspace {
                             .child(div().text_size(px(13.)).text_color(p.text_muted).child(format!("Version {VERSION}"))),
                     ),
             )
+            // Updates first, next to the version they replace.
+            .child(self.render_updates(p, cx))
             .child(group(
                 p,
                 vec![
@@ -77,20 +80,6 @@ impl Workspace {
                         .into_any_element(),
                     setting_row(
                         p,
-                        super::super::onboarding::USAGE_PING_LABEL,
-                        &format!("{} {}", super::super::onboarding::USAGE_PING_HINT, super::super::onboarding::USAGE_PING_LEFT_OUT),
-                        Self::setting_switch(
-                            "usage-ping",
-                            super::super::onboarding::USAGE_PING_LABEL,
-                            self.settings.usage_ping,
-                            p,
-                            cx,
-                            |s, on| s.usage_ping = on,
-                            Self::save_settings_and_notify,
-                        ),
-                    ),
-                    setting_row(
-                        p,
                         "Welcome tour",
                         "",
                         button("replay-tour", "Show again", ButtonKind::Secondary, p)
@@ -99,7 +88,6 @@ impl Workspace {
                     ),
                 ],
             ))
-            .child(self.render_updates(p, cx))
             .into_any_element()
     }
 }

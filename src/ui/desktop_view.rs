@@ -1050,7 +1050,6 @@ impl DesktopView {
                             .child(text(format!("Remote desktop ({protocol}) · {}", self.target)))
                             .when_some(user.clone(), |el, user| el.child(Input::new(&user)))
                             .child(password_input(password, p))
-                            .when_some(error.clone(), |el, error| el.child(div().text_size(px(12.)).text_color(p.danger).child(error)))
                             .child({
                                 let view = cx.entity().downgrade();
                                 crate::ui::widgets::labeled_checkbox("rd-remember", "Remember in vault", ticked, p, move |clicked, window, cx| {
@@ -1067,14 +1066,19 @@ impl DesktopView {
                                 })
                             })
                             .into_any_element(),
-                        vec![
-                            button("rd-cancel", "Cancel", ButtonKind::Ghost, p)
-                                .on_click(cx.listener(|this, _, window, cx| this.answer_sign_in(false, window, cx)))
-                                .into_any_element(),
-                            button("rd-sign-in", "Sign in", ButtonKind::Primary, p)
-                                .on_click(cx.listener(|this, _, window, cx| this.answer_sign_in(true, window, cx)))
-                                .into_any_element(),
-                        ],
+                        // A wrong password shows beside the buttons, so they don't move.
+                        crate::ui::widgets::actions_with_error(
+                            error.clone(),
+                            vec![
+                                button("rd-cancel", "Cancel", ButtonKind::Ghost, p)
+                                    .on_click(cx.listener(|this, _, window, cx| this.answer_sign_in(false, window, cx)))
+                                    .into_any_element(),
+                                button("rd-sign-in", "Sign in", ButtonKind::Primary, p)
+                                    .on_click(cx.listener(|this, _, window, cx| this.answer_sign_in(true, window, cx)))
+                                    .into_any_element(),
+                            ],
+                            p,
+                        ),
                     )
                 }
                 ActivePrompt::Certificate { fingerprint, previous, .. } => {

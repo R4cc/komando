@@ -36,7 +36,7 @@ use remote_desktops::DesktopRow;
 use startup_commands::CommandRow;
 
 // The rest of the workspace reaches these through `forms::`.
-pub(super) use dialog::{WIDE_FORM_WIDTH, form_error, form_footer, form_header, single_dialog};
+pub(super) use dialog::{WIDE_FORM_WIDTH, footer_row, form_footer, form_header, single_dialog};
 
 /// Where a Host takes a setting from, as picked in the host form.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -593,7 +593,7 @@ fn host_choice<T: Copy + PartialEq + 'static>(
 }
 
 /// Under "Highlight output", while the Project lets its Hosts highlight.
-const HIGHLIGHT_HINT: &str = "Marks what your highlight rules match. The rules are in Settings → Highlights.";
+const HIGHLIGHT_HINT: &str = "Marks what your highlight rules match. The rules are in Settings → Highlight rules.";
 
 /// A count in the form's rail; nothing for none.
 fn count_note(n: usize) -> Option<String> {

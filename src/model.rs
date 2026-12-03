@@ -1500,7 +1500,7 @@ pub enum MinimapPlacement {
     Over,
 }
 
-/// The shortest auto-lock time Settings → Security offers, in minutes.
+/// The shortest auto-lock time Settings → Vault offers, in minutes.
 pub const SHORTEST_AUTO_LOCK: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1583,7 +1583,7 @@ pub struct Settings {
     pub check_for_updates: bool,
     /// Send the usage ping: once a day, an anonymous event so the developers can estimate how
     /// many people use Komando (see `crate::usage`). Off unless switched on, in the question
-    /// after the first welcome tour or in Settings → About.
+    /// after the first welcome tour or in Settings → Security & privacy.
     pub usage_ping: bool,
     /// Where the SSH Agent is (see `session::agent::Agent::from_setting`): empty finds the
     /// usual one, `none` switches it off, `pageant` picks Pageant, anything else is a socket or
@@ -1629,7 +1629,7 @@ pub struct Settings {
     pub remote_clipboard: RemoteClipboard,
 }
 
-/// How a sidebar row closes the Session it stands for, as × does (Settings → Appearance).
+/// How a sidebar row closes the Session it stands for, as × does (Settings → General).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum QuickClose {
@@ -1691,7 +1691,7 @@ pub enum LinkClick {
 /// Characters that end a word when double-clicking, besides tabs (see `Pointer::word_separators`).
 pub const DEFAULT_WORD_SEPARATORS: &str = ",│`|:\"' ()[]{}<>";
 
-/// The terminal's mouse and clipboard behavior (Settings → Mouse & clipboard).
+/// The terminal's mouse and clipboard behavior (Settings → Terminal input).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Pointer {

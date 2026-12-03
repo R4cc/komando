@@ -397,7 +397,7 @@ enum Overlay {
     ProjectForm(forms::ProjectForm),
     /// Add or edit a standalone Local Shell from Settings.
     ShellForm,
-    /// Add or edit a Highlight Rule from Settings → Highlights.
+    /// Add or edit a Highlight Rule from Settings → Highlight rules.
     RuleForm(Box<highlights::RuleForm>),
     /// Create or rename a Highlight Set.
     SetForm(highlights::SetForm),
@@ -425,10 +425,12 @@ enum ConfirmAction {
     Close(usize),
     /// Close all of an item's Sessions, some still printing output.
     CloseAll(ItemKey),
-    /// Every Host's Command History (Settings → Security).
+    /// Every Host's Command History (Settings → Terminal).
     DeleteAllHistory,
     /// A saved password or key (Settings → Vault).
     DeleteCredential(model::CredentialId),
+    /// Every trusted RDP certificate (Settings → Security).
+    ForgetCertificates,
     /// Download and install the update, after which Komando closes (see `install_update`).
     InstallUpdate,
     /// Restart into the update already in place.
@@ -552,9 +554,9 @@ pub struct Workspace {
     /// A theme menu is open and shows the entry under the keyboard or pointer: the saved
     /// theme settings, put back when it closes without a pick.
     theme_preview: Option<settings::ThemePreview>,
-    /// Settings → Mouse & clipboard: the characters that end a double-clicked word.
+    /// Settings → Terminal input: the characters that end a double-clicked word.
     word_separators_input: Option<Entity<InputState>>,
-    /// Settings → Security's "SSH agent" path.
+    /// Settings → Security & privacy's "SSH agent" path.
     ssh_agent_input: Option<Entity<InputState>>,
     /// Settings → Terminal: the regular and bold font weight fields.
     weight_inputs: Option<[Entity<InputState>; 2]>,
@@ -617,6 +619,9 @@ struct UnlockState {
     password: Entity<InputState>,
     confirm: Entity<InputState>,
     error: Option<String>,
+    /// The master password is being checked (or the new Vault made) in the background: Argon2id
+    /// takes a moment, which must not freeze the window.
+    busy: bool,
     /// Why it's asked, in a sentence: "To remember the password for web01, Komando saves it in
     /// your vault." Empty when what the user just did says it (opening a Host).
     reason: String,
@@ -1119,7 +1124,7 @@ impl Render for Workspace {
                 if matches!(this.page, Page::Settings(_)) {
                     this.close_settings(window, cx);
                 } else {
-                    this.open_settings(SettingsSection::Appearance, window, cx);
+                    this.open_settings(SettingsSection::General, window, cx);
                 }
             }));
 
@@ -1173,11 +1178,16 @@ impl Render for Workspace {
                 .into_any_element()),
         };
         // Transfers: floats above the sidebar's footer, from any page.
+        // Above the vault row too while the sidebar shows it (see `render_vault_row`): its
+        // 34px, the 6px under it and the footer's 2px gap.
+        let vault_row = self.sidebar_visible
+            && !matches!(self.page, Page::Settings(_))
+            && (self.unlock.is_some() || (self.vault.is_none() && self.vault_exists));
         let downloads = self.transfers.read(cx).is_open().then(|| {
             div()
                 .absolute()
                 .left(px(ISLAND_GAP))
-                .bottom(px(ISLAND_GAP + 16. + 2. * 34. + 6.))
+                .bottom(px(ISLAND_GAP + 16. + 2. * 34. + 6. + if vault_row { 34. + 6. + 2. } else { 0. }))
                 .w(px(480.))
                 .max_w(window.bounds().size.width - px(ISLAND_GAP * 2.))
                 .child(self.transfers.clone())
@@ -1186,7 +1196,7 @@ impl Render for Workspace {
             .child(title_bar)
             .child(page)
             .children(downloads)
-            .children(self.render_overlay(f32::from(window.bounds().size.width) >= WIDE_FORM_MIN_WINDOW, p, cx))
+            .children(self.render_overlay(window.bounds().size, p, cx))
             .children(self.render_prompt_modal(p, cx))
             .children(self.main_menu.render())
             .children(self.tab_menu.render())

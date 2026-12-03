@@ -126,36 +126,18 @@ impl ConnectRoute {
             );
         }
 
-        let page = div()
-            .absolute()
-            .inset_0()
-            .rounded(p.corner(crate::ui::widgets::ISLAND_RADIUS - 1.))
-            .bg(p.background)
-            .font_family(p.font_family)
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(28.))
-            .px(px(24.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(format!("Connecting to {target}")),
-                    )
-                    .child(div().text_size(px(12.5)).text_color(p.text_muted).child(subtitle)),
-            )
-            .child(div().flex().flex_wrap().items_center().justify_center().gap_y(px(16.)).children(row))
-            .when_some(self.failed.clone(), |el, reason| {
-                el.child(
+        // Shown below the cards when the connection failed, out of the page's flow so the
+        // title and cards stay centered where they were instead of moving up.
+        let failure = self.failed.clone().map(|reason| {
+            div()
+                .absolute()
+                .top(gpui::relative(1.))
+                .left_0()
+                .right_0()
+                .pt(px(28.))
+                .flex()
+                .justify_center()
+                .child(
                     div()
                         .max_w(px(520.))
                         .flex()
@@ -179,7 +161,40 @@ impl ConnectRoute {
                         )
                         .child(div().flex().gap(px(8.)).children(actions)),
                 )
-            });
+        });
+        let title = if self.failed.is_some() { format!("Couldn't connect to {target}") } else { format!("Connecting to {target}") };
+
+        let page = div()
+            .absolute()
+            .inset_0()
+            .rounded(p.corner(crate::ui::widgets::ISLAND_RADIUS - 1.))
+            .bg(p.background)
+            .font_family(p.font_family)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .px(px(24.))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(28.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
+                            .child(div().text_size(px(12.5)).text_color(p.text_muted).child(subtitle)),
+                    )
+                    .child(div().flex().flex_wrap().items_center().justify_center().gap_y(px(16.)).children(row))
+                    .children(failure),
+            );
 
         if self.finished {
             page.with_animation("route-fade", Animation::new(FADE), |el, delta| el.opacity(1. - delta))
@@ -271,7 +286,8 @@ impl ConnectRoute {
                     .left(px(-4.))
                     .right(px(-4.))
                     .bottom(px(-4.))
-                    .rounded(p.corner(15.))
+                    // Concentric with the card's 12px corners, 4px outside them.
+                    .rounded(px(16.))
                     .border_2()
                     .border_color(p.success)
                     .with_animation(

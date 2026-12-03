@@ -6,7 +6,8 @@
 //! Aptabase counts daily users from a hash it salts anew every day, so pings can't be linked
 //! across days. Aptabase works out an approximate location (country and region) from the
 //! request's IP address and doesn't keep the address. Off unless switched on
-//! (`Settings::usage_ping`), in the question after the first welcome tour or in Settings → About.
+//! (`Settings::usage_ping`), in the question after the first welcome tour or in
+//! Settings → Security & privacy.
 //!
 //! The day of the last ping (UTC) is kept in `usage-ping.txt` in the data folder, so a restart
 //! doesn't send another one the same day. A ping that fails is tried again later that day.

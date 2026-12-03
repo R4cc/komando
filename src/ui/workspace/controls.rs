@@ -384,10 +384,11 @@ pub(super) fn form_field(label: &str, hint: Option<&str>, control: AnyElement, p
 
 /// A connected Session's Disconnect and Close entries. Delete does what × does: it closes
 /// the Session.
-pub(super) fn live_session_items(menu: PopupMenu, id: usize, ws: &gpui::WeakEntity<Workspace>) -> PopupMenu {
+/// `keys`: hint the sidebar's Delete, for its own menus (whose action context is the sidebar).
+pub(super) fn live_session_items(menu: PopupMenu, id: usize, keys: bool, ws: &gpui::WeakEntity<Workspace>) -> PopupMenu {
     let disconnect = menu_item("Disconnect", Some("unplug"), ws, move |this, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx));
-    menu.item(disconnect)
-        .item(menu_item("Close session", None, ws, move |this, window, cx| this.end_session(id, EndRequest::Close, window, cx)).action(Box::new(nav::NavDelete)))
+    let close = menu_item("Close session", None, ws, move |this, window, cx| this.end_session(id, EndRequest::Close, window, cx));
+    menu.item(disconnect).item(if keys { close.action(Box::new(nav::NavDelete)) } else { close })
 }
 
 /// The rows of `old` that differ from `new`, past their shared start and end, and how many
@@ -545,7 +546,8 @@ pub(super) fn switch_to_tab_badge(selected: bool, p: AppPalette) -> impl IntoEle
         .rounded(p.corner(6.))
         .border_1()
         .border_color(p.border)
-        .bg(if selected { p.active } else { p.hover })
+        // Readable on the selected row's active color and on a plain one.
+        .bg(if selected { p.surface } else { p.hover })
         .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(p.text_muted)
