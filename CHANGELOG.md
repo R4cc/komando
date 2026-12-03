@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-03
+
 ### Changed
 
 - Settings are reorganized so each setting sits where you'd look for it. Your choices are kept.
