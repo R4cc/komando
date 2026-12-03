@@ -1,7 +1,7 @@
-# russh 0.65.1, patched for Komando
+# russh 0.65.4, patched for Komando
 
-This is russh 0.65.1 from crates.io with two changes, used through `[patch.crates-io]` in
-Komando's `Cargo.toml`. `komando.patch` holds the changes as a diff against the published crate.
+This is russh 0.65.4 from crates.io with two changes, built against older versions of three of
+its dependencies (see below), used through `[patch.crates-io]` in Komando's `Cargo.toml`. `komando.patch` holds the changes as a diff against the published crate.
 `LICENSE.txt` is upstream's Apache 2.0 license from the `v0.65.1` tag, which the published crate
 leaves out.
 
@@ -29,13 +29,27 @@ The patch adds, on the client side only:
   once; a smaller one takes effect as the server uses up what it was already allowed, since an
   SSH window can't be taken back.
 
-Channels opened any other way, and the server side, behave exactly as in russh 0.65.1.
+Channels opened any other way, and the server side, behave exactly as in russh 0.65.4.
 
 The change touches six files under `src/` (`lib_inner.rs`, `session.rs`, `client/mod.rs`,
 `client/session.rs`, `client/encrypted.rs`, `server/encrypted.rs`; about 100 lines, most of
 them two new methods and the plumbing to reach them, plus comments; the new
-items are marked `Komando patch`, the other changed lines only add `window_target: None`). Everything else here is the published crate as it is, with `Cargo.lock` and
-the registry's bookkeeping files left out.
+items are marked `Komando patch`, the other changed lines only add `window_target: None`). Apart from the dependency versions below, everything else here is the published crate as it is,
+with `Cargo.lock` and the registry's bookkeeping files left out.
+
+## Older rsa, pkcs1 and ssh-key
+
+russh 0.65.4 asks for `rsa` 0.10 and `pkcs1` 0.8 (their releases) and `ssh-key` 0.7.0-rc.12. IronRDP
+0.12 pins `picky` 7.0.0-rc.26, which pins `rsa` 0.10.0-rc.18, and Cargo can't build two versions
+of `rsa` 0.10 into one program. So `Cargo.toml` here keeps the versions russh 0.65.1 asked for:
+`rsa` 0.10.0-rc.18, `pkcs1` 0.8.0-rc.4 and `ssh-key` 0.7.0-rc.11. With them three lines in
+`src/keys/format/` use the release candidates' names again (`RsaPrivateKey` for `PrivateKey`
+and `RsaPrivateKeyRef`), as in 0.65.1, and `src/keys/key.rs`'s test of nested certificates
+expects what `ssh-key` 0.7.0-rc.11 does: rc.12 also refuses a certificate whose CA key is a
+certificate, which Komando doesn't get until it can move to rc.12. Every fix in russh's own
+code from 0.65.2 to 0.65.4 is kept.
+
+Once IronRDP depends on the `rsa` release, take russh's own `Cargo.toml` and `src/keys/` again.
 
 ## The change: taking a message without waiting
 
@@ -48,7 +62,7 @@ faster (0.442 s to 0.410 s, Windows 11, Ryzen 7 9800X3D).
 
 ## Why the receive window needs a patch
 
-russh 0.65.1 (and its main branch as of November 2026) gives a client no say over window
+russh 0.65.1 to 0.65.4 (and its main branch as of November 2026) gives a client no say over window
 adjustments: the target is always `Config::window_size`, applied to every channel, and the
 `Handler::adjust_window` hook's answer is stored but never used on the client side. Without the
 patch the only choice is one fixed window for shell and SFTP alike. Measured with
@@ -68,7 +82,8 @@ costs fast distant links more.
 ## Updating russh
 
 Copy the new release's crate source over this folder, apply `komando.patch` (or redo the change
-by hand where it no longer applies), regenerate the patch with
-`diff -ruN <crate source>/src vendor/russh/src > vendor/russh/komando.patch`, and run
+by hand where it no longer applies), regenerate the patch from copies of the crate's and this
+folder's `Cargo.toml` and `src` under `a/` and `b/` (`diff -ruN a/Cargo.toml b/Cargo.toml` and
+`diff -ruN a/src b/src`), and run
 `throughput_ctrl_c_during_a_flood` and `throughput_typing_during_sftp_transfers` (see
 `docs/development.md`). If russh gains per-channel windows of its own, drop the patch.

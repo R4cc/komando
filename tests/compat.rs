@@ -33,6 +33,9 @@ use komando::theme::TerminalPalette;
 #[path = "support/delay_proxy.rs"]
 mod delay_proxy;
 
+#[path = "support/fault_proxy.rs"]
+mod fault_proxy;
+
 use delay_proxy::DelayProxy;
 
 const NONE: Mods = Mods { ctrl: false, alt: false, shift: false };
@@ -462,8 +465,14 @@ impl LocalSshd {
     }
 
     fn connect(&self, hops: Vec<komando::session::ssh::Hop>, size: GridSize) -> Running {
+        self.connect_target(hops, size, false)
+    }
+
+    fn connect_target(&self, hops: Vec<komando::session::ssh::Hop>, size: GridSize, files_only: bool) -> Running {
         let (term, proxy, events) = Running::term(size);
-        let target = komando::session::ssh::Target { hops, known_hosts: self.dir.join("known_hosts"), forwards: vec![], ..Default::default() };
+        let target = komando::session::ssh::Target {
+            hops, known_hosts: self.dir.join("known_hosts"), files_only, ..Default::default()
+        };
         let sink = komando::session::ssh::spawn(target, size, term.clone(), proxy.clone());
         Running { term, proxy, sink, events, size, ended: false, hops: vec![] }
     }
@@ -556,7 +565,7 @@ fn compat_ssh_session_through_a_jump_host() {
 #[test]
 #[ignore]
 fn compat_sftp_on_the_sessions_connection() {
-    use komando::sftp::{self, ErrorKind, PARTIAL_SUFFIX, Progress};
+    use komando::sftp::{self, DownloadRequest, ErrorKind, PARTIAL_SUFFIX, Progress};
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
 
@@ -593,6 +602,9 @@ fn compat_sftp_on_the_sessions_connection() {
         let get = |n: &str| listing.entries.iter().find(|e| e.name == n).unwrap().clone();
         assert!(get("logs").is_dir() && !get("logs").locked());
         assert!(!get("app.conf").locked());
+        let err = rm.list(&format!("{b}/app.conf")).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Other);
+        assert!(err.message.starts_with("Not a folder:"));
         if !root {
             assert!(get("secret.log").locked(), "{:?}", get("secret.log"));
             assert!(get("storage").locked());
@@ -619,11 +631,44 @@ fn compat_sftp_on_the_sessions_connection() {
         assert_eq!(second.file_name().unwrap(), "app (1).conf");
         assert_eq!(std::fs::read(&second).unwrap(), b"listen 80;\n");
 
-        // Folders, with progress.
+        // A bulk selection still has one outcome per file, including failures and cancellations.
+        let batch = l.join("batch");
+        let requests = (0..10).map(|id| {
+            let progress = Arc::new(Progress::default());
+            progress.cancel.store(id == 1, std::sync::atomic::Ordering::Relaxed);
+            let path = if id == 0 { format!("{b}/absent") } else { format!("{b}/app.conf") };
+            DownloadRequest { id, path, progress, retry: Arc::default() }
+        }).collect();
+        let outcomes = futures::StreamExt::collect::<Vec<_>>(rm.download_many(&batch, requests)).await;
+        assert_eq!(outcomes.len(), 10);
+        let mut saved = std::collections::HashSet::new();
+        for (id, result) in outcomes {
+            match id {
+                0 => assert_eq!(result.unwrap_err().kind, ErrorKind::NotFound),
+                1 => assert_eq!(result.unwrap_err().kind, ErrorKind::Canceled),
+                _ => {
+                    let path = result.unwrap();
+                    assert_eq!(std::fs::read(&path).unwrap(), b"listen 80;\n");
+                    assert!(saved.insert(path));
+                }
+            }
+        }
+
+        // Folders report the bytes in files and file links, and skip directory links.
+        std::os::unix::fs::symlink("a.log", format!("{b}/logs/latest.log")).unwrap();
+        std::os::unix::fs::symlink(".", format!("{b}/logs/loop")).unwrap();
+        std::os::unix::fs::symlink("missing", format!("{b}/logs/dangling")).unwrap();
         let p = Progress::default();
         let logs = rm.download(&format!("{b}/logs"), &l, &p).await.unwrap();
         assert_eq!(std::fs::metadata(logs.join("a.log")).unwrap().len(), 300_000);
-        assert_eq!(p.done.load(std::sync::atomic::Ordering::Relaxed), 300_000);
+        assert!(same_file(&logs.join("a.log"), &logs.join("latest.log")));
+        assert!(!logs.join("loop").exists());
+        assert!(!logs.join("dangling").exists());
+        assert_eq!(p.done.load(std::sync::atomic::Ordering::Relaxed), 600_000);
+        assert_eq!(p.total.load(std::sync::atomic::Ordering::Relaxed), 600_000);
+        for name in ["latest.log", "loop", "dangling"] {
+            std::fs::remove_file(format!("{b}/logs/{name}")).unwrap();
+        }
 
         // Uploads: a name that's taken fails unless replacing.
         let up = l.join("app (1).conf");
@@ -695,7 +740,117 @@ fn compat_sftp_on_the_sessions_connection() {
     r.wait("the session to end", |r| r.ended);
 }
 
+/// A server with a single session slot can browse and transfer over the primary channel.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_sftp_uses_one_channel_when_the_server_refuses_another() {
+    use komando::sftp::{self, Progress};
+
+    let sshd = LocalSshd::start_with("sftp-one-channel", 9, "ed25519", "MaxSessions 1\n").expect("sshd and ssh-keygen");
+    let source = sshd.dir.join("files");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("file"), b"content").unwrap();
+    let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+    let mut r = sshd.connect_target(vec![sshd.hop("local", "127.0.0.1")], size, true);
+    r.wait("sign-in", |r| r.hops.iter().any(|(_, step)| *step == HopStep::Done));
+    let remote = futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap();
+    assert!(remote.identity.uid.is_none());
+    let local = sshd.dir.join("local");
+    futures::executor::block_on(sftp::spawn(async move {
+        let listing = remote.list(source.to_str().unwrap()).await.unwrap();
+        let file = &listing.entries[0];
+        assert_eq!(file.name, "file");
+        let saved = remote.download(&file.path, &local, &Progress::default()).await.unwrap();
+        assert_eq!(std::fs::read(saved).unwrap(), b"content");
+        let saved = remote.download(source.to_str().unwrap(), &local, &Progress::default()).await.unwrap();
+        assert_eq!(std::fs::read(saved.join("file")).unwrap(), b"content");
+    })).unwrap();
+    r.sink.close();
+}
+
 /// Deterministic bytes that don't compress, so SSH compression can't flatter the numbers.
+/// Keep TCP open without forwarding, then lose the whole connection on a new download.
+#[test]
+#[ignore = "needs sshd and waits for the production stall deadline"]
+fn compat_sftp_stall_and_drop() {
+    use komando::sftp::{self, ErrorKind, Progress};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let Some(sshd) = LocalSshd::start("sftp-stall", 13) else { return };
+    let source = sshd.dir.join("source");
+    let bytes = noise(2 * 1024 * 1024, 17);
+    std::fs::write(&source, &bytes).unwrap();
+    let local = sshd.dir.join("downloads");
+    let slow = DelayProxy::start(sshd.port, Duration::from_millis(50), Some(1024 * 1024));
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let proxy = fault_proxy::FaultProxy::start(slow.port).await;
+        let connect = || {
+            let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+            let (term, events_proxy, events) = Running::term(size);
+            let mut hop = sshd.hop("local", "127.0.0.1");
+            hop.port = proxy.port;
+            let target = komando::session::ssh::Target {
+                hops: vec![hop],
+                known_hosts: sshd.dir.join("known_hosts"),
+                files_only: true,
+                ..Default::default()
+            };
+            let sink = komando::session::ssh::spawn(target, size, term.clone(), events_proxy.clone());
+            let mut running = Running { term, proxy: events_proxy, sink, events, size, ended: false, hops: vec![] };
+            running.wait("Files Session connected", |r| r.hops.contains(&(0, HopStep::Done)));
+            let answer = running.sink.open_sftp().unwrap();
+            let remote = Arc::new(futures::executor::block_on(answer).unwrap().unwrap());
+            (running, remote)
+        };
+        let (mut session, mut remote) = connect();
+        let source = source.to_str().unwrap();
+        for stall in [true, false] {
+            let progress = Arc::new(Progress::default());
+            let (rm, path, dir, p) = (remote.clone(), source.to_owned(), local.clone(), progress.clone());
+            let attempt = sftp::spawn(async move { rm.download(&path, &dir, &p).await });
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while progress.done.load(Ordering::Relaxed) == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }).await.unwrap();
+            let started = Instant::now();
+            if stall {
+                proxy.pause();
+            } else {
+                proxy.drop_connections();
+            }
+            let err = tokio::time::timeout(Duration::from_secs(if stall { 68 } else { 5 }), attempt)
+                .await.unwrap().unwrap().unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Connection, "{err}");
+            assert_eq!(err.message.starts_with("Download stalled"), stall, "{err}");
+            eprintln!("SFTP {} detected in {:?}", if stall { "stall" } else { "drop" }, started.elapsed());
+            if stall {
+                assert!(remote.is_connected());
+                assert!(started.elapsed() >= Duration::from_secs(59));
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    while remote.is_connected() {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                }).await.unwrap();
+                eprintln!("Files Session keepalive detected the unresponsive SSH transport in {:?}", started.elapsed());
+            }
+            session.wait("the Files Session to disconnect", |r| r.ended);
+            assert!(!remote.is_connected());
+            proxy.resume();
+            (session, remote) = connect();
+            let (rm, path, dir) = (remote.clone(), source.to_owned(), local.clone());
+            let started = Instant::now();
+            let saved = sftp::spawn(async move { rm.download(&path, &dir, &Progress::default()).await })
+                .await.unwrap().unwrap();
+            assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+            eprintln!("SFTP 2 MiB over 50 ms one-way, 1 MiB/s after recovery: {:?}", started.elapsed());
+            std::fs::remove_file(saved).unwrap();
+        }
+    });
+}
+
 fn noise(len: usize, seed: u64) -> Vec<u8> {
     let mut x = seed | 1;
     let mut out = Vec::with_capacity(len + 8);
@@ -753,6 +908,191 @@ fn assert_same_tree(a: &std::path::Path, b: &std::path::Path) {
             assert!(same_file(&x, &y), "same bytes: {}", rel.display());
         }
     }
+}
+
+/// Retry across SSH connections over a slow link and compare with a full download.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_sftp_resume_after_disconnect() {
+    use komando::sftp::{self, DownloadRetry, PARTIAL_SUFFIX, Progress};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let Some(sshd) = LocalSshd::start("sftp-resume", 5) else { return };
+    let link = DelayProxy::start(sshd.port, Duration::from_millis(25), Some(1024 * 1024));
+    let connect = || {
+        let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+        let mut hop = sshd.hop("local", "127.0.0.1");
+        hop.port = link.port;
+        let mut r = sshd.connect(vec![hop], size);
+        r.settle();
+        r.text("echo resume-ready\r");
+        r.wait_text("resume-ready");
+        let answer = r.sink.open_sftp().expect("an SSH session opens SFTP");
+        let remote = futures::executor::block_on(answer).expect("reply").expect("SFTP starts");
+        (r, remote)
+    };
+
+    let source = sshd.dir.join("resume.bin");
+    let local = sshd.dir.join("downloads");
+    let len = 4 * 1024 * 1024;
+    std::fs::write(&source, noise(len, 17)).unwrap();
+    let path = source.to_string_lossy().to_string();
+    let retry = Arc::new(DownloadRetry::default());
+    let (r, remote) = connect();
+    let sink = r.sink.clone();
+    let (first_retry, first_path, first_dir) = (retry.clone(), path.clone(), local.clone());
+    futures::executor::block_on(sftp::spawn(async move {
+        let p = Arc::new(Progress::default());
+        let watched = p.clone();
+        let disconnect = async {
+            while watched.done.load(Ordering::Relaxed) < 3 * 1024 * 1024 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            sink.close();
+        };
+        let download = remote.download_with_retry(&first_path, &first_dir, &p, &first_retry);
+        tokio::pin!(download);
+        let err = tokio::select! {
+            result = &mut download => panic!("download ended before disconnect: {result:?}"),
+            () = disconnect => tokio::time::timeout(Duration::from_secs(10), download).await.expect("disconnect interrupts SFTP").unwrap_err(),
+        };
+        eprintln!("First SFTP attempt interrupted: {err}");
+    })).unwrap();
+    assert!(!local.join("resume.bin").exists());
+    let partial = local.join(format!("resume.bin{PARTIAL_SUFFIX}"));
+    let retained = std::fs::metadata(&partial).unwrap().len();
+    assert!((3 * 1024 * 1024..len as u64).contains(&retained));
+
+    let (_r, remote) = connect();
+    let fallback_dir = sshd.dir.join("full-retry");
+    futures::executor::block_on(sftp::spawn(async move {
+        let p = Progress::default();
+        let start = Instant::now();
+        let resumed = remote.download_with_retry(&path, &local, &p, &retry).await.unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(p.completed(), len as u64);
+        assert_eq!(p.done.load(Ordering::Relaxed), len as u64 - retained);
+        assert!(same_file(&resumed, &source));
+        assert!(!partial.exists());
+
+        let start = Instant::now();
+        let full = remote.download(&path, &fallback_dir, &p).await.unwrap();
+        let baseline = start.elapsed();
+        assert!(same_file(&full, &source));
+        eprintln!(
+            "SFTP retry, 25 ms one way / 1 MiB/s: full {len} bytes in {baseline:?}, resumed {} bytes + 8 KiB overlap in {elapsed:?}",
+            len as u64 - retained,
+        );
+    })).unwrap();
+}
+
+/// Time the Files tab's first listing and the two folder shapes against a local sshd.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_sftp_folder_downloads() {
+    use komando::sftp::{self, Progress};
+    use std::sync::atomic::Ordering;
+
+    let sshd = LocalSshd::start("sftp-folders", 8).expect("sshd and ssh-keygen");
+    let base = sshd.dir.join("server");
+    for (tree, mixed) in [("small", false), ("mixed", true)] {
+        for d in 0..20 {
+            let dir = base.join(tree).join(format!("dir{d:02}/nested"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..50 {
+                let i = d * 50 + f;
+                std::fs::write(dir.join(format!("file{f:03}")), noise(i * 37 % 8192, i as u64)).unwrap();
+            }
+        }
+        if mixed {
+            for i in 0..3 {
+                std::fs::write(base.join(tree).join(format!("big{i}")), noise(4 * 1024 * 1024, i)).unwrap();
+            }
+        }
+    }
+    for (i, (ms, rate)) in [(0, None), (25, None), (100, None), (25, Some(1024 * 1024))].into_iter().enumerate() {
+        let proxy = (ms > 0).then(|| DelayProxy::start(sshd.port, Duration::from_millis(ms), rate));
+        let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+        let mut hop = sshd.hop("local", "127.0.0.1");
+        if let Some(proxy) = &proxy {
+            hop.port = proxy.port;
+        }
+        let mut r = sshd.connect_target(vec![hop], size, true);
+        r.wait("sign-in", |r| r.hops.iter().any(|(_, step)| *step == HopStep::Done));
+        let start = Instant::now();
+        let answer = r.sink.open_sftp().unwrap();
+        let remote = futures::executor::block_on(answer).unwrap().unwrap();
+        let opened = start.elapsed();
+        let source = base.clone();
+        let local = sshd.dir.join(format!("local-{i}"));
+        futures::executor::block_on(sftp::spawn(async move {
+            let first = remote.list(&remote.home).await.unwrap();
+            assert_eq!(first.path, remote.home);
+            eprintln!("[SFTP {ms}ms, {rate:?} B/s] first listing {:?} (remote ready {opened:?})", start.elapsed());
+            for tree in ["small", "mixed"] {
+                let source = source.join(tree);
+                let p = Progress::default();
+                let start = Instant::now();
+                let downloaded = remote.download(source.to_str().unwrap(), &local, &p).await.unwrap();
+                eprintln!("[SFTP {ms}ms, {rate:?} B/s] {tree}: {:?}", start.elapsed());
+                assert_eq!(p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
+                assert_same_tree(&source, &downloaded);
+            }
+        })).unwrap();
+        r.sink.close();
+    }
+}
+
+/// Compare a single large selection with the former one-download-per-file dispatch path.
+/// `KOMANDO_MANY_FILES_LATENCY_MS` sets one-way latency, and `KOMANDO_MANY_FILES_BASELINE`
+/// runs the former dispatch. The default 5,000-file case can be sized with
+/// `KOMANDO_MANY_FILES_COUNT`.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_sftp_many_selected_files() {
+    use komando::sftp::{self, DownloadRequest};
+    use std::sync::Arc;
+
+    let ms = std::env::var("KOMANDO_MANY_FILES_LATENCY_MS").map_or(25, |value| value.parse::<u64>().unwrap());
+    let count = std::env::var("KOMANDO_MANY_FILES_COUNT").map_or(5_000, |value| value.parse::<usize>().unwrap());
+    let baseline = std::env::var_os("KOMANDO_MANY_FILES_BASELINE").is_some();
+    let sshd = LocalSshd::start("sftp-selection", 10).expect("sshd and ssh-keygen");
+    let source = sshd.dir.join("files");
+    std::fs::create_dir(&source).unwrap();
+    let len = |id| 1024 + id * 73 % (15 * 1024 + 1);
+    let requests: Vec<_> = (0..count).map(|id| {
+        let path = source.join(format!("file{id:05}"));
+        std::fs::write(&path, noise(len(id), id as u64)).unwrap();
+        DownloadRequest { id, path: path.to_str().unwrap().into(), progress: Arc::default(), retry: Arc::default() }
+    }).collect();
+    let proxy = (ms > 0).then(|| DelayProxy::start(sshd.port, Duration::from_millis(ms), None));
+    let mut hop = sshd.hop("local", "127.0.0.1");
+    if let Some(proxy) = proxy {
+        hop.port = proxy.port;
+    }
+    let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+    let mut r = sshd.connect_target(vec![hop], size, true);
+    r.wait("sign-in", |r| r.hops.iter().any(|(_, step)| *step == HopStep::Done));
+    let remote = futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap();
+    let local = sshd.dir.join("local");
+    futures::executor::block_on(sftp::spawn(async move {
+        let start = Instant::now();
+        let outcomes = if baseline {
+            futures::future::join_all(requests.iter().map(|request| async {
+                (request.id, remote.download(&request.path, &local, &request.progress).await)
+            })).await
+        } else {
+            futures::StreamExt::collect::<Vec<_>>(remote.download_many(&local, requests)).await
+        };
+        eprintln!("[SFTP {ms}ms, baseline={baseline}] selected {count}: {:?}", start.elapsed());
+        assert_eq!(outcomes.len(), count);
+        for (id, result) in outcomes {
+            let path = result.unwrap_or_else(|err| panic!("file {id}: {err}"));
+            assert_eq!(std::fs::read(path).unwrap(), noise(len(id), id as u64));
+        }
+    })).unwrap();
+    r.sink.close();
 }
 
 /// SFTP transfers under load against a throwaway sshd, directly, through a link with latency,
@@ -1060,4 +1400,56 @@ fn compat_many_projects_connections_and_downloads() {
         r.wait("connection to close", |r| r.ended);
     }
     eprintln!("mixed load complete, all 32 terminals and downloads verified: {:?}", start.elapsed());
+}
+
+/// Time one SFTP download on a fresh connection per link, including the final disk flush.
+#[test]
+#[ignore]
+fn compat_sftp_single_file_download() {
+    use komando::sftp::{self, Progress};
+    use std::io::Write as _;
+
+    let Some(sshd) = LocalSshd::start("sftp-single", 4) else { return };
+    let mib = 1024 * 1024;
+    let big = sshd.dir.join("big.bin");
+    let slow = sshd.dir.join("slow.bin");
+    for (path, size) in [(&big, 128), (&slow, 16)] {
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        for i in 0..size {
+            file.write_all(&noise(mib, i + 1)).unwrap();
+        }
+    }
+
+    for (ms, rate, size, source) in [
+        (0, None, 128, &big),
+        (25, None, 128, &big),
+        (25, Some(mib as u64), 16, &slow),
+        (100, None, 128, &big),
+    ] {
+        let proxy = (ms > 0).then(|| DelayProxy::start(sshd.port, Duration::from_millis(ms), rate));
+        let mut hop = sshd.hop("local", "127.0.0.1");
+        if let Some(proxy) = &proxy {
+            hop.port = proxy.port;
+        }
+        let size_grid = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+        let mut r = sshd.connect(vec![hop], size_grid);
+        r.settle();
+        r.text("echo download-ready\r");
+        r.wait_text("download-ready");
+        let answer = r.sink.open_sftp().expect("an SSH session opens SFTP");
+        let remote = futures::executor::block_on(answer).expect("reply").expect("SFTP starts");
+        let local = sshd.dir.join("downloads");
+        let path = source.to_string_lossy().into_owned();
+        let (got, elapsed) = futures::executor::block_on(sftp::spawn(async move {
+            let start = Instant::now();
+            let got = remote.download(&path, &local, &Progress::default()).await.unwrap();
+            (got, start.elapsed().as_secs_f64())
+        }))
+        .unwrap();
+        let link = if rate.is_some() { ", 1 MiB/s cap" } else { "" };
+        eprintln!("[{ms} ms one-way{link}] {size} MiB in {elapsed:.3} s ({:.2} MiB/s)", size as f64 / elapsed);
+        assert!(same_file(&got, source), "download is byte-identical");
+        std::fs::remove_file(got).unwrap();
+        r.sink.close();
+    }
 }

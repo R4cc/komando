@@ -6,6 +6,39 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-02
+
+### Added
+
+- **Resuming downloads**: retrying an SFTP or FTP download that was interrupted picks up from
+  what was already saved instead of starting over, as long as the file on the server hasn't
+  changed.
+- Downloads that fail because the connection dropped or stalled are retried automatically, up
+  to three times. **Transfers** counts down to the next attempt, and **Cancel** stops it.
+
+### Changed
+
+- Downloading many files at once is much faster over SFTP and FTP, most of all on distant
+  servers, and each file keeps its own progress and result in **Transfers**.
+- Folder downloads spend less time listing subfolders before they start.
+- The **Files** tab opens sooner on distant servers.
+- A slow download is no longer cut off while data is still arriving; one that has stopped is
+  reported after a minute without data, and a **Files** tab notices a lost connection sooner.
+- Large SFTP downloads use less memory when the server answers out of order.
+- Sorting a folder of thousands of files in **Files** is about three times faster.
+- The minimap keeps up with fast output with much less work on light themes.
+- Updated dependencies.
+
+### Fixed
+
+- FTP downloads from servers that announce an address they can't be reached at (behind NAT),
+  and FTPS downloads from servers that require the TLS session to be reused.
+- An FTP or FTPS file received in full is no longer thrown away when the server never sends its
+  final reply.
+- Downloading files with the same name into one folder at the same time no longer risks one
+  file replacing another.
+- Connecting to a VNC desktop no longer asks the server for the whole screen twice.
+
 ## [0.10.1] - 2026-12-02
 
 ### Added
@@ -27,6 +60,8 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- Sorting a folder of thousands of files in Files is about three times faster.
+- The minimap keeps up with fast output with much less work on light themes.
 - Updated dependencies.
 
 ### Fixed
@@ -224,6 +259,8 @@ All notable changes to Komando are listed here. The format follows
 - The app calls the machines you save "hosts" everywhere, including the start screen, the
   sidebar and the Tabby and MobaXterm import screens. A new first project is named "My hosts".
 - Error messages are worded the same way throughout ("Couldn't …").
+- Sorting a folder of thousands of files in Files is about three times faster.
+- The minimap keeps up with fast output with much less work on light themes.
 - Updated dependencies.
 
 ### Fixed
@@ -2610,7 +2647,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/R4cc/komando/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/R4cc/komando/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/R4cc/komando/compare/v0.9.11...v0.10.0
 [0.9.11]: https://github.com/R4cc/komando/compare/v0.9.10...v0.9.11

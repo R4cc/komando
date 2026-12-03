@@ -1,20 +1,21 @@
 name: CI
 
-# Commits that only touch docs or README screenshots can't break the build, so they skip CI.
-# None of these files are compiled into the app.
+# Commits that only touch docs, README images or Dependabot's settings can't break the build,
+# so they skip CI. None of these files are compiled into the app.
 on:
   push:
-    # Tagging a release must not repeat the branch's build and tests.
-    branches: ["**"]
-    paths-ignore:
+    # Other branches are checked by their pull request; a push to them as well would run the
+    # same commit twice. Tags are left out so tagging a release doesn't repeat the branch's run.
+    branches: [develop, main]
+    paths-ignore: &ignored
       - "**.md"
       - "docs/**"
       - "assets/screenshot-*.png"
+      - "assets/logo.png"
+      - "assets/logo-dark.png"
+      - ".github/dependabot.yml"
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
-      - "assets/screenshot-*.png"
+    paths-ignore: *ignored
 
 # Building and testing needs only to read the repository.
 permissions:
@@ -25,10 +26,17 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Whether this run saves its build caches: only pushes to develop do.
+  SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+
 jobs:
   windows:
     name: Build and test (Windows)
     runs-on: windows-latest
+    env:
+      SCCACHE_GHA_ENABLED: "on"
+      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && 'READ_WRITE' || 'READ_ONLY' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,14 +49,25 @@ jobs:
           # Part of the cache key. Change it when the cached profile changes: an exact key hit
           # never saves a new cache, so a stale one would be rebuilt from scratch every run.
           prefix-key: v2-ci
+          # Only develop saves: every branch and main can restore its caches, and saves from
+          # pull requests took up to a minute and a half each and crowded them out of storage.
+          save-if: ${{ env.SAVE_CACHE }}
+      # Vendored crates (vendor/) aren't in the cache above, which keeps only crates from
+      # crates.io, so without this they're compiled again on every run. sccache keys them by
+      # content instead.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.20.1
       # Compile Komando without optimization for quick feedback. Dependencies retain the dev
-      # profile's optimizations, and both commands share the same profile and cache.
-      - name: Build
-        run: cargo build --profile ci --locked --timings
+      # profile's optimizations.
+      #
       # The integration suites that need nothing but the test process: each runs its own SSH
       # server in process. agent.rs is Unix-only; the other tests/ suites are ignored
-      # benchmarks or open native windows.
-      - name: Test
+      # benchmarks or open native windows. Building them also builds the app itself, at the
+      # path packaging uses, so there is no separate build.
+      - name: Build and test
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --profile ci --locked --timings --lib --test sign_in --test forwards --test latency
       - name: Test update handoff
         shell: powershell
@@ -91,17 +110,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-ci
-      - name: Build
-        run: cargo build --profile ci --locked
+          save-if: ${{ env.SAVE_CACHE }}
       # Linux only: the Windows- and macOS-only code isn't linted. A lint that argues with a
-      # deliberate shape is allowed at that item, with the reason beside it.
+      # deliberate shape is allowed at that item, with the reason beside it. --all-targets
+      # includes the examples, which nothing else builds.
       - name: Clippy
         run: cargo clippy --profile ci --locked --all-targets -- -D warnings
-      # Nothing else builds the examples, so this keeps them from breaking unnoticed.
-      - name: Check examples
-        run: cargo check --profile ci --locked --examples
-      # As on Windows, plus the SSH Agent suite, which needs Unix sockets.
-      - name: Test
+      # As on Windows, plus the SSH Agent suite, which needs Unix sockets. This builds the app
+      # for the packaging steps below too.
+      - name: Build and test
         run: cargo test --profile ci --locked --lib --test sign_in --test agent --test forwards --test latency
       # Packaging is otherwise only exercised by a release.
       # The real notices are checked by the notices job; any file does for the package.
@@ -148,10 +165,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v2-ci
-      - name: Build
-        run: cargo build --profile ci --locked
+          save-if: ${{ env.SAVE_CACHE }}
       # The same suites as on Linux.
-      - name: Test
+      - name: Build and test
         run: cargo test --profile ci --locked --lib --test sign_in --test agent --test forwards --test latency
 
   # A crate whose license can't be listed would otherwise first fail the release.

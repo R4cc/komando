@@ -13,13 +13,14 @@
 //! each entry is and what the user may do with it, and with LIST otherwise, whose Unix or
 //! Windows `dir` style lines are read as well as they can be.
 
+mod download;
 pub mod tls;
 
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use suppaftp::list::{ListParser, PosixPexQuery};
@@ -30,21 +31,24 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use zeroize::Zeroizing;
 
 use super::{
-    Access, Allowed, Entry, ErrorKind, Kind, Listing, OpError, PARTIAL_SUFFIX, Progress, S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
+    Access, Allowed, DownloadMetadata, DownloadState, Entry, ErrorKind, Kind, Listing, OpError, PARTIAL_SUFFIX, Progress,
+    Revision, S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
     all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, is_within, join, join_rel,
-    local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, unread_error,
+    local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, unread_error, walk_download_dirs,
 };
+use download::{read_data, receive};
 pub use tls::Tls;
 
 /// A control connection, plain or secured: the same type either way.
 pub type Stream = suppaftp::tokio::AsyncRustlsFtpStream;
+type DataStream = suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>;
 
 /// The most connections kept to one server: one to browse with while transfers use the rest.
-const MAX_CONNECTIONS: usize = 4;
+pub(super) const MAX_CONNECTIONS: usize = 4;
 /// How long reaching the server may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long the server may take to answer a command, or to send or take the next part of a
-/// file or listing.
+/// How long the server may take to answer a command, including setup and completion of
+/// a data connection.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// A connection idle for longer is checked (NOOP) before it is used again: servers close idle
 /// connections after a while, many after a few minutes, some sooner.
@@ -78,6 +82,8 @@ pub struct Login {
 pub enum Refusal {
     /// The server couldn't be reached, or stopped answering.
     Unreachable(String),
+    /// The server turned away a control connection with FTP 421.
+    Busy(String),
     /// Its certificate is neither vouched for by an authority nor the one trusted for it.
     Untrusted(tokio_rustls::rustls::pki_types::CertificateDer<'static>),
     /// It doesn't offer TLS: its answer to `AUTH TLS`.
@@ -90,7 +96,7 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::Unreachable(why) | Refusal::Other(why) => f.write_str(why),
+            Refusal::Unreachable(why) | Refusal::Busy(why) | Refusal::Other(why) => f.write_str(why),
             Refusal::Untrusted(_) => f.write_str("The server's certificate isn't trusted."),
             Refusal::NoTls(said) => write!(f, "The server doesn't offer TLS ({said})."),
             Refusal::SignIn(said) => write!(f, "Sign-in refused: {said}"),
@@ -100,26 +106,29 @@ impl std::fmt::Display for Refusal {
 
 /// Open a connection to `server`, secured with TLS before anything else is sent when it has
 /// TLS, not yet signed in. Data connections go to the address the control connection reached
-/// (PASV's own address is often a private one behind NAT), with EPSV over IPv6.
+/// (PASV's own address is often a private one behind NAT).
 pub async fn connect(server: &Server) -> Result<Stream, Refusal> {
     let at = server.at();
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, crate::session::ssh::open_tcp(&server.address, server.port))
         .await
         .map_err(|_| Refusal::Unreachable(format!("{}{at}", crate::session::TIMED_OUT)))?
         .map_err(|err| Refusal::Unreachable(format!("Couldn't connect to {at}: {err}")))?;
-    let ipv6 = tcp.peer_addr().is_ok_and(|addr| addr.is_ipv6());
+    let ipv6 = tcp.peer_addr().is_ok_and(|addr| addr.ip().to_canonical().is_ipv6());
     let greeted = tokio::time::timeout(COMMAND_TIMEOUT, Stream::connect_with_stream(tcp))
         .await
         .map_err(|_| Refusal::Unreachable(format!("{at} accepted the connection but didn't answer as an FTP server.")))?;
     let stream = match greeted {
         Ok(stream) => stream,
-        Err(FtpError::UnexpectedResponse(reply)) => return Err(Refusal::Other(format!("The server turned the connection away: {}", reply_text(&reply)))),
+        Err(FtpError::UnexpectedResponse(reply)) => {
+            let why = format!("The server turned the connection away: {}", reply_text(&reply));
+            return Err(if reply.status == Status::NotAvailable { Refusal::Busy(why) } else { Refusal::Other(why) });
+        }
         Err(err) => return Err(Refusal::Unreachable(format!("Couldn't connect to {at}: {}", describe(&err)))),
     };
     let mut stream = match &server.tls {
         None => stream,
         Some(tls) => {
-            let connector = AsyncRustlsConnector::from(tls.connector.clone());
+            let connector = AsyncRustlsConnector::from(tls.connector());
             let secured = tokio::time::timeout(COMMAND_TIMEOUT, stream.into_secure(connector, &server.address))
                 .await
                 .map_err(|_| Refusal::Unreachable("The server stopped answering while starting TLS.".into()))?;
@@ -131,6 +140,7 @@ pub async fn connect(server: &Server) -> Result<Stream, Refusal> {
                     }
                     return Err(match err {
                         FtpError::UnexpectedResponse(reply) => Refusal::NoTls(reply_text(&reply)),
+                        FtpError::SecureError(why) if tls_transport_error(&why) => Refusal::Unreachable(format!("TLS failed: {why}")),
                         FtpError::SecureError(why) => Refusal::Other(format!("TLS failed: {why}")),
                         err => Refusal::Unreachable(format!("The connection dropped while starting TLS: {}", describe(&err))),
                     });
@@ -152,6 +162,7 @@ pub async fn sign_in(stream: &mut Stream, login: &Login, features: &Features) ->
     match signed_in {
         Ok(()) => {}
         Err(FtpError::UnexpectedResponse(reply)) if reply.status == Status::NotLoggedIn => return Err(Refusal::SignIn(reply_text(&reply))),
+        Err(FtpError::UnexpectedResponse(reply)) if reply.status == Status::NotAvailable => return Err(Refusal::Busy(reply_text(&reply))),
         Err(FtpError::UnexpectedResponse(reply)) => return Err(Refusal::Other(format!("The server refused the sign-in: {}", reply_text(&reply)))),
         Err(err) => return Err(Refusal::Unreachable(format!("The connection dropped while signing in: {}", describe(&err)))),
     }
@@ -204,6 +215,8 @@ pub struct Ftp {
     open: AtomicUsize,
     /// See [`DASH_A_UNKNOWN`].
     dash_a: AtomicU8,
+    /// Downloads on this IPv4 server needed PASV instead of EPSV.
+    pasv_downloads: AtomicBool,
     /// Remote paths an upload is writing to right now.
     uploading: Mutex<HashSet<String>>,
 }
@@ -253,10 +266,21 @@ impl Conn<'_> {
     fn settle<T>(&mut self, result: FtpResult<T>) -> FtpResult<T> {
         self.keep = match &result {
             Ok(_) => true,
-            Err(FtpError::UnexpectedResponse(reply)) => reply.status != Status::NotAvailable,
+            Err(FtpError::UnexpectedResponse(reply)) => !matches!(
+                reply.status,
+                Status::NotAvailable | Status::CannotOpenDataConnection | Status::TransferAborted
+            ),
             Err(_) => false,
         };
         result
+    }
+
+    fn settle_download<T>(&mut self, result: FtpResult<T>, remote: &str) -> Result<T, OpError> {
+        let input = self.settle(result).map_err(|err| ftp_error(err).at(remote))?;
+        // A canceled data stream may leave a final reply unread on the control connection.
+        // Only a completed transfer puts it back into the pool.
+        self.keep = false;
+        Ok(input)
     }
 }
 
@@ -284,6 +308,8 @@ struct Raw {
     seen: Seen,
     size: Option<u64>,
     mtime: Option<u32>,
+    /// Exact time from MLST, as opposed to a display time inferred from LIST.
+    modified: Option<chrono::NaiveDateTime>,
     /// Permission bits, without the type.
     mode: Option<u32>,
     uid: Option<u32>,
@@ -304,6 +330,7 @@ impl Ftp {
             permits: tokio::sync::Semaphore::new(MAX_CONNECTIONS),
             open: AtomicUsize::new(1),
             dash_a: AtomicU8::new(DASH_A_UNKNOWN),
+            pasv_downloads: AtomicBool::new(false),
             uploading: Mutex::default(),
         }
     }
@@ -328,7 +355,7 @@ impl Ftp {
                 }
                 // The server allows fewer connections than Komando would open: one fewer from
                 // now on, and this waits for one of those in use.
-                Err(Refusal::Other(_) | Refusal::Unreachable(_)) if self.open.load(Ordering::Relaxed) > 0 => {
+                Err(Refusal::Busy(_)) if self.open.load(Ordering::Relaxed) > 0 => {
                     log::info!("{}: using one fewer FTP connection", self.server.at());
                     permit.forget();
                 }
@@ -369,8 +396,10 @@ impl Ftp {
         }
         // Without MLST: a folder if CWD goes in, else whatever its folder's listing says.
         let result = timed(c.cwd(path)).await;
-        if c.settle(result).is_ok() {
-            return Ok(Some(Raw::unknown(file_name(path), Seen::Dir)));
+        match c.settle(result) {
+            Ok(()) => return Ok(Some(Raw::unknown(file_name(path), Seen::Dir))),
+            Err(err) if !c.keep => return Err(ftp_error(err).at(path)),
+            Err(_) => {}
         }
         let Some(dir) = parent(path) else { return Ok(Some(Raw::unknown("/", Seen::Dir))) };
         let name = file_name(path);
@@ -403,9 +432,14 @@ impl Ftp {
         c.settle(result).map_err(|err| ftp_error(err).at(path))?;
         let result = timed(c.pwd()).await;
         let dir = c.settle(result).ok().filter(|dir| dir.starts_with('/')).unwrap_or_else(|| path.to_string());
+        let (entries, access) = self.list_current_on(c, &dir).await?;
+        Ok((dir, entries, access))
+    }
+
+    async fn list_current_on(&self, c: &mut Conn<'_>, dir: &str) -> Result<(Vec<Raw>, Access), OpError> {
         if self.features.mlsd {
             let result = timed(c.mlsd(None)).await;
-            let lines = c.settle(result).map_err(|err| ftp_error(err).at(&dir))?;
+            let lines = c.settle(result).map_err(|err| ftp_error(err).at(dir))?;
             let mut access = Access::UNKNOWN;
             let mut entries = vec![];
             for line in &lines {
@@ -417,10 +451,10 @@ impl Ftp {
                     }
                 }
             }
-            return Ok((dir, entries, access));
+            return Ok((entries, access));
         }
-        let lines = self.list_lines(c, &dir).await?;
-        Ok((dir, lines.iter().filter_map(|line| parse_list_line(line)).collect(), Access::UNKNOWN))
+        let lines = self.list_lines(c, dir).await?;
+        Ok((lines.iter().filter_map(|line| parse_list_line(line)).collect(), Access::UNKNOWN))
     }
 
     /// LIST of the current folder, `LIST -a` where the server takes it: many Unix servers
@@ -630,12 +664,26 @@ impl Ftp {
 
     /// Download a file or folder into `local_dir` (see `Sftp::download`).
     pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
+        let mut state = DownloadState::default();
+        progress.start_at(0);
+        let result = self.download_attempt(remote_path, local_dir, progress, &mut state).await;
+        state.after(&result, progress).await;
+        result
+    }
+
+    pub(super) async fn download_attempt(
+        &self, remote_path: &str, local_dir: &Path, progress: &Progress, state: &mut DownloadState,
+    ) -> Result<PathBuf, OpError> {
+        // A pooled connection may have been left in any directory by its last operation.
+        let absolute = (!remote_path.starts_with('/')).then(|| join(&self.home, remote_path));
+        let remote_path = absolute.as_deref().unwrap_or(remote_path);
         let mut c = self.conn().await?;
         let raw = self.stat_on(&mut c, remote_path).await?.ok_or_else(|| OpError::not_found().at(remote_path))?;
-        let name = local_file_name(file_name(remote_path));
         match raw.seen {
             Seen::Dir => {
                 drop(c);
+                state.discard().await;
+                let name = local_file_name(file_name(remote_path));
                 return self.download_dir(remote_path, local_dir, &name, progress).await;
             }
             Seen::Other => {
@@ -643,67 +691,154 @@ impl Ftp {
             }
             Seen::File | Seen::Link => {}
         }
-        progress.total.store(raw.size.unwrap_or(0), Ordering::Relaxed);
-        // Opened on the server before anything is created here: no access, no file.
-        let result = timed(c.retr_as_stream(remote_path)).await;
-        let input = c.settle(result).map_err(|err| ftp_error(err).at(remote_path))?;
-        tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
-        let (target, partial, output) = reserve_local(local_dir, &name, false).await?;
-        let result = async {
-            let mut output = output.expect("a file was reserved");
-            receive(&mut c, input, &mut output, remote_path, &partial, progress).await?;
-            // A failed last write is only told by flush: sync_all would publish a short file.
-            output.flush().await.map_err(|e| OpError::local(&e, &partial))?;
-            output.sync_all().await.map_err(|e| OpError::local(&e, &partial))?;
-            drop(output);
-            set_local_mode(&partial, raw.mode).await;
-            finish_local(&partial, &target).await
-        }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(&partial).await;
-        }
+        let info = DownloadMetadata { size: raw.size, mode: raw.mode };
+        self.download_file(c, remote_path, local_dir, progress, info, Some(&raw), state).await
+    }
+
+    /// A file of a large selection, with what the folder's listing said of it: no STAT, SIZE
+    /// or MDTM of its own. A first attempt keeps no partial file; a retry of it goes through
+    /// `download_attempt`, which can resume.
+    pub(super) async fn download_listed_file(
+        &self, remote_path: &str, local_dir: &Path, progress: &Progress, info: DownloadMetadata,
+    ) -> Result<PathBuf, OpError> {
+        let c = self.conn().await?;
+        let mut state = DownloadState::default();
+        progress.start_at(0);
+        let result = self.download_file(c, remote_path, local_dir, progress, info, None, &mut state).await;
+        state.after(&result, progress).await;
         result
     }
 
-    async fn download_dir(&self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress) -> Result<PathBuf, OpError> {
-        // Walk first: an unreadable folder fails before anything is written, and the progress
-        // bar knows the total. Links to folders are skipped (they can loop).
-        let mut files: Vec<(String, u64)> = vec![];
-        let mut modes = std::collections::HashMap::new();
-        let mut dirs = vec![String::new()];
+    /// `raw`: the file's own STAT, for the revision a resume is checked against. Without it
+    /// (a listed file) SIZE isn't asked either, and the listing's size only shows progress.
+    #[allow(clippy::too_many_arguments)]
+    async fn download_file(
+        &self, mut c: Conn<'_>, remote_path: &str, local_dir: &Path, progress: &Progress, info: DownloadMetadata,
+        raw: Option<&Raw>, state: &mut DownloadState,
+    ) -> Result<PathBuf, OpError> {
+        progress.check()?;
+        let name = local_file_name(file_name(remote_path));
+        let revision = match raw {
+            Some(raw) if state.keep => Self::download_revision(&mut c, remote_path, raw).await?,
+            _ => None,
+        };
+        // SIZE describes a binary transfer's actual bytes; listing sizes may be estimates.
+        let size = match (&revision, raw) {
+            (Some(revision), _) => Some(revision.size),
+            (None, Some(_)) => c.download_size(remote_path).await?,
+            (None, None) => None,
+        };
+        progress.total.store(size.or(info.size).unwrap_or(0), Ordering::Relaxed);
+        let keep = state.keep;
+        if let Some(partial) = state.reusable(local_dir, "ftp", remote_path, revision.as_ref())
+            && let Some(size) = size
+            && let Some((start, overlap)) = partial.overlap(true).await?
+            && let Ok(start) = usize::try_from(start)
         {
-            let mut c = self.conn().await?;
-            let mut queue = vec![String::new()];
-            while let Some(rel) = queue.pop() {
-                progress.check()?;
-                let dir = if rel.is_empty() { remote_path.to_string() } else { join(remote_path, &rel) };
-                let (_, raws, _) = self.list_on(&mut c, &dir).await?;
-                for mut raw in raws {
-                    let child_rel = if rel.is_empty() { raw.name.clone() } else { format!("{rel}/{}", raw.name) };
-                    if raw.seen == Seen::Link {
-                        raw.seen = match self.follow_on(&mut c, &join(&dir, &raw.name)).await? {
-                            Seen::Dir => continue,
-                            seen => seen,
-                        };
-                    }
-                    match raw.seen {
-                        Seen::Dir => {
-                            dirs.push(child_rel.clone());
-                            queue.push(child_rel);
+            let offset = partial.length;
+            match c.start_download_raw(remote_path, start).await {
+                Ok(mut input) => {
+                    if ftp_overlap(&mut input, &overlap, remote_path, progress).await? {
+                        partial.position(offset).await?;
+                        progress.start_at(offset);
+                        let (output, local) = partial.writer();
+                        let result = receive(&mut c, input, output, remote_path, local, progress, Some(size), true).await;
+                        if matches!(result, Ok(true)) {
+                            // The connection is free for the next file while this one syncs.
+                            drop(c);
+                            return state.finish(info.mode, progress).await;
                         }
-                        Seen::File => {
-                            if let Some(mode) = raw.mode {
-                                modes.insert(child_rel.clone(), mode);
-                            }
-                            files.push((child_rel, raw.size.unwrap_or(0)));
-                        }
-                        Seen::Link | Seen::Other => {}
+                        // Until RETR ends at the expected size, a matching overlap could be a
+                        // coincidence on a server that ignored REST. Keep the known prefix only.
+                        partial.position(offset).await?;
+                        progress.start_at(offset);
+                        result?;
                     }
                 }
+                // REST refused, or RETR from there: download it all instead.
+                Err(FtpError::UnexpectedResponse(reply)) if reply.status != Status::NotAvailable => {}
+                Err(e) => return Err(ftp_error(e).at(remote_path)),
             }
+            // Some servers retain the restart marker when a resumed RETR fails. Use a
+            // clean control connection before requesting a fresh transfer.
+            c.keep = false;
+            drop(c);
+            c = self.conn().await?;
+            progress.start_at(0);
         }
-        dirs.sort_by_key(|rel| depth(rel));
+        // Opened on the server before anything is created here: no access, no file.
+        let input = c.start_download(remote_path, 0).await?;
+        let partial = state.reserve(local_dir, &name, "ftp", remote_path, revision).await?;
+        let (output, local) = partial.writer();
+        let result = receive(&mut c, input, output, remote_path, local, progress, size, false).await;
+        if keep && result.as_ref().is_err_and(|e| !matches!(e.kind, ErrorKind::Canceled | ErrorKind::Local)) {
+            partial.checkpoint(progress).await?;
+        }
+        result?;
+        if size.is_some_and(|size| progress.completed() < size) {
+            partial.checkpoint(progress).await?;
+            return Err(OpError::new(ErrorKind::Connection, "The file ended before its reported size").at(remote_path));
+        }
+        drop(c);
+        state.finish(info.mode, progress).await
+    }
+
+    /// LIST's times may be rounded or inferred. Ask for the file's actual size and
+    /// modification time when they weren't both supplied by MLST.
+    async fn download_revision(c: &mut Conn<'_>, path: &str, raw: &Raw) -> Result<Option<Revision>, OpError> {
+        let (size, modified) = if let (Some(size), Some(modified)) = (raw.size, raw.modified) {
+            (size, modified)
+        } else {
+            let size = timed(c.size(path)).await;
+            let Some(size) = revision_fact(c, size, path)? else { return Ok(None) };
+            // The library's MDTM method drops fractional seconds, which are useful for
+            // telling two versions of the same size apart.
+            let modified = timed(c.custom_command(format!("MDTM {path}"), &[Status::File])).await;
+            let Some(reply) = revision_fact(c, modified, path)? else { return Ok(None) };
+            let Some(modified) = ftp_time(&reply_text(&reply)) else { return Ok(None) };
+            (size as u64, modified)
+        };
+        let modified = modified.and_utc();
+        Ok(Some(Revision { size, modified: (modified.timestamp(), modified.timestamp_subsec_nanos()) }))
+    }
+
+    async fn download_dir(&self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress) -> Result<PathBuf, OpError> {
+        // Walk first: an unreadable folder fails before anything is written, and the
+        // progress bar knows the total. Each listing holds one pool connection at a time.
+        let (dirs, raws) = walk_download_dirs(progress, MAX_CONNECTIONS, |rel| async move {
+            let mut c = self.conn().await?;
+            let dir = if rel.is_empty() { remote_path.to_string() } else { join(remote_path, &rel) };
+            let result = timed(c.cwd(dir.as_str())).await;
+            c.settle(result).map_err(|err| ftp_error(err).at(&dir))?;
+            // PWD is only needed to show the resolved path in the File Browser. Every
+            // job here uses an absolute path, even when the previous listing followed a link.
+            let (raws, _) = self.list_current_on(&mut c, &dir).await?;
+            let mut children = Vec::with_capacity(raws.len());
+            for mut raw in raws {
+                progress.check()?;
+                let child = join(&rel, &raw.name);
+                if raw.seen == Seen::Link {
+                    raw.seen = match self.follow_on(&mut c, &join(&dir, &raw.name)).await? {
+                        Seen::Dir => continue,
+                        seen => seen,
+                    };
+                }
+                match raw.seen {
+                    Seen::Dir => children.push((child, None)),
+                    Seen::File => children.push((child, Some((raw.size.unwrap_or(0), raw.mode)))),
+                    Seen::Link | Seen::Other => {}
+                }
+            }
+            Ok(children)
+        }).await?;
+        let mut files = Vec::with_capacity(raws.len());
+        let mut modes = std::collections::HashMap::new();
+        for (rel, (size, mode)) in raws {
+            if let Some(mode) = mode {
+                modes.insert(rel.clone(), mode);
+            }
+            files.push((rel, size));
+        }
         // Sizes as the server says: added up without overflowing.
         progress.total.store(files.iter().fold(0u64, |sum, (_, size)| sum.saturating_add(*size)), Ordering::Relaxed);
         tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
@@ -712,24 +847,23 @@ impl Ftp {
         let result = async {
             create_download_dirs(&partial, &local_dirs).await?;
             let (partial, modes) = (&partial, &modes);
-            let jobs: Vec<_> = local_files
-                .iter()
+            let jobs = local_files
+                .into_iter()
                 .map(|(rel, local_rel, _)| async move {
                     let mut c = self.conn().await?;
                     progress.check()?;
-                    let remote = join(remote_path, rel);
-                    let local = join_rel(partial, local_rel);
-                    let result = timed(c.retr_as_stream(remote.as_str())).await;
-                    let input = c.settle(result).map_err(|err| ftp_error(err).at(&remote))?;
+                    let remote = join(remote_path, &rel);
+                    let local = join_rel(partial, &local_rel);
+                    let input = c.start_download(&remote, 0).await?;
                     let mut output = create_download_file(&local).await?;
-                    receive(&mut c, input, &mut output, &remote, &local, progress).await?;
+                    receive(&mut c, input, &mut output, &remote, &local, progress, None, false).await?;
+                    drop(c);
                     output.flush().await.map_err(|e| OpError::local(&e, &local))?;
                     drop(output);
-                    set_local_mode(&local, modes.get(rel).copied()).await;
+                    set_local_mode(&local, modes.get(&rel).copied()).await;
                     Ok(())
-                })
-                .collect();
-            all(jobs, MAX_CONNECTIONS).await?;
+                });
+            all(jobs, MAX_CONNECTIONS * 2).await?;
             finish_local(partial, &target).await
         }
         .await;
@@ -826,33 +960,28 @@ impl Ftp {
     }
 }
 
-/// Copy a download's data into `output`, then read the server's word that it was all sent.
-async fn receive(
-    c: &mut Conn<'_>,
-    mut input: suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>,
-    output: &mut tokio::fs::File,
-    remote: &str,
-    local: &Path,
-    progress: &Progress,
-) -> Result<(), OpError> {
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        // Canceled or failed: suppaftp reads the server's reply to the transfer cut short
-        // before the connection's next command.
-        progress.check()?;
-        let read = tokio::time::timeout(COMMAND_TIMEOUT, input.read(&mut buf))
-            .await
-            .map_err(|_| OpError::new(ErrorKind::Connection, "The server stopped responding"))?;
-        let n = read.map_err(|err| ftp_error(FtpError::ConnectionError(err)).at(remote))?;
-        if n == 0 {
-            break;
-        }
-        output.write_all(&buf[..n]).await.map_err(|e| OpError::local(&e, local))?;
-        progress.add(n as u64);
+fn revision_fact<T>(c: &mut Conn<'_>, result: FtpResult<T>, path: &str) -> Result<Option<T>, OpError> {
+    match c.settle(result) {
+        Ok(value) => Ok(Some(value)),
+        Err(FtpError::UnexpectedResponse(reply)) if reply.status != Status::NotAvailable => Ok(None),
+        Err(FtpError::BadResponse) => Ok(None),
+        Err(e) => Err(ftp_error(e).at(path)),
     }
-    let result = timed(input.finish()).await;
-    c.settle(result).map_err(|err| ftp_error(err).at(remote))
 }
+
+async fn ftp_overlap(input: &mut DataStream, expected: &[u8], remote: &str, progress: &Progress) -> Result<bool, OpError> {
+    let mut buf = vec![0; expected.len()];
+    let mut remaining = expected;
+    while !remaining.is_empty() {
+        let n = read_data(input, &mut buf[..remaining.len()], remote, progress).await?;
+        if n == 0 || !remaining.starts_with(&buf[..n]) {
+            return Ok(false);
+        }
+        remaining = &remaining[n..];
+    }
+    Ok(true)
+}
+
 
 /// Send an upload's data from `input`, then read the server's word that it has it all.
 async fn send(
@@ -920,7 +1049,7 @@ fn reply_error(reply: &suppaftp::types::Response) -> OpError {
             }
         }
         Status::ExceededStorage | Status::RequestedActionNotTaken => OpError::new(ErrorKind::Other, "No space left on the server"),
-        Status::NotAvailable => OpError::new(ErrorKind::Connection, text),
+        Status::NotAvailable | Status::CannotOpenDataConnection | Status::TransferAborted => OpError::new(ErrorKind::Connection, text),
         Status::BadCommand | Status::NotImplemented | Status::NotImplementedParameter | Status::CommandNotImplemented => {
             OpError::new(ErrorKind::Unsupported, "The server doesn't support this")
         }
@@ -936,17 +1065,29 @@ fn ftp_error(err: FtpError) -> OpError {
             OpError::new(ErrorKind::Connection, "The server stopped responding")
         }
         FtpError::ConnectionError(_) => OpError::connection(),
-        FtpError::SecureError(why) => OpError::new(ErrorKind::Connection, format!("TLS failed: {why}")),
+        FtpError::DataConnectionAlreadyOpen => OpError::new(ErrorKind::Connection, err.to_string()),
+        FtpError::SecureError(why) => {
+            let kind = if tls_transport_error(&why) { ErrorKind::Connection } else { ErrorKind::Other };
+            OpError::new(kind, format!("TLS failed: {why}"))
+        }
         err => OpError::new(ErrorKind::Other, describe(&err)),
     }
 }
 
 fn refusal_error(refusal: Refusal) -> OpError {
     match refusal {
-        Refusal::Unreachable(why) => OpError::new(ErrorKind::Connection, why),
-        Refusal::Untrusted(_) => OpError::new(ErrorKind::Connection, "The server's certificate changed. Reconnect to check it."),
+        Refusal::Unreachable(why) | Refusal::Busy(why) => OpError::new(ErrorKind::Connection, why),
+        Refusal::Untrusted(_) => OpError::new(ErrorKind::Other, "The server's certificate changed. Reconnect to check it."),
         refusal => OpError::new(ErrorKind::Other, refusal.to_string()),
     }
+}
+
+/// suppaftp stringifies TLS handshake I/O errors. Match transport failures that are
+/// distinguishable from a rejected certificate or other TLS protocol error.
+fn tls_transport_error(why: &str) -> bool {
+    let why = why.to_ascii_lowercase();
+    ["connection reset", "connection aborted", "broken pipe", "timed out", "tls handshake eof", "unexpected end of file"]
+        .iter().any(|message| why.contains(message))
 }
 
 /// An error worded for the user.
@@ -963,7 +1104,7 @@ fn describe(err: &FtpError) -> String {
 
 impl Raw {
     fn unknown(name: &str, seen: Seen) -> Self {
-        Self { name: name.to_string(), seen, size: None, mtime: None, mode: None, uid: None, gid: None, access: Access::UNKNOWN }
+        Self { name: name.to_string(), seen, size: None, mtime: None, modified: None, mode: None, uid: None, gid: None, access: Access::UNKNOWN }
     }
 
     /// The entry in folder `dir`; `link`: it was listed as a symlink, now followed.
@@ -1004,7 +1145,7 @@ struct Facts {
     name: String,
     kind: Option<String>,
     size: Option<u64>,
-    mtime: Option<u32>,
+    modified: Option<chrono::NaiveDateTime>,
     perm: Option<String>,
     mode: Option<u32>,
     uid: Option<u32>,
@@ -1025,7 +1166,7 @@ fn mlsx_facts(line: &str) -> Option<Facts> {
         match key.to_ascii_lowercase().as_str() {
             "type" => out.kind = Some(value.to_ascii_lowercase()),
             "size" | "sizd" => out.size = value.parse().ok(),
-            "modify" => out.mtime = mlsx_time(value),
+            "modify" => out.modified = ftp_time(value),
             "perm" => out.perm = Some(value.to_ascii_lowercase()),
             "unix.mode" => out.mode = u32::from_str_radix(value, 8).ok().map(|m| m & 0o7777),
             "unix.uid" | "unix.owner" => out.uid = value.parse().ok().or(out.uid),
@@ -1083,7 +1224,8 @@ impl Facts {
             name: self.name.clone(),
             seen,
             size: self.size,
-            mtime: self.mtime,
+            mtime: self.modified.and_then(|time| u32::try_from(time.and_utc().timestamp()).ok()),
+            modified: self.modified.filter(|_| self.seen() == Some(Seen::File)),
             mode: self.mode,
             uid: self.uid,
             gid: self.gid,
@@ -1092,11 +1234,9 @@ impl Facts {
     }
 }
 
-/// MLSx time: `YYYYMMDDHHMMSS[.sss]`, in UTC.
-fn mlsx_time(value: &str) -> Option<u32> {
-    let whole = value.split('.').next()?;
-    let time = chrono::NaiveDateTime::parse_from_str(whole, "%Y%m%d%H%M%S").ok()?;
-    u32::try_from(time.and_utc().timestamp()).ok()
+/// MLST and MDTM both report UTC time, with optional fractional seconds.
+fn ftp_time(value: &str) -> Option<chrono::NaiveDateTime> {
+    chrono::NaiveDateTime::parse_from_str(value, "%Y%m%d%H%M%S%.f").ok()
 }
 
 /// One line of a LIST, in the Unix `ls -l` style or the Windows `dir` style. `None` for lines
@@ -1121,7 +1261,7 @@ fn parse_list_line(line: &str) -> Option<Raw> {
         for (shift, who) in [(6, PosixPexQuery::Owner), (3, PosixPexQuery::Group), (0, PosixPexQuery::Others)] {
             mode |= (u32::from(file.can_read(who)) << 2 | u32::from(file.can_write(who)) << 1 | u32::from(file.can_execute(who))) << shift;
         }
-        return Some(Raw { name, seen, size: Some(file.size() as u64), mtime: list_time(file.modified()), mode: Some(mode), uid: file.uid(), gid: file.gid(), access: Access::UNKNOWN });
+        return Some(Raw { name, seen, size: Some(file.size() as u64), mtime: list_time(file.modified()), mode: Some(mode), uid: file.uid(), gid: file.gid(), access: Access::UNKNOWN, modified: None });
     }
     let file = ListParser::parse_dos(line).ok()?;
     let name = file.name().to_string();
@@ -1139,3 +1279,6 @@ fn list_time(time: std::time::SystemTime) -> Option<u32> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod failure_tests;

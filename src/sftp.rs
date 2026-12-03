@@ -5,20 +5,26 @@
 //! here runs on the SSH runtime; the UI awaits the handles [`spawn`] returns.
 //!
 //! Transfers never leave a misleading file behind. A download is written to a partial file
-//! next to its destination and only renamed into place once every byte has arrived; on any
-//! failure the partial file is removed. The remote file is opened before anything is created
-//! locally, so a permission error never produces an empty file. Uploads work the same way on
-//! the server, as do copies on the server.
+//! next to its destination and only renamed into place once every byte has arrived. A failed
+//! Transfer can keep a single file's partial until retry or dismissal. The remote file is
+//! opened before anything is created locally, so a permission error never produces an empty
+//! file. Uploads work the same way on the server, as do copies on the server.
 //!
 //! Downloads and uploads go through a second SFTP channel, issuing the reads and writes
 //! themselves so they can keep as much on its way as the link carries without a queue building
 //! up in front of the terminal's keystrokes or their echoes (see [`flow`]).
 
+mod download;
+mod download_watch;
 mod flow;
 pub mod ftp;
+#[cfg(test)]
+mod download_tests;
 
+pub use download::DownloadRetry;
+use download::{DownloadState, Revision};
 use std::future::Future;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -31,9 +37,11 @@ use russh::client::Handle;
 use russh_sftp::client::{RawSftpSession, SftpSession};
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::session::ssh::{self, Client};
+
+use download_watch::{ReceiveActivity, Watched};
 
 /// Suffix of files and folders still being transferred.
 pub const PARTIAL_SUFFIX: &str = ".komando-part";
@@ -54,9 +62,8 @@ const CHUNK: usize = 256 * 1024;
 const PIPELINE: usize = 16;
 /// The largest read or write request: OpenSSH's limit (256 KiB packets, less headers).
 const REQUEST_KIB: usize = 255;
-/// How long the server may take to answer one request. Generous, because a request waits
-/// behind everything in flight before it: up to [`BUDGET_KIB`], 32 s at 256 KiB/s. A dead
-/// connection is noticed sooner by the SSH keepalive.
+/// How long the server may take to answer commands and writes, or a request on the fallback
+/// channel. A request can wait behind up to [`BUDGET_KIB`] of data, 32 s at 256 KiB/s.
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 /// How long the server may take for each step of starting SFTP: opening the channel, starting
 /// SFTP on it, and opening the download channel.
@@ -167,9 +174,11 @@ impl OpError {
         }
         match err.kind() {
             std::io::ErrorKind::TimedOut => Self::new(ErrorKind::Connection, "The server stopped responding"),
-            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::UnexpectedEof => {
-                Self::connection()
-            }
+            std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::UnexpectedEof => Self::connection(),
             _ => Self::from_message(&err.to_string()),
         }
     }
@@ -196,6 +205,10 @@ impl From<SftpError> for OpError {
             },
             SftpError::Timeout => Self::new(ErrorKind::Connection, "The server stopped responding"),
             SftpError::IO(_) => Self::connection(),
+            // russh-sftp wakes in-flight requests by dropping their reply senders on EOF.
+            SftpError::UnexpectedBehavior(ref why) if matches!(why.as_str(), "session closed" | "sender dropped" | "SendError: channel closed") => {
+                Self::connection()
+            }
             SftpError::Limited(message) => Self::new(ErrorKind::Other, message),
             other => Self::new(ErrorKind::Other, other.to_string()),
         }
@@ -614,15 +627,54 @@ fn map_download_names(dirs: &[String], files: &[(String, u64)]) -> (Vec<String>,
 pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
+    /// Bytes already on disk at the start of this attempt. Speed counts only new bytes.
+    resumed: AtomicU64,
     pub cancel: AtomicBool,
     /// Files of this transfer waiting for other transfers on the connection to make room.
     pub waiting: AtomicUsize,
+    canceled: tokio::sync::Notify,
+}
+
+/// A selection download still reports progress and an outcome for each file or folder.
+pub struct DownloadRequest {
+    pub id: usize,
+    pub path: String,
+    pub progress: Arc<Progress>,
+    /// The Transfer's own retry state, so a file cut off here resumes when it is retried.
+    pub retry: Arc<DownloadRetry>,
+}
+
+#[derive(Clone, Copy)]
+struct DownloadMetadata {
+    size: Option<u64>,
+    mode: Option<u32>,
 }
 
 impl Progress {
+    pub fn completed(&self) -> u64 {
+        self.resumed.load(Ordering::Relaxed).saturating_add(self.done.load(Ordering::Relaxed))
+    }
+
+    fn start_at(&self, offset: u64) {
+        self.done.store(0, Ordering::Relaxed);
+        self.resumed.store(offset, Ordering::Relaxed);
+    }
+
     /// Stop here if the transfer was canceled.
     pub fn check(&self) -> Result<(), OpError> {
-        if self.cancel.load(Ordering::Relaxed) { Err(OpError::canceled()) } else { Ok(()) }
+        if self.cancel.load(Ordering::Acquire) { Err(OpError::canceled()) } else { Ok(()) }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+        self.canceled.notify_waiters();
+    }
+
+    async fn cancelled(&self) {
+        let notified = self.canceled.notified();
+        if self.check().is_ok() {
+            notified.await;
+        }
     }
 
     fn add(&self, n: u64) {
@@ -647,6 +699,25 @@ enum Backend {
 }
 
 impl Remote {
+    /// FTP opens a replacement control connection inside the pool when it needs one.
+    pub fn is_connected(&self) -> bool {
+        match &self.backend {
+            Backend::Sftp(sftp) => {
+                !sftp.handle.is_closed()
+                    && !sftp.receive_activity.is_closed()
+                    && sftp.paced.get().and_then(Option::as_ref).is_none_or(|channel| !channel.receive_activity.is_closed())
+            }
+            Backend::Ftp(_) => true,
+        }
+    }
+
+    pub(crate) fn transport_connected(&self) -> bool {
+        match &self.backend {
+            Backend::Sftp(sftp) => !sftp.handle.is_closed(),
+            Backend::Ftp(_) => true,
+        }
+    }
+
     /// SFTP on an SSH Session's connection.
     pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Remote> {
         let sftp = Sftp::open(handle).await?;
@@ -715,9 +786,103 @@ impl Remote {
 
     /// Download a file or folder into `local_dir`. Returns where it was saved.
     pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
-        match &self.backend {
-            Backend::Sftp(sftp) => sftp.download(remote_path, local_dir, progress).await,
-            Backend::Ftp(ftp) => ftp.download(remote_path, local_dir, progress).await,
+        self.download_attempt(remote_path, local_dir, progress, &mut DownloadState::default()).await
+    }
+
+    /// Download using the previous attempt's partial file when it still matches the remote.
+    /// Use one retry state for the lifetime of a Transfer, across connections and attempts.
+    pub async fn download_with_retry(
+        &self, remote_path: &str, local_dir: &Path, progress: &Progress, retry: &DownloadRetry,
+    ) -> Result<PathBuf, OpError> {
+        let mut state = retry.lock().await;
+        if let Err(e) = progress.check() {
+            state.discard().await;
+            return Err(e);
+        }
+        self.download_attempt(remote_path, local_dir, progress, &mut state).await
+    }
+
+    async fn download_attempt(
+        &self, remote_path: &str, local_dir: &Path, progress: &Progress, state: &mut DownloadState,
+    ) -> Result<PathBuf, OpError> {
+        progress.start_at(0);
+        let result = match &self.backend {
+            Backend::Sftp(sftp) => sftp.download_attempt(remote_path, local_dir, progress, state).await,
+            Backend::Ftp(ftp) => ftp.download_attempt(remote_path, local_dir, progress, state).await,
+        };
+        state.after(&result, progress).await;
+        result
+    }
+
+    /// Download a selection with bounded work in flight. One failed item leaves the rest running.
+    pub fn download_many<'a>(
+        &'a self,
+        local_dir: &'a Path,
+        requests: Vec<DownloadRequest>,
+    ) -> impl futures::Stream<Item = (usize, Result<PathBuf, OpError>)> + 'a {
+        let parallel = match &self.backend {
+            // Leave room to look up metadata while all file slots are busy.
+            Backend::Sftp(_) => PARALLEL * 2,
+            // A file can finish its local writes while its connection starts the next one.
+            Backend::Ftp(_) => ftp::MAX_CONNECTIONS * 2,
+        };
+        futures::stream::once(async move {
+            let files = self.list_download_selection(&requests).await;
+            // Every request waits for its turn here rather than in the stream's buffer, so
+            // one canceled behind thousands of others ends at once instead of on its turn.
+            let turns = Arc::new(tokio::sync::Semaphore::new(parallel));
+            futures::stream::iter(requests).map(move |request| {
+                let info = files.get(file_name(&request.path)).copied();
+                let turns = turns.clone();
+                async move {
+                    let turn = tokio::select! {
+                        turn = turns.acquire_owned() => turn.ok(),
+                        () = request.progress.cancelled() => None,
+                    };
+                    let result = match turn {
+                        Some(_turn) => self.download_selected(&request, local_dir, info).await,
+                        None => Err(OpError::canceled()),
+                    };
+                    (request.id, result)
+                }
+            }).buffer_unordered(usize::MAX)
+        }).flatten()
+    }
+
+    async fn list_download_selection(&self, requests: &[DownloadRequest]) -> HashMap<String, DownloadMetadata> {
+        // FTP returns a full listing in one data transfer, saving a command per sibling.
+        // SFTP reads one batch per round trip, so keep its pipelined per-path checks.
+        if !matches!(self.backend, Backend::Ftp(_)) {
+            return HashMap::new();
+        }
+        let Some(dir) = requests.first().filter(|_| requests.len() >= 8).and_then(|request| parent(&request.path)) else {
+            return HashMap::new();
+        };
+        let prefix = if dir == "/" { dir.clone() } else { format!("{dir}/") };
+        if dir.starts_with('/')
+            && requests.iter().all(|request| request.path.strip_prefix(&prefix).is_some_and(one_name))
+            && requests.iter().any(|request| request.progress.check().is_ok())
+            && let Ok(listing) = self.list(&dir).await
+        {
+            return listing.entries.into_iter().filter(|entry| entry.kind == Kind::File && !entry.link)
+                .map(|entry| (entry.name, DownloadMetadata { size: entry.size, mode: entry.mode }))
+                .collect();
+        }
+        HashMap::new()
+    }
+
+    async fn download_selected(
+        &self,
+        request: &DownloadRequest,
+        local_dir: &Path,
+        info: Option<DownloadMetadata>,
+    ) -> Result<PathBuf, OpError> {
+        let DownloadRequest { path, progress, retry, .. } = request;
+        progress.waiting.store(0, Ordering::Relaxed);
+        progress.check()?;
+        match (&self.backend, info) {
+            (Backend::Ftp(ftp), Some(info)) => ftp.download_listed_file(path, local_dir, progress, info).await,
+            _ => self.download_with_retry(path, local_dir, progress, retry).await,
         }
     }
 
@@ -733,6 +898,7 @@ impl Remote {
 /// An SFTP channel on a Session's connection, plus who is signed in.
 pub struct Sftp {
     sftp: SftpSession,
+    receive_activity: Arc<ReceiveActivity>,
     handle: Arc<Handle<Client>>,
     pub identity: Identity,
     /// The folder SFTP starts in (the user's home).
@@ -743,14 +909,14 @@ pub struct Sftp {
     budget: tokio::sync::Semaphore,
     /// Files the transfers on this connection may have open together.
     slots: tokio::sync::Semaphore,
-    /// The channel transfers read and write through; `None` if the server wouldn't open a
-    /// second one, and transfers then go through `sftp`.
-    paced: Option<PacedChannel>,
+    /// Opened by the first transfer. Cache a refusal so later transfers use `sftp` directly.
+    paced: Arc<tokio::sync::OnceCell<Option<PacedChannel>>>,
 }
 
 /// A second SFTP channel, for transfers whose reads and writes are paced by [`flow::Flow`].
 struct PacedChannel {
     raw: Arc<RawSftpSession>,
+    receive_activity: Arc<ReceiveActivity>,
     /// Downloads and uploads are paced apart: a link is often faster one way than the other,
     /// and each queues in its own direction.
     down: Arc<flow::Flow>,
@@ -764,8 +930,12 @@ impl PacedChannel {
     async fn open(handle: &Handle<Client>) -> Result<PacedChannel> {
         let channel = handle.channel_open_session().await?;
         channel.request_subsystem(true, "sftp").await?;
-        let config = russh_sftp::client::Config { request_timeout_secs: REQUEST_TIMEOUT_SECS, ..Default::default() };
-        let mut raw = RawSftpSession::new_with_config(channel.into_stream(), config);
+        // A queued download read must survive while earlier replies are still coming in.
+        // Downloads use the channel's receive-idle deadline. Other operations below have
+        // their own deadlines.
+        let config = russh_sftp::client::Config { request_timeout_secs: u32::MAX.into(), ..Default::default() };
+        let (stream, receive_activity) = Watched::new(channel.into_stream());
+        let mut raw = RawSftpSession::new_with_config(stream, config);
         let version = raw.init().await?;
         let (mut max_read, mut max_write) = (flow::MAX_REQUEST, flow::MAX_REQUEST);
         if version.extensions.get(russh_sftp::extensions::LIMITS).is_some_and(|v| v == "1") {
@@ -775,14 +945,18 @@ impl PacedChannel {
             max_write = within(limits.write_len, max_write);
             raw.set_limits(limits);
         }
-        Ok(PacedChannel { raw: Arc::new(raw), down: Arc::default(), up: Arc::default(), max_read, max_write })
+        Ok(PacedChannel { raw: Arc::new(raw), receive_activity, down: Arc::default(), up: Arc::default(), max_read, max_write })
     }
 
     /// Open a remote file on this channel.
     async fn open_file(&self, path: &str, flags: OpenFlags) -> Result<RemoteHandle, OpError> {
-        let handle = self.raw.open(path, flags, FileAttributes::empty()).await.map_err(|e| OpError::from(e).at(path))?;
+        let handle = timed_request(self.raw.open(path, flags, FileAttributes::empty())).await.map_err(|e| OpError::from(e).at(path))?;
         Ok(RemoteHandle { raw: self.raw.clone(), name: handle.handle })
     }
+}
+
+async fn timed_request<T>(request: impl Future<Output = Result<T, SftpError>>) -> Result<T, SftpError> {
+    tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), request).await.unwrap_or(Err(SftpError::Timeout))
 }
 
 /// A file open on the [`PacedChannel`], closed when dropped if not before.
@@ -796,7 +970,7 @@ impl RemoteHandle {
     /// Close the file and wait for the server to confirm: an upload is complete only then.
     async fn close(mut self) -> Result<(), SftpError> {
         let name = std::mem::take(&mut self.name);
-        self.raw.close(name).await.map(drop)
+        timed_request(self.raw.close(name)).await.map(drop)
     }
 }
 
@@ -807,7 +981,7 @@ impl Drop for RemoteHandle {
         {
             let (raw, name) = (self.raw.clone(), std::mem::take(&mut self.name));
             runtime.spawn(async move {
-                let _ = raw.close(name).await;
+                let _ = timed_request(raw.close(name)).await;
             });
         }
     }
@@ -817,17 +991,63 @@ impl Drop for RemoteHandle {
 enum Download<'a> {
     Paced(PacedFile<'a>),
     /// Read by the SFTP library, a fixed number of reads ahead.
-    Plain(Box<russh_sftp::client::fs::File>),
+    Plain(Box<russh_sftp::client::fs::File>, &'a ReceiveActivity),
 }
 
 impl Download<'_> {
     async fn copy_to(self, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress) -> Result<(), OpError> {
+        self.copy_from(0, output, remote, local, progress).await
+    }
+
+    /// Check the end of the previous attempt before appending to it. Its reads are watched like
+    /// the download's: the paced channel has no request deadline of its own.
+    async fn matches_overlap(&mut self, start: u64, expected: &[u8], remote: &str, progress: &Progress) -> Result<bool, OpError> {
         match self {
-            Download::Plain(mut input) => {
-                copy_chunks(&mut *input, output, progress, |e| OpError::remote_io(&e).at(remote), |e| OpError::local(&e, local)).await
+            Download::Plain(input, activity) => {
+                input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
+                let mut bytes = vec![0; expected.len()];
+                let matched = match download_watch::read(progress, Some(*activity), input.read_exact(&mut bytes)).await? {
+                    Ok(_) => bytes == expected,
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
+                    Err(e) => return Err(OpError::remote_io(&e).at(remote)),
+                };
+                if !matched {
+                    input.rewind().await.map_err(|e| OpError::remote_io(&e).at(remote))?;
+                }
+                Ok(matched)
+            }
+            Download::Paced(file) => {
+                let mut checked = 0;
+                while checked < expected.len() {
+                    let len = ((expected.len() - checked) as u32).min(file.channel.max_read);
+                    let read = file.channel.raw.read(&file.handle.name, start + checked as u64, len);
+                    let reply = download_watch::read(progress, Some(&file.channel.receive_activity), read).await?;
+                    match reply {
+                        Ok(reply) if !reply.data.is_empty() && expected[checked..].starts_with(&reply.data) => {
+                            checked += reply.data.len();
+                        }
+                        Ok(_) => return Ok(false),
+                        Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => return Ok(false),
+                        Err(e) => return Err(OpError::from(e).at(remote)),
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    async fn copy_from(
+        self, start: u64, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress,
+    ) -> Result<(), OpError> {
+        match self {
+            Download::Plain(mut input, activity) => {
+                if start > 0 {
+                    input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
+                }
+                copy_download_chunks(&mut *input, output, remote, local, progress, Some(activity)).await
             }
             // The file closes when `file` is dropped, without waiting for the server to confirm.
-            Download::Paced(file) => file.copy_to(output, remote, local, progress).await,
+            Download::Paced(file) => file.copy_to(start, output, remote, local, progress).await,
         }
     }
 }
@@ -839,37 +1059,60 @@ struct PacedFile<'a> {
     size: Option<u64>,
 }
 
-type ReadReply = tokio::task::JoinHandle<Result<Vec<u8>, SftpError>>;
+struct ReadReply(tokio::task::JoinHandle<Result<Vec<u8>, SftpError>>);
+
+impl Drop for ReadReply {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 impl PacedFile<'_> {
     /// Read `len` bytes at `offset`, on a task of its own so its round trip is timed as it
     /// happens, not when the download loop gets to it.
     fn read(&self, offset: u64, len: u32) -> ReadReply {
         let (raw, flow, name) = (self.channel.raw.clone(), self.channel.down.clone(), self.handle.name.clone());
-        tokio::spawn(async move {
+        // Dropping a stalled or canceled download releases even the reads that never ran.
+        let reservation = Reserved { flow, len };
+        ReadReply(tokio::spawn(async move {
             let sent = Instant::now();
             let reply = raw.read(name, offset, len).await;
-            flow.done(len, reply.is_ok().then(|| sent.elapsed()));
+            reservation.finish(reply.is_ok().then(|| sent.elapsed()));
             reply.map(|data| data.data)
-        })
+        }))
     }
 
-    async fn copy_to(&self, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress) -> Result<(), OpError> {
+    async fn copy_to(&self, start: u64, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress) -> Result<(), OpError> {
         let flow = &self.channel.down;
+        let activity = Some(self.channel.receive_activity.as_ref());
+        let mut idle = download_watch::Idle::new();
         // Reads on their way, oldest first: where each starts, how long, and its reply.
         let mut pending: std::collections::VecDeque<(u64, u32, ReadReply)> = Default::default();
         // Where the next read starts.
-        let mut next = 0u64;
+        let mut next = start;
         // Reads stop at the listed size, plus one read past it that finds the end (or more, if
         // the file has grown), asked for along with the others rather than after them.
         let mut limit = self.size;
         let at_most = |next: u64, limit: Option<u64>| match limit {
             Some(limit) if next < limit => (limit - next).min(self.channel.max_read as u64) as u32,
+            // A one-byte EOF probe leaves room for other small files in the window. If the
+            // file grew, the loop sees that byte and continues reading past the listed size.
+            Some(limit) if next == limit && limit <= 16 * 1024 => 1,
             _ => self.channel.max_read,
         };
         loop {
             progress.check()?;
-            while limit.is_none_or(|limit| next <= limit)
+            // Pacing gives back room as replies arrive. A delayed reply can still hold up
+            // writes, so keep at most two full network windows plus one request ahead of disk:
+            // one window would stop a link whose pacing has reached it (8 MiB in flight)
+            // whenever the oldest reply is merely late, rather than held up.
+            let first_unwritten = pending.front().map_or(next, |(offset, _, _)| *offset);
+            let can_read = |next| {
+                next - first_unwritten <= 2 * flow::MAX_WINDOW && limit.is_none_or(|limit| next <= limit)
+            };
+            // Listen before reserving so a reply arriving in between can make room.
+            let room = flow.room();
+            while can_read(next)
                 && let Some(len) = flow.try_reserve(at_most(next, limit))
             {
                 pending.push_back((next, len, self.read(next, len)));
@@ -881,16 +1124,23 @@ impl PacedFile<'_> {
                     limit = None;
                 } else {
                     // Other transfers have the room: wait for some.
-                    let len = flow.reserve(at_most(next, limit)).await;
+                    let len = tokio::select! {
+                        len = flow.reserve(at_most(next, limit)) => len,
+                        () = progress.cancelled() => return Err(OpError::canceled()),
+                    };
                     pending.push_back((next, len, self.read(next, len)));
+                    idle = download_watch::Idle::new();
                     next += len as u64;
                 }
                 continue;
             }
             let reply = tokio::select! {
-                reply = &mut pending.front_mut().expect("not empty").2 => reply,
+                biased;
+                () = progress.cancelled() => return Err(OpError::canceled()),
+                reply = &mut pending.front_mut().expect("not empty").2.0 => reply,
+                stalled = idle.wait(activity) => return Err(stalled),
                 // Room for more reads.
-                _ = flow.room() => continue,
+                _ = room, if can_read(next) => continue,
             };
             let (offset, len, _) = pending.pop_front().expect("not empty");
             let mut reply = reply.map_err(|_| OpError::connection())?;
@@ -910,8 +1160,10 @@ impl PacedFile<'_> {
                     break;
                 }
                 // Less than asked for before the end: get the rest before anything after it.
-                reply = self.channel.raw.read(&self.handle.name, at, (end - at) as u32).await.map(|more| more.data);
+                let rest = self.channel.raw.read(&self.handle.name, at, (end - at) as u32);
+                reply = download_watch::read(progress, activity, rest).await?.map(|more| more.data);
             }
+            idle = download_watch::Idle::new();
         }
     }
 }
@@ -954,7 +1206,7 @@ impl PacedUpload<'_> {
         let len = data.len() as u32;
         tokio::spawn(async move {
             let sent = Instant::now();
-            let reply = raw.write(name, offset, data).await;
+            let reply = timed_request(raw.write(name, offset, data)).await;
             flow.done(len, reply.is_ok().then(|| sent.elapsed()));
             reply.map(drop)
         })
@@ -977,7 +1229,7 @@ impl PacedUpload<'_> {
                 };
                 // Given back unless a write takes it: also when this upload is dropped while
                 // reading (another file of the folder failed), or later uploads would wait.
-                let mut reserved = Reserved { flow, len };
+                let mut reserved = Reserved { flow: flow.as_ref(), len };
                 let data = read_up_to(input, len as usize).await.map_err(|e| OpError::local(&e, local))?;
                 // Room taken but not used (the end of the file) goes back; the rest is the write's.
                 reserved.len -= data.len() as u32;
@@ -1004,15 +1256,21 @@ impl PacedUpload<'_> {
 }
 
 /// Room in a [`flow::Flow`] reserved for a write, given back when dropped.
-struct Reserved<'a> {
-    flow: &'a flow::Flow,
+struct Reserved<F: std::borrow::Borrow<flow::Flow>> {
+    flow: F,
     len: u32,
 }
 
-impl Drop for Reserved<'_> {
+impl<F: std::borrow::Borrow<flow::Flow>> Reserved<F> {
+    fn finish(mut self, rtt: Option<Duration>) {
+        self.flow.borrow().done(std::mem::take(&mut self.len), rtt);
+    }
+}
+
+impl<F: std::borrow::Borrow<flow::Flow>> Drop for Reserved<F> {
     fn drop(&mut self) {
         if self.len > 0 {
-            self.flow.done(self.len, None);
+            self.flow.borrow().done(self.len, None);
         }
     }
 }
@@ -1073,41 +1331,42 @@ impl Sftp {
             max_write_packet_len: (REQUEST_KIB * 1024) as u32,
             ..Default::default()
         };
-        let sftp = tokio::time::timeout(OPEN_TIMEOUT, SftpSession::new_with_config(channel.into_stream(), config))
+        let (stream, receive_activity) = Watched::new(channel.into_stream());
+        let sftp = tokio::time::timeout(OPEN_TIMEOUT, SftpSession::new_with_config(stream, config))
             .await
             .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
             .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
-        // The download channel opens while the home folder is looked up.
-        let opening_paced = tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::open(&handle));
-        let (home, paced) = tokio::join!(sftp.canonicalize("."), opening_paced);
+        // The home folder and identity are independent. Open the primary channel first so
+        // a server with only one session slot gives it to SFTP, rather than to `id`.
+        let (home, who) = tokio::join!(
+            sftp.canonicalize("."),
+            tokio::time::timeout(Duration::from_secs(10), Self::exec_on(&handle, "id")),
+        );
         let home = home.unwrap_or_else(|_| "/".into());
-        let paced = match paced {
-            Ok(Ok(paced)) => Some(paced),
-            Ok(Err(err)) => {
-                log::warn!("Transfers share the SFTP channel: a second one did not open: {err:#}");
-                None
-            }
-            Err(_) => {
-                log::warn!("Transfers share the SFTP channel: a second one did not open in time");
-                None
-            }
+        let identity = match who {
+            Ok(Ok(out)) if out.code == Some(0) => Identity::parse_id(&out.stdout),
+            _ => Identity::default(),
         };
-        let mut remote = Sftp { sftp, handle, identity: Identity::default(), home, uploading: Mutex::default(), budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
+        Ok(Sftp {
+            sftp,
+            receive_activity,
+            handle,
+            identity,
+            home,
+            uploading: Mutex::default(),
+            budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
             slots: tokio::sync::Semaphore::new(PARALLEL),
-            paced,
-        };
-        // Who we are decides which files look inaccessible. Without it nothing is marked.
-        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(10), remote.exec("id")).await
-            && out.code == Some(0)
-        {
-            remote.identity = Identity::parse_id(&out.stdout);
-        }
-        Ok(remote)
+            paced: Arc::default(),
+        })
     }
 
     /// Run a command on the server (for what SFTP can't do: copying).
     pub async fn exec(&self, command: &str) -> Result<ExecOutput, OpError> {
-        let mut channel = self.handle.channel_open_session().await.map_err(|_| OpError::connection())?;
+        Self::exec_on(&self.handle, command).await
+    }
+
+    async fn exec_on(handle: &Handle<Client>, command: &str) -> Result<ExecOutput, OpError> {
+        let mut channel = handle.channel_open_session().await.map_err(|_| OpError::connection())?;
         channel.exec(true, command).await.map_err(|_| OpError::connection())?;
         let (mut stdout, mut stderr, mut code) = (Vec::new(), Vec::new(), None);
         loop {
@@ -1144,12 +1403,15 @@ impl Sftp {
     /// List a folder. Symlinks are followed to show what they point at.
     pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
         let path = self.canonicalize(path).await?;
-        let attrs = self.sftp.metadata(path.as_str()).await.map_err(|e| OpError::from(e).at(&path))?;
+        // Both requests use the resolved path. Let READDIR finish even if STAT fails so
+        // the library can close its directory handle, then keep STAT's error precedence.
+        let (attrs, read) = tokio::join!(self.sftp.metadata(path.as_str()), self.sftp.read_dir(path.as_str()));
+        let attrs = attrs.map_err(|e| OpError::from(e).at(&path))?;
         if !is_dir_mode(attrs.permissions) && attrs.permissions.is_some() {
             return Err(OpError::new(ErrorKind::Other, format!("Not a folder: {path}")));
         }
         let dir_access = access(&self.identity, attrs.permissions, attrs.uid, attrs.gid, true);
-        let read = self.sftp.read_dir(path.as_str()).await.map_err(|e| OpError::from(e).at(&path))?;
+        let read = read.map_err(|e| OpError::from(e).at(&path))?;
         let raw: Vec<(String, FileAttributes)> = entries(read).collect();
         // Look up where symlinks lead, a few at a time.
         let lookups: Vec<(String, bool)> =
@@ -1467,9 +1729,20 @@ impl Sftp {
     /// Download a file or folder into `local_dir`. Returns where it was saved: under its own
     /// name, or "name (1)" when that is taken, so nothing local is overwritten.
     pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
+        let mut state = DownloadState::default();
+        progress.start_at(0);
+        let result = self.download_attempt(remote_path, local_dir, progress, &mut state).await;
+        state.after(&result, progress).await;
+        result
+    }
+
+    async fn download_attempt(
+        &self, remote_path: &str, local_dir: &Path, progress: &Progress, state: &mut DownloadState,
+    ) -> Result<PathBuf, OpError> {
         let attrs = self.sftp.metadata(remote_path).await.map_err(|e| OpError::from(e).at(remote_path))?;
         let name = local_file_name(file_name(remote_path));
         if is_dir_mode(attrs.permissions) {
+            state.discard().await;
             return self.download_dir(remote_path, local_dir, &name, progress).await;
         }
         // A device or pipe (such as /dev/zero) would never end: only files, as in folders.
@@ -1477,32 +1750,70 @@ impl Sftp {
             return Err(OpError::new(ErrorKind::Unsupported, format!("\"{}\" is not a regular file, so it can't be downloaded.", file_name(remote_path))));
         }
         // Wait for room among the connection's other transfers before opening anything.
-        let _room = self.take_room(attrs.size.unwrap_or(0), progress).await?;
+        let room = self.take_room(attrs.size.unwrap_or(0), progress).await?;
+        progress.check()?;
         // Open the remote file before creating anything here: no access, no file.
-        let input = self.open_download(remote_path, attrs.size).await?;
+        let mut input = self.open_download(remote_path, attrs.size).await?;
         progress.total.store(attrs.size.unwrap_or(0), Ordering::Relaxed);
-        tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
-        let (target, partial, output) = reserve_local(local_dir, &name, false).await?;
-        let result = async {
-            let mut output = output.expect("a file was reserved");
-            input.copy_to(&mut output, remote_path, &partial, progress).await?;
-            // A failed last write is only told by flush: sync_all would publish a short file.
-            output.flush().await.map_err(|e| OpError::local(&e, &partial))?;
-            output.sync_all().await.map_err(|e| OpError::local(&e, &partial))?;
-            drop(output);
-            set_local_mode(&partial, attrs.permissions).await;
-            finish_local(&partial, &target).await
+        let keep = state.keep;
+        let revision = attrs.size.zip(attrs.mtime).map(|(size, mtime)| Revision { size, modified: (i64::from(mtime), 0) });
+        let partial = if let Some(partial) = state.reusable(local_dir, "sftp", remote_path, revision.as_ref())
+            && let Some((start, overlap)) = partial.overlap(false).await?
+        {
+            input.matches_overlap(start, &overlap, remote_path, progress).await?.then_some(partial)
+        } else {
+            None
+        };
+        let partial = match partial {
+            Some(partial) => partial,
+            None => state.reserve(local_dir, &name, "sftp", remote_path, revision).await?,
+        };
+        let offset = partial.length;
+        if offset > 0 {
+            partial.position(offset).await?;
+            progress.start_at(offset);
         }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(&partial).await;
+        let (output, local) = partial.writer();
+        let result = input.copy_from(offset, output, remote_path, local, progress).await.and_then(|()| {
+            if attrs.size.is_some_and(|size| progress.completed() < size) {
+                Err(OpError::new(ErrorKind::Connection, "The file ended before its reported size").at(remote_path))
+            } else {
+                Ok(())
+            }
+        });
+        // The read handle closed with `input`. Free the slot so the next file can start while
+        // this one syncs locally.
+        drop(room);
+        if let Err(e) = result {
+            if keep && !matches!(e.kind, ErrorKind::Canceled | ErrorKind::Local) {
+                partial.checkpoint(progress).await?;
+            }
+            return Err(e);
         }
-        result
+        state.finish(attrs.permissions, progress).await
+    }
+
+    async fn open_paced_channel(handle: &Handle<Client>) -> Option<PacedChannel> {
+        match tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::open(handle)).await {
+            Ok(Ok(paced)) => Some(paced),
+            Ok(Err(err)) => {
+                log::warn!("Transfers share the SFTP channel: a second one did not open: {err:#}");
+                None
+            }
+            Err(_) => {
+                log::warn!("Transfers share the SFTP channel: a second one did not open in time");
+                None
+            }
+        }
+    }
+
+    async fn paced_channel(&self) -> Option<&PacedChannel> {
+        self.paced.get_or_init(|| Self::open_paced_channel(&self.handle)).await.as_ref()
     }
 
     /// Create a new remote file to upload to, on the paced channel if there is one.
     async fn create_upload(&self, path: &str) -> Result<Upload<'_>, OpError> {
-        let Some(channel) = &self.paced else {
+        let Some(channel) = self.paced_channel().await else {
             return self.create_file(path).await.map(|file| Upload::Plain(Box::new(file)));
         };
         let handle = channel.open_file(path, NEW_REMOTE_FILE).await?;
@@ -1511,8 +1822,8 @@ impl Sftp {
 
     /// Open a remote file to download, on the paced channel if there is one.
     async fn open_download(&self, path: &str, size: Option<u64>) -> Result<Download<'_>, OpError> {
-        let Some(channel) = &self.paced else {
-            return self.sftp.open(path).await.map(|file| Download::Plain(Box::new(file))).map_err(|e| OpError::from(e).at(path));
+        let Some(channel) = self.paced_channel().await else {
+            return self.sftp.open(path).await.map(|file| Download::Plain(Box::new(file), &self.receive_activity)).map_err(|e| OpError::from(e).at(path));
         };
         let handle = channel.open_file(path, OpenFlags::READ).await?;
         Ok(Download::Paced(PacedFile { channel, handle, size }))
@@ -1520,32 +1831,25 @@ impl Sftp {
 
     async fn download_dir(&self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress) -> Result<PathBuf, OpError> {
         // Walk first: an unreadable folder fails before anything is written, and the
-        // progress bar knows the total. A level of folders at a time, listed together.
+        // progress bar knows the total. Open the transfer channel during the scan so a
+        // cold folder download doesn't wait for the channel and the scan back to back.
+        progress.check()?;
+        if !self.paced.initialized() {
+            // Let the SSH channel open finish even if the scan fails or finds no files.
+            let (paced, handle) = (self.paced.clone(), self.handle.clone());
+            tokio::spawn(async move { paced.get_or_init(|| Self::open_paced_channel(&handle)).await; });
+        }
+        let (dirs, attrs) = self.plan_download_dir(remote_path, progress).await?;
         let mut files: Vec<(String, u64)> = vec![];
         // The remote mode of each file, by its path in the folder.
         let mut modes: HashMap<String, u32> = HashMap::new();
-        let mut dirs = vec![String::new()];
-        let mut level = vec![String::new()];
-        while !level.is_empty() {
-            progress.check()?;
-            let listed: Vec<Vec<(String, FileAttributes)>> = futures::stream::iter(level)
-                .map(|rel| self.walk_dir(remote_path, rel))
-                .buffer_unordered(PARALLEL)
-                .try_collect()
-                .await?;
-            level = vec![];
-            for (child_rel, attrs) in listed.into_iter().flatten() {
-                if is_dir_mode(attrs.permissions) {
-                    dirs.push(child_rel.clone());
-                    level.push(child_rel);
-                } else if attrs.permissions.is_none_or(|m| m & S_IFMT == S_IFREG) {
-                    if let Some(mode) = attrs.permissions {
-                        modes.insert(child_rel.clone(), mode);
-                    }
-                    files.push((child_rel, attrs.size.unwrap_or(0)));
-                }
+        for (rel, attrs) in attrs {
+            if let Some(mode) = attrs.permissions {
+                modes.insert(rel.clone(), mode);
             }
+            files.push((rel, attrs.size.unwrap_or(0)));
         }
+        progress.check()?;
         // Sizes as the server says: added up without overflowing.
         progress.total.store(files.iter().fold(0u64, |sum, (_, s)| sum.saturating_add(*s)), Ordering::Relaxed);
         tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
@@ -1556,25 +1860,25 @@ impl Sftp {
             create_download_dirs(&partial, &local_dirs).await?;
             let partial = &partial;
             let modes = &modes;
-            let jobs: Vec<_> = local_files
-                .iter()
+            let jobs = local_files
+                .into_iter()
                 .map(|(rel, local_rel, size)| async move {
-                    let _room = self.take_room(*size, progress).await?;
+                    let room = self.take_room(size, progress).await?;
                     progress.check()?;
-                    let remote = join(remote_path, rel);
-                    let local = join_rel(partial, local_rel);
-                    let input = self.open_download(&remote, Some(*size)).await?;
+                    let remote = join(remote_path, &rel);
+                    let local = join_rel(partial, &local_rel);
+                    let input = self.open_download(&remote, Some(size)).await?;
                     let mut output = create_download_file(&local).await?;
                     input.copy_to(&mut output, &remote, &local, progress).await?;
+                    drop(room);
                     // Written and closed before the folder is renamed (Windows can't rename a
                     // folder with an open file in it). Not synced to disk one by one: with
                     // thousands of small files that costs more than the transfer.
                     output.flush().await.map_err(|e| OpError::local(&e, &local))?;
                     drop(output);
-                    set_local_mode(&local, modes.get(rel).copied()).await;
+                    set_local_mode(&local, modes.get(&rel).copied()).await;
                     Ok(())
-                })
-                .collect();
+                });
             all(jobs, PARALLEL).await?;
             finish_local(partial, &target).await
         }
@@ -1585,23 +1889,39 @@ impl Sftp {
         result
     }
 
-    /// One folder of a download: its entries as (path relative to `root`, attributes), links
-    /// to files followed, links to folders skipped (they can loop).
-    async fn walk_dir(&self, root: &str, rel: String) -> Result<Vec<(String, FileAttributes)>, OpError> {
-        let dir = if rel.is_empty() { root.to_string() } else { join(root, &rel) };
-        let read = self.read_dir_in_turn(&dir).await?;
-        let mut out = vec![];
-        for (child_name, mut attrs) in entries(read) {
-            let child_rel = if rel.is_empty() { child_name.clone() } else { format!("{rel}/{child_name}") };
+    /// Gather relative paths and file attributes. Links can never add folders to the walk.
+    async fn plan_download_dir(&self, root: &str, progress: &Progress) -> Result<(Vec<String>, Vec<(String, FileAttributes)>), OpError> {
+        let (dirs, mut files) = walk_download_dirs(progress, PARALLEL, |rel| async move {
+            let dir = if rel.is_empty() { root.to_string() } else { join(root, &rel) };
+            let read = self.read_dir_in_turn(&dir).await?;
+            Ok(entries(read).map(|(name, attrs)| {
+                let file = (!is_dir_mode(attrs.permissions)).then_some(attrs);
+                (join(&rel, &name), file)
+            }).collect())
+        }).await?;
+        // Resolve links in parallel after the scan. A long list of links in one folder
+        // should neither delay other listings nor cost one round trip per link.
+        let mut links = vec![];
+        files.retain(|(rel, attrs)| {
             if is_link_mode(attrs.permissions) {
-                match self.sftp.metadata(join(&dir, &child_name)).await {
-                    Ok(target) if !is_dir_mode(target.permissions) => attrs = target,
-                    _ => continue,
-                }
+                links.push(rel.clone());
+                false
+            } else {
+                true
             }
-            out.push((child_rel, attrs));
-        }
-        Ok(out)
+        });
+        let targets = futures::stream::iter(links)
+            .map(|rel| async move {
+                progress.check()?;
+                Ok::<_, OpError>(self.sftp.metadata(join(root, &rel)).await.ok().map(|attrs| (rel, attrs)))
+            })
+            .buffer_unordered(PARALLEL)
+            .try_filter_map(|target| futures::future::ready(Ok(target)))
+            .try_collect::<Vec<_>>()
+            .await?;
+        files.extend(targets);
+        files.retain(|(_, attrs)| attrs.permissions.is_none_or(|m| m & S_IFMT == S_IFREG));
+        Ok((dirs, files))
     }
 
     // ---- uploads ------------------------------------------------------------------
@@ -1766,7 +2086,7 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
             let file = if folder {
                 std::fs::create_dir(&partial).map(|()| None)
             } else {
-                std::fs::OpenOptions::new().write(true).create_new(true).open(&partial).map(Some)
+                std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&partial).map(Some)
             }.map_err(|error| {
                 // Windows reports AccessDenied when CREATE_NEW races with a directory
                 // claiming the partial path. Confirm the collision before choosing a new
@@ -1777,12 +2097,29 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
                     error
                 }
             })?;
-            Ok(LocalReservation { target, partial, file, folder, handed_off: false })
+            let reserved = LocalReservation { target, partial, file, folder, handed_off: false };
+            // A download of this name may have renamed its partial onto the target between
+            // the check above and the claim, freeing the partial name. Look again, or this
+            // reservation would later be renamed over that file or onto a name another took.
+            if reserved.target.try_exists()? {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            Ok(reserved)
+        };
+        // On Windows, a name that other downloads are giving up or renaming onto at this
+        // moment can be refused with AccessDenied for a while (a file pending deletion, or
+        // one a scanner holds). Move on to another name then, but not forever: a folder
+        // that refuses every name is a real permission problem the user must see.
+        let mut refused = 0;
+        let mut skip = |e: &std::io::Error| {
+            let busy = cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && refused < 16;
+            refused += usize::from(busy);
+            e.kind() == std::io::ErrorKind::AlreadyExists || busy
         };
         // Most names are unused: don't enumerate a potentially huge folder for those.
         match claim(&name) {
             Ok(reserved) => return Ok(reserved),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if skip(&e) => {}
             Err(e) => return Err(OpError::local(&e, &dir.join(&name))),
         }
         // One directory snapshot instead of two metadata calls per existing name on
@@ -1798,7 +2135,7 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
             });
             match claim(&candidate) {
                 Ok(reserved) => return Ok(reserved),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(e) if skip(&e) => {
                     taken.insert(std::ffi::OsString::from(candidate));
                 }
                 Err(e) => return Err(OpError::local(&e, &dir.join(candidate))),
@@ -1810,8 +2147,49 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
 }
 
 /// Run `jobs`, up to `at_once` at a time; the first error stops the rest.
-async fn all<F: Future<Output = Result<(), OpError>>>(jobs: Vec<F>, at_once: usize) -> Result<(), OpError> {
+async fn all<F: Future<Output = Result<(), OpError>>>(jobs: impl IntoIterator<Item = F>, at_once: usize) -> Result<(), OpError> {
     futures::stream::iter(jobs).buffer_unordered(at_once).try_collect::<Vec<()>>().await.map(drop)
+}
+
+/// Plan a folder download, starting more listings as soon as any of them finishes.
+/// `list` gives each child as a path relative to the root, with `None` for folders.
+async fn walk_download_dirs<T, F>(
+    progress: &Progress,
+    at_once: usize,
+    list: impl Fn(String) -> F,
+) -> Result<(Vec<String>, Vec<(String, T)>), OpError>
+where
+    F: Future<Output = Result<Vec<(String, Option<T>)>, OpError>>,
+{
+    progress.check()?;
+    let mut dirs = vec![String::new()];
+    let mut files = vec![];
+    let mut queued = VecDeque::new();
+    let mut active = futures::stream::FuturesUnordered::new();
+    active.push(list(String::new()));
+    while let Some(result) = active.next().await {
+        let entries = match result.and_then(|entries| progress.check().map(|()| entries)) {
+            Ok(entries) => entries,
+            Err(err) => {
+                // Let started listings close their directory handles before returning.
+                while active.next().await.is_some() {}
+                return Err(err);
+            }
+        };
+        for (rel, file) in entries {
+            if let Some(file) = file {
+                files.push((rel, file));
+            } else {
+                queued.push_back(rel.clone());
+                dirs.push(rel);
+            }
+        }
+        while active.len() < at_once {
+            let Some(rel) = queued.pop_front() else { break };
+            active.push(list(rel));
+        }
+    }
+    Ok((dirs, files))
 }
 
 /// How deep a relative path is: 0 for the top ("").
@@ -1914,6 +2292,27 @@ async fn copy_chunks(
             return Ok(());
         }
         output.write_all(&buf[..n]).await.map_err(&write_error)?;
+        progress.add(n as u64);
+    }
+}
+
+async fn copy_download_chunks(
+    input: &mut (impl tokio::io::AsyncRead + Unpin),
+    output: &mut tokio::fs::File,
+    remote: &str,
+    local: &Path,
+    progress: &Progress,
+    activity: Option<&ReceiveActivity>,
+) -> Result<(), OpError> {
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        let n = download_watch::read(progress, activity, input.read(&mut buf))
+            .await?
+            .map_err(|err| OpError::remote_io(&err).at(remote))?;
+        if n == 0 {
+            return Ok(());
+        }
+        output.write_all(&buf[..n]).await.map_err(|err| OpError::local(&err, local))?;
         progress.add(n as u64);
     }
 }
@@ -2399,6 +2798,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn folder_planning_does_not_wait_for_the_whole_level() {
+        let reached = tokio::sync::Notify::new();
+        let progress = Progress::default();
+        let (mut dirs, files) = tokio::time::timeout(Duration::from_secs(2), walk_download_dirs(&progress, 2, |rel| {
+            let reached = &reached;
+            async move {
+                Ok(match rel.as_str() {
+                    "" => vec![("slow".into(), None), ("fast".into(), None)],
+                    "slow" => {
+                        reached.notified().await;
+                        vec![]
+                    }
+                    "fast" => vec![("fast/nested".into(), None)],
+                    "fast/nested" => {
+                        reached.notify_one();
+                        vec![("fast/nested/file".into(), Some(5))]
+                    }
+                    _ => unreachable!(),
+                })
+            }
+        })).await.expect("a child starts while its parent's sibling is still listing").unwrap();
+        dirs.sort();
+        assert_eq!(dirs, ["", "fast", "fast/nested", "slow"]);
+        assert_eq!(files, [(String::from("fast/nested/file"), 5)]);
+    }
+
+    #[tokio::test]
     async fn folder_download_never_overwrites_a_sibling_file() {
         // The backstop behind `map_download_names`: even a name it missed isn't truncated.
         let dir = std::env::temp_dir().join(format!("komando-sftp-{}", crate::model::new_id()));
@@ -2410,6 +2836,30 @@ mod tests {
         drop(file);
         assert!(create_download_file(&path).await.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"first file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn downloads_of_one_name_finishing_together_keep_their_own_files() {
+        // A download finishing renames its partial file onto the name it reserved. One
+        // reserving at that moment must not take the same name (and later replace a file).
+        let dir = std::env::temp_dir().join(format!("komando-sftp-{}", crate::model::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let jobs = (0..400).map(|id| {
+            let dir = dir.clone();
+            tokio::spawn(async move {
+                let (target, partial, file) = reserve_local(&dir, "same.txt", false).await.unwrap();
+                let mut file = file.unwrap();
+                file.write_all(id.to_string().as_bytes()).await.unwrap();
+                file.flush().await.unwrap();
+                drop(file);
+                (id, finish_local(&partial, &target).await.unwrap())
+            })
+        });
+        let saved = futures::future::try_join_all(jobs).await.unwrap();
+        for (id, path) in &saved {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), id.to_string(), "{}", path.display());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

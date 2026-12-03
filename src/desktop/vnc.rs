@@ -191,7 +191,8 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
     let mut refresh = tokio::time::interval(REFRESH);
     let mut pointer = Pointer::default();
     let mut scratch = Vec::new();
-    let _ = client.input(X11Event::FullRefresh).await;
+    // No full refresh here: vnc-rs already asked for the whole screen at the end of the
+    // handshake, and a second request could make the server send it twice.
     let reason = loop {
         tokio::select! {
             event = client.recv_event() => match event {

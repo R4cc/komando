@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
+use futures::{SinkExt as _, StreamExt as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, MouseDownEvent, SharedString, WeakEntity,
@@ -14,9 +15,9 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 
-use crate::sftp::{self, ErrorKind, OpError, Progress, Remote, format_size};
+use crate::sftp::{self, DownloadRequest, DownloadRetry, Entry, ErrorKind, OpError, Progress, Remote, format_size};
 use crate::theme::{AppPalette, Appearance};
-use crate::ui::file_browser::FileBrowser;
+use crate::ui::file_browser::{BrowserEvent, FileBrowser};
 use crate::ui::popup::{self, Popup};
 use crate::ui::widgets::{IconButtonSize, focus_outline, icon_button_sized, icon_el, progress_bar};
 
@@ -88,6 +89,23 @@ pub enum State {
     Failed { at: DateTime<Local>, error: OpError },
 }
 
+const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+const DOWNLOAD_ATTEMPTS: usize = 1 + RETRY_DELAYS.len();
+const RECONNECT_WAIT: Duration = Duration::from_secs(60);
+
+fn retry_delay(job: &Job, error: &OpError, attempt: usize) -> Option<Duration> {
+    if matches!(job, Job::Download { .. }) && error.kind == ErrorKind::Connection {
+        RETRY_DELAYS.get(attempt.checked_sub(1)?).copied()
+    } else {
+        None
+    }
+}
+
+enum Retry {
+    Backoff { until: Instant, error: OpError },
+    Reconnecting { until: Instant },
+}
+
 pub struct Transfer {
     pub id: usize,
     pub job: Job,
@@ -97,8 +115,11 @@ pub struct Transfer {
     pub is_dir: bool,
     /// The browser it was started from; asked again for its connection on retry.
     source: WeakEntity<FileBrowser>,
+    download_retry: Arc<DownloadRetry>,
     progress: Arc<Progress>,
     pub state: State,
+    attempt: usize,
+    retry: Option<Retry>,
     /// The panel has shown how it ended. Until then a failure stays counted on the Transfers
     /// entry, and a finished download marks it as new.
     seen: bool,
@@ -132,6 +153,10 @@ impl Rate {
     const STALLED: Duration = Duration::from_secs(5);
 
     fn sample(&mut self, done: u64, now: Instant) {
+        // Falling back to a full download starts a new speed sample.
+        if self.last.is_some_and(|(_, before)| done < before) {
+            *self = Self::default();
+        }
         let Some((at, before)) = self.last else {
             if done > 0 {
                 (self.first, self.last, self.moved) = (Some(now), Some((now, done)), Some(now));
@@ -342,6 +367,12 @@ fn mark_from_internet(_path: &std::path::Path) {}
 
 impl Transfers {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        // A failed download keeps its partial file for a retry. Nothing retries after quitting.
+        cx.on_app_quit(|this, _| {
+            this.items.iter().for_each(|t| t.download_retry.discard_now());
+            async {}
+        })
+        .detach();
         Self {
             items: vec![],
             next_id: 1,
@@ -386,7 +417,7 @@ impl Transfers {
             self.items.iter().filter(move |t| t.in_burst && t.on_server().is_some() == on_server).map(|t| {
                 let total = t.progress.total.load(Ordering::Relaxed);
                 let done = match t.state {
-                    State::Active => t.progress.done.load(Ordering::Relaxed),
+                    State::Active => t.progress.completed(),
                     // Ended (even failed): no longer moving, so it counts as complete.
                     _ => total,
                 };
@@ -478,14 +509,102 @@ impl Transfers {
                 host,
                 is_dir,
                 source,
+                download_retry: Arc::default(),
                 progress: Arc::default(),
                 state: State::Active,
+                attempt: 1,
+                retry: None,
                 seen: false,
                 in_burst: false,
                 rate: Rate::default(),
             },
         );
         self.run(id, remote, cx);
+    }
+
+    pub fn start_downloads(
+        &mut self,
+        entries: Vec<Entry>,
+        dir: PathBuf,
+        host: SharedString,
+        source: WeakEntity<FileBrowser>,
+        remote: Arc<Remote>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_active() {
+            for t in &mut self.items {
+                t.in_burst = false;
+            }
+        }
+        let first = self.next_id;
+        let mut requests = Vec::with_capacity(entries.len());
+        let mut started = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = self.next_id;
+            self.next_id += 1;
+            let progress = Arc::new(Progress::default());
+            // Count queued bytes straight away. The download checks each size again.
+            progress.total.store(entry.size.unwrap_or(0), Ordering::Relaxed);
+            progress.waiting.store(1, Ordering::Relaxed);
+            // Shared with the row, so a retry resumes what this attempt got (see `run`).
+            let download_retry = Arc::<DownloadRetry>::default();
+            requests.push(DownloadRequest { id, path: entry.path.clone(), progress: progress.clone(), retry: download_retry.clone() });
+            let is_dir = entry.is_dir();
+            started.push(Transfer {
+                id,
+                job: Job::Download { remote_path: entry.path, dir: dir.clone(), open_after: false },
+                name: entry.name,
+                host: host.clone(),
+                is_dir,
+                source: source.clone(),
+                progress,
+                state: State::Active,
+                seen: false,
+                in_burst: true,
+                rate: Rate::default(),
+                download_retry,
+                attempt: 1,
+                retry: None,
+            });
+        }
+        let ids = first..self.next_id;
+        self.items.splice(..0, started.into_iter().rev());
+        let (mut send, receive) = futures::channel::mpsc::channel(128);
+        let task = sftp::spawn(async move {
+            let outcomes = remote.download_many(&dir, requests);
+            futures::pin_mut!(outcomes);
+            while let Some(outcome) = outcomes.next().await {
+                let _ = send.send(outcome).await;
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let mut chunks = receive.ready_chunks(64);
+            while let Some(chunk) = chunks.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    for (id, result) in chunk {
+                        this.finish_item(id, result.map(|path| (Some(path), None)), cx);
+                    }
+                    cx.emit(TransfersChanged);
+                    cx.notify();
+                });
+            }
+            if let Err(err) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    for id in ids {
+                        if let Some(ix) = this.transfer_index(id)
+                            && matches!(this.items[ix].state, State::Active)
+                        {
+                            this.finish_item(id, Err(err.clone()), cx);
+                        }
+                    }
+                    cx.emit(TransfersChanged);
+                    cx.notify();
+                });
+            }
+        }).detach();
+        self.tick(cx);
+        cx.emit(TransfersChanged);
+        cx.notify();
     }
 
     fn run(&mut self, id: usize, remote: Arc<Remote>, cx: &mut Context<Self>) {
@@ -501,12 +620,14 @@ impl Transfers {
         t.progress = progress.clone();
         t.rate = Rate::default();
         t.state = State::Active;
+        t.retry = None;
         t.seen = false;
         let job = t.job.clone();
+        let download_retry = t.download_retry.clone();
         let task = sftp::spawn(async move {
             match job {
                 Job::Download { remote_path, dir, open_after } => {
-                    let path = remote.download(&remote_path, &dir, &progress).await?;
+                    let path = remote.download_with_retry(&remote_path, &dir, &progress, &download_retry).await?;
                     if open_after {
                         // Before the file is handed to the system, so Windows warns like a browser download.
                         mark_from_internet(&path);
@@ -534,7 +655,20 @@ impl Transfers {
     }
 
     fn finish(&mut self, id: usize, result: Result<(Option<PathBuf>, Option<String>), OpError>, cx: &mut Context<Self>) {
-        let Some(t) = self.items.iter_mut().find(|t| t.id == id) else { return };
+        self.finish_item(id, result, cx);
+        cx.emit(TransfersChanged);
+        cx.notify();
+    }
+
+    fn transfer_index(&self, id: usize) -> Option<usize> {
+        // IDs increase on insert, and rows are always kept newest first.
+        self.items.binary_search_by(|t| id.cmp(&t.id)).ok()
+    }
+
+    fn finish_item(&mut self, id: usize, result: Result<(Option<PathBuf>, Option<String>), OpError>, cx: &mut Context<Self>) {
+        let Some(ix) = self.transfer_index(id) else { return };
+        let t = &mut self.items[ix];
+        t.retry = None;
         let at = Local::now();
         match result {
             Ok((local, remote)) => {
@@ -552,15 +686,30 @@ impl Transfers {
                 t.state = State::Done { at, local, remote };
             }
             Err(error) => {
+                let error = if matches!(t.job, Job::Download { .. }) && error.kind == ErrorKind::Connection {
+                    t.progress.check().err().unwrap_or(error)
+                } else {
+                    error
+                };
+                if let Some(delay) = retry_delay(&t.job, &error, t.attempt)
+                    && t.source.upgrade().is_some()
+                {
+                    t.retry = Some(Retry::Backoff { until: Instant::now() + delay, error });
+                    cx.notify();
+                    return;
+                }
                 // Seen already if the panel is open while it fails.
                 t.seen = self.open || error.kind == ErrorKind::Canceled;
+                if error.kind == ErrorKind::Canceled {
+                    t.download_retry = Arc::default();
+                }
                 t.state = State::Failed { at, error };
             }
         }
         // The browser shows the change when it is in a folder that changed. Before a failed
         // job forgets its finished items, which changed folders too.
         let dirs = t.changed_dirs();
-        if let Some(browser) = t.source.upgrade() {
+        if !dirs.is_empty() && let Some(browser) = t.source.upgrade() {
             browser.update(cx, |b, cx| dirs.iter().for_each(|dir| b.changed_on_server(dir, cx)));
         }
         // A retry picks up at the item that failed (or wasn't reached).
@@ -568,8 +717,6 @@ impl Transfers {
             let done = (t.progress.done.load(Ordering::Relaxed) as usize).min(items.len());
             items.drain(..done);
         }
-        cx.emit(TransfersChanged);
-        cx.notify();
     }
 
     /// Repaint progress a few times a second while anything is running.
@@ -584,6 +731,14 @@ impl Transfers {
                 let active = this
                     .update(cx, |this, cx| {
                         let now = Instant::now();
+                        let due: Vec<_> = this.items.iter().filter_map(|t| match &t.retry {
+                            Some(Retry::Backoff { until, .. }) if now >= *until => Some(t.id),
+                            Some(Retry::Reconnecting { .. }) => Some(t.id),
+                            _ => None,
+                        }).collect();
+                        for id in due {
+                            this.retry(id, cx);
+                        }
                         for t in this.items.iter_mut().filter(|t| matches!(t.state, State::Active)) {
                             t.rate.sample(t.progress.done.load(Ordering::Relaxed), now);
                         }
@@ -609,28 +764,66 @@ impl Transfers {
         .detach();
     }
 
-    pub fn cancel(&mut self, id: usize) {
+    pub fn cancel(&mut self, id: usize, cx: &mut Context<Self>) {
         if let Some(t) = self.items.iter().find(|t| t.id == id) {
-            t.progress.cancel.store(true, Ordering::Relaxed);
+            t.progress.cancel();
+            if t.retry.is_some() {
+                self.finish(id, Err(OpError::canceled()), cx);
+            } else {
+                cx.notify();
+            }
         }
     }
 
     pub fn retry(&mut self, id: usize, cx: &mut Context<Self>) {
         let Some(t) = self.items.iter_mut().find(|t| t.id == id) else { return };
-        let remote = t.source.upgrade().and_then(|b| b.read(cx).remote());
-        match remote {
-            Some(remote) => self.run(id, remote, cx),
+        let retry = t.retry.take();
+        if retry.is_none() && !matches!(t.state, State::Failed { .. }) {
+            return;
+        }
+        if retry.is_some() && let Err(error) = t.progress.check() {
+            self.finish(id, Err(error), cx);
+            return;
+        }
+        match &retry {
+            Some(Retry::Backoff { .. }) => t.attempt += 1,
             None => {
-                t.state = State::Failed {
-                    at: Local::now(),
-                    error: OpError::new(
-                        ErrorKind::Connection,
-                        format!("Not connected. Open the files of {} to retry.", t.host),
-                    ),
-                };
-                cx.notify();
+                t.attempt = 1;
+                t.progress = Arc::default();
+            }
+            Some(Retry::Reconnecting { .. }) => {}
+        }
+        let browser = t.source.upgrade();
+        if let Some(remote) = browser.as_ref().and_then(|b| b.read(cx).remote()).filter(|r| r.is_connected()) {
+            self.run(id, remote, cx);
+            return;
+        }
+        if let Some(browser) = browser && matches!(t.job, Job::Download { .. }) {
+            match retry {
+                Some(Retry::Reconnecting { until }) => {
+                    if Instant::now() < until && browser.read(cx).is_connecting() {
+                        t.retry = Some(Retry::Reconnecting { until });
+                        return;
+                    }
+                }
+                _ => {
+                    t.state = State::Active;
+                    t.retry = Some(Retry::Reconnecting { until: Instant::now() + RECONNECT_WAIT });
+                    browser.update(cx, |_, cx| cx.emit(BrowserEvent::ReconnectForTransfer));
+                    self.tick(cx);
+                    cx.emit(TransfersChanged);
+                    cx.notify();
+                    return;
+                }
             }
         }
+        t.seen = self.open;
+        t.state = State::Failed {
+            at: Local::now(),
+            error: OpError::new(ErrorKind::Connection, format!("Not connected. Reconnect to {} to retry.", t.host)),
+        };
+        cx.emit(TransfersChanged);
+        cx.notify();
     }
 
     pub fn remove(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -704,7 +897,7 @@ fn row_button(id: impl Into<gpui::ElementId>, icon: &str, tip: &'static str, p: 
 impl Transfers {
     fn render_row(&self, t: &Transfer, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let id = t.id;
-        let done = t.progress.done.load(Ordering::Relaxed);
+        let done = t.progress.completed();
         let total = t.progress.total.load(Ordering::Relaxed);
         let server_op = t.on_server();
         let verb = match server_op {
@@ -726,6 +919,7 @@ impl Transfers {
         let now = Instant::now();
         // While it runs: how fast, and how long until it's done once the size is known.
         let pace = match (t.rate.speed(now), t.rate.stalled(now)) {
+            (_, true) if matches!(t.job, Job::Download { .. }) => " · waiting for data".to_string(),
             (_, true) => " · stalled".to_string(),
             (Some(speed), _) if total > done => {
                 format!(" · {}/s · {}", format_size(speed.round() as u64), time_left(total - done, speed))
@@ -741,6 +935,14 @@ impl Transfers {
                 format!("{what} {} · {}", ago(*at), t.host).into()
             }
             (state, _) => match state {
+            State::Active if let Some(retry) = &t.retry => match retry {
+                Retry::Backoff { until, error } => {
+                    let secs = until.saturating_duration_since(now).as_millis().div_ceil(1000);
+                    let attempt = t.attempt + 1;
+                    format!("Retrying in {secs} s (attempt {attempt} of {DOWNLOAD_ATTEMPTS}) · {}", error.message).into()
+                }
+                Retry::Reconnecting { .. } => format!("Reconnecting to {}…", t.host).into(),
+            },
             State::Active if waiting => format!("Waiting for other transfers · {}", t.host).into(),
             State::Active if total > 0 => {
                 format!("{} of {}{pace} · {}", format_size(done), format_size(total), t.host).into()
@@ -761,10 +963,8 @@ impl Transfers {
         match &t.state {
             State::Active => {
                 actions = actions.child(
-                    row_button(("cancel", id), "x", "Cancel", p).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.cancel(id);
-                        cx.notify();
-                    })),
+                    row_button(("cancel", id), "x", "Cancel", p)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.cancel(id, cx))),
                 );
             }
             State::Done { local: Some(path), .. } if local_exists == Some(true) => {
@@ -1067,6 +1267,22 @@ impl Render for Transfers {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn only_transient_download_failures_get_two_retries() {
+        use super::{DOWNLOAD_ATTEMPTS, Duration, ErrorKind, Job, OpError, retry_delay};
+
+        let download = Job::Download { remote_path: "/file".into(), dir: "/tmp".into(), open_after: false };
+        let upload = Job::Upload { local: "file".into(), remote_dir: "/".into(), name: "file".into(), replace: false };
+        let disconnected = OpError::new(ErrorKind::Connection, "Connection lost");
+        assert_eq!(retry_delay(&download, &disconnected, 1), Some(Duration::from_secs(2)));
+        assert_eq!(retry_delay(&download, &disconnected, 2), Some(Duration::from_secs(5)));
+        assert_eq!(retry_delay(&download, &disconnected, DOWNLOAD_ATTEMPTS), None);
+        assert_eq!(retry_delay(&upload, &disconnected, 1), None);
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::NotFound, ErrorKind::Local, ErrorKind::Canceled] {
+            assert_eq!(retry_delay(&download, &OpError::new(kind, "Permanent error"), 1), None);
+        }
+    }
+
+    #[test]
     fn downloaded_programs_are_shown_not_run() {
         let dir = std::env::temp_dir().join(format!("komando-open-{}", crate::model::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1149,6 +1365,18 @@ mod tests {
         // Bytes again: going once more.
         rate.sample(300, start + Duration::from_secs(7));
         assert!(!rate.stalled(start + Duration::from_secs(7)));
+    }
+
+    #[test]
+    fn restarting_a_download_resets_its_speed_sample() {
+        let start = Instant::now();
+        let mut rate = Rate::default();
+        rate.sample(1024, start);
+        rate.sample(2048, start + Duration::from_secs(1));
+        assert_eq!(rate.speed(start + Duration::from_secs(1)), Some(1024.));
+        rate.sample(0, start + Duration::from_secs(2));
+        assert_eq!(rate.speed(start + Duration::from_secs(2)), None);
+        assert!(!rate.stalled(start + Duration::from_secs(8)));
     }
 
     #[test]
