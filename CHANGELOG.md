@@ -6,6 +6,11 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- A host's menu in the sidebar no longer has **Set up RDP…** and **Set up VNC…**. Set up a
+  remote desktop from the **+** in the host's tab bar, or with **Edit host…**.
+
 ## [0.10.4] - 2026-12-03
 
 ### Changed
