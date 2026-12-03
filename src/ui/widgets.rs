@@ -268,6 +268,20 @@ fn icon_button_lit(
         .child(icon_el(icon, icon_size, if enabled { p.text_muted } else { disabled_color(p) }))
 }
 
+/// A small rounded label after a name or a row, in `color`.
+pub fn tag(text: &str, color: Hsla, p: AppPalette) -> gpui::Div {
+    div()
+        .px(px(7.))
+        .py(px(1.))
+        .rounded(p.corner(6.))
+        .bg(color.opacity(if p.dark { 0.14 } else { 0.12 }))
+        .text_size(px(11.5))
+        .text_color(color)
+        .min_w_0()
+        .truncate()
+        .child(text.to_string())
+}
+
 /// A hovered sidebar row's + or ⋯. It sits on the row's hover color, so it lights up a step
 /// further than `icon_button` would (whose hover is that same color), and its icon brightens.
 pub fn row_action_button(id: impl Into<ElementId>, icon: &str, p: AppPalette) -> Stateful<gpui::Div> {

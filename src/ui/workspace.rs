@@ -537,6 +537,10 @@ pub struct Workspace {
     tab_menu_open_at_press: bool,
     /// The tabs that fit in the title bar, and the panel of all of them.
     tab_strip: tab_strip::TabStrip,
+    /// A menu of the host form's Sessions page: Add session's, or a session's ⋯.
+    form_menu: crate::ui::popup::Popup,
+    /// That menu was open when its button was pressed: the click only closes it.
+    form_menu_open_at_press: bool,
     /// The ☰ menu was open when the mouse went down on its button. The press itself closes
     /// the menu (it is a click outside it), so the click that follows must not reopen it.
     main_menu_open_at_press: bool,
@@ -783,6 +787,8 @@ impl Workspace {
             main_menu: Default::default(),
             tab_menu: Default::default(),
             tab_strip: Default::default(),
+            form_menu: Default::default(),
+            form_menu_open_at_press: false,
             tab_menu_open_at_press: false,
             main_menu_open_at_press: false,
             forwards_menu: Default::default(),
@@ -1224,6 +1230,7 @@ impl Render for Workspace {
             .children(self.main_menu.render())
             .children(self.tab_menu.render())
             .children(self.forwards_menu.render())
+            .children(self.form_menu.render())
             .children(toast)
             .children(frame)
             .into_any_element()

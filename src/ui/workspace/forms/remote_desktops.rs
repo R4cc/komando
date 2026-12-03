@@ -4,9 +4,9 @@
 
 use super::*;
 use super::ftp_server::{FTP_ABOUT, ftp_summary, read_ftp_row};
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::{Disableable as _, Icon, Sizable as _};
+use gpui_component::menu::PopupMenu;
+use crate::ui::popup::{Popup, item as menu_item};
+use crate::ui::widgets::{icon_text_button_enabled, row_action_button, tag};
 
 /// One Remote Desktop in the host form: switched on or off, with its settings.
 pub(in crate::ui::workspace) struct DesktopRow {
@@ -157,11 +157,6 @@ fn session_line(form: &HostForm, protocol: Protocol, cx: &App) -> SharedString {
     }
 }
 
-/// A menu entry's icon.
-fn menu_icon(name: &str) -> Icon {
-    Icon::empty().path(format!("icons/{name}.svg"))
-}
-
 /// The width of the Sessions page's list.
 const LIST_WIDTH: f32 = 280.;
 const NARROW_LIST_WIDTH: f32 = 196.;
@@ -216,25 +211,50 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open a menu of the Sessions page below the button clicked, or close the one open.
+    fn toggle_form_menu(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>, build: impl FnOnce(PopupMenu) -> PopupMenu + 'static) {
+        if std::mem::take(&mut self.form_menu_open_at_press) {
+            self.form_menu = Popup::default();
+            cx.notify();
+            return;
+        }
+        // As the title bar's menus open: from the keyboard, at the button's bottom-left corner;
+        // from the mouse, just under the pointer, which is on the button.
+        let at = event.position();
+        let position = match event {
+            ClickEvent::Keyboard(_) => gpui::point(at.x, at.y + px(4.)),
+            _ => gpui::point(at.x - px(12.), at.y + px(14.)),
+        };
+        self.form_menu = Popup::open(position, |this: &mut Workspace| &mut this.form_menu, window, cx, move |menu, _, _| build(menu));
+        cx.notify();
+    }
+
     /// The Sessions page's "Add session": a menu of the kinds of Session not in its list yet.
-    pub(super) fn add_session_button(&self, form: &HostForm, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn add_session_button(&self, form: &HostForm, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let missing: Vec<Protocol> = Protocol::ALL.into_iter().filter(|p| !form.listed.contains(p)).collect();
+        let enabled = !missing.is_empty();
         let ws = cx.entity().downgrade();
-        Button::new("hf-add-session")
-            .outline()
-            .icon(menu_icon("plus"))
-            .label("Add session")
-            .disabled(missing.is_empty())
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.min_w(px(200.));
-                for protocol in missing.iter().copied() {
-                    let ws = ws.clone();
-                    menu = menu.item(PopupMenuItem::new(protocol.session_label()).icon(menu_icon(protocol.icon())).on_click(move |_, _, cx| {
-                        let _ = ws.update(cx, |this, cx| this.change_form_sessions(cx, |form| add_form_session(form, protocol)));
-                    }));
+        icon_text_button_enabled("hf-add-session", "plus", "Add session", ButtonKind::Secondary, enabled, p)
+            .aria_expanded(self.form_menu.is_open())
+            .when(!enabled, |el| el.tooltip(|window, cx| Tooltip::new("Every kind of session is listed").build(window, cx)))
+            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
+                this.form_menu_open_at_press = this.form_menu.is_open();
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if !enabled {
+                    return;
                 }
-                menu
-            })
+                let (missing, ws) = (missing.clone(), ws.clone());
+                this.toggle_form_menu(event, window, cx, move |mut menu| {
+                    menu = menu.min_w(px(200.));
+                    for protocol in missing {
+                        menu = menu.item(menu_item(protocol.session_label(), Some(protocol.icon()), &ws, move |this, _, cx| {
+                            this.change_form_sessions(cx, |form| add_form_session(form, protocol))
+                        }));
+                    }
+                    menu
+                });
+            }))
             .into_any_element()
     }
 
@@ -257,7 +277,7 @@ impl Workspace {
             .p(px(10.))
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(2.))
             .children(items);
         let detail = match picked {
             Some(protocol) => self.session_detail(form, protocol, project, p, cx),
@@ -272,6 +292,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            // The same margins as the form's other pages.
             .px(px(24.))
             .pt(px(20.))
             .pb(px(28.))
@@ -280,7 +301,8 @@ impl Workspace {
     }
 
     /// One kind of Session in the list: its icon, name and what it is set to, whether a click
-    /// on the Host opens it, and a menu to make it do so or to remove it.
+    /// on the Host opens it, and a menu to make it do so or to remove it. Picked, it is drawn
+    /// as the form's rail draws its page.
     fn session_item(&self, form: &HostForm, protocol: Protocol, picked: bool, wide: bool, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let on = form_on(form, protocol);
         let default = on && form.opens == protocol;
@@ -289,37 +311,47 @@ impl Workspace {
         let name = protocol.session_label();
         let id = format!("{protocol:?}");
         let line: SharedString = if problem { "Check its settings".into() } else { session_line(form, protocol, cx) };
+        let row_group = SharedString::from(format!("hf-session-{id}"));
         let ws = cx.entity().downgrade();
-        let plain = ButtonCustomVariant::new(cx).foreground(p.text_muted).hover(p.hover).active(p.active);
-        let more = Button::new(SharedString::from(format!("hf-session-more-{id}")))
-            .custom(plain)
-            .small()
-            .icon(menu_icon("ellipsis"))
-            .tooltip(format!("{name} actions"))
-            .dropdown_menu(move |menu, _, _| {
-                let (ws_default, ws_remove) = (ws.clone(), ws.clone());
-                menu.min_w(px(190.))
-                    .item(PopupMenuItem::new("Open by default").icon(menu_icon("mouse-pointer-click")).disabled(!on || default).on_click(move |_, _, cx| {
-                        let _ = ws_default.update(cx, |this, cx| this.change_form_sessions(cx, |form| form.opens = protocol));
-                    }))
-                    .separator()
-                    .item(PopupMenuItem::new("Remove").icon(menu_icon("trash")).on_click(move |_, _, cx| {
-                        let _ = ws_remove.update(cx, |this, cx| this.change_form_sessions(cx, |form| remove_form_session(form, protocol)));
-                    }))
-            });
+        // As a sidebar row's ⋯: there while the row is hovered, focused or picked, its room kept
+        // otherwise so nothing moves when it shows.
+        let more = row_action_button(SharedString::from(format!("hf-session-more-{id}")), "ellipsis", p)
+            .aria_label(format!("{name} actions"))
+            .tooltip(|window, cx| Tooltip::new("More actions").build(window, cx))
+            .flex_shrink_0()
+            .when(!picked, |el| el.opacity(0.).group_hover(row_group.clone(), |s| s.opacity(1.)).focus(|s| s.opacity(1.)))
+            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
+                this.form_menu_open_at_press = this.form_menu.is_open();
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // The row is picked too, so the menu's choices are about what is in sight.
+                if let Some(form) = this.host_form() {
+                    form.session = protocol;
+                }
+                let ws = ws.clone();
+                this.toggle_form_menu(event, window, cx, move |menu| {
+                    let open_by_default = menu_item("Open by default", Some("mouse-pointer-click"), &ws, move |this, _, cx| {
+                        this.change_form_sessions(cx, |form| form.opens = protocol)
+                    });
+                    menu.min_w(px(190.))
+                        .item(open_by_default.disabled(!on || default))
+                        .separator()
+                        .item(menu_item("Remove", Some("trash"), &ws, move |this, _, cx| {
+                            this.change_form_sessions(cx, |form| remove_form_session(form, protocol))
+                        }))
+                });
+                cx.stop_propagation();
+            }));
+        let text_color = match (picked, on) {
+            (true, _) => p.active_text,
+            (false, true) => p.text,
+            (false, false) => p.text_muted,
+        };
         let name_row = div()
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if on { p.text } else { p.text_muted })
-                    .child(name),
-            )
+            .child(div().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(text_color).child(name))
             // Narrow, a mark rather than the word, so the name keeps its room.
             .when(default && !wide, |el| {
                 el.child(
@@ -327,27 +359,13 @@ impl Workspace {
                         .id(SharedString::from(format!("hf-session-default-mark-{id}")))
                         .flex_shrink_0()
                         .tooltip(|window, cx| Tooltip::new("Opens by default").build(window, cx))
-                        .child(icon_el("mouse-pointer-click", 12., p.brand)),
+                        .child(icon_el("mouse-pointer-click", 12., p.text_muted)),
                 )
             })
-            .when(default && wide, |el| {
-                el.child(
-                    div()
-                        .flex_shrink_0()
-                        .h(px(18.))
-                        .px(px(6.))
-                        .flex()
-                        .items_center()
-                        .rounded(p.corner(5.))
-                        .bg(p.brand.opacity(0.14))
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.brand)
-                        .child("Default"),
-                )
-            });
+            .when(default && wide, |el| el.child(tag("Default", p.text_muted, p).flex_shrink_0()));
         div()
-            .id(SharedString::from(format!("hf-session-{id}")))
+            .id(row_group.clone())
+            .group(row_group)
             .role(gpui::Role::Tab)
             .aria_label(name)
             .aria_selected(picked)
@@ -363,9 +381,7 @@ impl Workspace {
             .gap(px(10.))
             // Concentric with the 32px badge's 9px corners and the 10px of room around it.
             .rounded(p.corner(12.))
-            .border_1()
-            .border_color(if picked { p.brand.opacity(0.55) } else { gpui::transparent_black() })
-            .when(picked, |el| el.bg(p.brand.opacity(0.08)))
+            .when(picked, |el| el.bg(p.active))
             .when(!picked, |el| el.hover(|s| s.bg(p.hover)))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -376,28 +392,16 @@ impl Workspace {
             }))
             .child(badge(protocol.icon(), if on { p.brand } else { p.text_faint }, if wide { 32. } else { 28. }))
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(name_row)
-                    .when(wide, |el| {
-                        el.child(
-                            div()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(if problem { p.danger } else { p.text_muted })
-                                .child(line),
-                        )
-                    }),
+                div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(name_row).when(wide, |el| {
+                    el.child(div().truncate().text_size(px(12.)).text_color(if problem { p.danger } else { p.text_muted }).child(line))
+                }),
             )
-            .child(div().flex_shrink_0().child(more))
+            .child(more)
             .into_any_element()
     }
 
-    /// The picked kind of Session: what it is, its switch, then its settings in sections.
+    /// The picked kind of Session: what it is and its switch, then its settings, titled and
+    /// grouped as the form's other pages are.
     fn session_detail(&self, form: &HostForm, protocol: Protocol, project: Option<&Project>, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let on = form_on(form, protocol);
         let name = protocol.session_label();
@@ -410,6 +414,13 @@ impl Workspace {
                 })
             },
         ));
+        // The switch on the name's line, so what it is for has the whole width below them.
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(15.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(name))
+            .child(div().flex_shrink_0().flex().items_center().gap(px(10.)).child(div().text_size(px(12.5)).text_color(p.text_muted).child("Enabled")).child(enabled));
         let header = div()
             .flex()
             .items_start()
@@ -422,39 +433,14 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(name))
+                    .child(title)
                     .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(p.text_muted).child(session_about(protocol))),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .pt(px(2.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().text_size(px(12.5)).text_color(p.text_muted).child("Enabled"))
-                    .child(enabled),
             );
-        let mut sections = vec![];
+        let mut blocks = vec![];
         if !on {
-            sections.push(
-                div()
-                    .mt(px(20.))
-                    .p(px(14.))
-                    .flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .rounded(p.corner(10.))
-                    .border_1()
-                    .border_color(p.border)
-                    .child(div().pt(px(1.)).child(icon_el("power", 14., p.text_faint)))
-                    .child(div().flex_1().min_w_0().text_size(px(12.5)).line_height(px(18.)).text_color(p.text_muted).child(format!(
-                        "Switched off: the host has no {name} tab. Its settings are kept for switching it back on."
-                    )))
-                    .into_any_element(),
-            );
+            blocks.push(note_line("power", &format!("Switched off: the host has no {name} tab. Its settings are kept for switching it back on."), p));
         } else {
-            sections.push(detail_section("mouse-pointer-click", "Opening", self.default_row(form, protocol, p, cx), p));
+            blocks.push(settings_block("Opening", p, group(p, vec![self.default_row(form, protocol, p, cx)])));
             let address = match form.address.read(cx).value().trim() {
                 "" => "the host's address".to_string(),
                 address => {
@@ -463,9 +449,9 @@ impl Workspace {
                 }
             };
             match protocol {
-                Protocol::Ssh => sections.push(detail_section(
-                    "link",
+                Protocol::Ssh => blocks.push(settings_block(
                     "Connection",
+                    p,
                     self.page_links(
                         format!("Connects to {address} and signs in as these pages say."),
                         form,
@@ -474,11 +460,10 @@ impl Workspace {
                         p,
                         cx,
                     ),
-                    p,
                 )),
-                Protocol::Sftp => sections.push(detail_section(
-                    "link",
+                Protocol::Sftp => blocks.push(settings_block(
                     "Connection",
+                    p,
                     self.page_links(
                         format!("A connection of its own to {address}, signed in and routed as the terminal is."),
                         form,
@@ -487,57 +472,60 @@ impl Workspace {
                         p,
                         cx,
                     ),
-                    p,
                 )),
                 Protocol::Telnet => {
-                    sections.push(detail_section("link", "Connection", self.telnet_connection(form, p), p));
-                    sections.push(detail_section("shield", "Security", warning_note(TELNET_SECURITY, p), p));
+                    blocks.push(settings_block("Connection", p, self.telnet_connection(form, p)));
+                    blocks.push(settings_block("Security", p, warning_note(TELNET_SECURITY, p)));
                 }
                 Protocol::Ftp => {
-                    sections.push(detail_section("link", "Connection", self.ftp_connection(&form.ftp, p, cx), p));
-                    sections.push(detail_section("shield", "Security", self.ftp_security(&form.ftp, p, cx), p));
+                    blocks.push(settings_block("Connection", p, self.ftp_connection(&form.ftp, p, cx)));
+                    blocks.push(settings_block("Security", p, group(p, vec![self.ftp_security(&form.ftp, p, cx)])));
                 }
                 desktop => {
                     if let Some((index, row)) = form.desktops.iter().enumerate().find(|(_, row)| row.protocol == desktop) {
-                        sections.push(detail_section("link", "Connection", self.desktop_connection(index, row, p, cx), p));
-                        sections.push(detail_section("shield", "Security", self.desktop_security(index, row, p, cx), p));
+                        blocks.push(settings_block("Connection", p, self.desktop_connection(index, row, p, cx)));
+                        blocks.push(settings_block("Security", p, group(p, vec![self.desktop_security(index, row, p, cx)])));
                     }
                 }
             }
         }
-        div().flex().flex_col().child(header).children(sections).into_any_element()
+        // The gap between blocks is the form's other pages' (see the General page).
+        div().flex().flex_col().gap(px(22.)).child(header).children(blocks).into_any_element()
     }
 
     /// Whether a click on the Host opens this kind of Session. Switching it off hands that to
-    /// the next one switched on; the only one can't be switched off.
+    /// the next one switched on; with no other, it stays on and says why.
     fn default_row(&self, form: &HostForm, protocol: Protocol, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let default = form.opens == protocol;
         let others: Vec<Protocol> = form_sessions(form).into_iter().filter(|p| *p != protocol).collect();
-        let hint = if default {
-            "A click on the host in the sidebar opens this. The other sessions are tabs beside it.".to_string()
-        } else {
-            format!("A click on the host in the sidebar opens {} now.", form.opens.session_label())
+        let only = default && others.is_empty();
+        // One line each, of about the same length: flipping the switch doesn't move what is below.
+        let hint = match (default, only) {
+            (true, true) => "The only session switched on, so a click on the host opens it.".to_string(),
+            (true, false) => "A click on the host in the sidebar opens this session.".to_string(),
+            _ => format!("A click on the host in the sidebar opens {} now.", form.opens.session_label()),
         };
-        let toggle = switch(format!("hf-session-default-{protocol:?}").into(), "Open by default", default, p).on_click(cx.listener(
-            move |this, _: &ClickEvent, _, cx| {
+        let toggle = switch(format!("hf-session-default-{protocol:?}").into(), "Open by default", default, p)
+            .when(only, |el| el.opacity(0.5).cursor_default())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 let next = if default { others.first().copied() } else { Some(protocol) };
                 if let Some(next) = next {
                     this.change_form_sessions(cx, |form| form.opens = next);
                 }
-            },
-        ));
+            }));
         setting_row(p, "Open by default", &hint, toggle.into_any_element())
     }
 
-    /// Where a terminal's or files' settings are: a line, then a link to each page with what
-    /// it is set to.
+    /// Where a terminal's or files' settings are: a line, then a group with a link to each
+    /// page and what it is set to.
     fn page_links(&self, line: String, form: &HostForm, project: Option<&Project>, tabs: &[FormTab], p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let count = |n: usize, one: &str, many: &str| match n {
             0 => "None".to_string(),
             1 => format!("1 {one}"),
             n => format!("{n} {many}"),
         };
-        let links = tabs.iter().map(|&tab| {
+        let last = tabs.len().saturating_sub(1);
+        let links = tabs.iter().enumerate().map(|(i, &tab)| {
             let note = match tab {
                 FormTab::SignIn => match form.sign_in {
                     SignIn::Project => "The project's".to_string(),
@@ -566,18 +554,19 @@ impl Workspace {
                 _ => String::new(),
             };
             let label = tab.label();
+            // A row of a `group`: its padding and hairline, the whole row the link.
             div()
                 .id(SharedString::from(format!("hf-session-link-{label}")))
                 .role(gpui::Role::Link)
                 .aria_label(format!("{label}: {note}"))
                 .tab_index(0)
                 .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
-                .h(px(40.))
-                .px(px(12.))
+                .h(px(44.))
+                .px(px(18.))
                 .flex()
                 .items_center()
                 .gap(px(12.))
-                .rounded(p.corner(8.))
+                .when(i < last, |el| el.border_b_1().border_color(p.border))
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -587,7 +576,7 @@ impl Workspace {
                     cx.notify();
                 }))
                 .child(icon_el(tab.icon(), 15., p.text_muted))
-                .child(div().flex_shrink_0().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
+                .child(div().flex_shrink_0().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
                 .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(12.)).text_color(p.text_muted).child(note))
                 .child(icon_el("chevron-right", 14., p.text_faint))
         });
@@ -595,19 +584,11 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(hint_text(line, p))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .p(px(4.))
-                    .gap(px(2.))
-                    // Concentric: the links' 8px corners and the 4px around them.
-                    .rounded(p.corner(12.))
-                    .border_1()
-                    .border_color(p.border)
-                    .children(links),
+                // A `group`'s card; its corners clip the rows' hover.
+                div().rounded(p.corner(12.)).border_1().border_color(p.border).bg(p.surface).overflow_hidden().flex().flex_col().children(links),
             )
+            .child(hint_text(line, p))
             .into_any_element()
     }
 
@@ -617,7 +598,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(div().w(px(120.)).child(form_field("Port", None, Input::new(&form.telnet_port).into_any_element(), p)))
+            .child(div().w(px(92.)).child(form_field("Port", None, Input::new(&form.telnet_port).into_any_element(), p)))
             .child(hint_text("Sign in at the device's own prompt.".into(), p))
             .into_any_element()
     }
@@ -636,7 +617,7 @@ impl Workspace {
                 el.child(div().flex_1().min_w_0().child(form_field("User", None, Input::new(&row.user).into_any_element(), p)))
                     .child(div().flex_1().min_w_0().child(form_field("Domain", None, Input::new(&row.domain).into_any_element(), p)))
             })
-            .child(div().w(px(120.)).flex_shrink_0().child(form_field("Port", None, Input::new(&row.port).into_any_element(), p)));
+            .child(div().w(px(92.)).flex_shrink_0().child(form_field("Port", None, Input::new(&row.port).into_any_element(), p)));
         let password = div()
             .flex()
             .flex_col()
@@ -688,40 +669,33 @@ impl Workspace {
     }
 }
 
-/// A part of the picked Session's settings: an icon and a title over its body, a rule above.
-fn detail_section(icon: &str, title: &str, body: AnyElement, p: AppPalette) -> AnyElement {
+/// A caution in a tinted box, drawn as the vault's warning is.
+fn warning_note(text: &str, p: AppPalette) -> AnyElement {
     div()
-        .mt(px(20.))
-        .pt(px(18.))
-        .border_t_1()
-        .border_color(p.border)
         .flex()
-        .flex_col()
-        .gap(px(14.))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(icon_el(icon, 16., p.text_muted))
-                .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string())),
-        )
-        .child(body)
+        .items_start()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(p.corner(8.))
+        .bg(p.warning.opacity(0.1))
+        .border_1()
+        .border_color(p.warning.opacity(0.3))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(p.text)
+        .child(div().flex_shrink_0().pt(px(1.)).child(icon_el("triangle-alert", 13., p.warning)))
+        .child(div().flex_1().min_w_0().child(text.to_string()))
         .into_any_element()
 }
 
-/// A caution in a tinted box, for what a setting can't make safe.
-fn warning_note(text: &str, p: AppPalette) -> AnyElement {
+/// A faint icon and a line of text, as the project form's notes are.
+fn note_line(icon: &str, text: &str, p: AppPalette) -> AnyElement {
     div()
-        .p(px(12.))
         .flex()
         .items_start()
-        .gap(px(10.))
-        .rounded(p.corner(8.))
-        .bg(p.warning.opacity(0.08))
-        .border_1()
-        .border_color(p.warning.opacity(0.25))
-        .child(div().pt(px(1.)).flex_shrink_0().child(icon_el("triangle-alert", 14., p.warning)))
+        .gap(px(8.))
+        .child(div().pt(px(2.)).flex_shrink_0().child(icon_el(icon, 13., p.text_faint)))
         .child(div().flex_1().min_w_0().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(text.to_string()))
         .into_any_element()
 }

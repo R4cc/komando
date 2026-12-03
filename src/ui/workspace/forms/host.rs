@@ -458,7 +458,7 @@ impl Workspace {
             current: form.tab,
             project: false,
             width: Some(width),
-            action: (form.tab == FormTab::Sessions).then(|| self.add_session_button(form, cx)),
+            action: (form.tab == FormTab::Sessions).then(|| self.add_session_button(form, p, cx)),
             fill: form.tab == FormTab::Sessions,
         };
         let ok_label = if form.editing.is_some() { "Save" } else { "Add host" };

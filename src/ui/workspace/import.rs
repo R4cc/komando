@@ -16,7 +16,7 @@ use super::*;
 use crate::import::{self, Applied, Duplicate, Found, FoundGroup, FoundHost, Plan, Target, mobaxterm, openssh, tabby};
 use crate::model::{JumpHost, PortForward, StartupCommand};
 use crate::share;
-use crate::ui::widgets::plural;
+use crate::ui::widgets::{plural, tag};
 
 /// Groups start folded when the import has more hosts than this, so the list stays short.
 const UNFOLD_UP_TO: usize = 40;
@@ -1000,20 +1000,6 @@ fn checkbox(id: impl Into<gpui::ElementId>, label: &str, state: Toggled, p: AppP
         .when(!on, |el| el.border_1().border_color(p.text_faint))
         .when(state == Toggled::True, |el| el.child(icon_el("check", 12., p.on_brand)))
         .when(state == Toggled::Mixed, |el| el.child(icon_el("minus", 12., p.on_brand)))
-}
-
-/// A small rounded label after a row, in `color`.
-fn tag(text: &str, color: Hsla, p: AppPalette) -> impl IntoElement {
-    div()
-        .px(px(7.))
-        .py(px(1.))
-        .rounded(p.corner(6.))
-        .bg(color.opacity(if p.dark { 0.14 } else { 0.12 }))
-        .text_size(px(11.5))
-        .text_color(color)
-        .min_w_0()
-        .truncate()
-        .child(text.to_string())
 }
 
 /// A faint icon and a line of text, for notes about the import.

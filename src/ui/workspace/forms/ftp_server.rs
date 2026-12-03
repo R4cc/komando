@@ -92,7 +92,7 @@ impl Workspace {
             .flex()
             .gap(px(10.))
             .child(div().flex_1().min_w_0().child(form_field("User", None, Input::new(&row.user).into_any_element(), p)))
-            .child(div().w(px(120.)).flex_shrink_0().child(form_field("Port", None, Input::new(&row.port).into_any_element(), p)));
+            .child(div().w(px(92.)).flex_shrink_0().child(form_field("Port", None, Input::new(&row.port).into_any_element(), p)));
         let password = div()
             .flex()
             .flex_col()
