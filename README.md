@@ -17,8 +17,7 @@ One native app for terminals, files and remote desktops, built in Rust.
 
 <br>
 
-<img src="assets/screenshot-dark.png#gh-dark-mode-only" alt="Komando in dark mode: a sidebar of color-coded projects and hosts, an SSH session with highlighted logs, and a scrollback minimap on the right">
-<img src="assets/screenshot-light.png#gh-light-mode-only" alt="Komando in light mode: a sidebar of color-coded projects and hosts, an SSH session with highlighted logs, and a scrollback minimap on the right">
+<img src="assets/screenshot-dark.png" alt="Komando in dark mode with a discovered USB serial port and color-coded projects in the sidebar, highlighted SSH logs, and a scrollback minimap">
 
 ## Why Komando
 
@@ -87,7 +86,7 @@ letters. Your hosts and vault stay in a [folder on your computer](docs/install.m
 
 ### Files over SFTP
 
-<img src="assets/screenshot-sftp.png" alt="A host's Files tab, listing deployment folders with sizes, dates and permissions">
+<img src="assets/screenshot-sftp.png" alt="Komando's dark-mode Files tab with deployment folders, sizes, dates and permissions, alongside the sidebar and its discovered USB serial port">
 
 - **Files in a tab of their own**, one click from the host's terminal, also on servers that
   allow SFTP only.
