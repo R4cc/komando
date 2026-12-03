@@ -1,0 +1,520 @@
+//! The title bar's tabs when the shown item has more than fit (ADR 0020). The strip keeps as
+//! many as fit, always with the shown one among them, and a "+N" chip after them opens a
+//! panel below the title bar with every tab. The panel lies over the Session rather than making
+//! the bar taller: the terminal keeps its size, and the bar its drag area and window buttons.
+//!
+//! Tabs that don't fit are still laid out, hidden and clipped, so every tab is measured on
+//! every frame. A frame drawn from older measurements (a tab was added, a label changed) asks
+//! for one more frame with the new ones.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui::{Bounds, Pixels, Point, canvas};
+
+use super::sessions::Tab;
+use super::*;
+
+/// Between two tabs.
+const TAB_GAP: f32 = 2.;
+/// Between the strip's parts: the tabs, the chip, the + and the room left to drag the window by.
+const STRIP_GAP: f32 = 7.;
+const CHIP_WIDTH: f32 = 34.;
+const ADD_WIDTH: f32 = 26.;
+/// The least of the bar that stays empty after the +, to drag the window by.
+const DRAG_ROOM: f32 = 8.;
+/// What a compact tab saves, for a tab only measured labelled so far, and the other way round.
+const LABEL_ESTIMATE: f32 = 60.;
+/// A tab never measured, before its first frame.
+const UNMEASURED: f32 = 110.;
+
+/// Where a tab is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TabPlace {
+    /// In the title bar; `hidden` when it doesn't fit and is only laid out, to be measured.
+    Strip { hidden: bool },
+    /// In the panel of every tab, the `n`th.
+    Panel(usize),
+}
+
+/// The tabs in view, and whether they show only their icons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Layout {
+    pub compact: bool,
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Default)]
+pub(super) struct TabStrip {
+    measured: Rc<RefCell<Measured>>,
+    /// The first tab in view: the strip stays put until the shown tab leaves it.
+    start: Cell<usize>,
+    /// The panel of every tab, open for this item.
+    panel: Option<ItemKey>,
+    panel_focus: Option<FocusHandle>,
+    /// The panel's tabs', for the arrow keys to go from tab to tab rather than through each ×.
+    panel_tabs: RefCell<Vec<FocusHandle>>,
+    /// The panel was open when the chip was pressed: the click only closes it.
+    open_at_press: bool,
+}
+
+#[derive(Default)]
+struct Measured {
+    /// Each tab's width as last drawn, labelled and compact.
+    full: HashMap<Tab, f32>,
+    compact: HashMap<Tab, f32>,
+    /// The width for the tabs, the chip and the + together, and where it starts.
+    room: f32,
+    origin: Point<Pixels>,
+    /// What the last frame was drawn from. When the measurements say otherwise, it is drawn again.
+    drawn: Option<(Layout, Vec<f32>)>,
+}
+
+impl Measured {
+    fn width(&self, tab: &Tab, compact: bool) -> f32 {
+        let (own, other) = if compact { (&self.compact, &self.full) } else { (&self.full, &self.compact) };
+        own.get(tab).copied().unwrap_or_else(|| match other.get(tab) {
+            Some(w) if compact => (w - LABEL_ESTIMATE).max(36.),
+            Some(w) => w + LABEL_ESTIMATE,
+            None => UNMEASURED,
+        })
+    }
+
+    fn widths(&self, tabs: &[Tab], compact: bool) -> Vec<f32> {
+        tabs.iter().map(|tab| self.width(tab, compact)).collect()
+    }
+
+    fn layout(&self, tabs: &[Tab], narrow: bool, active: Option<usize>, start: usize, add: bool) -> Layout {
+        // Before the first frame there is nothing to go by: everything, until it is measured.
+        if self.room <= 0. {
+            return Layout { compact: narrow, start: 0, end: tabs.len() };
+        }
+        let room = self.room - if add { STRIP_GAP + ADD_WIDTH } else { 0. } - STRIP_GAP - DRAG_ROOM;
+        let compact = narrow || span(&self.widths(tabs, false)) > room;
+        let (start, end) = fit(&self.widths(tabs, compact), room, active, start);
+        Layout { compact, start, end }
+    }
+}
+
+/// The width of tabs side by side.
+fn span(widths: &[f32]) -> f32 {
+    widths.iter().sum::<f32>() + TAB_GAP * widths.len().saturating_sub(1) as f32
+}
+
+/// The tabs in view, `start..end`, for tabs `widths` wide in `room`. All of them when they fit;
+/// otherwise as many as fit beside the chip, from `start` on, moved just enough to show the
+/// `active` tab, and never leaving room unused after the last. One at least, even if it doesn't
+/// fit.
+fn fit(widths: &[f32], room: f32, active: Option<usize>, start: usize) -> (usize, usize) {
+    let n = widths.len();
+    if span(widths) <= room || n == 0 {
+        return (0, n);
+    }
+    let room = room - STRIP_GAP - CHIP_WIDTH;
+    let fits = |start: usize, end: usize| end - start <= 1 || span(&widths[start..end]) <= room;
+    let mut start = start.min(n - 1);
+    if let Some(active) = active.filter(|&a| a < n) {
+        start = start.min(active);
+        // Past the end: the shown tab becomes the last in view.
+        if !fits(start, active + 1) {
+            start = active;
+            while start > 0 && fits(start - 1, active + 1) {
+                start -= 1;
+            }
+        }
+    }
+    let mut end = start + 1;
+    while end < n && fits(start, end + 1) {
+        end += 1;
+    }
+    // At the end with room to spare: take in tabs before.
+    while end == n && start > 0 && fits(start - 1, end) {
+        start -= 1;
+    }
+    (start, end)
+}
+
+impl TabStrip {
+    pub(super) fn panel_open_for(&self, item: &ItemKey) -> bool {
+        self.panel.as_ref() == Some(item)
+    }
+
+    pub(super) fn panel_tab_focus(&self, n: usize) -> Option<FocusHandle> {
+        self.panel_tabs.borrow().get(n).cloned()
+    }
+
+    /// Focus handles for `count` tabs in the panel.
+    fn ensure_panel_tabs(&self, count: usize, cx: &mut App) {
+        let mut tabs = self.panel_tabs.borrow_mut();
+        while tabs.len() < count {
+            tabs.push(cx.focus_handle());
+        }
+    }
+
+    /// The panel's tab `step` from the focused one, round the ends.
+    fn step_panel_focus(&self, count: usize, step: isize, window: &mut Window, cx: &mut App) {
+        let tabs = self.panel_tabs.borrow();
+        let count = count.min(tabs.len());
+        if count == 0 {
+            return;
+        }
+        let next = match tabs[..count].iter().position(|f| f.is_focused(window)) {
+            Some(i) => (i as isize + step).rem_euclid(count as isize) as usize,
+            None => 0,
+        };
+        window.focus(&tabs[next], cx);
+    }
+}
+
+impl Workspace {
+    /// The shown item's tabs as many as fit, the chip for the rest, then the + (`add`). The rest
+    /// of the width stays empty, to drag the window by.
+    pub(super) fn render_tab_row(
+        &self,
+        item: &ItemKey,
+        tabs: &[Tab],
+        narrow: bool,
+        add: Option<AnyElement>,
+        p: AppPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let strip = &self.tab_strip;
+        let active = self.sessions.active();
+        let active_ix = tabs.iter().position(|tab| tab.session().is_some() && tab.session() == active);
+        let has_add = add.is_some();
+        let measured = strip.measured.borrow();
+        let layout = measured.layout(tabs, narrow, active_ix, strip.start.get(), has_add);
+        strip.start.set(layout.start);
+        let widths = measured.widths(tabs, layout.compact);
+        drop(measured);
+        let overflow = layout.end - layout.start < tabs.len();
+        let shift = span(&widths[..layout.start]) + if layout.start > 0 { TAB_GAP } else { 0. };
+        let extent = span(&widths[layout.start..layout.end]);
+
+        let elements: Vec<AnyElement> = tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                let hidden = i < layout.start || i >= layout.end;
+                self.render_tab(item, *tab, layout.compact, TabPlace::Strip { hidden }, p, cx)
+            })
+            .collect();
+
+        // Each tab's width, for the next frame.
+        let record = {
+            let measured = strip.measured.clone();
+            let tabs = tabs.to_vec();
+            let compact = layout.compact;
+            move |bounds: Vec<Bounds<Pixels>>, _: &mut Window, _: &mut App| {
+                let mut measured = measured.borrow_mut();
+                measured.full.retain(|tab, _| tabs.contains(tab));
+                measured.compact.retain(|tab, _| tabs.contains(tab));
+                let into = if compact { &mut measured.compact } else { &mut measured.full };
+                for (tab, bounds) in tabs.iter().zip(bounds) {
+                    into.insert(*tab, f32::from(bounds.size.width));
+                }
+            }
+        };
+        // The room, and whether this frame was drawn from what is now measured.
+        let check = {
+            let measured = strip.measured.clone();
+            let tabs = tabs.to_vec();
+            let start = layout.start;
+            let view = cx.entity_id();
+            move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                let mut measured = measured.borrow_mut();
+                measured.room = f32::from(bounds.size.width);
+                measured.origin = bounds.origin;
+                let now = measured.layout(&tabs, narrow, active_ix, start, has_add);
+                let now = (now, measured.widths(&tabs, now.compact));
+                let stale = measured.drawn.as_ref().is_none_or(|(layout, widths)| {
+                    *layout != now.0 || widths.len() != now.1.len() || widths.iter().zip(&now.1).any(|(a, b)| (a - b).abs() > 0.5)
+                });
+                if stale {
+                    measured.drawn = Some(now);
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            }
+        };
+        // What this frame is drawn from, for `check` to compare with.
+        strip.measured.borrow_mut().drawn = Some((layout, widths));
+
+        let hidden_count = tabs.len() - (layout.end - layout.start);
+        let chip = overflow.then(|| {
+            // The most pressing state among the tabs out of view, so a dropped Session can't hide.
+            let mark = tabs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i < layout.start || *i >= layout.end)
+                .filter_map(|(_, tab)| tab.session().and_then(|id| self.sessions.get(id)).and_then(|s| self.tab_mark(s, p)))
+                .max_by_key(|(_, rank)| *rank)
+                .map(|(color, _)| color);
+            self.render_tab_chip(item, hidden_count, mark, p, cx)
+        });
+
+        div()
+            .id("session-tab-row")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(STRIP_GAP))
+            .child(
+                div()
+                    .id("session-tabs")
+                    .role(gpui::Role::TabList)
+                    .aria_label("Sessions")
+                    // Cut off rather than drawn under the state, on the frame before they are
+                    // measured.
+                    .min_w_0()
+                    .when(overflow, |el| el.flex_shrink_0().w(px(extent)))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(TAB_GAP))
+                            .when(overflow, |el| el.ml(px(-shift)))
+                            .on_children_prepainted(record)
+                            .children(elements),
+                    ),
+            )
+            .children(chip)
+            .children(add.map(|add| div().flex_shrink_0().child(add)))
+            // Last, so the tabs are measured by the time it looks.
+            .child(canvas(check, |_, _, _, _| {}).absolute().size_full())
+            .into_any_element()
+    }
+
+    /// "+N": how many tabs are out of view, a dot for the most pressing state among them, and a
+    /// click shows them all.
+    fn render_tab_chip(&self, item: &ItemKey, count: usize, mark: Option<Hsla>, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.tab_strip.panel_open_for(item);
+        let label: SharedString = format!("{count} more {}", if count == 1 { "tab" } else { "tabs" }).into();
+        let item = item.clone();
+        div()
+            .id("session-tabs-more")
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .aria_expanded(open)
+            .tab_index(0)
+            .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
+            .relative()
+            .flex_shrink_0()
+            .w(px(CHIP_WIDTH))
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(p.corner(7.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text_muted)
+            .map(|el| if open { el.bg(p.active).text_color(p.active_text) } else { el.hover(|s| s.bg(p.hover).text_color(p.text)) })
+            .when(!open, |el| el.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)))
+            // See `strip_action`: a button in the title bar's drag area.
+            .occlude()
+            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
+                this.tab_strip.open_at_press = this.tab_strip.panel.is_some();
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if std::mem::take(&mut this.tab_strip.open_at_press) || this.tab_strip.panel.is_some() {
+                    this.close_tab_panel(window, cx);
+                } else {
+                    this.open_tab_panel(item.clone(), window, cx);
+                }
+            }))
+            .child(format!("+{count}"))
+            .when_some(mark, |el, color| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .right(px(2.))
+                        .size(px(7.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if open { p.active } else { p.canvas })
+                        .bg(color),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn open_tab_panel(&mut self, item: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open(cx) {
+            return;
+        }
+        self.tab_strip.panel_focus.get_or_insert_with(|| cx.focus_handle());
+        // The keyboard starts on the shown tab; the arrow keys go through the others from there,
+        // and Escape closes it.
+        let tabs = self.item_tabs(&item);
+        self.tab_strip.ensure_panel_tabs(tabs.len(), cx);
+        let active = self.sessions.active();
+        let shown = tabs.iter().position(|tab| tab.session().is_some() && tab.session() == active).unwrap_or(0);
+        if let Some(focus) = self.tab_strip.panel_tab_focus(shown) {
+            window.focus(&focus, cx);
+        }
+        self.tab_strip.panel = Some(item);
+        cx.notify();
+    }
+
+    /// Close the panel of every tab, giving the keyboard back to the Session if it was there.
+    pub(super) fn close_tab_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_strip.panel.take().is_none() {
+            return;
+        }
+        if self.tab_strip.panel_focus.as_ref().is_some_and(|f| f.contains_focused(window, cx)) {
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The panel closes when its item is no longer shown, a dialog opens, or every tab fits.
+    pub(super) fn close_stale_tab_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = &self.tab_strip.panel else { return };
+        let shown = self.page == Page::Sessions && self.active_entry().is_some_and(|entry| entry.item() == item);
+        let overflow = self.tab_strip.measured.borrow().drawn.as_ref().is_some_and(|(layout, widths)| layout.end - layout.start < widths.len());
+        if !shown || !overflow || self.modal_open(cx) {
+            self.close_tab_panel(window, cx);
+        }
+    }
+
+    /// The panel of every tab: below the title bar, as wide as the tabs' room, the tabs
+    /// wrapping in their order. They act as in the strip; choosing one closes the panel,
+    /// closing one keeps it open.
+    pub(super) fn render_tab_panel(&self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let item = self.tab_strip.panel.clone()?;
+        let focus = self.tab_strip.panel_focus.clone()?;
+        let (origin, room) = {
+            let measured = self.tab_strip.measured.borrow();
+            (measured.origin, measured.room)
+        };
+        let window_width = f32::from(window.bounds().size.width);
+        let width = room.max(260.).min(window_width - ISLAND_GAP * 2.);
+        // Labelled: there is room for them here.
+        let tabs = self.item_tabs(&item);
+        let count = tabs.len();
+        self.tab_strip.ensure_panel_tabs(count, cx);
+        let tabs: Vec<AnyElement> =
+            tabs.into_iter().enumerate().map(|(n, tab)| self.render_tab(&item, tab, false, TabPlace::Panel(n), p, cx)).collect();
+        let reduce_motion = cx.reduce_motion();
+        let panel = div()
+            .id("session-tabs-panel")
+            .role(gpui::Role::TabList)
+            .aria_label("All sessions")
+            .track_focus(&focus)
+            .tab_group()
+            .occlude()
+            .w(px(width))
+            .p(px(6.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .rounded(p.corner(10.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| this.close_tab_panel(window, cx)))
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
+                "escape" => {
+                    this.close_tab_panel(window, cx);
+                    cx.stop_propagation();
+                }
+                "right" | "down" => {
+                    this.tab_strip.step_panel_focus(count, 1, window, cx);
+                    cx.stop_propagation();
+                }
+                "left" | "up" => {
+                    this.tab_strip.step_panel_focus(count, -1, window, cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }))
+            .children(tabs);
+        let panel = if reduce_motion {
+            panel.into_any_element()
+        } else {
+            panel
+                .with_animation(
+                    "session-tabs-panel-in",
+                    Animation::new(Duration::from_millis(120)).with_easing(gpui::ease_out_quint()),
+                    |el, t| el.opacity(t).mt(px(-4. * (1. - t))),
+                )
+                .into_any_element()
+        };
+        Some(
+            deferred(
+                anchored()
+                    .position(gpui::point(origin.x - px(6.), px(TITLE_BAR_HEIGHT)))
+                    .snap_to_window_with_margin(px(ISLAND_GAP))
+                    .child(panel),
+            )
+            .with_priority(5)
+            .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOM_FOR: fn(usize) -> f32 = |n| n as f32 * 100. + (n - 1) as f32 * TAB_GAP + STRIP_GAP + CHIP_WIDTH;
+
+    #[test]
+    fn all_fit() {
+        assert_eq!(fit(&[100.; 4], 500., Some(3), 0), (0, 4));
+        assert_eq!(fit(&[], 0., None, 0), (0, 0));
+    }
+
+    #[test]
+    fn as_many_as_fit_beside_the_chip() {
+        assert_eq!(fit(&[100.; 10], ROOM_FOR(3), Some(0), 0), (0, 3));
+        // Not quite room for a third.
+        assert_eq!(fit(&[100.; 10], ROOM_FOR(3) - 1., Some(0), 0), (0, 2));
+    }
+
+    #[test]
+    fn the_shown_tab_stays_in_view() {
+        // Past the end: it becomes the last in view.
+        assert_eq!(fit(&[100.; 10], ROOM_FOR(3), Some(6), 0), (4, 7));
+        // Before the start: it becomes the first.
+        assert_eq!(fit(&[100.; 10], ROOM_FOR(3), Some(2), 4), (2, 5));
+        // In view: the strip stays put.
+        assert_eq!(fit(&[100.; 10], ROOM_FOR(3), Some(5), 4), (4, 7));
+    }
+
+    #[test]
+    fn no_room_left_unused_at_the_end() {
+        // The tabs after the start were closed: those before come back into view.
+        assert_eq!(fit(&[100.; 5], ROOM_FOR(3), Some(4), 4), (2, 5));
+    }
+
+    #[test]
+    fn one_at_least() {
+        assert_eq!(fit(&[500.; 3], ROOM_FOR(1), Some(1), 0), (1, 2));
+    }
+
+    #[test]
+    fn labels_go_before_tabs_do() {
+        let tabs = [Tab::Main { protocol: Protocol::Ssh, session: Some(1) }, Tab::Extra { protocol: Protocol::Ssh, session: 2 }];
+        let mut measured = Measured { room: 300., ..Default::default() };
+        measured.full.extend(tabs.iter().map(|t| (*t, 130.)));
+        measured.compact.extend(tabs.iter().map(|t| (*t, 50.)));
+        // 2 × 130 + 2 = 262 doesn't fit in 300 − 33 (+) − 15 (drag room) = 252: compact, both in view.
+        assert_eq!(measured.layout(&tabs, false, Some(1), 0, true), Layout { compact: true, start: 0, end: 2 });
+        // Room enough: the labels come back.
+        measured.room = 400.;
+        assert_eq!(measured.layout(&tabs, false, Some(1), 0, true), Layout { compact: false, start: 0, end: 2 });
+        // A narrow window is compact anyway.
+        assert!(measured.layout(&tabs, true, Some(1), 0, true).compact);
+    }
+}

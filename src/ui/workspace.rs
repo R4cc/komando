@@ -62,6 +62,7 @@ mod settings;
 mod sidebar;
 mod sidebar_items;
 mod split;
+mod tab_strip;
 mod updates;
 mod vault;
 mod vault_page;
@@ -534,6 +535,8 @@ pub struct Workspace {
     tab_menu: crate::ui::popup::Popup,
     /// The + menu was open when the button was pressed: the click only closes it.
     tab_menu_open_at_press: bool,
+    /// The tabs that fit in the title bar, and the panel of all of them.
+    tab_strip: tab_strip::TabStrip,
     /// The ☰ menu was open when the mouse went down on its button. The press itself closes
     /// the menu (it is a click outside it), so the click that follows must not reopen it.
     main_menu_open_at_press: bool,
@@ -777,6 +780,7 @@ impl Workspace {
             presentation_slider: None,
             main_menu: Default::default(),
             tab_menu: Default::default(),
+            tab_strip: Default::default(),
             tab_menu_open_at_press: false,
             main_menu_open_at_press: false,
             forwards_menu: Default::default(),
@@ -994,6 +998,7 @@ impl Render for Workspace {
         crate::perf::count("workspace render (frame)");
         self.remember_tabs();
         self.close_stale_forwards_menu(window, cx);
+        self.close_stale_tab_panel(window, cx);
         if !self.modal_open(cx) {
             self.nav.after_dialog.set(false);
         }
@@ -1198,6 +1203,7 @@ impl Render for Workspace {
             .children(downloads)
             .children(self.render_overlay(window.bounds().size, p, cx))
             .children(self.render_prompt_modal(p, cx))
+            .children(self.render_tab_panel(p, window, cx))
             .children(self.main_menu.render())
             .children(self.tab_menu.render())
             .children(self.forwards_menu.render())

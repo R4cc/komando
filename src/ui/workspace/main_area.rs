@@ -1,6 +1,7 @@
 //! The window's main area: the title bar with the shown item's tabs, the panes, and the
 //! empty and welcome screens.
 
+use super::tab_strip::TabPlace;
 use super::*;
 
 /// While the window has its frame, the frame's top line covers the bar's first pixel, so the
@@ -30,9 +31,9 @@ impl Workspace {
         let entry = self.active_entry()?;
         let item = entry.item().clone();
         let tabs = self.item_tabs(&item);
-        // A narrow window keeps each tab to its icon (and number).
-        let compact = f32::from(window.bounds().size.width) - if self.sidebar_visible { self.sidebar_width(window) } else { 0. } < 760.;
-        let tab_elements: Vec<AnyElement> = tabs.iter().map(|tab| self.render_tab(&item, *tab, compact, p, cx)).collect();
+        // A narrow window keeps each tab to its icon (and number), as do tabs whose labels
+        // don't all fit (see `render_tab_row`).
+        let narrow = f32::from(window.bounds().size.width) - if self.sidebar_visible { self.sidebar_width(window) } else { 0. } < 760.;
         // A Serial Port has one Session: nothing to add.
         let add = (!matches!(item, ItemKey::Serial { .. })).then(|| self.render_new_tab_button(&item, p, cx));
         let target = match entry.kind() {
@@ -142,24 +143,9 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(px(7.))
-                // Too many to fit: the last tabs are cut off rather than drawn under the state,
-                // and + stays in reach after them.
-                .child(
-                    div()
-                        .id("session-tabs")
-                        .role(gpui::Role::TabList)
-                        .aria_label("Sessions")
-                        .min_w_0()
-                        .flex_shrink_1()
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .children(tab_elements),
-                )
-                .children(add.map(|add| div().flex_shrink_0().child(add)))
-                // The empty middle stays draggable: only the controls above catch the mouse.
-                .child(div().flex_1().min_w(px(8.)))
+                // Too many to fit: as many as fit, then "+N" for the rest, then +. The empty
+                // middle after them stays draggable: only the controls catch the mouse.
+                .child(self.render_tab_row(&item, &tabs, narrow, add, p, cx))
                 // Left of the state, so the forwards appearing as it connects don't move it:
                 // everything from the state rightwards keeps its place while a Session connects
                 // and disconnects.
@@ -215,7 +201,7 @@ impl Workspace {
     /// One of the shown item's tabs. A main tab stays while its Session is closed, dimmed: a
     /// click opens it. × closes another Session, and disconnects a live main one, keeping its
     /// output. Ctrl+click opens another of its kind; a right-click has the Session's menu.
-    fn render_tab(&self, item: &ItemKey, tab: sessions::Tab, compact: bool, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tab(&self, item: &ItemKey, tab: sessions::Tab, compact: bool, place: TabPlace, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let session = tab.session().and_then(|id| self.sessions.get(id));
         let id = session.map(|s| s.id());
         let protocol = tab.protocol();
@@ -236,13 +222,14 @@ impl Workspace {
         };
         // Only a state that needs a look gets a mark, a dot on the icon's corner: it never
         // changes the tab's width, so the tabs beside it stay put.
-        let mark: Option<Hsla> = session.and_then(|s| match s.status() {
-            Status::Connected if self.sessions.busy_out_of_sight(s) => Some(p.success),
-            Status::Connected => None,
-            Status::Connecting => Some(p.warning),
-            Status::Disconnected(_) if s.failed() => Some(p.danger),
-            Status::Disconnected(_) => None,
-        });
+        let mark: Option<Hsla> = session.and_then(|s| self.tab_mark(s, p)).map(|(color, _)| color);
+        let panel_focus = match place {
+            TabPlace::Panel(n) => self.tab_strip.panel_tab_focus(n),
+            TabPlace::Strip { .. } => None,
+        };
+        let in_panel = matches!(place, TabPlace::Panel(_));
+        // Behind the mark's ring: what the tab sits on.
+        let backdrop = if in_panel { p.surface } else { p.canvas };
         // Not opened yet: there, but fainter than one that is closed or dropped.
         let text_color = if active {
             p.active_text
@@ -290,6 +277,7 @@ impl Workspace {
             .role(gpui::Role::Tab)
             .aria_label(label.clone())
             .aria_selected(active)
+            .when_some(panel_focus, |el, focus| el.track_focus(&focus))
             .tab_index(0)
             .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
             .relative()
@@ -319,6 +307,10 @@ impl Workspace {
             .occlude()
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let another = event.modifiers().control && !protocol.is_desktop();
+                // Choosing a tab in the panel closes it; closing one there keeps it open.
+                if in_panel {
+                    this.close_tab_panel(window, cx);
+                }
                 this.click_tab(&click_item, protocol, id, another, window, cx);
             }))
             .when_some(close.filter(|_| quick_close.on_middle_click()).zip(id), |el, ((request, _), id)| {
@@ -344,7 +336,7 @@ impl Workspace {
                                 .size(px(7.))
                                 .rounded_full()
                                 .border_1()
-                                .border_color(if active { p.active } else { p.canvas })
+                                .border_color(if active { p.active } else { backdrop })
                                 .bg(color),
                         )
                     }),
@@ -374,9 +366,26 @@ impl Workspace {
                 }
                 None => div().flex_shrink_0().size(px(20.)).into_any_element(),
             }));
+        // Out of view: laid out, to be measured, but neither drawn nor reached by Tab.
+        let tab = tab.when(place == (TabPlace::Strip { hidden: true }), |mut el| {
+            el.style().visibility = Some(gpui::Visibility::Hidden);
+            el
+        });
         match menu {
             Some(menu) => tab.context_menu(menu).into_any_element(),
             None => tab.into_any_element(),
+        }
+    }
+
+    /// The mark on a tab whose Session needs a look, and how pressing that is: something new
+    /// out of sight, connecting, failed.
+    pub(super) fn tab_mark(&self, session: &SessionEntry, p: AppPalette) -> Option<(Hsla, u8)> {
+        match session.status() {
+            Status::Connected if self.sessions.busy_out_of_sight(session) => Some((p.success, 0)),
+            Status::Connected => None,
+            Status::Connecting => Some((p.warning, 1)),
+            Status::Disconnected(_) if session.failed() => Some((p.danger, 2)),
+            Status::Disconnected(_) => None,
         }
     }
 

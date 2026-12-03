@@ -6,6 +6,14 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **More sessions than fit in the title bar** are no longer cut off. The tabs first drop to their
+  icons, then a **+N** button after them says how many are out of view, with a dot when one of
+  them is connecting, failed or has new output. Click it to see every tab in a panel below the
+  title bar; picking one shows it and closes the panel, and you can close tabs there without it
+  closing. The shown session's tab always stays in view.
+
 ### Removed
 
 - A host's menu in the sidebar no longer has **Set up RDP…** and **Set up VNC…**. Set up a
