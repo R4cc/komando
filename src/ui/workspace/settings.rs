@@ -438,6 +438,9 @@ impl Workspace {
                     .child(kbd("Esc", p)),
             )
             .child(div().px(px(8.)).pt(px(4.)).pb(px(6.)).child(section_label("Settings", p)))
+            // The search field spans the rows' width; its focus ring grows into the card's
+            // padding, so nothing clips it or moves when it's clicked.
+            .children(self.render_settings_search(p, cx).map(|field| div().flex_shrink_0().mb(px(8.)).child(field)))
             // The list scrolls on its own when the window is too short for every section,
             // keeping the Vault row and the version below it in view.
             .child(
@@ -492,16 +495,7 @@ impl Workspace {
             })
         };
 
-        // The search field sits above the list, on the window's background.
-        let nav = div()
-            .w(px(SIDEBAR_WIDTH))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap(px(ISLAND_GAP))
-            .children(self.render_settings_search(p, cx))
-            .child(nav);
+        let nav = div().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0().flex().flex_col().child(nav);
 
         let content = island(p)
             .id("settings-content")

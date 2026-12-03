@@ -11,6 +11,7 @@ All notable changes to Komando are listed here. The format follows
 - Closing several sessions at once from a sidebar row's **×** or a middle-click now asks first.
   Tick **Don't ask again** to skip the question; turn it back on in Settings → General → Ask
   before closing several sessions.
+- The settings search field now sits in the Settings sidebar, under its heading.
 
 ## [0.10.5] - 2026-12-03
 

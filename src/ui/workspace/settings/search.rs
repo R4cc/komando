@@ -389,7 +389,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The search field, above the Settings list.
+    /// The search field, in the Settings card above the list of pages.
     pub(super) fn render_settings_search(&self, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let input = self.settings_search.input.clone()?;
         let empty = input.read(cx).value().is_empty();
