@@ -653,8 +653,7 @@ impl Workspace {
                         .into_any_element(),
                     button("confirm-ok", match action {
                         ConfirmAction::Disconnect(_) => "Disconnect",
-                        ConfirmAction::Close(_) | ConfirmAction::CloseAll(_) => "Close",
-                        ConfirmAction::CloseRow { .. } => "Close all",
+                        ConfirmAction::Close(_) | ConfirmAction::CloseAll(_) | ConfirmAction::CloseRow { .. } => "Close",
                         ConfirmAction::InstallUpdate => "Update and restart",
                         ConfirmAction::RestartForUpdate => "Restart now",
                         ConfirmAction::ForgetCertificates => "Forget all",
