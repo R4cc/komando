@@ -9,10 +9,10 @@ All notable changes to Komando are listed here. The format follows
 ### Fixed
 
 - **File transfers** are safer:
-  - Retrying a transfer after its Host's address or user was changed no longer sends it to the
-    new server. Start it again there instead.
+  - Retrying a transfer after its Host's address, user or Jump Hosts were changed no longer
+    sends it to the new server. Start it again there instead.
   - A replace, delete or move question that was open when the connection dropped closes, so it
-    can't be answered on a later connection.
+    can't be answered on a later connection, and one still being looked into isn't asked then.
   - Uploading the same name from two tabs or windows at once no longer mixes up the two uploads.
     On FTP, a file that appears meanwhile is no longer replaced unless you chose to replace it.
   - A finished download never replaces a file that appeared in the folder meanwhile. It takes a

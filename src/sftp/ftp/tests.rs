@@ -99,7 +99,7 @@ fn a_live_server_does_everything_the_browser_asks() {
             }
             Err(err) => panic!("{err}"),
         };
-        let features = Features::ask(&mut stream).await;
+        let features = Features::ask(&mut stream).await.unwrap();
         // As a server without MLSD and MLST is browsed: with LIST.
         let features = Features { mlsd: features.mlsd && std::env::var_os("KOMANDO_FTP_TEST_LIST").is_none(), ..features };
         let wrong = Login { user: user.into(), password: Zeroizing::new("wrong".into()) };

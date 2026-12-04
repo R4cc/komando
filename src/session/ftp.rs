@@ -150,13 +150,18 @@ async fn sign_in(target: &Target, proxy: &EventProxy, log: &ConnectLog) -> Resul
     } else {
         log.line(LogKind::Warn, "Not encrypted: the password and the files cross the network as they are");
     }
-    let features = Features::ask(&mut stream).await;
+    // Unanswered: that connection isn't used to sign in (a late answer would be taken for
+    // the sign-in's), and the server is browsed as one that can't do more.
+    let (features, fresh) = match Features::ask(&mut stream).await {
+        Ok(features) => (features, Some(stream)),
+        Err(_) => (Features::default(), None),
+    };
     let mut user = target.user.clone().filter(|u| !u.trim().is_empty());
     let mut password = target.password.clone();
     let (mut typed_user, mut typed_password) = (false, false);
     let mut remember = false;
     let mut error = None;
-    let mut fresh = Some(stream);
+    let mut fresh = fresh;
     loop {
         let name = match &user {
             Some(name) => name.clone(),

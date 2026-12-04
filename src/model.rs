@@ -1128,6 +1128,11 @@ impl Library {
         save_toml(dir, Self::FILE, Self::VERSION, self)
     }
 
+    /// [`Library::save`], giving the [`file_revision`] of what it wrote.
+    pub fn save_revision(&self, dir: &Path) -> Result<u64> {
+        save_toml_revision(dir, Self::FILE, Self::VERSION, self)
+    }
+
     /// Local Shells outside any Project, hidden ones included.
     pub fn standalone_shells(&self) -> Vec<LocalShell> {
         self.shells.clone().unwrap_or_else(default_shells)
@@ -1933,6 +1938,14 @@ impl OpenTabs {
         save_toml(dir, Self::FILE, Self::VERSION, self)
     }
 
+    /// Whether a later Komando wrote the tabs file: then it is neither saved over nor removed.
+    /// Only looks; a file that can't be read is left for [`OpenTabs::load`] to deal with.
+    pub fn written_by_newer(dir: &Path) -> bool {
+        fs::read_to_string(dir.join(Self::FILE))
+            .ok()
+            .is_some_and(|text| matches!(parse_toml::<Self>(&text, Self::VERSION), Ok(Versioned::Newer { .. })))
+    }
+
     /// Forget the tabs, when Restore tabs on start is switched off.
     pub fn clear(dir: &Path) -> Result<()> {
         Ok(ignore_not_found(fs::remove_file(dir.join(Self::FILE)))?)
@@ -2036,11 +2049,29 @@ pub fn rename_with_retries(from: &Path, to: &Path) -> std::io::Result<()> {
 /// What a data file holds, as a fingerprint: another Komando window saving it changes it.
 /// `None` when there is no file (or it can't be read).
 pub fn file_revision(path: &Path) -> Option<u64> {
+    fs::read(path).ok().map(|bytes| bytes_revision(&bytes))
+}
+
+fn bytes_revision(bytes: &[u8]) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
-    let bytes = fs::read(path).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
-    Some(hasher.finish())
+    hasher.finish()
+}
+
+/// Run `f` holding the lock that Komando windows take on the data file at `path` (beside it,
+/// as `<file>.lock`): another window's check and write can't come between this one's.
+pub fn with_file_lock<T>(path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    let lock = path.with_file_name(name);
+    if let Some(dir) = lock.parent() {
+        create_private_dir(dir)?;
+    }
+    let file = private_file_options().write(true).create(true).truncate(false).open(&lock).with_context(|| format!("opening {}", lock.display()))?;
+    file.lock().with_context(|| format!("locking {}", lock.display()))?;
+    // Unlocked when `file` closes, also on a panic.
+    f()
 }
 
 /// Rename `from` to `to` only if nothing is at `to`: otherwise it fails with
@@ -2206,9 +2237,15 @@ pub type DataVersion = u32;
 /// Save `value` as the TOML file `file` in Komando's private folder `dir`, creating the folder
 /// when it is missing. `version` comes first in the file (see [`DataVersion`]).
 pub(crate) fn save_toml(dir: &Path, file: &str, version: DataVersion, value: &impl Serialize) -> Result<()> {
+    save_toml_revision(dir, file, version, value).map(|_| ())
+}
+
+/// [`save_toml`], giving the [`file_revision`] of what it wrote.
+pub(crate) fn save_toml_revision(dir: &Path, file: &str, version: DataVersion, value: &impl Serialize) -> Result<u64> {
     create_private_dir(dir)?;
     let text = format!("version = {version}\n\n{}", toml::to_string_pretty(value)?);
-    write_atomic(&dir.join(file), text.as_bytes())
+    write_atomic(&dir.join(file), text.as_bytes())?;
+    Ok(bytes_revision(text.as_bytes()))
 }
 
 /// What a data file holds, by its version.
@@ -2384,6 +2421,21 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Restore tabs switched on or off leaves alone a tabs file a later Komando wrote.
+    #[test]
+    fn a_tabs_file_from_a_newer_komando_is_recognized() {
+        let dir = std::env::temp_dir().join(format!("komando-newer-tabs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!super::OpenTabs::written_by_newer(&dir), "no file");
+        super::OpenTabs::default().save(&dir).unwrap();
+        assert!(!super::OpenTabs::written_by_newer(&dir), "this version's");
+        std::fs::write(dir.join(super::OpenTabs::FILE), format!("version = {}\n", super::OpenTabs::VERSION + 1)).unwrap();
+        assert!(super::OpenTabs::written_by_newer(&dir));
+        std::fs::write(dir.join(super::OpenTabs::FILE), "not [ TOML").unwrap();
+        assert!(!super::OpenTabs::written_by_newer(&dir), "unreadable is for load to handle");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Never over a file that is there: a download finishing must not replace one that
     /// appeared after its name was picked.
     #[test]

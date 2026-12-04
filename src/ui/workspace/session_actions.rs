@@ -199,8 +199,7 @@ impl Workspace {
                             match status {
                                 Status::Connected => {
                                     let sink = view.read(cx).sink();
-                                    let target = this.browser_target(id).map(|(_, target)| target).unwrap_or_default();
-                                    browser.update(cx, |b, cx| b.connect(target.into(), sink, cx));
+                                    browser.update(cx, |b, cx| b.connect(sink, cx));
                                     if this.sessions.active() == Some(id) {
                                         cx.defer_in(window, |this, window, cx| this.focus_active(window, cx));
                                     }
@@ -691,8 +690,7 @@ impl Workspace {
             BrowserEvent::Retry => match this.sessions.get(id) {
                 Some(entry) if entry.is_live() => {
                     let sink = entry.ui.view.terminal().and_then(|v| v.read(cx).sink());
-                    let target = this.browser_target(id).map(|(_, target)| target).unwrap_or_default();
-                    browser.update(cx, |b, cx| b.connect(target.into(), sink, cx));
+                    browser.update(cx, |b, cx| b.connect(sink, cx));
                 }
                 Some(_) => this.reconnect(id, window, cx),
                 None => {}
@@ -726,8 +724,7 @@ impl Workspace {
                     return;
                 }
                 let sink = view.read(cx).sink();
-                let target = self.browser_target(id).map(|(_, target)| target).unwrap_or_default();
-                browser.update(cx, |b, cx| b.connect(target.into(), sink, cx));
+                browser.update(cx, |b, cx| b.connect(sink, cx));
                 return;
             }
             Status::Disconnected(reason) if reason == crate::session::CLOSED_BY_USER => return,
@@ -1340,7 +1337,7 @@ impl Workspace {
 
 impl Workspace {
     /// The name and "user@address:port" a Files or FTP Session's browser shows, as the
-    /// Library has them now: the Session connects to whatever they are when it (re)connects.
+    /// Library has them now (once connected, the browser shows where it signed in).
     pub(super) fn browser_target(&self, id: usize) -> Option<(String, String)> {
         let entry = self.sessions.get(id)?;
         let host_id = entry.kind().host_id()?;

@@ -184,8 +184,11 @@ impl Render for DragGhost {
 pub struct FileBrowser {
     host_id: String,
     host_label: SharedString,
-    /// "user@address:port".
+    /// "user@address:port": as the Library had it when the browser opened, then as each
+    /// connection signed in.
     target: SharedString,
+    /// Where the last connection signed in.
+    signed_in_at: Option<sftp::Endpoint>,
     favorites: Entity<FavoriteStore>,
     transfers: Entity<Transfers>,
     conn: Conn,
@@ -296,6 +299,7 @@ impl FileBrowser {
             host_id,
             host_label,
             target,
+            signed_in_at: None,
             favorites,
             transfers,
             conn: Conn::Waiting("Waiting for the session to connect…".into()),
@@ -395,25 +399,8 @@ impl FileBrowser {
         }
     }
 
-    /// Where the browser's connection goes ("user@address:port"): a transfer retries only
-    /// on a connection to the same place.
-    pub fn target(&self) -> SharedString {
-        self.target.clone()
-    }
-
-    /// Open SFTP on the Session's connection, which goes to `target` (the Host may have been
-    /// edited since the last one: then the folder and any open question were another server's).
-    pub fn connect(&mut self, target: SharedString, sink: Option<InputSink>, cx: &mut Context<Self>) {
-        if target != self.target && !target.is_empty() {
-            self.target = target;
-            self.cwd = None;
-            self.history.clear();
-            self.history_ix = 0;
-            self.entries.clear();
-            self.rows.clear();
-            self.selected.clear();
-            self.anchor = None;
-        }
+    /// Open SFTP on the Session's connection.
+    pub fn connect(&mut self, sink: Option<InputSink>, cx: &mut Context<Self>) {
         // A question asked about the connection before (replace, delete) mustn't be answered
         // on this one.
         self.dialog = None;
@@ -436,6 +423,15 @@ impl FileBrowser {
                 let ok = matches!(result, Ok(Ok(_)));
                 match result {
                     Ok(Ok(remote)) => {
+                        // Signed in somewhere else (the Host was edited): the folder and its
+                        // history were the other server's.
+                        if this.signed_in_at.as_ref().is_some_and(|at| *at != remote.endpoint) {
+                            this.forget_folder();
+                        }
+                        this.signed_in_at = Some(remote.endpoint.clone());
+                        if !remote.endpoint.at.is_empty() {
+                            this.target = remote.endpoint.at.clone().into();
+                        }
                         let start = this.cwd.clone().unwrap_or_else(|| remote.home.clone());
                         this.conn = Conn::Ready(Arc::new(remote));
                         this.load(start, History::Stay, cx);
@@ -449,6 +445,17 @@ impl FileBrowser {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Forget the folder shown and the way there.
+    fn forget_folder(&mut self) {
+        self.cwd = None;
+        self.history.clear();
+        self.history_ix = 0;
+        self.entries.clear();
+        self.rows.clear();
+        self.selected.clear();
+        self.anchor = None;
     }
 
     /// The Session's connection ended.
@@ -883,7 +890,6 @@ impl FileBrowser {
         }
         let source = cx.entity().downgrade();
         let host = self.host_label.clone();
-        let destination = self.target.clone();
         let dir = transfers::download_dir();
         // Sockets, pipes, devices and broken links have nothing to download.
         let special: Vec<&str> = entries.iter().filter(|e| !e.locked() && e.kind == Kind::Other).map(|e| e.name.as_str()).collect();
@@ -896,12 +902,12 @@ impl FileBrowser {
         }
         self.transfers.update(cx, |t, cx| {
             if wanted.len() > 1 && !open_after {
-                t.start_downloads(wanted, dir, host, source, destination, remote, cx);
+                t.start_downloads(wanted, dir, host, source, remote, cx);
                 return;
             }
             for entry in wanted {
                 let job = Job::Download { remote_path: entry.path.clone(), dir: dir.clone(), open_after: open_after && !entry.is_dir() };
-                t.start(job, entry.name.clone(), entry.is_dir(), host.clone(), source.clone(), destination.clone(), remote.clone(), cx);
+                t.start(job, entry.name.clone(), entry.is_dir(), host.clone(), source.clone(), remote.clone(), cx);
             }
         });
     }
@@ -933,9 +939,12 @@ impl FileBrowser {
         let Some(remote) = self.remote() else { return };
         let targets = paths.iter().map(|p| sftp::join(&dir, &upload_name(p))).collect();
         let task = taken_names(remote, targets);
+        let seq = self.connect_seq;
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {
+                // Looked up on a connection that has since gone: nothing to ask or start.
+                _ if this.connect_seq != seq => {}
                 Ok(existing) if existing.is_empty() => this.start_uploads(paths, dir, false, None, cx),
                 Ok(existing) => {
                     this.dialog = Some(Dialog::Conflict { uploads: paths, dir, existing });
@@ -968,12 +977,14 @@ impl FileBrowser {
         }
         let Some(remote) = self.remote() else { return };
         let task = sftp::spawn(async move { remote.list(&dir).await });
+        let seq = self.connect_seq;
         cx.spawn(async move |this, cx| {
             // Not listed: the names known to be taken still get free ones.
             if let Ok(Ok(listing)) = task.await {
                 taken.extend(listing.entries.into_iter().map(|e| e.name));
             }
-            let _ = this.update(cx, |this, cx| go(this, taken, cx));
+            // Listed on a connection that has since gone: nothing to start.
+            let _ = this.update(cx, |this, cx| if this.connect_seq == seq { go(this, taken, cx) });
         })
         .detach();
     }
@@ -984,13 +995,12 @@ impl FileBrowser {
         let Some(remote) = self.remote() else { return };
         let source = cx.entity().downgrade();
         let host = self.host_label.clone();
-        let destination = self.target.clone();
         let names = upload_names(&paths, taken);
         self.transfers.update(cx, |t, cx| {
             for (path, name) in paths.into_iter().zip(names) {
                 let is_dir = path.is_dir();
                 let job = Job::Upload { local: path, remote_dir: dir.clone(), name: name.clone(), replace };
-                t.start(job, name, is_dir, host.clone(), source.clone(), destination.clone(), remote.clone(), cx);
+                t.start(job, name, is_dir, host.clone(), source.clone(), remote.clone(), cx);
             }
         });
     }
@@ -1151,9 +1161,12 @@ impl FileBrowser {
             return;
         };
         let task = taken_names(remote, pairs.iter().map(|(_, to)| to.clone()).collect());
+        let seq = self.connect_seq;
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {
+                // Looked up on a connection that has since gone: nothing to ask or start.
+                _ if this.connect_seq != seq => {}
                 Ok(existing) if existing.is_empty() => this.start_on_server(op.into(), on_server_items(pairs), false, cx),
                 Ok(existing) => {
                     this.dialog = Some(Dialog::CopyConflict { op, pairs, dest, existing });
@@ -1196,7 +1209,7 @@ impl FileBrowser {
             [(path, _)] => (sftp::file_name(path).to_string(), self.entries.iter().any(|e| &e.path == path && e.is_dir())),
             many => (plural(many.len(), "item"), false),
         };
-        self.transfers.update(cx, |t, cx| t.start(Job::OnServer { op, items, replace }, name, is_dir, host, source, self.target.clone(), remote, cx));
+        self.transfers.update(cx, |t, cx| t.start(Job::OnServer { op, items, replace }, name, is_dir, host, source, remote, cx));
     }
 
     /// Rows dropped on a folder: move them there, if they are this browser's own.

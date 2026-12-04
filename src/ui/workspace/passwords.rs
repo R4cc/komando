@@ -251,16 +251,27 @@ impl Workspace {
             anyhow::bail!("{} {}, so Komando won't save over it. {}", held.path.display(), held.why(), held.remedy());
         }
         let path = self.data_dir.join(Library::FILE);
-        if crate::model::file_revision(&path) != self.library_revision.get() {
-            anyhow::bail!(
-                "{} was changed by another Komando window since this one read it, so this window won't save over it. \
-                 Make the change in that window, or close this one and open Komando again.",
-                path.display()
-            );
-        }
-        let saved = library.save(&self.data_dir);
-        self.library_revision.set(crate::model::file_revision(&path));
-        saved
+        // Checked and written under one lock, so another window's save can't come between.
+        crate::model::with_file_lock(&path, || {
+            if crate::model::file_revision(&path) != self.library_revision.get() {
+                anyhow::bail!(
+                    "{} was changed by another Komando window since this one read it, so this window won't save over it. \
+                     Make the change in that window, or close this one and open Komando again.",
+                    path.display()
+                );
+            }
+            match library.save_revision(&self.data_dir) {
+                Ok(revision) => {
+                    self.library_revision.set(Some(revision));
+                    Ok(())
+                }
+                Err(err) => {
+                    // Possibly written all the same (the rename can succeed and report failure).
+                    self.library_revision.set(crate::model::file_revision(&path));
+                    Err(err)
+                }
+            }
+        })
     }
 
     pub(super) fn show_toast_for(&mut self, message: impl Into<SharedString>, duration: Duration, cx: &mut Context<Self>) {

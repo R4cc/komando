@@ -39,6 +39,14 @@ impl Workspace {
     pub(super) fn set_restore_tabs(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.restore_tabs = on;
         self.save_settings(cx);
+        // Not looked at at start when the switch was off then.
+        if !self.tabs_held && OpenTabs::written_by_newer(&self.data_dir) {
+            self.tabs_held = true;
+            self.show_toast(
+                format!("A newer version of Komando saved {}. Open tabs won't be remembered, so it isn't replaced. Update Komando to remember them again.", OpenTabs::FILE),
+                cx,
+            );
+        }
         if self.tabs_held {
             // Still the only copy of what it holds.
         } else if on {

@@ -190,11 +190,17 @@ pub struct Features {
 }
 
 impl Features {
-    /// Ask the server. One that doesn't know FEAT can do none of it.
-    pub async fn ask(stream: &mut Stream) -> Self {
-        let Ok(features) = timed(stream.feat()).await else { return Self::default() };
+    /// Ask the server. One that doesn't know FEAT can do none of it. `Err` when no answer
+    /// came: one could still arrive and be read as the next command's, so `stream` mustn't be
+    /// used again.
+    pub async fn ask(stream: &mut Stream) -> Result<Self, FtpError> {
+        let features = match timed(stream.feat()).await {
+            Ok(features) => features,
+            Err(err @ FtpError::ConnectionError(_)) => return Err(err),
+            Err(_) => return Ok(Self::default()),
+        };
         let has = |name: &str| features.keys().any(|key| key.trim().eq_ignore_ascii_case(name));
-        Self { mlsd: has("MLST"), utf8: has("UTF8") }
+        Ok(Self { mlsd: has("MLST"), utf8: has("UTF8") })
     }
 }
 
@@ -333,19 +339,30 @@ impl Drop for Uncount<'_> {
 impl Ftp {
     /// The server signed in to on `stream`, which becomes its first connection.
     pub async fn new(server: Server, login: Login, features: Features, mut stream: Stream) -> Self {
-        let home = timed(stream.pwd()).await.ok().filter(|home| home.starts_with('/')).unwrap_or_else(|| "/".into());
+        let pwd = timed(stream.pwd()).await;
+        // No answer: one could still arrive and be read as the next command's, so the pool
+        // opens a fresh connection instead.
+        let usable = !matches!(pwd, Err(FtpError::ConnectionError(_)));
+        let home = pwd.ok().filter(|home| home.starts_with('/')).unwrap_or_else(|| "/".into());
+        let idle: Vec<Idle> = usable.then(|| Idle { stream, since: Instant::now() }).into_iter().collect();
         Self {
             server,
             login,
             features,
             home,
-            idle: Mutex::new(vec![Idle { stream, since: Instant::now() }]),
+            open: AtomicUsize::new(idle.len()),
+            idle: Mutex::new(idle),
             permits: tokio::sync::Semaphore::new(MAX_CONNECTIONS),
-            open: AtomicUsize::new(1),
             dash_a: AtomicU8::new(DASH_A_UNKNOWN),
             pasv_downloads: AtomicBool::new(false),
             uploading: Mutex::default(),
         }
+    }
+
+    /// Where it signed in: "user@address:port".
+    pub fn endpoint(&self) -> super::Endpoint {
+        let at = format!("{}@{}", self.login.user, self.server.at());
+        super::Endpoint { route: format!("{at}{}", if self.server.tls.is_some() { " (FTPS)" } else { " (FTP)" }), at }
     }
 
     /// A connection: an idle one that still answers, or a new one.

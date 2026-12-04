@@ -690,8 +690,15 @@ impl Loaded {
         let (settings, settings_unreadable) = Settings::load(data_dir);
         crate::perf::startup("settings loaded");
         // A fresh install has no Projects; the detected local shells stand alone.
-        let library_revision = crate::model::file_revision(&data_dir.join(Library::FILE));
-        let (library, library_unreadable) = Library::load(data_dir);
+        // What the file holds once loaded (a file that couldn't be read was moved aside), read
+        // without another window saving it in between.
+        let library_path = data_dir.join(Library::FILE);
+        let load = || (Library::load(data_dir), crate::model::file_revision(&library_path));
+        let ((library, library_unreadable), library_revision) =
+            crate::model::with_file_lock(&library_path, || Ok(load())).unwrap_or_else(|err| {
+                log::warn!("Loading the Library without its lock: {err:#}");
+                load()
+            });
         crate::perf::startup("library loaded");
         let (highlights, highlights_unreadable) = highlight::load(data_dir);
         crate::perf::startup("highlights loaded");
@@ -1412,6 +1419,36 @@ mod library_read_only_tests {
             }).detach();
         });
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "the user's only copy");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A library file that couldn't be read is moved aside at start: saving the Hosts made
+    /// afterwards isn't taken for saving over another window's change.
+    #[test]
+    fn a_library_moved_aside_at_start_can_be_saved() {
+        let dir = std::env::temp_dir().join(format!("komando-library-aside-{}", uuid::Uuid::new_v4()));
+        Settings { onboarded: true, check_for_updates: false, usage_ping: false, ..Settings::default() }.save(&dir).unwrap();
+        let path = dir.join(Library::FILE);
+        std::fs::write(&path, "this isn't [ TOML").unwrap();
+        let data_dir = dir.clone();
+        gpui_platform::headless().run(move |cx| {
+            crate::init(cx);
+            cx.open_window(WindowOptions::default(), move |window, cx| {
+                let workspace = cx.new(|cx| Workspace::new(data_dir, Startup::default(), window, cx));
+                workspace.update(cx, |this, _| {
+                    assert!(this.library_read_only.is_none(), "moved aside, not held");
+                    let mut library = this.library.clone();
+                    library.hosts.push(Host::new("web01", "10.0.0.1"));
+                    this.commit_library(library).expect("the first save after the file was moved aside");
+                });
+                workspace
+            }).unwrap();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(10)).await;
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        assert!(std::fs::read_to_string(&path).unwrap().contains("web01"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

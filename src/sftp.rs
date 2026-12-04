@@ -691,6 +691,28 @@ pub struct Remote {
     pub identity: Identity,
     /// The folder the browser starts in (the user's home).
     pub home: String,
+    /// Where the connection signed in (see [`Endpoint`]).
+    pub endpoint: Endpoint,
+}
+
+/// Where a connection signed in, as it did rather than as the Library says now: a transfer
+/// retries only on a connection to the same place.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Endpoint {
+    /// "user@address:port" of the server, to show.
+    pub at: String,
+    /// `at` and the Jump Hosts it was reached through ("… via jump@gateway:22"): the same
+    /// private address behind another Jump Host is another server.
+    pub route: String,
+}
+
+impl Endpoint {
+    /// From the hops signed in to, the Jump Hosts first and the server last.
+    pub fn from_hops(hops: &[String]) -> Self {
+        let at = hops.last().cloned().unwrap_or_default();
+        let route = hops.iter().rev().cloned().collect::<Vec<_>>().join(" via ");
+        Self { at, route }
+    }
 }
 
 enum Backend {
@@ -719,15 +741,16 @@ impl Remote {
     }
 
     /// SFTP on an SSH Session's connection.
-    pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Remote> {
+    pub(crate) async fn open(handle: Arc<Handle<Client>>, endpoint: Endpoint) -> Result<Remote> {
         let sftp = Sftp::open(handle).await?;
-        Ok(Remote { identity: sftp.identity.clone(), home: sftp.home.clone(), backend: Backend::Sftp(Box::new(sftp)) })
+        Ok(Remote { identity: sftp.identity.clone(), home: sftp.home.clone(), endpoint, backend: Backend::Sftp(Box::new(sftp)) })
     }
 
     /// An FTP Session's server. FTP doesn't say who the user is: what they may do comes from
     /// the listings, where the server says.
     pub(crate) fn ftp(ftp: Arc<ftp::Ftp>) -> Remote {
-        Remote { identity: Identity::default(), home: ftp.home.clone(), backend: Backend::Ftp(ftp) }
+        let endpoint = ftp.endpoint();
+        Remote { identity: Identity::default(), home: ftp.home.clone(), endpoint, backend: Backend::Ftp(ftp) }
     }
 
     pub async fn exists(&self, path: &str) -> Result<bool, OpError> {
