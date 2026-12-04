@@ -770,6 +770,8 @@ pub(super) struct GridCache {
 struct LaidOutWith {
     family: SharedString,
     font_size: Pixels,
+    /// Regular and bold: changing either (Settings) shapes every row again.
+    weights: [FontWeight; 2],
     cell_w: Pixels,
     line_h: Pixels,
     origin: gpui::Point<Pixels>,
@@ -832,6 +834,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         let now = LaidOutWith {
             family: font.family.clone(),
             font_size: font.size,
+            weights: [font.fonts[0].weight, font.fonts[1].weight],
             cell_w: font.cell_w,
             line_h: font.line_h,
             origin: look.origin,

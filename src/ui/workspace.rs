@@ -451,7 +451,15 @@ enum Pending {
     /// Connect a Remote Desktop Session whose password is in the Vault.
     Desktop { session: usize },
     /// Save a Remote Desktop's password typed in with "Remember" ticked.
-    SaveDesktop { host_id: String, protocol: Protocol, user: Option<String>, password: zeroize::Zeroizing<String> },
+    SaveDesktop {
+        host_id: String,
+        protocol: Protocol,
+        user: Option<String>,
+        password: zeroize::Zeroizing<String>,
+        /// Where the desktop signed in to (see `Workspace::desktop_endpoint`): the password
+        /// isn't saved for a Host edited to lead elsewhere while the Vault was locked.
+        endpoint: Option<String>,
+    },
     Save { session: usize, hop: usize, at: session::SignedInAt, password: zeroize::Zeroizing<String> },
     /// Save the open host or project form, which imports a key file into the Vault.
     Form,
@@ -486,6 +494,10 @@ pub struct Workspace {
     /// The library file when it was left as it is at start: it couldn't be read nor kept
     /// aside, or a newer Komando saved it. Either way nothing is saved over it this run.
     library_read_only: Option<crate::model::Held>,
+    /// The library file as this window last read or saved it. Another Komando window (an
+    /// administrator shell's, on Windows) saves the same file: one that changed it since is
+    /// never saved over with this window's older copy.
+    library_revision: std::cell::Cell<Option<u64>>,
     settings: Settings,
     /// The settings file when it was left as it is at start (as for `library_read_only`), so
     /// it isn't saved over this run.
@@ -591,6 +603,9 @@ pub struct Workspace {
     /// The terminal tabs last written for Restore tabs on start; `None` while they aren't
     /// kept (switched off, before the saved ones are reopened, or a window opened by tooling).
     tab_memory: Option<open_tabs::TabMemory>,
+    /// `tabs.toml` was left as it is at start (a newer Komando wrote it, or it couldn't be
+    /// read nor kept aside): neither saved over nor removed this run.
+    tabs_held: bool,
     /// Where a sidebar item being dragged would land.
     drop_target: Option<DropTarget>,
     /// A Remote Desktop's sidebar row held outside the window, to open in its own.
@@ -666,6 +681,8 @@ pub struct Loaded {
     settings_unreadable: Option<Unreadable>,
     library_unreadable: Option<Unreadable>,
     highlights_unreadable: Option<Unreadable>,
+    /// The library file as it was read (see `Workspace::library_revision`).
+    library_revision: Option<u64>,
 }
 
 impl Loaded {
@@ -673,6 +690,7 @@ impl Loaded {
         let (settings, settings_unreadable) = Settings::load(data_dir);
         crate::perf::startup("settings loaded");
         // A fresh install has no Projects; the detected local shells stand alone.
+        let library_revision = crate::model::file_revision(&data_dir.join(Library::FILE));
         let (library, library_unreadable) = Library::load(data_dir);
         crate::perf::startup("library loaded");
         let (highlights, highlights_unreadable) = highlight::load(data_dir);
@@ -687,6 +705,7 @@ impl Loaded {
             settings_unreadable,
             library_unreadable,
             highlights_unreadable,
+            library_revision,
         }
     }
 }
@@ -713,6 +732,7 @@ impl Workspace {
             settings_unreadable,
             library_unreadable,
             highlights_unreadable,
+            library_revision,
         } = loaded;
         let (favorite_folders, favorites_unreadable) = crate::favorites::Favorites::load(&data_dir);
         let (serial, serial_unreadable) = serial_ports::SerialPorts::load(&data_dir);
@@ -758,6 +778,7 @@ impl Workspace {
             data_dir,
             library,
             library_read_only: library_unreadable.as_ref().and_then(|u| u.in_place.clone()),
+            library_revision: std::cell::Cell::new(library_revision),
             settings_read_only: settings_unreadable.as_ref().and_then(|u| u.in_place.clone()),
             #[cfg(windows)]
             tray: crate::platform::Tray::new(window, settings.minimize_to_tray, !auxiliary),
@@ -815,6 +836,7 @@ impl Workspace {
             pending: vec![],
             sessions: Default::default(),
             tab_memory: None,
+            tabs_held: false,
             drop_target: None,
             tear_off: None,
             native_drag: None,
@@ -1390,6 +1412,48 @@ mod library_read_only_tests {
             }).detach();
         });
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "the user's only copy");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Another Komando window (an administrator shell's) saves the same library file: this
+    /// window's older copy mustn't be saved over its change.
+    #[test]
+    fn a_library_changed_by_another_window_is_not_saved_over() {
+        let dir = std::env::temp_dir().join(format!("komando-library-stale-{}", uuid::Uuid::new_v4()));
+        Settings { onboarded: true, check_for_updates: false, usage_ping: false, ..Settings::default() }.save(&dir).unwrap();
+        let path = dir.join(Library::FILE);
+        let data_dir = dir.clone();
+        let file = path.clone();
+        gpui_platform::headless().run(move |cx| {
+            crate::init(cx);
+            cx.open_window(WindowOptions::default(), move |window, cx| {
+                let workspace = cx.new(|cx| Workspace::new(data_dir, Startup::default(), window, cx));
+                workspace.update(cx, |this, _| {
+                    let mut library = this.library.clone();
+                    library.hosts.push(Host::new("web01", "10.0.0.1"));
+                    this.commit_library(library).unwrap();
+                    let mut library = this.library.clone();
+                    library.hosts.push(Host::new("web02", "10.0.0.2"));
+                    this.commit_library(library).expect("this window's own save isn't taken for another's");
+
+                    let mut other = Library::default();
+                    other.hosts.push(Host::new("db01", "10.0.0.9"));
+                    other.save(file.parent().unwrap()).unwrap();
+                    let saved = std::fs::read_to_string(&file).unwrap();
+                    let mut library = this.library.clone();
+                    library.hosts.push(Host::new("web03", "10.0.0.3"));
+                    let err = this.commit_library(library).unwrap_err();
+                    assert!(err.contains("another Komando window"), "{err}");
+                    assert_eq!(this.library.hosts.len(), 2, "a refused save changes nothing");
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+                });
+                workspace
+            }).unwrap();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(10)).await;
+                cx.update(|cx| cx.quit());
+            }).detach();
+        });
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

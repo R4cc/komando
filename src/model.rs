@@ -2033,6 +2033,84 @@ pub fn rename_with_retries(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// What a data file holds, as a fingerprint: another Komando window saving it changes it.
+/// `None` when there is no file (or it can't be read).
+pub fn file_revision(path: &Path) -> Option<u64> {
+    use std::hash::{Hash as _, Hasher as _};
+    let bytes = fs::read(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// Rename `from` to `to` only if nothing is at `to`: otherwise it fails with
+/// `ErrorKind::AlreadyExists` and leaves both alone. Unlike checking first, something put at
+/// `to` in the meantime is never replaced. Retries as [`rename_with_retries`] does on Windows.
+pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match rename_no_replace_once(from, to) {
+            Err(err) if cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33)) && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    let (cfrom, cto) = (c(from)?, c(to)?);
+    // SAFETY: both are valid NUL-terminated paths that outlive the call.
+    #[cfg(target_os = "linux")]
+    let done = unsafe { libc::renameat2(libc::AT_FDCWD, cfrom.as_ptr(), libc::AT_FDCWD, cto.as_ptr(), libc::RENAME_NOREPLACE) };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(cfrom.as_ptr(), cto.as_ptr(), libc::RENAME_EXCL) };
+    if done == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        // A filesystem (or kernel) that can't do it atomically: the next best thing.
+        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => rename_after_check(from, to),
+        _ => Err(err),
+    }
+}
+
+#[cfg(windows)]
+fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+    use windows::core::PCWSTR;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (wfrom, wto) = (wide(from), wide(to));
+    // Without MOVEFILE_REPLACE_EXISTING, which std's rename passes, it fails on an existing `to`.
+    // SAFETY: both are valid NUL-terminated wide strings that outlive the call.
+    match unsafe { MoveFileExW(PCWSTR(wfrom.as_ptr()), PCWSTR(wto.as_ptr()), MOVE_FILE_FLAGS(0)) } {
+        Ok(()) => Ok(()),
+        // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS.
+        Err(err) if matches!(err.code().0 as u32 & 0xFFFF, 80 | 183) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(err) => Err(std::io::Error::from_raw_os_error((err.code().0 as u32 & 0xFFFF) as i32)),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_after_check(from, to)
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn rename_after_check(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
+}
+
 /// The outcome of removing something, where one that was already gone counts as removed.
 pub fn ignore_not_found(removed: std::io::Result<()>) -> std::io::Result<()> {
     match removed {
@@ -2306,6 +2384,24 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Never over a file that is there: a download finishing must not replace one that
+    /// appeared after its name was picked.
+    #[test]
+    fn renaming_without_replacing() {
+        let dir = std::env::temp_dir().join(format!("komando-no-replace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("download.part"), dir.join("download"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "theirs").unwrap();
+        assert_eq!(super::rename_no_replace(&from, &to).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "theirs");
+        std::fs::remove_file(&to).unwrap();
+        super::rename_no_replace(&from, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        assert!(!from.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(unix)]
     fn mode(path: &std::path::Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;

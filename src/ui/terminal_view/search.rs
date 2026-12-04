@@ -87,6 +87,9 @@ enum Reason {
     Refresh,
 }
 
+/// Search bars opened so far: each counts its searches from its own start.
+static BARS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// One highlighted match on screen: view row, columns, and whether it's the current one.
 pub(super) type Highlight = (i32, Range<usize>, bool);
 
@@ -121,7 +124,9 @@ impl TerminalView {
                     copied: 0,
                     empty: last.text.is_empty(),
                     running: false,
-                    generation: 0,
+                    // Apart from any earlier bar's: a search still running for a closed bar
+                    // mustn't be taken for this one's.
+                    generation: BARS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
                     refresh_pending: false,
                     refresh_wait: REFRESH_MIN,
                     _subscription: subscription,

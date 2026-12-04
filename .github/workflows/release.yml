@@ -167,6 +167,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $v = $env:VERSION
+          # A signed file isn't replaced: its signature would no longer match it (see
+          # packaging/sign-release.sh). Delete the .minisig files first to rebuild it.
+          $assets = gh release view $env:TAG --json assets --jq '.assets[].name'
+          foreach ($file in "Komando-$v-x64.msi", "Komando-$v-x64.exe") {
+            if ($assets -contains "$file.minisig") { throw "$file is already signed on $env:TAG; delete its .minisig to rebuild it" }
+          }
           gh release upload $env:TAG "Komando-$v-x64.msi" "Komando-$v-x64.exe" --clobber
 
       - name: Save build timings
@@ -224,7 +230,14 @@ jobs:
       - name: Attach to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "Komando-$VERSION-linux-x86_64.tar.gz" --clobber
+        run: |
+          # A signed file isn't replaced: its signature would no longer match it (see
+          # packaging/sign-release.sh). Delete the .minisig file first to rebuild it.
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qxF "Komando-$VERSION-linux-x86_64.tar.gz.minisig"; then
+            echo "::error::Komando-$VERSION-linux-x86_64.tar.gz is already signed on $TAG; delete its .minisig to rebuild it"
+            exit 1
+          fi
+          gh release upload "$TAG" "Komando-$VERSION-linux-x86_64.tar.gz" --clobber
 
       - name: Save build timings
         if: always()
@@ -298,7 +311,14 @@ jobs:
       - name: Attach to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "Komando-$VERSION-macos-arm64.dmg" --clobber
+        run: |
+          # A signed file isn't replaced: its signature would no longer match it (see
+          # packaging/sign-release.sh). Delete the .minisig file first to rebuild it.
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qxF "Komando-$VERSION-macos-arm64.dmg.minisig"; then
+            echo "::error::Komando-$VERSION-macos-arm64.dmg is already signed on $TAG; delete its .minisig to rebuild it"
+            exit 1
+          fi
+          gh release upload "$TAG" "Komando-$VERSION-macos-arm64.dmg" --clobber
 
       - name: Save build timings
         if: always()

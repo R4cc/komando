@@ -68,7 +68,7 @@ jobs:
       - name: Build and test
         env:
           RUSTC_WRAPPER: sccache
-        run: cargo test --profile ci --locked --timings --lib --test sign_in --test forwards --test latency
+        run: cargo test --profile ci --locked --timings --lib --test sign_in --test files_only --test forwards --test latency
       - name: Test update handoff
         shell: powershell
         run: ./packaging/test-update.ps1
@@ -119,7 +119,7 @@ jobs:
       # As on Windows, plus the SSH Agent suite, which needs Unix sockets. This builds the app
       # for the packaging steps below too.
       - name: Build and test
-        run: cargo test --profile ci --locked --lib --test sign_in --test agent --test forwards --test latency
+        run: cargo test --profile ci --locked --lib --test sign_in --test files_only --test agent --test forwards --test latency
       # Packaging is otherwise only exercised by a release.
       # The real notices are checked by the notices job; any file does for the package.
       - name: Package
@@ -168,7 +168,7 @@ jobs:
           save-if: ${{ env.SAVE_CACHE }}
       # The same suites as on Linux.
       - name: Build and test
-        run: cargo test --profile ci --locked --lib --test sign_in --test agent --test forwards --test latency
+        run: cargo test --profile ci --locked --lib --test sign_in --test files_only --test agent --test forwards --test latency
 
   # A crate whose license can't be listed would otherwise first fail the release.
   notices:

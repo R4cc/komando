@@ -199,7 +199,8 @@ impl Workspace {
                             match status {
                                 Status::Connected => {
                                     let sink = view.read(cx).sink();
-                                    browser.update(cx, |b, cx| b.connect(sink, cx));
+                                    let target = this.browser_target(id).map(|(_, target)| target).unwrap_or_default();
+                                    browser.update(cx, |b, cx| b.connect(target.into(), sink, cx));
                                     if this.sessions.active() == Some(id) {
                                         cx.defer_in(window, |this, window, cx| this.focus_active(window, cx));
                                     }
@@ -663,14 +664,7 @@ impl Workspace {
     fn add_browser(&mut self, id: usize, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.sessions.get(id) else { return };
         let ftp = matches!(entry.kind(), SessionKind::Ftp { .. });
-        let (label, target) = match entry.project_id().and_then(|p| self.library.resolve(p, host_id)) {
-            Some(r) if ftp => (r.name.clone(), self.ftp_target(host_id)),
-            Some(r) => {
-                let user = r.user.clone().map(|u| format!("{u}@")).unwrap_or_default();
-                (r.name.clone(), format!("{user}{}:{}", r.address, r.port))
-            }
-            None => (entry.label().to_string(), String::new()),
-        };
+        let Some((label, target)) = self.browser_target(id) else { return };
         // "Terminal here" goes to an SSH terminal's shell, whose folders an FTP server's
         // needn't match.
         let terminal = !ftp && self.library.host(host_id).is_some_and(|h| h.offers(Protocol::Ssh));
@@ -697,7 +691,8 @@ impl Workspace {
             BrowserEvent::Retry => match this.sessions.get(id) {
                 Some(entry) if entry.is_live() => {
                     let sink = entry.ui.view.terminal().and_then(|v| v.read(cx).sink());
-                    browser.update(cx, |b, cx| b.connect(sink, cx));
+                    let target = this.browser_target(id).map(|(_, target)| target).unwrap_or_default();
+                    browser.update(cx, |b, cx| b.connect(target.into(), sink, cx));
                 }
                 Some(_) => this.reconnect(id, window, cx),
                 None => {}
@@ -731,7 +726,8 @@ impl Workspace {
                     return;
                 }
                 let sink = view.read(cx).sink();
-                browser.update(cx, |b, cx| b.connect(sink, cx));
+                let target = self.browser_target(id).map(|(_, target)| target).unwrap_or_default();
+                browser.update(cx, |b, cx| b.connect(target.into(), sink, cx));
                 return;
             }
             Status::Disconnected(reason) if reason == crate::session::CLOSED_BY_USER => return,
@@ -1343,6 +1339,22 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// The name and "user@address:port" a Files or FTP Session's browser shows, as the
+    /// Library has them now: the Session connects to whatever they are when it (re)connects.
+    pub(super) fn browser_target(&self, id: usize) -> Option<(String, String)> {
+        let entry = self.sessions.get(id)?;
+        let host_id = entry.kind().host_id()?;
+        let ftp = matches!(entry.kind(), SessionKind::Ftp { .. });
+        Some(match entry.project_id().and_then(|p| self.library.resolve(p, host_id)) {
+            Some(r) if ftp => (r.name.clone(), self.ftp_target(host_id)),
+            Some(r) => {
+                let user = r.user.clone().map(|u| format!("{u}@")).unwrap_or_default();
+                (r.name.clone(), format!("{user}{}:{}", r.address, r.port))
+            }
+            None => (entry.label().to_string(), String::new()),
+        })
+    }
+
     /// "alice@nas.local:21", or without the user when it is asked: where an FTP Session
     /// connects.
     pub(super) fn ftp_target(&self, host_id: &str) -> String {

@@ -115,6 +115,9 @@ pub struct Transfer {
     pub is_dir: bool,
     /// The browser it was started from; asked again for its connection on retry.
     source: WeakEntity<FileBrowser>,
+    /// Where that connection went ("user@address:port"): a retry runs only on a connection to
+    /// the same place, not on one to a Host edited since.
+    destination: SharedString,
     download_retry: Arc<DownloadRetry>,
     progress: Arc<Progress>,
     pub state: State,
@@ -494,6 +497,7 @@ impl Transfers {
         is_dir: bool,
         host: SharedString,
         source: WeakEntity<FileBrowser>,
+        destination: SharedString,
         remote: Arc<Remote>,
         cx: &mut Context<Self>,
     ) {
@@ -509,6 +513,7 @@ impl Transfers {
                 host,
                 is_dir,
                 source,
+                destination,
                 download_retry: Arc::default(),
                 progress: Arc::default(),
                 state: State::Active,
@@ -522,12 +527,14 @@ impl Transfers {
         self.run(id, remote, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_downloads(
         &mut self,
         entries: Vec<Entry>,
         dir: PathBuf,
         host: SharedString,
         source: WeakEntity<FileBrowser>,
+        destination: SharedString,
         remote: Arc<Remote>,
         cx: &mut Context<Self>,
     ) {
@@ -557,6 +564,7 @@ impl Transfers {
                 host: host.clone(),
                 is_dir,
                 source: source.clone(),
+                destination: destination.clone(),
                 progress,
                 state: State::Active,
                 seen: false,
@@ -794,6 +802,20 @@ impl Transfers {
             Some(Retry::Reconnecting { .. }) => {}
         }
         let browser = t.source.upgrade();
+        if browser.as_ref().is_some_and(|b| b.read(cx).target() != t.destination) {
+            t.retry = None;
+            t.seen = self.open;
+            t.state = State::Failed {
+                at: Local::now(),
+                error: OpError::new(
+                    ErrorKind::Connection,
+                    format!("{} now connects to {}, not where this started. Start it again there to retry.", t.host, browser.map(|b| b.read(cx).target()).unwrap_or_default()),
+                ),
+            };
+            cx.emit(TransfersChanged);
+            cx.notify();
+            return;
+        }
         if let Some(remote) = browser.as_ref().and_then(|b| b.read(cx).remote()).filter(|r| r.is_connected()) {
             self.run(id, remote, cx);
             return;

@@ -158,7 +158,8 @@ fn a_live_server_does_everything_the_browser_asks() {
         let canceled = Progress::default();
         canceled.cancel.store(true, Ordering::Relaxed);
         assert_eq!(ftp.upload(&local.join("big.bin"), &work, "again.bin", false, &canceled).await.unwrap_err().kind, ErrorKind::Canceled);
-        assert!(!ftp.exists(&join(&work, ".again.bin.komando-part")).await.unwrap());
+        let left = ftp.list(&work).await.unwrap();
+        assert!(!left.entries.iter().any(|e| e.name.ends_with(crate::sftp::PARTIAL_SUFFIX)), "a partial is left behind");
 
         ftp.remove(&work).await.unwrap();
         assert!(!ftp.exists(&work).await.unwrap());

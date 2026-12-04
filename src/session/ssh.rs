@@ -1075,6 +1075,8 @@ async fn shell(
     // that ended it, handled next.
     let mut batch = Vec::new();
     let mut held: Option<ChannelMsg> = None;
+    // Commands asked for while typing was held up: handled next, in order.
+    let mut queued = std::collections::VecDeque::new();
     // Until the server prints something: blank lines before it are dropped.
     let mut at_start = true;
     let mut exit_status = None;
@@ -1135,17 +1137,25 @@ async fn shell(
                 }
                 Some(_) => {}
             },
-            command = commands.recv() => match command {
+            command = async { match queued.pop_front() { Some(command) => Some(command), None => commands.recv().await } } => match command {
                 Some(Command::Input(bytes)) => {
-                    match &mut sudo {
+                    // A server that stops reading (its window full) mustn't keep a closed
+                    // tab's connection open.
+                    let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
+                    let sent = match &mut sudo {
                         Some(sudo) => {
                             let typed = sudo.typed(bytes);
                             if typed.clear {
                                 output.feed(term, proxy, super::sudo::CLEAR);
                             }
-                            channel.data(&typed.send[..]).await?;
+                            super::unless_ended(channel.data(&typed.send[..]), commands, &mut queued, ends).await
                         }
-                        None => channel.data_bytes(bytes).await?,
+                        None => super::unless_ended(channel.data_bytes(bytes), commands, &mut queued, ends).await,
+                    };
+                    match sent {
+                        Ok(sent) => sent?,
+                        Err(Some(Command::Replace)) => break REPLACED.to_string(),
+                        Err(_) => break super::CLOSED_BY_USER.to_string(),
                     }
                     // After the key, so the ping doesn't hold it up.
                     if paced && pace.typed(Instant::now()) {

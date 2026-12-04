@@ -140,8 +140,12 @@ impl Workspace {
                         Pending::Open { project_id, host_id, .. } => self.open_host(&project_id, &host_id, window, cx),
                         Pending::Reconnect { session } => self.reconnect(session, window, cx),
                         Pending::Desktop { session } => self.connect_desktop(session, window, cx),
-                        Pending::SaveDesktop { host_id, protocol, user, password } => {
-                            self.save_desktop_password(&host_id, protocol, user, password, cx)
+                        Pending::SaveDesktop { host_id, protocol, user, password, endpoint } => {
+                            if self.desktop_endpoint(&host_id, protocol) == endpoint {
+                                self.save_desktop_password(&host_id, protocol, user, password, cx)
+                            } else {
+                                self.show_toast("The password wasn't saved: the remote desktop's address changed since it signed in.", cx);
+                            }
                         }
                         Pending::Save { session, hop, at, password } => self.save_password(session, hop, &at, password, cx),
                         Pending::Form => self.submit_form(window, cx),
