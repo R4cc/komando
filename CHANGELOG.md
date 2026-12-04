@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.6] - 2026-12-04
+
 ### Changed
 
 - Closing several sessions at once from a sidebar row's **×** or a middle-click now asks first.
@@ -2784,7 +2786,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.5...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.6...HEAD
+[0.10.6]: https://github.com/R4cc/komando/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/R4cc/komando/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/R4cc/komando/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/R4cc/komando/compare/v0.10.2...v0.10.3
