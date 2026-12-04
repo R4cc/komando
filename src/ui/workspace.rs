@@ -426,6 +426,9 @@ enum ConfirmAction {
     Close(usize),
     /// Close all of an item's Sessions, some still printing output.
     CloseAll(ItemKey),
+    /// Close all of an item's Sessions from its sidebar row's × or a middle-click, which
+    /// closes several at once. `dont_ask`: the dialog's "Don't ask again" is ticked.
+    CloseRow { key: ItemKey, dont_ask: bool },
     /// Every Host's Command History (Settings → Terminal).
     DeleteAllHistory,
     /// A saved password or key (Settings → Vault).

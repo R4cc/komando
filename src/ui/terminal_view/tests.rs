@@ -94,15 +94,40 @@ fn divider_movements_share_preparation_for_nearby_widths() {
 }
 
 #[test]
-fn slow_reflow_does_not_leave_a_long_redraw_cooldown() {
+fn reflow_leaves_time_for_other_work_without_a_long_cooldown() {
     use super::Reflow;
     let start = Instant::now();
-    let slow = Reflow { at: Some(start), took: Duration::from_millis(250), woken: false };
-    assert!(slow.wait(start + Duration::from_millis(250)).is_none());
-    let normal = Reflow { at: Some(start), took: Duration::from_millis(20), woken: false };
-    assert!(normal.wait(start + Duration::from_millis(40)).is_none());
-    let tiny = Reflow { at: Some(start), took: Duration::from_millis(1), woken: false };
-    assert!(tiny.wait(start + Duration::from_millis(16)).is_none());
+    let ms = Duration::from_millis;
+    // A slow reflow is followed by as long a pause, so it never runs back to back (a reflow
+    // over 100 ms used to start again at once, holding the window's edge for the whole drag)...
+    let slow = Reflow { at: Some(start), took: ms(120), woken: false };
+    assert!(slow.wait(start + ms(121), false).is_some());
+    assert!(slow.wait(start + ms(240), false).is_none());
+    // ...but the pause is capped, so the final width shows soon after the drag stops.
+    let slowest = Reflow { at: Some(start), took: ms(400), woken: false };
+    assert!(slowest.wait(start + ms(650), false).is_none());
+    let normal = Reflow { at: Some(start), took: ms(20), woken: false };
+    assert!(normal.wait(start + ms(39), false).is_some());
+    assert!(normal.wait(start + ms(40), false).is_none());
+    let tiny = Reflow { at: Some(start), took: ms(1), woken: false };
+    assert!(tiny.wait(start + ms(2), false).is_none());
+}
+
+#[test]
+fn slow_reflow_waits_for_the_window_drag_to_end() {
+    use super::Reflow;
+    let start = Instant::now();
+    let ms = Duration::from_millis;
+    let later = start + ms(10_000);
+    // Slower than a frame: hold the width while the edge is dragged, catch up once it stops.
+    let slow = Reflow { at: Some(start), took: ms(30), woken: false };
+    assert!(slow.wait(later, true).is_some());
+    assert!(slow.wait(later, false).is_none());
+    // Cheap reflows keep up with the edge.
+    let cheap = Reflow { at: Some(start), took: ms(3), woken: false };
+    assert!(cheap.wait(later, true).is_none());
+    // The first width change of a drag is measured, not held.
+    assert!(Reflow::default().wait(later, true).is_none());
 }
 
 /// Output every `every` ms from `from` to `to` (ms after `t0`).

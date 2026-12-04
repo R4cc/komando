@@ -30,6 +30,8 @@ pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
+/// Komando: how long one tick of the move/size loop's timer may spend on queued work.
+const SIZE_MOVE_TASK_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
@@ -281,7 +283,12 @@ impl WindowsWindowInner {
             // the old, stretched frame and the content trails the edge. The modal loop runs
             // from DefWindowProc, outside any GPUI update, so drawing here is safe; the draw
             // guard still defers a draw that would nest.
-            self.draw_window(handle, false);
+            //
+            // Komando: and present it whatever GPUI's frame pacing says. Without
+            // `require_presentation`, Energy Saver (and an inactive window) caps frames at
+            // 30 per second, so a resize step that falls inside that interval isn't drawn and
+            // DWM stretches the old frame until a later step or the loop's timer draws.
+            self.draw_window_presenting(handle);
         }
         Some(0)
     }
@@ -336,8 +343,15 @@ impl WindowsWindowInner {
 
     fn handle_timer_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
         if wparam.0 == SIZE_MOVE_LOOP_TIMER_ID {
+            // Komando: run queued work for at most `SIZE_MOVE_TASK_BUDGET`, then draw and give
+            // the loop back to Windows. Draining the whole queue (busy terminals can keep it
+            // full) held the edge still until it was empty. What's left runs on the next tick,
+            // or from the platform window's own wake-up message, as outside the loop.
+            let deadline = std::time::Instant::now() + SIZE_MOVE_TASK_BUDGET;
             let mut runnables = self.main_receiver.clone().try_iter();
-            while let Some(Ok(runnable)) = runnables.next() {
+            while std::time::Instant::now() < deadline
+                && let Some(Ok(runnable)) = runnables.next()
+            {
                 WindowsDispatcher::execute_runnable(runnable);
             }
             self.handle_paint_msg(handle)
@@ -1386,6 +1400,15 @@ impl WindowsWindowInner {
 
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
+        self.draw_window_with(handle, force_render, false)
+    }
+
+    /// Komando: draws and presents even when GPUI's frame pacing would skip this frame.
+    fn draw_window_presenting(&self, handle: HWND) -> Option<isize> {
+        self.draw_window_with(handle, false, true)
+    }
+
+    fn draw_window_with(&self, handle: HWND, force_render: bool, require_presentation: bool) -> Option<isize> {
         let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
             log::debug!("deferring re-entrant draw of window {handle:?}");
             if force_render {
@@ -1425,7 +1448,7 @@ impl WindowsWindowInner {
             |(at, source)| (Some(at), source),
         );
         request_frame(RequestFrameOptions {
-            require_presentation: false,
+            require_presentation,
             force_render,
             signal_at,
             signal_source,

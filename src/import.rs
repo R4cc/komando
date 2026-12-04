@@ -658,7 +658,7 @@ mod tests {
         apply(&found, &plan(&found, &lib), &all(&found), &mut lib);
         let host = lib.hosts.last().unwrap();
         assert!(!host.run_project_commands && host.startup_commands.is_empty());
-        assert_eq!(lib.hosts[0].run_project_commands, true, "the Project's own hosts keep running them");
+        assert!(lib.hosts[0].run_project_commands, "the Project's own hosts keep running them");
 
         // A Project the file makes runs the commands the review showed for it.
         let mut found = Found { groups: vec![group("Hermes", None, vec![found_host("api", "api.lan", None)])], notes: vec![] };

@@ -52,10 +52,240 @@ diff -ruN a/src/direct_write.rs b/src/direct_write.rs
              result.context("Failed to get system font collection")?
          };
          let custom_font_set = unsafe { components.builder.CreateFontSet()? };
+diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
+--- a/src/directx_renderer.rs
++++ b/src/directx_renderer.rs
+@@ -73,11 +73,9 @@
+     render_target: Option<ID3D11Texture2D>,
+     render_target_view: Option<ID3D11RenderTargetView>,
+ 
+-    // Path intermediate textures (with MSAA)
+-    path_intermediate_texture: ID3D11Texture2D,
+-    path_intermediate_srv: Option<ID3D11ShaderResourceView>,
+-    path_intermediate_msaa_texture: ID3D11Texture2D,
+-    path_intermediate_msaa_view: Option<ID3D11RenderTargetView>,
++    // Path intermediate textures (with MSAA). Komando: created when a frame first draws a path,
++    // and kept while the window's size fits them (see `PathTargets`).
++    path_targets: Option<PathTargets>,
+ 
+     // Cached viewport
+     viewport: D3D11_VIEWPORT,
+@@ -516,6 +514,12 @@
+         }
+ 
+         resources.recreate_resources(devices, width, height)?;
++        // Komando: keep the path textures while the new size fits them. Recreating both
++        // (one 4x multisampled) for every step of a drag took 250 MB of allocations per
++        // step at 4K, in frames that mostly draw no path at all.
++        if resources.path_targets.as_ref().is_some_and(|targets| !targets.suits(width, height)) {
++            resources.path_targets = None;
++        }
+ 
+         unsafe {
+             devices
+@@ -618,16 +622,23 @@
+         }
+ 
+         let devices = self.devices.as_ref().context("devices missing")?;
++        let resources = self.resources.as_mut().context("resources missing")?;
++        if resources.path_targets.is_none() {
++            resources.path_targets = Some(PathTargets::new(&devices.device, self.width, self.height)?);
++        }
+         let resources = self.resources.as_ref().context("resources missing")?;
++        let targets = resources.path_targets.as_ref().context("path targets missing")?;
+         // Clear intermediate MSAA texture
+         unsafe {
+             devices.device_context.ClearRenderTargetView(
+-                resources.path_intermediate_msaa_view.as_ref().unwrap(),
++                targets.msaa_view.as_ref().unwrap(),
+                 &[0.0; 4],
+             );
+-            // Set intermediate MSAA texture as render target
++            // Set intermediate MSAA texture as render target. The viewport stays the window's,
++            // so a path lands on the same pixels here as on the window, even when the
++            // texture is larger.
+             devices.device_context.OMSetRenderTargets(
+-                Some(slice::from_ref(&resources.path_intermediate_msaa_view)),
++                Some(slice::from_ref(&targets.msaa_view)),
+                 None,
+             );
+         }
+@@ -660,9 +671,9 @@
+         // Resolve MSAA to non-MSAA intermediate texture
+         unsafe {
+             devices.device_context.ResolveSubresource(
+-                &resources.path_intermediate_texture,
++                &targets.texture,
+                 0,
+-                &resources.path_intermediate_msaa_texture,
++                &targets.msaa_texture,
+                 0,
+                 RENDER_TARGET_FORMAT,
+             );
+@@ -704,6 +715,7 @@
+ 
+         let devices = self.devices.as_ref().context("devices missing")?;
+         let resources = self.resources.as_ref().context("resources missing")?;
++        let targets = resources.path_targets.as_ref().context("path targets missing")?;
+         self.pipelines.path_sprite_pipeline.update_buffer(
+             &devices.device,
+             &devices.device_context,
+@@ -713,7 +725,7 @@
+         // Draw the sprites with the path texture
+         self.pipelines.path_sprite_pipeline.draw_with_texture(
+             &devices.device_context,
+-            slice::from_ref(&resources.path_intermediate_srv),
++            slice::from_ref(&targets.srv),
+             slice::from_ref(&self.globals.sampler),
+             sprites.len() as u32,
+         )
+@@ -889,25 +901,15 @@
+             )?
+         };
+ 
+-        let (
+-            render_target,
+-            render_target_view,
+-            path_intermediate_texture,
+-            path_intermediate_srv,
+-            path_intermediate_msaa_texture,
+-            path_intermediate_msaa_view,
+-            viewport,
+-        ) = create_resources(devices, &swap_chain, width, height)?;
++        let (render_target, render_target_view, viewport) =
++            create_resources(devices, &swap_chain, width, height)?;
+         set_rasterizer_state(&devices.device, &devices.device_context)?;
+ 
+         Ok(Self {
+             swap_chain,
+             render_target: Some(render_target),
+             render_target_view,
+-            path_intermediate_texture,
+-            path_intermediate_msaa_texture,
+-            path_intermediate_msaa_view,
+-            path_intermediate_srv,
++            path_targets: None,
+             viewport,
+         })
+     }
+@@ -919,21 +921,10 @@
+         width: u32,
+         height: u32,
+     ) -> Result<()> {
+-        let (
+-            render_target,
+-            render_target_view,
+-            path_intermediate_texture,
+-            path_intermediate_srv,
+-            path_intermediate_msaa_texture,
+-            path_intermediate_msaa_view,
+-            viewport,
+-        ) = create_resources(devices, &self.swap_chain, width, height)?;
++        let (render_target, render_target_view, viewport) =
++            create_resources(devices, &self.swap_chain, width, height)?;
+         self.render_target = Some(render_target);
+         self.render_target_view = render_target_view;
+-        self.path_intermediate_texture = path_intermediate_texture;
+-        self.path_intermediate_msaa_texture = path_intermediate_msaa_texture;
+-        self.path_intermediate_msaa_view = path_intermediate_msaa_view;
+-        self.path_intermediate_srv = path_intermediate_srv;
+         self.viewport = viewport;
+         Ok(())
+     }
+@@ -1358,21 +1349,9 @@
+     swap_chain: &IDXGISwapChain1,
+     width: u32,
+     height: u32,
+-) -> Result<(
+-    ID3D11Texture2D,
+-    Option<ID3D11RenderTargetView>,
+-    ID3D11Texture2D,
+-    Option<ID3D11ShaderResourceView>,
+-    ID3D11Texture2D,
+-    Option<ID3D11RenderTargetView>,
+-    D3D11_VIEWPORT,
+-)> {
++) -> Result<(ID3D11Texture2D, Option<ID3D11RenderTargetView>, D3D11_VIEWPORT)> {
+     let (render_target, render_target_view) =
+         create_render_target_and_its_view(swap_chain, &devices.device)?;
+-    let (path_intermediate_texture, path_intermediate_srv) =
+-        create_path_intermediate_texture(&devices.device, width, height)?;
+-    let (path_intermediate_msaa_texture, path_intermediate_msaa_view) =
+-        create_path_intermediate_msaa_texture_and_view(&devices.device, width, height)?;
+     let viewport = D3D11_VIEWPORT {
+         TopLeftX: 0.0,
+         TopLeftY: 0.0,
+@@ -1381,15 +1360,48 @@
+         MinDepth: 0.0,
+         MaxDepth: 1.0,
+     };
+-    Ok((
+-        render_target,
+-        render_target_view,
+-        path_intermediate_texture,
+-        path_intermediate_srv,
+-        path_intermediate_msaa_texture,
+-        path_intermediate_msaa_view,
+-        viewport,
+-    ))
++    Ok((render_target, render_target_view, viewport))
++}
++
++/// Komando: the textures paths are drawn into before they reach the window: a 4x multisampled
++/// one and the single-sampled one it resolves into. Both are rounded up to whole multiples of
++/// `PATH_TARGET_STEP` pixels, so dragging a window's edge reuses them until the size leaves
++/// that range, instead of recreating them for every step. Paths are drawn with the window's
++/// viewport, and `path_sprite_fragment` reads the texel under each pixel, so the extra area is
++/// never sampled.
++struct PathTargets {
++    width: u32,
++    height: u32,
++    texture: ID3D11Texture2D,
++    srv: Option<ID3D11ShaderResourceView>,
++    msaa_texture: ID3D11Texture2D,
++    msaa_view: Option<ID3D11RenderTargetView>,
++}
++
++const PATH_TARGET_STEP: u32 = 256;
++
++impl PathTargets {
++    fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
++        let (width, height) = (Self::capacity(width), Self::capacity(height));
++        let (texture, srv) = create_path_intermediate_texture(device, width, height)?;
++        let (msaa_texture, msaa_view) =
++            create_path_intermediate_msaa_texture_and_view(device, width, height)?;
++        Ok(Self { width, height, texture, srv, msaa_texture, msaa_view })
++    }
++
++    fn capacity(size: u32) -> u32 {
++        size.max(1)
++            .div_ceil(PATH_TARGET_STEP)
++            .saturating_mul(PATH_TARGET_STEP)
++            .min(D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
++    }
++
++    /// Whether these textures can serve a window of this size: large enough, and at most one
++    /// step larger than it needs, so a window that shrank doesn't keep holding the memory.
++    fn suits(&self, width: u32, height: u32) -> bool {
++        let fits = |have: u32, need: u32| have >= need && have <= Self::capacity(need) + PATH_TARGET_STEP;
++        fits(self.width, width) && fits(self.height, height)
++    }
+ }
+ 
+ #[inline]
 diff -ruN a/src/events.rs b/src/events.rs
 --- a/src/events.rs
 +++ b/src/events.rs
-@@ -96,10 +96,21 @@
+@@ -30,6 +30,8 @@
+ pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
+ 
+ const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
++/// Komando: how long one tick of the move/size loop's timer may spend on queued work.
++const SIZE_MOVE_TASK_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+ 
+ /// Coordinates window draws on the UI thread. Owned by the platform and
+ /// shared with every window (like `WindowsPlatformState::cursor_visible`),
+@@ -96,10 +98,21 @@
              WM_ACTIVATE => self.handle_activate_msg(wparam),
              WM_CREATE => self.handle_create_msg(handle),
              WM_MOVE => self.handle_move_msg(handle, lparam),
@@ -80,7 +310,7 @@ diff -ruN a/src/events.rs b/src/events.rs
              WM_TIMER => self.handle_timer_msg(handle, wparam),
              WM_NCCALCSIZE => self.handle_calc_client_size(handle, wparam, lparam),
              WM_DPICHANGED => self.handle_dpi_changed_msg(handle, wparam, lparam),
-@@ -196,11 +207,26 @@
+@@ -196,11 +209,26 @@
                  )?);
              }
          }
@@ -108,7 +338,7 @@ diff -ruN a/src/events.rs b/src/events.rs
      }
  
      fn handle_get_min_max_info_msg(&self, lparam: LPARAM) -> Option<isize> {
-@@ -218,7 +244,7 @@
+@@ -218,7 +246,7 @@
          Some(0)
      }
  
@@ -117,7 +347,7 @@ diff -ruN a/src/events.rs b/src/events.rs
          // Minimizing and restoring both arrive as `WM_SIZE`; the deferred report
          // reads `IsIconic` at delivery, so one call covers both directions.
          self.report_visibility();
-@@ -248,6 +274,15 @@
+@@ -248,6 +276,20 @@
          }
  
          self.handle_size_change(new_size, scale_factor, should_resize_renderer);
@@ -128,11 +358,58 @@ diff -ruN a/src/events.rs b/src/events.rs
 +            // the old, stretched frame and the content trails the edge. The modal loop runs
 +            // from DefWindowProc, outside any GPUI update, so drawing here is safe; the draw
 +            // guard still defers a draw that would nest.
-+            self.draw_window(handle, false);
++            //
++            // Komando: and present it whatever GPUI's frame pacing says. Without
++            // `require_presentation`, Energy Saver (and an inactive window) caps frames at
++            // 30 per second, so a resize step that falls inside that interval isn't drawn and
++            // DWM stretches the old frame until a later step or the loop's timer draws.
++            self.draw_window_presenting(handle);
 +        }
          Some(0)
      }
  
+@@ -301,8 +343,15 @@
+ 
+     fn handle_timer_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
+         if wparam.0 == SIZE_MOVE_LOOP_TIMER_ID {
++            // Komando: run queued work for at most `SIZE_MOVE_TASK_BUDGET`, then draw and give
++            // the loop back to Windows. Draining the whole queue (busy terminals can keep it
++            // full) held the edge still until it was empty. What's left runs on the next tick,
++            // or from the platform window's own wake-up message, as outside the loop.
++            let deadline = std::time::Instant::now() + SIZE_MOVE_TASK_BUDGET;
+             let mut runnables = self.main_receiver.clone().try_iter();
+-            while let Some(Ok(runnable)) = runnables.next() {
++            while std::time::Instant::now() < deadline
++                && let Some(Ok(runnable)) = runnables.next()
++            {
+                 WindowsDispatcher::execute_runnable(runnable);
+             }
+             self.handle_paint_msg(handle)
+@@ -1351,6 +1400,15 @@
+ 
+     #[inline]
+     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
++        self.draw_window_with(handle, force_render, false)
++    }
++
++    /// Komando: draws and presents even when GPUI's frame pacing would skip this frame.
++    fn draw_window_presenting(&self, handle: HWND) -> Option<isize> {
++        self.draw_window_with(handle, false, true)
++    }
++
++    fn draw_window_with(&self, handle: HWND, force_render: bool, require_presentation: bool) -> Option<isize> {
+         let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
+             log::debug!("deferring re-entrant draw of window {handle:?}");
+             if force_render {
+@@ -1390,7 +1448,7 @@
+             |(at, source)| (Some(at), source),
+         );
+         request_frame(RequestFrameOptions {
+-            require_presentation: false,
++            require_presentation,
+             force_render,
+             signal_at,
+             signal_source,
 diff -ruN a/src/platform.rs b/src/platform.rs
 --- a/src/platform.rs
 +++ b/src/platform.rs
@@ -288,6 +565,21 @@ diff -ruN a/src/platform.rs b/src/platform.rs
          let window = WindowsWindow::new(handle, options, self.generate_creation_info())?;
          let handle = window.get_raw_handle();
          self.raw_window_handles.write().push(TrackedWindow {
+diff -ruN a/src/shaders.hlsl b/src/shaders.hlsl
+--- a/src/shaders.hlsl
++++ b/src/shaders.hlsl
+@@ -1053,7 +1053,10 @@
+ }
+ 
+ float4 path_sprite_fragment(PathSpriteVertexOutput input): SV_Target {
+-    return t_sprite.Sample(s_sprite, input.texture_coords);
++    // Komando: read the texel under this pixel. The path texture can be larger than the
++    // window (see `PathTargets`), so `texture_coords`, relative to the window, would be wrong.
++    // At pixel centers this is the texel `Sample` returned at the window's exact size.
++    return t_sprite.Load(int3(int2(input.position.xy), 0));
+ }
+ 
+ /*
 diff -ruN a/src/window.rs b/src/window.rs
 --- a/src/window.rs
 +++ b/src/window.rs

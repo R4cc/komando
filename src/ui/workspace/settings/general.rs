@@ -35,6 +35,20 @@ impl Workspace {
                 ),
                 setting_row(
                     p,
+                    "Ask before closing several sessions",
+                    "When a row's × or a middle-click would close more than one of its sessions.",
+                    Self::setting_switch(
+                        "confirm-close-all",
+                        "Ask before closing several sessions",
+                        self.settings.confirm_close_all,
+                        p,
+                        cx,
+                        |s, on| s.confirm_close_all = on,
+                        Self::save_settings_and_notify,
+                    ),
+                ),
+                setting_row(
+                    p,
                     "Show Bluetooth serial ports",
                     "Lists them under Serial in the sidebar. They stay listed for as long as their device is paired, in reach or not. Off, they still open by name from quick connect.",
                     Self::setting_switch(

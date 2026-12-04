@@ -4,6 +4,10 @@
 //! `WS_CAPTION` the window can cover the whole monitor (seen after switching the taskbar
 //! from auto-hide to always shown), putting the taskbar over Komando's content. Clamping
 //! the client area leaves any overlap as hidden non-client area beneath the taskbar.
+//!
+//! It also notes when the user is dragging the window's edge (see [`live_resize`]).
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -13,12 +17,22 @@ use windows::Win32::{
         WindowsAndMessaging::{
             GWL_STYLE, GetWindowLongPtrW, IsZoomed, NCCALCSIZE_PARAMS, SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
             SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_NCCALCSIZE, WM_NCDESTROY,
-            WM_DWMCOLORIZATIONCOLORCHANGED, WM_SETTINGCHANGE, WS_CAPTION, WS_THICKFRAME,
+            WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_SETTINGCHANGE, WS_CAPTION,
+            WS_THICKFRAME,
         },
     },
 };
 
 const SUBCLASS_ID: usize = 0x4B4F4652;
+
+/// Windows' move/size loop is running: the user is dragging a window's edge or title bar.
+static IN_SIZE_MOVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the user is moving or resizing a Komando window right now. Work that a new size
+/// makes expensive (a long Scrollback's rewrap) can wait for the end, so the edge keeps up.
+pub(crate) fn live_resize() -> bool {
+    IN_SIZE_MOVE.load(Ordering::Relaxed)
+}
 
 pub(super) fn install(hwnd: HWND) {
     // Reinstalling the same procedure/id updates the existing subclass, so changing
@@ -32,6 +46,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
     unsafe {
         if message == WM_NCDESTROY {
             let _ = RemoveWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID);
+        }
+        if message == WM_ENTERSIZEMOVE || message == WM_EXITSIZEMOVE {
+            IN_SIZE_MOVE.store(message == WM_ENTERSIZEMOVE, Ordering::Relaxed);
         }
         if message == WM_NCCALCSIZE && wparam.0 != 0 {
             let params = lparam.0 as *mut NCCALCSIZE_PARAMS;

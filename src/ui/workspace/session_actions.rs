@@ -1214,6 +1214,33 @@ impl Workspace {
         }
     }
 
+    /// A sidebar row's × or middle-click on a row with several Sessions: one click closes them
+    /// all, so it asks first, unless the user said not to (Settings → General).
+    pub(super) fn close_row_sessions(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open(cx) {
+            return;
+        }
+        let count = self.sessions_of(key).count();
+        if !self.settings.confirm_close_all || count < 2 {
+            self.end_item_sessions(key, false, window, cx);
+            return;
+        }
+        let name = self.item_for_key(key).map(|item| item.label().to_string()).unwrap_or_default();
+        let printing = self.sessions_of(key).filter(|s| s.is_live() && s.busy()).count();
+        // Worded as the other closing questions are.
+        let body = match printing {
+            0 => "Closing them ends each session, and its output is gone.".to_string(),
+            1 => "One of them is still printing output, so a command may be running. Closing the sessions ends it.".to_string(),
+            n => format!("{n} of them are still printing output, so a command may be running. Closing the sessions ends it."),
+        };
+        self.overlay = Some(Overlay::Confirm {
+            title: format!("Close all {count} sessions of {name}?"),
+            body,
+            action: ConfirmAction::CloseRow { key: key.clone(), dont_ask: false },
+        });
+        cx.notify();
+    }
+
     /// Rename session…: a name of its own for a Session, shown in the sidebar and title bar.
     pub(super) fn open_rename_session(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open(cx) {

@@ -390,8 +390,10 @@ impl WidthPreparation {
 }
 
 /// Limit repeated Scrollback reflows during a divider/window drag, while still drawing the
-/// terminal at its existing column count between them. Allow one reflow's duration for other
-/// work, capped at a 100 ms interval: a slow resize must not leave a long redraw cooldown.
+/// terminal at its existing column count between them. After a reflow, leave as long again
+/// for other work (up to `REFLOW_GAP_MAX`), so rewrapping takes at most about half of the
+/// drag. While the user drags the window's edge (`platform::live_resize`), a terminal whose
+/// last reflow took longer than a frame keeps its width until the drag ends, and rewraps once.
 #[derive(Clone, Copy, Default)]
 struct Reflow {
     /// When the width last changed, and how long rewrapping took.
@@ -401,10 +403,22 @@ struct Reflow {
     woken: bool,
 }
 
+/// The longest pause after a slow reflow before the next: the width a drag ends on shows
+/// at most this long (plus the reflow) after it stops.
+const REFLOW_GAP_MAX: Duration = Duration::from_millis(250);
+/// A reflow at least this slow costs the window's edge a frame: while it is being dragged,
+/// wait for the end instead.
+const REFLOW_HOLD: Duration = Duration::from_millis(16);
+/// How often a terminal waiting for the drag to end looks again.
+const LIVE_RESIZE_POLL: Duration = Duration::from_millis(50);
+
 impl Reflow {
-    /// How long a new width still waits.
-    fn wait(&self, now: Instant) -> Option<Duration> {
-        let ready = self.at? + (self.took * 2).min(Duration::from_millis(100));
+    /// How long a new width still waits, `live_resize` while the window's edge is dragged.
+    fn wait(&self, now: Instant, live_resize: bool) -> Option<Duration> {
+        if live_resize && self.took >= REFLOW_HOLD {
+            return Some(LIVE_RESIZE_POLL);
+        }
+        let ready = self.at? + self.took + self.took.min(REFLOW_GAP_MAX);
         (ready > now).then(|| ready - now)
     }
 }
@@ -756,6 +770,9 @@ impl TerminalView {
             sink.close();
         }
         self.end_attempt();
+        // The closed attempt is no longer heard, so a backend that writes its own end
+        // (an SSH Session's log) can't say it ended: the terminal says it instead.
+        self.tells_end = false;
     }
 
     /// End the connection for a new one in this terminal (see `InputSink::replace`).
@@ -1001,7 +1018,8 @@ impl Render for TerminalView {
                 };
                 // A new width may have to wait (see `Reflow`); a new height never does.
                 let now = Instant::now();
-                let wait = old_size.filter(|old| old.cols != new_size.cols).and_then(|_| reflow.get().wait(now));
+                let live_resize = crate::platform::live_resize();
+                let wait = old_size.filter(|old| old.cols != new_size.cols).and_then(|_| reflow.get().wait(now, live_resize));
                 if let (Some(_), Some(old)) = (wait, old_size) {
                     new_size.cols = old.cols;
                 }

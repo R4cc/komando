@@ -1053,7 +1053,10 @@ PathSpriteVertexOutput path_sprite_vertex(uint vertex_id: SV_VertexID, uint spri
 }
 
 float4 path_sprite_fragment(PathSpriteVertexOutput input): SV_Target {
-    return t_sprite.Sample(s_sprite, input.texture_coords);
+    // Komando: read the texel under this pixel. The path texture can be larger than the
+    // window (see `PathTargets`), so `texture_coords`, relative to the window, would be wrong.
+    // At pixel centers this is the texel `Sample` returned at the window's exact size.
+    return t_sprite.Load(int3(int2(input.position.xy), 0));
 }
 
 /*

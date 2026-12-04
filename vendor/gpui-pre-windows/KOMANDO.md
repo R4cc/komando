@@ -6,7 +6,8 @@ diff against the published crate. Each change is marked `Komando:` in the source
 
 The first three are about how the window behaves while Windows moves, resizes, minimizes or
 hides it. The next two make startup shorter. None changes what a frame looks like. The sixth
-keeps copied secrets out of Clipboard History.
+keeps copied secrets out of Clipboard History. The seventh stops resizing from reallocating
+GPU memory at every step.
 
 ## 1. A hidden or minimized window isn't invalidated every vblank
 
@@ -64,6 +65,18 @@ frame it finds the window clean and does nothing.
 Outside the loop (maximize, Snap, restore) `WM_SIZE` is followed straight away by the
 `WM_PAINT` that `CS_HREDRAW | CS_VREDRAW` causes, so the patch leaves it alone.
 
+That draw asks for `require_presentation` (`draw_window_presenting`). Without it GPUI's frame
+pacing applies: with Windows' Energy Saver on (GPUI's low power mode) or an inactive window,
+it draws at most every 33 ms and skips a request inside that interval. A skipped resize step
+left the stretched frame up until a later step or the loop's timer drew. Only the resize
+draw bypasses pacing; `WM_PAINT` and the timer keep it.
+
+The loop's timer used to run every queued GPUI task before drawing. Busy terminals can keep
+that queue full, and the edge stood still until it was empty. It now stops after 4 ms
+(`SIZE_MOVE_TASK_BUDGET`), draws, and returns to Windows; what is left runs on the next tick
+or from the platform window's wake-up message, which is still pending while tasks remain.
+`run_foreground_task` already had a 10 ms budget for the same reason.
+
 [zed-industries/zed#65729](https://github.com/zed-industries/zed/pull/65729), which is open,
 goes further: it draws on `WM_SIZING`, before the window takes the new size. Revisit this
 change if that PR is merged.
@@ -112,6 +125,23 @@ also given the formats Windows reads for this: `CanIncludeInClipboardHistory` an
 ([clipboard formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats)).
 They are written while the clipboard is still open, with the text.
 
+## 7. Path textures are made on demand and survive resizing
+
+Paths (Komando draws box-drawing glyphs and spinners with them) are rasterized into a 4x
+multisampled texture, resolved into a second texture, then copied to the window. Both were
+the window's exact size and were recreated with every `ResizeBuffers`: at 3840x2160 about
+158 MB allocated and freed per resize step, whether the frame drew a path or not.
+
+`DirectXResources` now holds them as `Option<PathTargets>`. They are created when a frame
+first draws a path, rounded up to whole multiples of 256 pixels, and kept by `resize` while
+the window still fits and they aren't more than a step too large. Paths are still rasterized
+with the window's viewport, so each lands on the same pixels as before, and
+`path_sprite_fragment` reads the texel under its pixel with `Load` rather than sampling at
+window-relative coordinates (identical at pixel centers, and independent of the texture's
+size). Zed replaced the intermediate textures altogether in
+[zed-industries/zed#66809](https://github.com/zed-industries/zed/pull/66809), with a new
+path renderer; drop this change if that is picked up.
+
 ## Checking it
 
 These changes only build on Windows. The crate and the Komando library type-check for
@@ -125,6 +155,11 @@ These changes only build on Windows. The crate and the Komando library type-chec
   window should redraw at that scale.
 - **Resize:** drag the right or bottom edge quickly. The content should follow the edge
   instead of stretching and catching up. Drag the left or top edge, and drag across monitors.
+- **Energy Saver:** turn on Energy Saver (or unplug a laptop with battery saver on) and drag
+  the right edge quickly. The content should follow the edge as smoothly as with it off.
+- **Paths:** with `htop` or another program drawing box characters, and a spinner (an SFTP
+  transfer), resize in small and large steps, then shrink. Lines and corners should stay
+  where they were, right up to the window's right and bottom edges.
 - **Snap:** Win+arrows, dragging to a corner, and maximize/restore should each draw the new
   size straight away.
 - **Clipboard:** with Clipboard History on, copy a password from the Vault page, then press

@@ -389,7 +389,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The search field, above the Settings list.
+    /// The search field, in the Settings card above the list of pages.
     pub(super) fn render_settings_search(&self, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let input = self.settings_search.input.clone()?;
         let empty = input.read(cx).value().is_empty();
@@ -576,7 +576,7 @@ mod tests {
         let words = words("font ON");
         // "on" is inside both "font"s too.
         assert_eq!(ranges("Font weight on bold font", &words), [0..4, 12..14, 20..24]);
-        assert_eq!(ranges("Font weight", &words), [0..4]);
+        assert_eq!(ranges("Font weight", &words), vec![0..4]);
         assert!(ranges("Cursor", &words).is_empty());
     }
 

@@ -6,6 +6,27 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.6] - 2026-12-04
+
+### Changed
+
+- Closing several sessions at once from a sidebar row's **×** or a middle-click now asks first.
+  Tick **Don't ask again** to skip the question; turn it back on in Settings → General → Ask
+  before closing several sessions.
+- The settings search field now sits in the Settings sidebar, under its heading.
+
+### Fixed
+
+- Disconnecting an SSH, Telnet, FTP or serial session with its tab's **×** shows the
+  "Disconnected" line in the terminal again, with how to reconnect.
+- **Resizing the window on Windows** is smoother:
+  - With Energy Saver on, the window's content keeps up with the edge you drag instead of
+    redrawing only about 30 times a second.
+  - Terminals with a long Scrollback no longer stall the edge while they rewrap. They keep
+    their width while you drag and rewrap once you let go.
+  - Busy terminals no longer hold the edge still.
+  - Large windows no longer reallocate graphics memory at every step.
+
 ## [0.10.5] - 2026-12-03
 
 ### Added
@@ -2765,7 +2786,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.5...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.6...HEAD
+[0.10.6]: https://github.com/R4cc/komando/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/R4cc/komando/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/R4cc/komando/compare/v0.10.3...v0.10.4
 [0.10.3]: https://github.com/R4cc/komando/compare/v0.10.2...v0.10.3

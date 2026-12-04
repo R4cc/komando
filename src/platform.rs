@@ -240,6 +240,18 @@ pub fn set_backdrop(_window: &gpui::Window, _on: bool) -> bool { false }
 /// Mica is a Windows 11 feature; on Linux and macOS the window stays opaque.
 pub const SUPPORTS_BACKDROP: bool = cfg!(windows);
 
+/// Whether Windows' move/size loop is running for a Komando window: the user is dragging an
+/// edge. Elsewhere a resize gives no such signal, so this stays false.
+#[cfg(windows)]
+pub fn live_resize() -> bool {
+    frame::live_resize()
+}
+
+#[cfg(not(windows))]
+pub fn live_resize() -> bool {
+    false
+}
+
 #[cfg(windows)]
 pub mod crash;
 #[cfg(windows)]
