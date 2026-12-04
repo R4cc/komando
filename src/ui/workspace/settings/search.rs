@@ -576,7 +576,7 @@ mod tests {
         let words = words("font ON");
         // "on" is inside both "font"s too.
         assert_eq!(ranges("Font weight on bold font", &words), [0..4, 12..14, 20..24]);
-        assert_eq!(ranges("Font weight", &words), [0..4]);
+        assert_eq!(ranges("Font weight", &words), vec![0..4]);
         assert!(ranges("Cursor", &words).is_empty());
     }
 
