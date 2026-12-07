@@ -6,6 +6,23 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Reconnect automatically.** When an SSH or Telnet session loses its connection, Komando
+  connects again by itself, keeping the output: after 1 second, then waiting longer each time, up
+  to 30 seconds, for up to 10 minutes. The terminal counts down to the next try, with
+  **Reconnect now** and **Stop**. A session that was closed, whose shell exited, or that needs you
+  (a password, a changed host key, a locked vault) isn't retried. Switch it off in
+  **Settings → General**.
+- When the server stops answering, the top of the terminal says "No reply from the server for
+  N s" until it answers again.
+
+### Changed
+
+- A dead SSH connection is noticed after 45 seconds of silence instead of two and a half
+  minutes. A connection that drops now says why ("The server stopped answering.") rather than
+  "Connection closed.".
+
 ## [0.10.7] - 2026-12-07
 
 ### Added

@@ -194,6 +194,13 @@ impl SessionKind {
         matches!(self, SessionKind::Ssh { .. } | SessionKind::Telnet { .. })
     }
 
+    /// Whether its terminal connects again by itself when its connection is lost: a remote
+    /// shell's (ADR 0025). A Files Session's browser reconnects for a transfer on its own terms,
+    /// and a local shell or serial line has no network to lose.
+    fn reconnects_by_itself(&self) -> bool {
+        matches!(self, SessionKind::Ssh { .. } | SessionKind::Telnet { .. })
+    }
+
     /// The Host it connects to; `None` for a Local Shell or a Serial Port.
     fn host_id(&self) -> Option<&str> {
         match self {

@@ -41,7 +41,7 @@ A saved local shell, such as PowerShell or cmd on Windows or the login shell on 
 _Avoid_: Local profile
 
 **Session**:
-A terminal (SSH or Telnet), Files (SFTP or FTP) or Remote Desktop running for a Host, or a terminal running for a Local Shell or a Serial Port; a Host or Local Shell can have several Sessions. A disconnected Session keeps its terminal output, connection log or last desktop picture and reconnects in place.
+A terminal (SSH or Telnet), Files (SFTP or FTP) or Remote Desktop running for a Host, or a terminal running for a Local Shell or a Serial Port; a Host or Local Shell can have several Sessions. A disconnected Session keeps its terminal output, connection log or last desktop picture and reconnects in place. An SSH or Telnet Session whose connection was lost (the network or the server went away, rather than the shell ending or a sign-in failing) reconnects in place by itself, for up to ten minutes.
 _Avoid_: Connection, shell, instance
 
 **Session Type**:

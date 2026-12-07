@@ -146,6 +146,7 @@ impl Workspace {
         let windows_selection = self.settings.windows_selection;
         let option_as_meta = self.settings.option_as_meta;
         let predictive_echo = if kind.predicts_typing() { self.settings.predictive_echo } else { crate::model::PredictiveEcho::Off };
+        let auto_reconnect = kind.reconnects_by_itself() && self.settings.auto_reconnect;
         let cursor_shape = self.settings.cursor_shape;
         let cursor_blink = self.settings.cursor_blink;
         let command_rail = self.settings.command_rail;
@@ -173,6 +174,7 @@ impl Workspace {
                 view.windows_selection = windows_selection;
                 view.option_as_meta = option_as_meta;
                 view.set_predictive_echo(predictive_echo);
+                view.set_auto_reconnect(auto_reconnect, cx);
                 view.set_cursor(cursor_shape, cursor_blink);
                 view.command_rail = command_rail;
                 view.command_history = command_history;
@@ -239,6 +241,7 @@ impl Workspace {
                     }
                 },
                 TerminalEvent::Reconnect => this.reconnect(id, window, cx),
+                TerminalEvent::Retry => this.retry(id, cx),
                 TerminalEvent::Sized => {
                     // A new Session opens alone: only a pane laid out like that has its size. Half
                     // a split would start the next one at half width.
@@ -425,10 +428,10 @@ impl Workspace {
     }
 
     pub(super) fn start_backend(&mut self, view: &Entity<TerminalView>, kind: &SessionKind, project_id: Option<&str>, cx: &mut Context<Self>) {
-        let (term, proxy, size) = {
+        let (term, proxy, size, retry) = {
             let v = view.read(cx);
             // Events of an earlier attempt in this terminal, still signing in, are not heard.
-            (v.term(), v.proxy().attempt(), v.grid_size())
+            (v.term(), v.proxy().attempt(), v.grid_size(), v.is_reconnecting())
         };
         let sink = match kind {
             SessionKind::Local { shell } => {
@@ -501,6 +504,7 @@ impl Workspace {
                     host_agent: host.agent,
                     forward_agent: host.forward_agent && !files_only,
                     files_only,
+                    retry,
                 };
                 Some(ssh::spawn(target, size, term, proxy))
             }
@@ -516,6 +520,7 @@ impl Workspace {
                     address: host.address.clone(),
                     port: host.telnet_port,
                     skips_jump_hosts: !resolved.jump_hosts.is_empty(),
+                    retry,
                 };
                 Some(session::telnet::spawn(target, size, term, proxy))
             }
@@ -561,6 +566,27 @@ impl Workspace {
     /// opening, it unlocks the Vault first when the Host signs in with a saved Credential.
     pub(super) fn reconnect(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.reconnect_with(id, true, window, cx);
+    }
+
+    /// The next automatic attempt after Session `id`'s connection was lost (ADR 0025). One that
+    /// would need the Vault unlocked stops the trying instead: nobody may be there to unlock it,
+    /// and the question would pop up out of nowhere. Enter still reconnects, asking first.
+    pub(super) fn retry(&mut self, id: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.sessions.get(id) else { return };
+        let Some(view) = entry.ui.view.terminal().cloned() else { return };
+        let needs_unlock = match (entry.kind(), entry.project_id()) {
+            (SessionKind::Ssh { host_id }, Some(project_id)) => self.host_needs_unlock(project_id, host_id, entry.kind().protocol()),
+            _ => false,
+        };
+        if needs_unlock || !view.read(cx).is_disconnected() {
+            view.update(cx, |v, cx| v.stop_reconnecting(cx));
+            return;
+        }
+        let (kind, project_id) = (entry.kind().clone(), entry.project_id().map(str::to_string));
+        self.cancel_completion_notification(id);
+        view.update(cx, |v, _| v.close_for_reconnect());
+        // The keyboard stays where the user has it: this happens without them.
+        self.start_backend(&view, &kind, project_id.as_deref(), cx);
     }
 
     /// `use_vault` false: the Vault stayed locked, so reconnect and ask for passwords instead.

@@ -72,6 +72,9 @@ pub struct Target {
     /// No shell once signed in (a Files Session): the connection only carries SFTP and
     /// Remote Desktop tunnels, so a server that refuses shells still works.
     pub files_only: bool,
+    /// An automatic retry after the connection was lost: the lines earlier attempts left in
+    /// the output are erased first, so minutes of retrying don't fill it with them.
+    pub retry: bool,
 }
 
 /// One Host on the way.
@@ -176,6 +179,30 @@ impl ConnectLog {
         self.proxy.send_event(Event::Wakeup);
     }
 
+    /// An automatic retry starts: erase what earlier attempts wrote, as far as it is still on
+    /// screen, without the note of how the shell ended, which signing in writes (see `clear`).
+    pub(crate) fn erase_earlier(&self) {
+        if !self.proxy.is_current() {
+            return;
+        }
+        let erased = Self::erase(&mut self.term.lock(), self.lines.swap(0, Ordering::Relaxed));
+        if erased {
+            self.proxy.send_event(Event::Wakeup);
+        }
+    }
+
+    /// Erase the last `lines` lines above the cursor, as far as they are still on screen.
+    /// Returns whether anything was erased.
+    fn erase<T: EventListener>(term: &mut Term<T>, lines: usize) -> bool {
+        let rows = rows_above_cursor(term, lines);
+        if rows > 0 {
+            // Back to the first log row, then erase from there to the end of the screen.
+            let mut parser: Processor = Processor::new();
+            parser.advance(term, format!("\r\x1b[{rows}A\x1b[J").as_bytes());
+        }
+        rows > 0
+    }
+
     /// Signed in: erase the lines written so far, as far as they are still on screen. If an
     /// open shell's connection ended before, say for good when it dropped and when it came
     /// back, so the output shows where the reconnect happened.
@@ -185,12 +212,8 @@ impl ConnectLog {
         }
         let lines = self.lines.swap(0, Ordering::Relaxed);
         let mut term = self.term.lock();
-        let rows = rows_above_cursor(&*term, lines);
+        let erased = Self::erase(&mut term, lines);
         let mut parser: Processor = Processor::new();
-        if rows > 0 {
-            // Back to the first log row, then erase from there to the end of the screen.
-            parser.advance(&mut *term, format!("\r\x1b[{rows}A\x1b[J").as_bytes());
-        }
         let ended = self.last_end.lock().unwrap().take();
         if let Some(Ended { kind, reason, at }) = &ended {
             // Not counted as log lines, so no later sign-in erases them.
@@ -200,7 +223,7 @@ impl ConnectLog {
             parser.advance(&mut *term, note_line(Some(self.tag), LogKind::Good, &format!("Reconnected at {now}")).as_bytes());
         }
         drop(term);
-        if rows > 0 || ended.is_some() {
+        if erased || ended.is_some() {
             self.proxy.send_event(Event::Wakeup);
         }
     }
@@ -378,12 +401,11 @@ fn window_for(round_trip: Duration) -> u32 {
 /// since a certificate from anyone else would be refused (see `host_cert`).
 fn client_config(window: u32, certificates: bool, files_only: bool) -> Arc<client::Config> {
     let window = FIXED_WINDOW.lock().unwrap().map_or(window, |(window, _)| window);
+    let (keepalive_interval, keepalive_max) = keepalive(files_only);
     Arc::new(client::Config {
         inactivity_timeout: None,
-        // russh resets the miss count on any inbound SSH packet. A Files Session can be
-        // otherwise silent for a long time, so fail an unresponsive hop in about 80 seconds.
-        keepalive_interval: Some(Duration::from_secs(if files_only { 20 } else { 30 })),
-        keepalive_max: if files_only { 3 } else { 4 },
+        keepalive_interval: Some(keepalive_interval),
+        keepalive_max,
         window_size: window,
         preferred: russh::Preferred {
             kex: std::borrow::Cow::Borrowed(KEX),
@@ -394,6 +416,28 @@ fn client_config(window: u32, certificates: bool, files_only: bool) -> Arc<clien
         },
         ..Default::default()
     })
+}
+
+/// How often a hop is asked whether it is still there while it sends nothing, and how many
+/// questions may go unanswered before its connection counts as lost.
+///
+/// russh asks once nothing at all has arrived for an interval, and any packet from the server
+/// (output, an answer, a latency ping's reply) starts the count again. The connection is
+/// dropped when the next interval runs out with `max` questions unanswered: after
+/// `interval × (max + 1)` of silence.
+///
+/// A shell's link is given up after 45 s of silence (two questions 15 s apart unanswered for
+/// another 15 s): a link that is dead becomes a disconnect, and so a reconnect (see
+/// `super::Lost`), in under a minute, where 30 s and four questions took two and a half. A
+/// slow link that is alive still answers well within that: the server replies to each
+/// question at once, and TCP retransmits a lost packet within seconds, so only a stall of
+/// over half a minute in both directions ends it. 15 s also keeps a NAT or firewall on the way
+/// from forgetting an idle connection, as most do after 30 s at the earliest.
+///
+/// A Files Session can be silent for a long time between listings, and nobody watches its
+/// connection the way a shell's is watched: it gives up after 80 s (20 s × 3).
+fn keepalive(files_only: bool) -> (Duration, usize) {
+    if files_only { (Duration::from_secs(20), 3) } else { (Duration::from_secs(15), 2) }
 }
 
 /// The key exchanges to offer, best first: russh's defaults, then what network gear such as
@@ -506,16 +550,16 @@ pub fn spawn(target: Target, size: GridSize, term: SharedTerm, proxy: EventProxy
     runtime().spawn(async move {
         proxy.send(SessionEvent::Status(Status::Connecting));
         let log = ConnectLog::new(term.clone(), proxy.clone());
-        let (reason, kind) = match run(target, size, term, proxy.clone(), log.clone(), rx).await {
+        let (reason, kind, lost) = match run(target, size, term, proxy.clone(), log.clone(), rx).await {
             // The new connection says what happens from here.
             Ok(reason) if reason == REPLACED => return,
-            Ok(reason) => (reason, LogKind::Step),
+            Ok(reason) => (reason, LogKind::Step, false),
             Err(err) => {
                 let reason = format!("{err:#}");
                 if !log.is_shell_open() {
                     log.line(LogKind::Fail, &reason);
                 }
-                (reason, LogKind::Fail)
+                (reason, LogKind::Fail, super::is_lost(&err))
             }
         };
         // Enter reconnects a disconnected Session: say so where the user is looking.
@@ -527,6 +571,9 @@ pub fn spawn(target: Target, size: GridSize, term: SharedTerm, proxy: EventProxy
         } else {
             log.line(kind, &format!("Disconnected: {reason}"));
             log.line(LogKind::Step, "Press Enter to reconnect");
+        }
+        if lost {
+            proxy.send(SessionEvent::Lost);
         }
         proxy.send(SessionEvent::Status(Status::Disconnected(reason)));
     });
@@ -557,10 +604,44 @@ pub(crate) struct Client {
     /// The connection's key exchange, for the agent to know which server forwarded requests
     /// come through. Set once connected.
     binding: Arc<OnceLock<russh::keys::agent::AgentSessionBinding>>,
+    /// Why a connection on the way went away, said by the first hop that noticed: the shell's
+    /// channel only sees that it ended.
+    dropped: Dropped,
+}
+
+/// Why a Session's connection went away, once one of its hops has said so.
+pub(crate) type Dropped = Arc<std::sync::Mutex<Option<String>>>;
+
+/// How the end of a hop's connection reads in the output.
+fn drop_reason(reason: &client::DisconnectReason<anyhow::Error>) -> String {
+    match reason {
+        client::DisconnectReason::ReceivedDisconnect(info) if info.message.trim().is_empty() => {
+            "The server ended the connection.".to_string()
+        }
+        client::DisconnectReason::ReceivedDisconnect(info) => format!("The server ended the connection: {}", info.message.trim()),
+        client::DisconnectReason::Error(err) => match err.downcast_ref::<russh::Error>() {
+            Some(russh::Error::KeepaliveTimeout | russh::Error::InactivityTimeout) => "The server stopped answering.".to_string(),
+            Some(russh::Error::HUP) => "The server closed the connection.".to_string(),
+            Some(russh::Error::IO(err)) => format!("The connection dropped: {err}"),
+            _ => "The connection dropped.".to_string(),
+        },
+    }
 }
 
 impl client::Handler for Client {
     type Error = anyhow::Error;
+
+    /// The connection ended without Komando ending it: noted for the shell, which only sees its
+    /// channel end.
+    async fn disconnected(&mut self, reason: client::DisconnectReason<Self::Error>) -> Result<(), Self::Error> {
+        let why = drop_reason(&reason);
+        log::info!("connection to {}:{} ended: {why}", self.host, self.port);
+        self.dropped.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);
+        match reason {
+            client::DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            client::DisconnectReason::Error(err) => Err(err),
+        }
+    }
 
     /// The server opens a channel to the SSH Agent (Agent Forwarding): carried to the agent
     /// here when forwarding is on for this Host, refused otherwise.
@@ -862,6 +943,10 @@ async fn run(
     let remote_forwards = super::forward::RemoteForwards::default();
     // "user@address:port" of each hop signed in to: where SFTP channels on it lead.
     let mut signed_in_at: Vec<String> = Vec::with_capacity(target.hops.len());
+    let dropped = Dropped::default();
+    if target.retry {
+        log.erase_earlier();
+    }
     for (index, hop) in target.hops.iter().enumerate() {
         // Closed or replaced while signing in (commands are read once the shell is open).
         if !proxy.is_current() {
@@ -891,8 +976,9 @@ async fn run(
             remote_forwards: if is_host { remote_forwards.clone() } else { Default::default() },
             forward_agent: if is_host && target.forward_agent { target.agent.clone() } else { None },
             binding: binding.clone(),
+            dropped: dropped.clone(),
         };
-        let timed_out = || anyhow!("{}{}:{}", super::TIMED_OUT, hop.address, hop.port);
+        let timed_out = || anyhow::Error::new(super::Lost(format!("{}{}:{}", super::TIMED_OUT, hop.address, hop.port)));
         let is_jump = index + 1 < target.hops.len();
         let mut handle = match handles.last() {
             None => clock
@@ -913,7 +999,12 @@ async fn run(
                 )
                 .await
                 .map_err(|_| timed_out())?
-                .map_err(|err| anyhow!("{via} couldn't open a tunnel to {}:{}: {err}", hop.address, hop.port))?;
+                .map_err(|err| {
+                    let lost = super::transport_lost(&err);
+                    let why = format!("{via} couldn't open a tunnel to {}:{}: {err}", hop.address, hop.port);
+                    // The Host behind it is down or out of reach, as when it restarts.
+                    if lost { anyhow::Error::new(super::Lost(why)) } else { anyhow!(why) }
+                })?;
                 // The Jump Host answers once its own connection onwards is up: about a round
                 // trip from here to this hop.
                 let round_trip = opening.elapsed();
@@ -947,7 +1038,7 @@ async fn run(
         let signed_in = clock
             .limit(SIGN_IN_TIMEOUT, authenticate(&mut handle, &user, &hop.address, hop.secret.as_ref(), agent, &agent_use, &proxy, &log, &clock))
             .await
-            .ok_or_else(|| anyhow!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port))??;
+            .ok_or_else(|| super::Lost(format!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port)))??;
         log.line(LogKind::Good, &format!("Signed in to {} as {user}", hop.name));
         signed_in_at.push(format!("{user}@{}:{}", hop.address, hop.port));
         let at = super::SignedInAt { address: hop.address.clone(), port: hop.port };
@@ -999,7 +1090,8 @@ async fn run(
         }
         let forward_agent = target.forward_agent && target.agent.is_some();
         let host = target.hops.last().map(|hop| format!("{}:{}", hop.address, hop.port)).unwrap_or_default();
-        let result = shell(handle, &endpoint, &host, &mut size, &term, &proxy, &log, &mut commands, sudo, host_window, forward_agent).await;
+        let result =
+            shell(handle, &endpoint, &host, &mut size, &term, &proxy, &log, &mut commands, sudo, host_window, forward_agent, &dropped).await;
         drop(forwards);
         result
     } else {
@@ -1032,6 +1124,7 @@ async fn shell(
     mut sudo: Option<SudoPassword>,
     max_window: u32,
     forward_agent: bool,
+    dropped: &Dropped,
 ) -> Result<String> {
     // The shell's window follows the link (see `pace`), so output doesn't pile up in a queue
     // that still scrolls past after Ctrl+C. Opening the channel with it keeps the server from
@@ -1044,7 +1137,7 @@ async fn shell(
     };
     let mut channel = tokio::time::timeout(CONNECT_TIMEOUT, opening)
         .await
-        .map_err(|_| anyhow!("{}{host}", super::TIMED_OUT_OPENING_SHELL))??;
+        .map_err(|_| super::Lost(format!("{}{host}", super::TIMED_OUT_OPENING_SHELL)))??;
     let window = paced.then(|| set_window(handle, channel.id(), pace.window()));
     // Signing in took a while: the pane has been laid out since the connection started, so
     // open the shell at its size rather than resize it straight after (a shell that starts at
@@ -1133,12 +1226,18 @@ async fn shell(
                 Some(ChannelMsg::ExitStatus { exit_status: code }) => exit_status = Some(code),
                 // The exit status may still follow the end of output; wait for Close.
                 Some(ChannelMsg::Eof) => {}
-                Some(ChannelMsg::Close) | None => {
+                Some(ChannelMsg::Close) => {
                     output.flush(term, proxy);
                     break match exit_status {
                         Some(0) | None => "Connection closed.".to_string(),
                         Some(code) => format!("Remote shell exited with code {code}."),
                     };
+                }
+                // The channel ended without the server closing it: the connection went away.
+                None => {
+                    output.flush(term, proxy);
+                    let why = dropped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    return Err(super::Lost(why.unwrap_or_else(|| "The connection dropped.".to_string())).into());
                 }
                 Some(_) => {}
             },
@@ -2056,6 +2155,49 @@ mod tests {
         log.clear();
         assert_eq!(scrollback_text(&*term.lock()), "earlier output\r\n");
         assert_eq!(term.lock().grid().cursor.point.line.0, 1, "the shell starts where the first log began");
+    }
+
+    #[test]
+    fn a_dead_shell_link_is_given_up_in_under_a_minute() {
+        use super::{client_config, keepalive};
+        // russh gives up when the interval after `max` unanswered questions runs out.
+        let silence = |(interval, max): (Duration, usize)| interval * (max as u32 + 1);
+        assert_eq!(silence(keepalive(false)), Duration::from_secs(45));
+        assert!(silence(keepalive(false)) < Duration::from_secs(60));
+        assert!(keepalive(false).0 <= Duration::from_secs(15), "often enough to keep NATs from forgetting the connection");
+        assert_eq!(silence(keepalive(true)), Duration::from_secs(80), "Files Sessions as before");
+        let config = client_config(WINDOW, false, false);
+        assert_eq!((config.keepalive_interval, config.keepalive_max), (Some(Duration::from_secs(15)), 2));
+    }
+
+    #[test]
+    fn a_retry_erases_what_earlier_attempts_wrote_but_not_how_the_shell_ended() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let proxy = EventProxy::new(tx);
+        let term = new_term(GridSize { cols: 60, rows: 20, cell_width: 9, cell_height: 18 }, 100, proxy.clone());
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        parser.advance(&mut *term.lock(), b"ana@web01:~$ ");
+
+        let open = ConnectLog::new(term.clone(), proxy.clone());
+        open.shell_opened();
+        open.ended(LogKind::Fail, "The server stopped answering.");
+        open.line(LogKind::Step, "Press Enter to reconnect");
+        let failed = ConnectLog::new(term.clone(), proxy.clone());
+        failed.line(LogKind::Step, "Connecting to web01");
+        failed.line(LogKind::Fail, "Timed out connecting to web01:22");
+        failed.line(LogKind::Step, "Press Enter to retry");
+
+        // Each automatic attempt starts with only what it writes itself.
+        let retry = ConnectLog::new(term.clone(), proxy.clone());
+        retry.erase_earlier();
+        assert_eq!(scrollback_text(&*term.lock()), "ana@web01:~$\r\n");
+        retry.line(LogKind::Step, "Connecting to web01");
+        retry.line(LogKind::Good, "Signed in to web01 as ana");
+        retry.clear();
+        let lines: Vec<String> = scrollback_text(&*term.lock()).lines().map(str::to_string).collect();
+        assert_eq!(lines[0], "ana@web01:~$");
+        assert!(lines[1].starts_with("SSH ✕ Disconnected at ") && lines[1].ends_with(": The server stopped answering."), "{lines:?}");
+        assert!(lines[2].starts_with("SSH ✓ Reconnected at "), "{lines:?}");
     }
 
     #[test]

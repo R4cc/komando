@@ -1553,6 +1553,9 @@ pub struct Settings {
     pub option_as_meta: bool,
     /// Draw what is typed in SSH and Telnet Sessions before the server echoes it.
     pub predictive_echo: PredictiveEcho,
+    /// Connect an SSH or Telnet Session again by itself when its connection is lost, rather
+    /// than wait for Enter (docs/adr/0025-reconnecting-on-its-own.md).
+    pub auto_reconnect: bool,
     pub cursor_shape: TerminalCursor,
     pub cursor_blink: bool,
     /// Show the command rail: a mark at the terminal's left edge for each line entered.
@@ -1796,6 +1799,7 @@ impl Default for Settings {
             windows_selection: false,
             option_as_meta: false,
             predictive_echo: PredictiveEcho::Auto,
+            auto_reconnect: true,
             cursor_shape: TerminalCursor::Line,
             cursor_blink: true,
             command_rail: true,

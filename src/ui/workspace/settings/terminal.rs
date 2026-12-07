@@ -104,6 +104,7 @@ impl Workspace {
         let windows_selection = self.settings.windows_selection;
         let option_as_meta = self.settings.option_as_meta;
         let predictive_echo = self.settings.predictive_echo;
+        let auto_reconnect = self.settings.auto_reconnect;
         let cursor_shape = self.settings.cursor_shape;
         let cursor_blink = self.settings.cursor_blink;
         let rail = self.settings.command_rail;
@@ -113,6 +114,7 @@ impl Workspace {
         for entry in &self.sessions {
             let ssh = matches!(entry.kind(), SessionKind::Ssh { .. });
             let echoes = entry.kind().predicts_typing();
+            let reconnects = entry.kind().reconnects_by_itself();
             let in_split = self.sessions.in_split(entry.id());
             let minimap = self.minimap_shown(in_split);
             let Some(view) = entry.ui.view.terminal() else { continue };
@@ -121,6 +123,7 @@ impl Workspace {
                 v.windows_selection = windows_selection;
                 v.option_as_meta = option_as_meta;
                 v.set_predictive_echo(if echoes { predictive_echo } else { crate::model::PredictiveEcho::Off });
+                v.set_auto_reconnect(reconnects && auto_reconnect, cx);
                 v.set_cursor(cursor_shape, cursor_blink);
                 v.command_rail = rail;
                 v.command_history = history && ssh;

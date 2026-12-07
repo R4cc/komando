@@ -77,10 +77,14 @@ impl TerminalView {
                             }
                             if !was_disconnected {
                                 self.tell_end();
+                                let lost = std::mem::take(&mut self.lost);
+                                self.after_disconnect(lost, cx);
                             }
                         }
                         Status::Connected => {
                             self.was_connected = true;
+                            self.lost = false;
+                            self.stop_reconnecting(cx);
                             if let Some(route) = self.route.as_mut() {
                                 route.finish();
                                 cx.spawn_in(window, async move |this, cx| {
@@ -115,10 +119,12 @@ impl TerminalView {
                             self.latency.sort_by_key(|hop| hop.hop);
                         }
                     }
+                    self.watch_silence(cx);
                     cx.emit(TerminalEvent::Changed);
                     cx.notify();
                 }
             }
+            SessionEvent::Lost => self.lost = true,
             SessionEvent::Forward(status) => {
                 if !self.is_disconnected() {
                     if let crate::session::forward::ForwardState::Failed(why) = &status.state {

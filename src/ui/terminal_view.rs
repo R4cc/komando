@@ -53,6 +53,7 @@ mod grid;
 mod input;
 mod mouse;
 mod predict;
+mod reconnect;
 mod rich_copy;
 mod search;
 mod selection;
@@ -181,6 +182,9 @@ pub enum TerminalEvent {
     /// Host, or the Host itself when there are none).
     Remember { hop: usize, at: crate::session::SignedInAt, what: Remembered },
     Reconnect,
+    /// Time for the next automatic attempt after the connection was lost: reconnect, unless that
+    /// needs the user (the Vault is locked), then stop trying (see `stop_reconnecting`).
+    Retry,
     /// Open the host form for the Host of hop `hop`, or with [`THE_HOST`] the Host itself
     /// whatever its route.
     EditHost { hop: usize },
@@ -274,6 +278,17 @@ pub struct TerminalView {
     tells_end: bool,
     /// The Session connected since `begin_connect`.
     was_connected: bool,
+    /// Connect again by itself when the connection is lost (Settings → General).
+    auto_reconnect: bool,
+    /// The backend said the connection was lost (`SessionEvent::Lost`): the disconnect that
+    /// follows may be retried.
+    lost: bool,
+    /// Trying to connect again after the connection was lost, and the timer that counts down to
+    /// the next attempt.
+    reconnecting: Option<reconnect::Reconnecting>,
+    reconnect_timer: Option<Task<()>>,
+    /// Redraws the "No reply" banner each moment while the server is silent.
+    silence_timer: Option<Task<()>>,
     startup: StartupCommands,
     /// Mouse and clipboard behavior. Word separators take effect through `set_cursor`.
     pub pointer: crate::model::Pointer,
@@ -598,6 +613,11 @@ impl TerminalView {
             route: None,
             tells_end: false,
             was_connected: false,
+            auto_reconnect: true,
+            lost: false,
+            reconnecting: None,
+            reconnect_timer: None,
+            silence_timer: None,
             startup: StartupCommands::default(),
             pointer: crate::model::Pointer::default(),
             link_press: None,
@@ -734,6 +754,8 @@ impl TerminalView {
         self.route = route.map(ConnectRoute::new);
         self.tells_end = tells_end;
         self.was_connected = false;
+        self.lost = false;
+        self.reconnect_started();
         self.startup = StartupCommands { queue: startup.into(), ..StartupCommands::default() };
         // Watched from before the shell opens, so text printed on sign-in isn't missed.
         self.watch_next(false);
@@ -783,6 +805,9 @@ impl TerminalView {
             sink.close();
         }
         self.end_attempt();
+        // Closed by the user: not to be connected again behind their back.
+        self.reconnecting = None;
+        self.reconnect_timer = None;
         // The closed attempt is no longer heard, so a backend that writes its own end
         // (an SSH Session's log) can't say it ended: the terminal says it instead.
         self.tells_end = false;
@@ -1330,6 +1355,7 @@ impl Render for TerminalView {
             .children(self.render_restore(cx))
             .children(self.render_clipboard_ask(cx))
             .children(self.render_route(cx))
+            .children(self.render_connection_banner(cx))
             .context_menu({
                 let (view, focus) = (cx.entity().downgrade(), self.focus.clone());
                 move |menu, _, cx| Self::context_menu(view.clone(), focus.clone(), menu, cx)

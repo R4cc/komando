@@ -68,6 +68,10 @@ pub enum SessionEvent {
     ClipboardStore(String),
     /// The text of the wait with this id (see `EventProxy::wait_for`) appeared in the output.
     Appeared(u64),
+    /// The connection was lost rather than ended: the network or the server went away (see
+    /// [`Lost`]). Sent just before the [`Status::Disconnected`] it explains, which may then be
+    /// reconnected without asking the user.
+    Lost,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +91,53 @@ pub const TIMED_OUT: &str = "Timed out connecting to ";
 pub const TIMED_OUT_SIGNING_IN: &str = "Timed out signing in to ";
 /// ... when the server didn't open the shell's channel.
 pub const TIMED_OUT_OPENING_SHELL: &str = "Timed out opening the shell on ";
+
+/// An error that means the network or the server went away: no answer in time, the connection
+/// refused, reset or dropped. Nothing the user must answer or change, so connecting again later
+/// may work by itself. Its text is the reason shown, as an `anyhow!` message's would be.
+///
+/// Errors are lost only when they say so (this type, or a transport error from the network or
+/// russh, see [`is_lost`]): a failure Komando can't place, such as a refused sign-in, is not.
+#[derive(Debug)]
+pub struct Lost(pub String);
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Lost {}
+
+/// Whether `err` means the connection was lost (see [`Lost`]) rather than refused, canceled or
+/// ended on purpose.
+pub fn is_lost(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        if cause.is::<Lost>() || cause.is::<std::io::Error>() || cause.is::<tokio::time::error::Elapsed>() {
+            return true;
+        }
+        cause.downcast_ref::<russh::Error>().is_some_and(transport_lost)
+    })
+}
+
+/// Whether a russh error means the connection, or the way to a Host behind a Jump Host, went
+/// away: dropped, timed out, or a tunnel the Jump Host couldn't connect (the Host is down or
+/// restarting). Protocol and sign-in errors don't.
+pub(crate) fn transport_lost(err: &russh::Error) -> bool {
+    matches!(
+        err,
+        russh::Error::Disconnect
+            | russh::Error::HUP
+            | russh::Error::ConnectionTimeout
+            | russh::Error::KeepaliveTimeout
+            | russh::Error::InactivityTimeout
+            | russh::Error::SendError
+            | russh::Error::RecvError
+            | russh::Error::IO(_)
+            | russh::Error::Elapsed(_)
+            | russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::ConnectFailed)
+    )
+}
 
 impl Status {
     /// The connection ended because a Host didn't answer in time.
@@ -825,6 +876,39 @@ pub(crate) async fn unless_ended<T, C>(
 
 #[cfg(test)]
 mod tests {
+    /// Only errors that say the network or the server went away are retried by themselves:
+    /// anything the user must answer or change is not.
+    #[test]
+    fn lost_connections_are_told_from_refusals() {
+        use super::{Lost, is_lost};
+        use anyhow::anyhow;
+        let lost = [
+            anyhow::Error::new(Lost("Timed out connecting to 10.0.0.1:22".into())),
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
+            anyhow::Error::new(russh::Error::KeepaliveTimeout),
+            anyhow::Error::new(russh::Error::Disconnect),
+            anyhow::Error::new(russh::Error::IO(std::io::Error::from(std::io::ErrorKind::ConnectionReset))),
+            anyhow::Error::new(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::ConnectFailed)),
+            // Said in other words on the way up, it is still lost.
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut)).context("Couldn't reach web01"),
+        ];
+        for err in &lost {
+            assert!(is_lost(err), "{err:#}");
+        }
+        let not_lost = [
+            anyhow!("Canceled."),
+            anyhow!("Permission denied for ana@web01."),
+            anyhow!("The host key of web01 has changed. Connection blocked: this can mean someone is intercepting the connection."),
+            anyhow::Error::new(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited)),
+            anyhow::Error::new(russh::Error::NoAuthMethod),
+            anyhow::Error::new(russh::Error::UnknownKey),
+        ];
+        for err in &not_lost {
+            assert!(!is_lost(err), "{err:#}");
+        }
+        assert_eq!(format!("{:#}", lost[0]), "Timed out connecting to 10.0.0.1:22", "its text is the reason shown");
+    }
+
     /// A closed or replaced connection attempt may still be signing in: what it says (its
     /// end, its questions) mustn't reach the terminal, which belongs to the next attempt now.
     #[test]

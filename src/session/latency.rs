@@ -29,17 +29,30 @@ pub struct HopLatency {
     pub round_trip: Option<Duration>,
     pub measured_at: Option<Instant>,
     pub state: ReplyState,
+    /// When the ping still waiting for its reply was sent, once that reply is overdue
+    /// (`Slow` or `Unresponsive`): the server has said nothing to it since.
+    pub waiting_since: Option<Instant>,
 }
 
 impl HopLatency {
     fn new(hop: usize, name: String) -> Self {
-        Self { hop, name, round_trip: None, measured_at: None, state: ReplyState::Measuring }
+        Self { hop, name, round_trip: None, measured_at: None, state: ReplyState::Measuring, waiting_since: None }
     }
 
     fn answered(&mut self, sample: Duration, now: Instant) {
         self.round_trip = Some(self.round_trip.map_or(sample, |old| old.mul_f64(0.75) + sample.mul_f64(0.25)));
         self.measured_at = Some(now);
         self.state = ReplyState::Responsive;
+        self.waiting_since = None;
+    }
+
+    /// How long the hop has left a ping unanswered, once that counts as no reply
+    /// (`Unresponsive`, 5 s or more).
+    pub fn silent_for(&self, now: Instant) -> Option<Duration> {
+        match (self.state, self.waiting_since) {
+            (ReplyState::Unresponsive, Some(since)) => Some(now.saturating_duration_since(since)),
+            _ => None,
+        }
     }
 
     pub fn bars(&self) -> u8 {
@@ -167,11 +180,13 @@ async fn monitor_with_timing<P, F, R>(
                 _ = &mut slow, if !warned => {
                     warned = true;
                     latency.state = ReplyState::Slow;
+                    latency.waiting_since = Some(started);
                     report(latency.clone());
                 }
                 _ = &mut unresponsive, if !stalled => {
                     stalled = true;
                     latency.state = ReplyState::Unresponsive;
+                    latency.waiting_since = Some(started);
                     report(latency.clone());
                 }
             }
@@ -356,12 +371,19 @@ mod tests {
             TEST_TIMING,
         ));
         assert_eq!(next(&mut rx).await.state, ReplyState::Measuring);
-        assert_eq!(next(&mut rx).await.state, ReplyState::Slow);
-        assert_eq!(next(&mut rx).await.state, ReplyState::Unresponsive);
+        let slow = next(&mut rx).await;
+        assert_eq!(slow.state, ReplyState::Slow);
+        assert!(slow.silent_for(Instant::now()).is_none(), "slow is not yet silent");
+        let stalled = next(&mut rx).await;
+        assert_eq!(stalled.state, ReplyState::Unresponsive);
+        let since = stalled.waiting_since.expect("when the unanswered ping went out");
+        assert_eq!(stalled.silent_for(since + Duration::from_secs(7)), Some(Duration::from_secs(7)));
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
         reply.send(true).unwrap();
         let recovered = next(&mut rx).await;
         assert_eq!(recovered.state, ReplyState::Responsive);
+        assert_eq!(recovered.silent_for(Instant::now()), None);
+        assert_eq!(recovered.waiting_since, None);
         assert_eq!(recovered.hop, 1);
         assert_eq!(recovered.name, "target");
         task.abort();

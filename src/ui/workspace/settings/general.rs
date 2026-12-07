@@ -1,5 +1,5 @@
-//! Settings → General: how Komando starts, how the sidebar behaves and, on Windows, the
-//! notification area.
+//! Settings → General: how Komando starts, how the sidebar behaves, how connections behave
+//! and, on Windows, the notification area.
 
 use super::*;
 
@@ -63,6 +63,25 @@ impl Workspace {
                 ),
             ],
         );
+        let connections = group(
+            p,
+            vec![
+                setting_row(
+                    p,
+                    "Reconnect automatically",
+                    "When an SSH or Telnet session loses its connection, Komando tries again for up to 10 minutes, keeping the output.",
+                    Self::setting_switch(
+                        "auto-reconnect",
+                        "Reconnect automatically",
+                        self.settings.auto_reconnect,
+                        p,
+                        cx,
+                        |s, on| s.auto_reconnect = on,
+                        Self::apply_terminal_settings,
+                    ),
+                ),
+            ],
+        );
         let mut tray_rows = Vec::new();
         if cfg!(windows) {
             tray_rows.push(setting_row(
@@ -103,6 +122,7 @@ impl Workspace {
             .gap(px(28.))
             .child(settings_block("Startup", p, startup))
             .child(settings_block("Sidebar", p, sidebar))
+            .child(settings_block("Connections", p, connections))
             // Only Windows has the notification area switches.
             .children((!tray_rows.is_empty()).then(|| settings_block("Notification area", p, group(p, tray_rows))))
             .into_any_element()
