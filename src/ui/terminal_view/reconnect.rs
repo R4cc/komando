@@ -3,6 +3,7 @@
 //! (docs/adr/0025-reconnecting-on-its-own.md).
 
 use super::*;
+use crate::ui::widgets::button_enabled;
 
 /// The wait before the first automatic attempt after a drop. Each failed attempt doubles it.
 const FIRST_DELAY: Duration = Duration::from_secs(1);
@@ -163,7 +164,15 @@ impl TerminalView {
         }
         self.silence_timer = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
+                // Wake when the count of whole seconds changes, not more often.
+                let wait = this
+                    .update(cx, |this, _| this.server_silent_for(Instant::now()))
+                    .ok()
+                    .flatten()
+                    .map_or(Duration::from_secs(1), |silent| {
+                        Duration::from_secs(1) - Duration::from_nanos(silent.subsec_nanos().into())
+                    });
+                cx.background_executor().timer(wait).await;
                 let silent = this.update(cx, |this, cx| {
                     cx.notify();
                     this.server_silent_for(Instant::now()).is_some()
@@ -177,79 +186,70 @@ impl TerminalView {
     }
 
     /// The banner at the top of the pane: how long the server has been silent, or the countdown
-    /// to connecting again with a way to do it now or stop.
+    /// to connecting again with a way to do it now or stop. Its size stays put while it counts:
+    /// seconds take two tabular digits, and while losing the connection the text keeps the room
+    /// of the longest countdown, so the buttons beside it never move.
     pub(super) fn render_connection_banner(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let now = Instant::now();
         let p = cx.global::<Appearance>().app;
-        let (text, actions): (String, Vec<gpui::AnyElement>) = match &self.reconnecting {
+        let (text, widest, actions): (String, Option<String>, Vec<gpui::AnyElement>) = match &self.reconnecting {
             Some(reconnecting) => {
+                let waiting = reconnecting.next().is_some();
                 let text = match reconnecting.next() {
-                    Some(at) => format!("Connection lost. Reconnecting in {} s", seconds_until(at, now)),
+                    Some(at) => format!("Connection lost. Reconnecting in {}", seconds(seconds_until(at, now))),
                     None => "Connection lost. Reconnecting…".to_string(),
                 };
-                let mut actions = vec![];
-                if reconnecting.next().is_some() {
-                    actions.push(
-                        button("reconnect-now", "Reconnect now", ButtonKind::Secondary, p)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Reconnect)))
-                            .into_any_element(),
-                    );
-                }
-                actions.push(
+                let widest = format!("Connection lost. Reconnecting in {}", seconds(MAX_DELAY.as_secs()));
+                let actions = vec![
+                    // Shown while an attempt runs too, unavailable, so the banner keeps its shape.
+                    button_enabled("reconnect-now", "Reconnect now", ButtonKind::Secondary, waiting, p)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.reconnecting.as_ref().is_some_and(|r| r.next().is_some()) {
+                                cx.emit(TerminalEvent::Reconnect);
+                            }
+                        }))
+                        .into_any_element(),
                     button("reconnect-stop", "Stop", ButtonKind::Ghost, p)
                         .on_click(cx.listener(|this, _, _, cx| this.stop_reconnecting(cx)))
                         .into_any_element(),
-                );
-                (text, actions)
+                ];
+                (text, Some(widest), actions)
             }
             None => {
                 let silent = self.server_silent_for(now)?;
-                (format!("No reply from the server for {} s", silent.as_secs()), vec![])
+                (format!("No reply from the server for {}", seconds(silent.as_secs())), None, vec![])
             }
         };
-        let stop = |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
-            // Not a click on the terminal: no selection, and the keyboard stays where it was.
-            window.prevent_default();
-            cx.stop_propagation();
+        let label = text.clone();
+        let text = crate::ui::widgets::tabular(div()).text_color(p.text).child(text);
+        let text = match widest {
+            // The widest text, unseen, holds the room; the one shown sits over it.
+            Some(widest) => div()
+                .relative()
+                .child(crate::ui::widgets::tabular(div()).text_color(gpui::transparent_black()).child(widest))
+                .child(text.absolute().top_0().left_0())
+                .into_any_element(),
+            None => text.into_any_element(),
         };
         Some(
-            div()
-                .absolute()
-                .top(px(8.))
-                .left(px(16.))
-                .right(px(16.))
+            super::banners::floating_card("connection-banner", gpui::Role::Status, label, p)
                 .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("connection-banner")
-                        .role(gpui::Role::Status)
-                        .aria_label(text.clone())
-                        .min_w_0()
-                        .max_w(px(560.))
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(10.))
-                        .pl(px(14.))
-                        .pr(px(if actions.is_empty() { 14. } else { 6. }))
-                        .py(px(6.))
-                        .rounded(p.corner(10.))
-                        .bg(p.surface)
-                        .border_1()
-                        .border_color(p.border)
-                        .font_family(p.font_family)
-                        .text_size(px(13.))
-                        .cursor_default()
-                        .on_mouse_down(MouseButton::Left, stop)
-                        .on_mouse_down(MouseButton::Middle, stop)
-                        .on_mouse_down(MouseButton::Right, stop)
-                        .child(crate::ui::widgets::tabular(div()).text_color(p.text).child(text))
-                        .when(!actions.is_empty(), |el| el.child(div().flex().gap(px(4.)).children(actions))),
-                )
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .pl(px(14.))
+                .pr(px(if actions.is_empty() { 14. } else { 6. }))
+                .py(px(6.))
+                .child(text)
+                .when(!actions.is_empty(), |el| el.child(div().flex().gap(px(4.)).children(actions)))
                 .into_any_element(),
         )
     }
+}
+
+/// A count of seconds padded to two figures with a figure space, as wide as any other count.
+fn seconds(count: u64) -> String {
+    format!("{count:\u{2007}>2} s")
 }
 
 #[cfg(test)]

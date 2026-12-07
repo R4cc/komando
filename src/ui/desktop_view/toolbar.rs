@@ -51,10 +51,13 @@ impl DesktopView {
         let p = cx.global::<Appearance>().app;
         let view = cx.entity().downgrade();
         let options = self.options;
-        // "Auto · Medium" once connected: what Auto chose shows without opening the menu.
-        let quality_label = match (options.quality, self.picked) {
-            (Quality::Auto, Some(picked)) => format!("Quality: Auto · {}", picked.label()),
-            (quality, _) => format!("Quality: {}", quality.label()),
+        // The label names the setting only, so the toolbar doesn't shift when the connection
+        // comes up. What Auto chose shows in the tooltip and the menu.
+        let quality_label = format!("Quality: {}", options.quality.label());
+        let picked = self.picked.filter(|_| options.quality == Quality::Auto);
+        let quality_tooltip = match picked {
+            Some(picked) => format!("Picture quality: {}, picked for this connection", picked.label()),
+            None => "Picture quality".to_string(),
         };
         let protocol = self.protocol;
         let input = self.accepts_input();
@@ -120,7 +123,12 @@ impl DesktopView {
                             .justify_between()
                             .gap(px(16.))
                             .child(quality.label())
-                            .child(div().text_size(px(12.)).text_color(p.text_faint).child(quality.describe(protocol)))
+                            .child(div().text_size(px(12.)).text_color(p.text_faint).child(match (quality, picked) {
+                                (Quality::Auto, Some(picked)) => {
+                                    SharedString::from(format!("{} for this connection", picked.label()))
+                                }
+                                _ => SharedString::from(quality.describe(protocol)),
+                            }))
                     };
                     menu = menu.item(
                         PopupMenuItem::element(row).checked(options.quality == quality).on_click(set(&view, move |o| o.quality = quality)),
@@ -221,7 +229,7 @@ impl DesktopView {
                     // Named, so "High" doesn't need the gauge to be read as the picture's quality.
                     .label(quality_label)
                     .dropdown_caret(true)
-                    .tooltip("Picture quality")
+                    .tooltip(quality_tooltip)
                     .dropdown_menu(quality_menu),
             )
             .child(divider(p))

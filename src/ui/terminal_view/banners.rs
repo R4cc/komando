@@ -421,14 +421,34 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// What floats at the top of the output, stacked so one never covers another: the
+    /// connection banner, then the Restore scrollback button.
+    pub(super) fn render_top_notices(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let banner = self.render_connection_banner(cx);
+        // The route page covers the output, so there is nothing to restore in view under it.
+        let restore = if self.route.is_none() { self.render_restore(cx) } else { None };
+        if banner.is_none() && restore.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .top(px(8.))
+                .left(px(16.))
+                .right(px(16.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .children(banner)
+                .children(restore)
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_clipboard_ask(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let text = self.clipboard_ask.as_ref()?;
         let p = cx.global::<Appearance>().app;
-        let stop = |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
-            // Not a click on the terminal: no selection, and the keyboard stays where it was.
-            window.prevent_default();
-            cx.stop_propagation();
-        };
         let (summary, preview) = clipboard_preview(text);
         Some(
             div()
@@ -439,27 +459,17 @@ impl TerminalView {
                 .flex()
                 .justify_center()
                 .child(
-                    div()
-                        .id("clipboard-ask")
-                        .role(gpui::Role::AlertDialog)
-                        .aria_label("A program wants to copy to your clipboard")
-                        .min_w_0()
-                        .max_w(px(560.))
+                    floating_card(
+                        "clipboard-ask",
+                        gpui::Role::AlertDialog,
+                        "A program wants to copy to your clipboard",
+                        p,
+                    )
                         .flex()
                         .flex_col()
                         .gap(px(8.))
                         .px(px(14.))
                         .py(px(10.))
-                        .rounded(p.corner(10.))
-                        .bg(p.surface)
-                        .border_1()
-                        .border_color(p.border)
-                        .font_family(p.font_family)
-                        .text_size(px(13.))
-                        .cursor_default()
-                        .on_mouse_down(MouseButton::Left, stop)
-                        .on_mouse_down(MouseButton::Middle, stop)
-                        .on_mouse_down(MouseButton::Right, stop)
                         .child(div().text_color(p.text).child(format!("A program on this host wants to copy {summary} to your clipboard.")))
                         .child(
                             div()
@@ -528,4 +538,32 @@ impl TerminalView {
         parser.advance(&mut *term, note_line(None, kind, &said).as_bytes());
         parser.advance(&mut *term, note_line(None, LogKind::Step, enter).as_bytes());
     }
+}
+
+/// A card floating over the output, at most 560 wide: what the terminal tells or asks without
+/// taking the keyboard. Clicks on it don't reach the terminal.
+pub(super) fn floating_card(
+    id: &'static str, role: gpui::Role, label: impl Into<SharedString>, p: crate::theme::AppPalette,
+) -> gpui::Stateful<gpui::Div> {
+    let stop = |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
+        // Not a click on the terminal: no selection, and the keyboard stays where it was.
+        window.prevent_default();
+        cx.stop_propagation();
+    };
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(label.into())
+        .min_w_0()
+        .max_w(px(560.))
+        .rounded(p.corner(10.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.border)
+        .font_family(p.font_family)
+        .text_size(px(13.))
+        .cursor_default()
+        .on_mouse_down(MouseButton::Left, stop)
+        .on_mouse_down(MouseButton::Middle, stop)
+        .on_mouse_down(MouseButton::Right, stop)
 }

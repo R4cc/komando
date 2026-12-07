@@ -1352,10 +1352,9 @@ impl Render for TerminalView {
             .children(minimap_column)
             .children(minimap_overlay)
             .children(rail)
-            .children(self.render_restore(cx))
             .children(self.render_clipboard_ask(cx))
             .children(self.render_route(cx))
-            .children(self.render_connection_banner(cx))
+            .children(self.render_top_notices(cx))
             .context_menu({
                 let (view, focus) = (cx.entity().downgrade(), self.focus.clone());
                 move |menu, _, cx| Self::context_menu(view.clone(), focus.clone(), menu, cx)

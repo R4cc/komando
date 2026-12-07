@@ -66,11 +66,10 @@ impl Workspace {
         use crate::model::SshCompression;
         const COMPRESSION: [(SshCompression, &str); 3] =
             [(SshCompression::Off, "Off"), (SshCompression::Auto, "Auto"), (SshCompression::On, "On")];
-        let compression_hint = match self.settings.ssh_compression {
-            SshCompression::Off => "Fastest on a nearby network.",
-            SshCompression::Auto => "Compresses connections to servers 30 ms or more away, where it makes output arrive sooner. Nearby ones stay uncompressed, which is faster there.",
-            SshCompression::On => "Sends less over every connection, but can slow down output on a fast network.",
-        };
+        // One hint for every choice, so picking one doesn't resize the row under the pointer.
+        let compression_hint = "Sends less over the network, which makes output arrive sooner on a slow link but \
+                                later on a fast one. Auto compresses only connections to servers 30 ms or more away. \
+                                Applies to new connections.";
         let connections = group(
             p,
             vec![

@@ -603,7 +603,10 @@ impl DesktopView {
                 cx.emit(DesktopViewEvent::Changed);
             }
             DesktopEvent::Clipboard(text) => self.take_clipboard(text, cx),
-            DesktopEvent::Quality(quality) => self.picked = Some(quality),
+            DesktopEvent::Quality(quality) => {
+                self.picked = Some(quality);
+                cx.notify();
+            }
             DesktopEvent::Picture => {}
             DesktopEvent::Prompt(prompt) => self.show_prompt(prompt, window, cx),
             DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember { user, password }),
@@ -631,7 +634,10 @@ impl DesktopView {
             DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember { user, password }),
             // The clipboard is the computer's, not a window's: it still applies.
             DesktopEvent::Clipboard(text) => self.take_clipboard(text, cx),
-            DesktopEvent::Quality(quality) => self.picked = Some(quality),
+            DesktopEvent::Quality(quality) => {
+                self.picked = Some(quality);
+                cx.notify();
+            }
         }
     }
 
