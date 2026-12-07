@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.7] - 2026-12-07
+
 ### Added
 
 - **Predictive echo.** On a slow connection, what you type in SSH and Telnet sessions shows at
@@ -2844,7 +2846,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.6...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.7...HEAD
+[0.10.7]: https://github.com/R4cc/komando/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/R4cc/komando/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/R4cc/komando/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/R4cc/komando/compare/v0.10.3...v0.10.4
