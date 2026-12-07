@@ -5,8 +5,8 @@ console and remote desktop all in one window. Servers are sorted into
 color-coded projects, so you can clearly distinguish between a production shell and a development one.
 
 - **Fast.** Launching the app takes ~150 ms. A million log lines print in just over
-  0.30 s; That's 4.7x faster than Windows Terminal (1.41 s) and 137x faster than MobaXterm (41 s).
-- **Light.** 36.5 MB of memory with ten open SSH sessions. That's 3.6x less than Windows Terminal (132 MB), 3.8x less than MobaXterm (140 MB) and a whopping 10.5x less than Tabby (384 MB).
+  0.30 s; That's **4.7x faster** than Windows Terminal (1.41 s) and **137x faster** than MobaXterm (41 s).
+- **Light.** 36.5 MB of memory with ten open SSH sessions. That's **3.6x less** than Windows Terminal (132 MB), **3.8x less** than MobaXterm (140 MB) and a whopping **10.5x less** than Tabby (384 MB).
 - **Supported Protocols.** SSH, SFTP, FTP and FTPS, Telnet, serial, RDP and VNC, with jump hosts and port
   forwarding.
 - **Projects.** They can be customized using colors and icons, a default user, jump hosts and startup
