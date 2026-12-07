@@ -846,3 +846,27 @@ fn typing_ahead_of_its_echo_is_drawn_dimmed_with_the_cursor_after_it() {
     assert_eq!(dimmed(&g), 0);
     assert_eq!(row(&g).0, glyphs + 2);
 }
+
+#[test]
+fn scrolling_to_the_top_stops_above_what_a_clear_hid() {
+    use crate::session::{EventProxy, GridSize, new_term};
+    use alacritty_terminal::grid::{Dimensions as _, Scroll};
+    use alacritty_terminal::index::{Column, Line};
+
+    let (tx, _rx) = futures::channel::mpsc::unbounded();
+    let term = new_term(GridSize { cols: 20, rows: 4, cell_width: 8, cell_height: 16 }, 100, EventProxy::new(tx));
+    let mut term = term.lock();
+    let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+    let rows = |from: usize, to: usize| (from..to).map(|i| format!("row {i}\r\n")).collect::<String>();
+    parser.advance(&mut *term, rows(0, 10).as_bytes());
+    parser.advance(&mut *term, b"\x1b[H\x1b[2J$ ");
+    parser.advance(&mut *term, rows(10, 15).as_bytes());
+    // What the rail's top arrow does (through `scroll_view`).
+    term.scroll_display(Scroll::Top);
+    let grid = term.grid();
+    assert_eq!(grid.display_offset(), grid.history_size());
+    let top = &grid[Line(-(grid.display_offset() as i32))];
+    let text: String = (0..grid.columns()).map(|c| top[Column(c)].c).collect();
+    assert_eq!(text.trim_end(), "$ row 10", "the oldest row shown is the first after the clear");
+    assert_eq!(grid.hidden_history(), 10, "what the clear hid stays hidden until restored");
+}

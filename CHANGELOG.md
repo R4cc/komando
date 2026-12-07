@@ -12,6 +12,9 @@ All notable changes to Komando are listed here. The format follows
   folders from one side to the other to copy them there, onto a folder or anywhere in its list.
   It works between any mix of SFTP and FTP, asks before replacing what is there, and shows its
   progress in Transfers, where it can be canceled and retried.
+- The command rail has an arrow at its top that scrolls to the start of the output, beside the
+  one at its bottom. After a clear, it stops at the clear; what the clear hid comes back only
+  with **Restore scrollback**.
 
 ### Fixed
 
