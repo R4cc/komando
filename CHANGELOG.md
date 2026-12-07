@@ -6,6 +6,13 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Copy files between servers.** In a split view showing two hosts' files, drag files or
+  folders from one side to the other to copy them there, onto a folder or anywhere in its list.
+  It works between any mix of SFTP and FTP, asks before replacing what is there, and shows its
+  progress in Transfers, where it can be canceled and retried.
+
 ## [0.10.8] - 2026-12-07
 
 ### Added

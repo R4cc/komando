@@ -923,6 +923,63 @@ impl Remote {
             Backend::Ftp(ftp) => ftp.upload(local, remote_dir, name, replace, progress).await,
         }
     }
+
+    /// Copy the file or folder `path` on this server into `remote_dir` on another server
+    /// (`to`) as `name`, replacing what is there with `replace`. It goes through a private
+    /// folder on this computer, removed afterwards: downloaded there, then uploaded, so it
+    /// takes the same care as either (partial files, permissions, any mix of SFTP and FTP).
+    /// `progress` counts both halves as one: half the bytes downloaded plus half uploaded.
+    pub async fn copy_to(
+        &self, path: &str, to: &Remote, remote_dir: &str, name: &str, replace: bool, progress: &Progress,
+    ) -> Result<String, OpError> {
+        let dir = std::env::temp_dir().join(format!("komando-copy-{}", crate::model::new_id()));
+        // Only for this user: the files may be private.
+        #[cfg(unix)]
+        let created = tokio::fs::DirBuilder::new().mode(0o700).create(&dir).await;
+        #[cfg(not(unix))]
+        let created = tokio::fs::create_dir(&dir).await;
+        created.map_err(|e| OpError::local(&e, &dir))?;
+        let result = async {
+            let down = Progress::default();
+            let show = |down: &Progress| (down.completed() / 2, down.total.load(Ordering::Relaxed));
+            let local = mirror(progress, &down, show, self.download(path, &dir, &down)).await?;
+            let (half, size) = (down.completed() / 2, down.total.load(Ordering::Relaxed));
+            let up = Progress::default();
+            let show = |up: &Progress| (half + up.completed() / 2, size.max(up.total.load(Ordering::Relaxed)));
+            mirror(progress, &up, show, to.upload(&local, remote_dir, name, replace, &up)).await
+        }
+        .await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        result
+    }
+}
+
+/// Run `work`, which reports to `inner`, showing its progress on `outer` as `show` turns it
+/// into bytes done and total. Canceling `outer` cancels `inner`.
+async fn mirror<T>(
+    outer: &Progress, inner: &Progress, show: impl Fn(&Progress) -> (u64, u64), work: impl Future<Output = T>,
+) -> T {
+    let sync = || {
+        let (done, total) = show(inner);
+        outer.total.store(total, Ordering::Relaxed);
+        outer.done.store(done, Ordering::Relaxed);
+        outer.waiting.store(inner.waiting.load(Ordering::Relaxed), Ordering::Relaxed);
+    };
+    futures::pin_mut!(work);
+    let mut canceled = false;
+    loop {
+        tokio::select! {
+            out = &mut work => {
+                sync();
+                return out;
+            }
+            () = outer.cancelled(), if !canceled => {
+                canceled = true;
+                inner.cancel();
+            }
+            () = tokio::time::sleep(Duration::from_millis(100)) => sync(),
+        }
+    }
 }
 
 /// An SFTP channel on a Session's connection, plus who is signed in.

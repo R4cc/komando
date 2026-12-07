@@ -277,6 +277,7 @@ mod fake {
         let mut cwd = "/".to_string();
         let mut data: Option<TcpListener> = None;
         let mut offset = 0;
+        let mut rename_from: Option<String> = None;
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -375,6 +376,45 @@ mod fake {
                     }
                     _ => transfer(Err("No such file."), &mut socket),
                 }
+                "STOR" => match data.take() {
+                    Some(listener) => {
+                        let _ = socket.write_all(b"150 Send it\r\n");
+                        let (mut input, _) = listener.accept().unwrap();
+                        let mut bytes = vec![];
+                        let _ = std::io::Read::read_to_end(&mut input, &mut bytes);
+                        fs.nodes.insert(path, Node::File(bytes));
+                        "226 Stored".into()
+                    }
+                    None => "425 No data connection".into(),
+                },
+                "MKD" => match fs.followed(parent(&path)) {
+                    Some(Node::Dir) if !fs.nodes.contains_key(&path) => {
+                        fs.nodes.insert(path.clone(), Node::Dir);
+                        format!("257 \"{path}\" created")
+                    }
+                    _ => "550 Can't create it.".into(),
+                },
+                "RNFR" => match fs.nodes.contains_key(&path) {
+                    true => {
+                        rename_from = Some(path);
+                        "350 Go on".into()
+                    }
+                    false => "550 No such file.".into(),
+                },
+                "RNTO" => match rename_from.take() {
+                    Some(from) => {
+                        // It and everything in it.
+                        let inside = format!("{from}/");
+                        let moved: Vec<String> =
+                            fs.nodes.keys().filter(|key| **key == from || key.starts_with(&inside)).cloned().collect();
+                        for key in moved {
+                            let node = fs.nodes.remove(&key).unwrap();
+                            fs.nodes.insert(format!("{path}{}", &key[from.len()..]), node);
+                        }
+                        "250 Renamed".into()
+                    }
+                    None => "503 RNFR first".into(),
+                },
                 "DELE" => {
                     let target = fs.unfollowed(&path);
                     if fs.read_only.iter().any(|dir| *dir == parent(&target)) {
@@ -420,15 +460,66 @@ fn fake_ftp(fs: &std::sync::Arc<std::sync::Mutex<fake::Fs>>, mlsd: bool) -> (tok
 
 fn fake_ftp_at(port: u16, mlsd: bool) -> (tokio::runtime::Runtime, Ftp) {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-    let ftp = runtime.block_on(async {
+    let ftp = fake_ftp_on(&runtime, port, mlsd);
+    (runtime, ftp)
+}
+
+/// A connection to the fake server on `port`, made on `runtime`.
+fn fake_ftp_on(runtime: &tokio::runtime::Runtime, port: u16, mlsd: bool) -> Ftp {
+    runtime.block_on(async {
         let server = Server { address: "127.0.0.1".into(), port, tls: None };
         let mut stream = connect(&server).await.unwrap();
         let features = Features { mlsd, utf8: false };
         let login = Login { user: "alice".into(), password: Zeroizing::new("secret".into()) };
         sign_in(&mut stream, &login, &features).await.unwrap();
         Ftp::new(server, login, features, stream).await
+    })
+}
+
+#[test]
+fn copies_between_servers_keep_the_tree_and_leave_nothing_behind() {
+    use fake::Node::{Dir, File};
+    use std::sync::Arc;
+
+    let temp_dirs = || {
+        std::fs::read_dir(std::env::temp_dir()).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("komando-copy-")).count()
+    };
+    let before = temp_dirs();
+    let from = Arc::new(Mutex::new(fake::Fs::with(&[
+        ("/notes.txt", File(b"hello".to_vec())),
+        ("/tree", Dir),
+        ("/tree/a", Dir),
+        ("/tree/a/file", File(b"data".to_vec())),
+        ("/tree/empty", Dir),
+    ])));
+    let to = Arc::new(Mutex::new(fake::Fs::with(&[("/in", Dir), ("/in/notes.txt", File(b"old".to_vec()))])));
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let source = crate::sftp::Remote::ftp(Arc::new(fake_ftp_on(&runtime, fake::serve(from.clone()), true)));
+    let target = crate::sftp::Remote::ftp(Arc::new(fake_ftp_on(&runtime, fake::serve(to.clone()), true)));
+    runtime.block_on(async {
+        let progress = Progress::default();
+        assert_eq!(source.copy_to("/tree", &target, "/in", "tree", false, &progress).await.unwrap(), "/in/tree");
+        // Both halves counted as one: the folder's 4 bytes.
+        assert_eq!((progress.done.load(Ordering::Relaxed), progress.total.load(Ordering::Relaxed)), (4, 4));
+        // A name taken there is kept unless replacing was asked for.
+        let taken = source.copy_to("/notes.txt", &target, "/in", "notes.txt", false, &Progress::default()).await;
+        assert_eq!(taken.unwrap_err().kind, ErrorKind::Exists);
+        source.copy_to("/notes.txt", &target, "/in", "notes.txt", true, &Progress::default()).await.unwrap();
+        // Canceled before it starts: nothing is copied.
+        let canceled = Progress::default();
+        canceled.cancel();
+        let result = source.copy_to("/notes.txt", &target, "/in", "later.txt", false, &canceled).await;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Canceled);
     });
-    (runtime, ftp)
+    let to = to.lock().unwrap();
+    assert_eq!(to.nodes.get("/in/tree/a/file"), Some(&File(b"data".to_vec())));
+    assert_eq!(to.nodes.get("/in/tree/empty"), Some(&Dir));
+    assert_eq!(to.nodes.get("/in/notes.txt"), Some(&File(b"hello".to_vec())));
+    assert!(!to.nodes.contains_key("/in/later.txt"));
+    // No partial left on the server, nor the folder it went through here.
+    assert!(to.nodes.keys().all(|key| !key.contains("komando-part")), "{:?}", to.nodes.keys());
+    assert_eq!(temp_dirs(), before);
 }
 
 #[test]

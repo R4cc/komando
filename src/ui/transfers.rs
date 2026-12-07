@@ -29,6 +29,19 @@ pub enum Job {
     /// or move, where it goes. With `replace`, what is there already is replaced. Its progress
     /// counts items, not bytes; a retry picks up at the item that failed.
     OnServer { op: ServerOp, items: Vec<(String, Option<String>)>, replace: bool },
+    /// A file or folder `path` on another server (the Transfer's `copied_from`) copied into
+    /// `remote_dir` as `name`, through this computer. With `replace`, what is there already is
+    /// replaced.
+    CopyFrom { path: String, remote_dir: String, name: String, replace: bool },
+}
+
+/// The browser a copy between servers came from, and where its connection signed in: a retry
+/// copies from a connection to the same place only.
+#[derive(Clone)]
+pub struct CopiedFrom {
+    pub browser: WeakEntity<FileBrowser>,
+    pub host: SharedString,
+    pub endpoint: sftp::Endpoint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,8 +126,11 @@ pub struct Transfer {
     pub name: String,
     pub host: SharedString,
     pub is_dir: bool,
-    /// The browser it was started from; asked again for its connection on retry.
+    /// The browser it was started from; asked again for its connection on retry. For a copy
+    /// between servers, the one it was dropped on.
     source: WeakEntity<FileBrowser>,
+    /// For a copy between servers, the browser it was dragged from.
+    copied_from: Option<CopiedFrom>,
     /// Where that connection signed in: a retry runs only on a connection to the same place,
     /// not on one to a Host edited since.
     destination: sftp::Endpoint,
@@ -226,7 +242,9 @@ impl Transfer {
     fn remote_path(&self) -> String {
         match &self.job {
             Job::Download { remote_path, .. } => remote_path.clone(),
-            Job::Upload { remote_dir, name, .. } => sftp::join(remote_dir, name),
+            Job::Upload { remote_dir, name, .. } | Job::CopyFrom { remote_dir, name, .. } => {
+                sftp::join(remote_dir, name)
+            }
             Job::OnServer { items, .. } => {
                 items.first().map(|(from, to)| to.clone().unwrap_or_else(|| from.clone())).unwrap_or_default()
             }
@@ -237,7 +255,7 @@ impl Transfer {
     fn changed_dirs(&self) -> Vec<String> {
         let mut dirs = vec![];
         match &self.job {
-            Job::Upload { remote_dir, .. } => dirs.push(remote_dir.clone()),
+            Job::Upload { remote_dir, .. } | Job::CopyFrom { remote_dir, .. } => dirs.push(remote_dir.clone()),
             Job::OnServer { items, .. } => {
                 for (from, to) in items {
                     dirs.extend(sftp::parent(from));
@@ -249,6 +267,14 @@ impl Transfer {
         dirs.sort();
         dirs.dedup();
         dirs
+    }
+
+    /// Where it happens, to show: the Host, or for a copy between servers "web01 → db02".
+    fn place(&self) -> SharedString {
+        match &self.copied_from {
+            Some(from) => format!("{} → {}", from.host, self.host).into(),
+            None => self.host.clone(),
+        }
     }
 }
 
@@ -500,6 +526,41 @@ impl Transfers {
         remote: Arc<Remote>,
         cx: &mut Context<Self>,
     ) {
+        self.start_with(job, name, is_dir, host, source, None, remote, cx);
+    }
+
+    /// Copy `path` from the server of the browser `from` into `remote_dir` of the one dropped
+    /// on (`source`, connected through `remote`), named `name`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_copy_from(
+        &mut self,
+        from: CopiedFrom,
+        path: String,
+        remote_dir: String,
+        name: String,
+        replace: bool,
+        is_dir: bool,
+        host: SharedString,
+        source: WeakEntity<FileBrowser>,
+        remote: Arc<Remote>,
+        cx: &mut Context<Self>,
+    ) {
+        let job = Job::CopyFrom { path, remote_dir, name: name.clone(), replace };
+        self.start_with(job, name, is_dir, host, source, Some(from), remote, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_with(
+        &mut self,
+        job: Job,
+        name: String,
+        is_dir: bool,
+        host: SharedString,
+        source: WeakEntity<FileBrowser>,
+        copied_from: Option<CopiedFrom>,
+        remote: Arc<Remote>,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_id;
         self.next_id += 1;
         // Newest first.
@@ -512,6 +573,7 @@ impl Transfers {
                 host,
                 is_dir,
                 source,
+                copied_from,
                 destination: remote.endpoint.clone(),
                 download_retry: Arc::default(),
                 progress: Arc::default(),
@@ -561,6 +623,7 @@ impl Transfers {
                 host: host.clone(),
                 is_dir,
                 source: source.clone(),
+                copied_from: None,
                 destination: remote.endpoint.clone(),
                 progress,
                 state: State::Active,
@@ -629,6 +692,17 @@ impl Transfers {
         t.seen = false;
         let job = t.job.clone();
         let download_retry = t.download_retry.clone();
+        // A copy between servers needs the other one's connection too.
+        let from = match &t.copied_from {
+            Some(from) => match copy_source(from, cx) {
+                Ok(remote) => Some(remote),
+                Err(error) => {
+                    self.finish(id, Err(error), cx);
+                    return;
+                }
+            },
+            None => None,
+        };
         let task = sftp::spawn(async move {
             match job {
                 Job::Download { remote_path, dir, open_after } => {
@@ -646,6 +720,10 @@ impl Transfers {
                     run_on_server(&remote, op, &items, replace, &progress).await?;
                     // A copy or move shows where its first item went.
                     Ok((None, items.first().and_then(|(_, to)| to.clone())))
+                }
+                Job::CopyFrom { path, remote_dir, name, replace } => {
+                    let Some(from) = from else { return Err(OpError::new(ErrorKind::Other, "Nothing to copy from.")) };
+                    from.copy_to(&path, &remote, &remote_dir, &name, replace, &progress).await.map(|p| (None, Some(p)))
                 }
             }
         });
@@ -899,6 +977,23 @@ impl Transfers {
     }
 }
 
+/// The connection a copy between servers copies from: the browser it was dragged from, still
+/// connected to where it was then.
+fn copy_source(from: &CopiedFrom, cx: &gpui::App) -> Result<Arc<Remote>, OpError> {
+    let remote = from.browser.upgrade().and_then(|b| b.read(cx).remote()).filter(|r| r.is_connected());
+    let Some(remote) = remote else {
+        return Err(OpError::new(ErrorKind::Connection, format!("Not connected. Reconnect to {} to retry.", from.host)));
+    };
+    if remote.endpoint.route != from.endpoint.route {
+        let message = format!(
+            "{} now connects to {}, not {} where this started. Start it again there to retry.",
+            from.host, remote.endpoint.route, from.endpoint.route
+        );
+        return Err(OpError::new(ErrorKind::Connection, message));
+    }
+    Ok(remote)
+}
+
 /// "2m ago", "3h ago", or the date for older ones.
 fn ago(at: DateTime<Local>) -> String {
     let secs = (Local::now() - at).num_seconds().max(0);
@@ -925,10 +1020,12 @@ impl Transfers {
         let server_op = t.on_server();
         let verb = match server_op {
             Some(op) => op.verbs().1,
+            None if matches!(t.job, Job::CopyFrom { .. }) => "Copied",
             None if t.is_upload() => "Uploaded",
             None => "Downloaded",
         };
         let (icon, color) = match &t.state {
+            State::Active if matches!(t.job, Job::CopyFrom { .. }) => ("copy", p.brand),
             State::Active => (server_op.map_or(if t.is_upload() { "upload" } else { "download" }, ServerOp::icon), p.brand),
             State::Done { .. } => ("circle-check", p.success),
             State::Failed { error, .. } if error.kind == ErrorKind::Canceled => ("circle-x", p.text_faint),
@@ -966,15 +1063,15 @@ impl Transfers {
                 }
                 Retry::Reconnecting { .. } => format!("Reconnecting to {}…", t.host).into(),
             },
-            State::Active if waiting => format!("Waiting for other transfers · {}", t.host).into(),
+            State::Active if waiting => format!("Waiting for other transfers · {}", t.place()).into(),
             State::Active if total > 0 => {
-                format!("{} of {}{pace} · {}", format_size(done), format_size(total), t.host).into()
+                format!("{} of {}{pace} · {}", format_size(done), format_size(total), t.place()).into()
             }
-            State::Active => format!("{}{pace} · {}", format_size(done), t.host).into(),
+            State::Active => format!("{}{pace} · {}", format_size(done), t.place()).into(),
             State::Done { at, .. } if local_exists == Some(false) => {
                 format!("Moved or deleted · {verb} {}", ago(*at)).into()
             }
-            State::Done { at, .. } => format!("{} · {verb} {} · {}", format_size(total), ago(*at), t.host).into(),
+            State::Done { at, .. } => format!("{} · {verb} {} · {}", format_size(total), ago(*at), t.place()).into(),
             State::Failed { error, .. } => error.message.clone().into(),
             },
         };
@@ -1118,6 +1215,7 @@ impl Transfers {
                                 .role(gpui::Role::ProgressIndicator)
                                 .aria_label(match server_op {
                                     Some(_) => "Progress",
+                                    None if matches!(t.job, Job::CopyFrom { .. }) => "Copy progress",
                                     None if t.is_upload() => "Upload progress",
                                     None => "Download progress",
                                 })

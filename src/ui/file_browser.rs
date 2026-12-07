@@ -31,7 +31,7 @@ use crate::session::InputSink;
 use crate::sftp::{self, Access, Allowed, Entry, ErrorKind, Identity, Kind, Listing, OpError, Remote, format_size};
 use crate::theme::{AppPalette, Appearance};
 use crate::ui::popup::{self, Popup};
-use crate::ui::transfers::{self, Job, ServerOp, Transfers};
+use crate::ui::transfers::{self, CopiedFrom, Job, ServerOp, Transfers};
 use crate::ui::widgets::{Busy, BusyPhase, ButtonKind, busy_done, after_delay, button, focus_outline, icon_el, plural, spinner, status_dot};
 use crate::ui::widgets::{IconButtonSize, disabled_color, icon_button_sized};
 
@@ -155,13 +155,27 @@ enum Dialog {
     Conflict { uploads: Vec<PathBuf>, dir: String, existing: Vec<String> },
     /// A copy or move into `dest`, where the names `existing` are taken.
     CopyConflict { op: CopyOp, pairs: Vec<(String, String)>, dest: String, existing: Vec<String> },
+    /// A copy from another server whose names `existing` are taken in its folder.
+    CopyFromConflict { copy: CopyFromServer, existing: Vec<String> },
 }
 
-/// Rows being dragged inside the browser, to move them into a folder.
+/// Rows dragged here from another browser (the other side of a Split View), to copy from its
+/// server into `dest` on this one.
+#[derive(Clone)]
+struct CopyFromServer {
+    from: CopiedFrom,
+    /// Each path there, and whether it is a folder.
+    items: Vec<(String, bool)>,
+    dest: String,
+}
+
+/// Rows being dragged: inside their browser, to move them into a folder; to another browser,
+/// to copy them to its server.
 #[derive(Clone)]
 pub struct DraggedFiles {
     /// The browser they were dragged from.
     source: EntityId,
+    browser: WeakEntity<FileBrowser>,
     paths: Vec<String>,
     label: SharedString,
 }
@@ -1436,11 +1450,85 @@ impl FileBrowser {
         self.transfers.update(cx, |t, cx| t.start(Job::OnServer { op, items, replace }, name, is_dir, host, source, remote, cx));
     }
 
-    /// Rows dropped on a folder: move them there, if they are this browser's own.
+    /// Rows dropped on a folder: move this browser's own there, copy another's from its server.
     fn drop_files(&mut self, dragged: &DraggedFiles, dest: String, cx: &mut Context<Self>) {
-        if let Some(paths) = dragged.paths_for(cx.entity_id()) {
-            self.move_into(paths.to_vec(), dest, cx);
+        // Not again for the folder on screen, around the row it was dropped on.
+        cx.stop_propagation();
+        match dragged.paths_for(cx.entity_id()) {
+            Some(paths) => self.move_into(paths.to_vec(), dest, cx),
+            None => self.copy_from(dragged, dest, cx),
         }
+    }
+
+    /// Rows dragged here from another browser: copy them from its server into `dest`, asking
+    /// first when names are taken there.
+    fn copy_from(&mut self, dragged: &DraggedFiles, dest: String, cx: &mut Context<Self>) {
+        let Some(browser) = dragged.browser.upgrade() else { return };
+        let (from_remote, host, items) = {
+            let from = browser.read(cx);
+            let is_dir = |path: &String| from.entries.iter().any(|e| &e.path == path && e.is_dir());
+            let items: Vec<(String, bool)> = dragged.paths.iter().map(|path| (path.clone(), is_dir(path))).collect();
+            (from.remote().filter(|r| r.is_connected()), from.host_label.clone(), items)
+        };
+        let Some(from_remote) = from_remote else {
+            self.notify_error(format!("Not connected to {host}. Nothing was copied."), cx);
+            return;
+        };
+        if self.cwd.as_deref() == Some(dest.as_str()) && self.dir_access.write == Allowed::No {
+            self.notify_error(format!("You don't have permission to write to {dest}. Nothing was copied."), cx);
+            return;
+        }
+        let Some(remote) = self.remote() else {
+            self.notify_error("Not connected.", cx);
+            return;
+        };
+        let from = CopiedFrom { browser: dragged.browser.clone(), host, endpoint: from_remote.endpoint.clone() };
+        let copy = CopyFromServer { from, items, dest };
+        let targets = copy.items.iter().map(|(path, _)| sftp::join(&copy.dest, sftp::file_name(path))).collect();
+        let task = taken_names(remote, targets);
+        let seq = self.connect_seq;
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                // Looked up on a connection that has since gone: nothing to ask or start.
+                _ if this.connect_seq != seq => {}
+                Ok(existing) if existing.is_empty() => this.start_copies(copy, false, None, cx),
+                Ok(existing) => {
+                    this.dialog = Some(Dialog::CopyFromConflict { copy, existing });
+                    cx.notify();
+                }
+                Err(err) => this.notify_error(explain(&format!("copy to {}", copy.dest), &err), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// "Keep both" on the dialog asking about a copy from another server: the items whose names
+    /// are taken get free ones.
+    fn copy_from_keeping_both(&mut self, copy: CopyFromServer, existing: Vec<String>, cx: &mut Context<Self>) {
+        let taken = names_in(&copy.dest, self.cwd.as_deref(), &self.entries, &existing);
+        let dir = copy.dest.clone();
+        self.with_names_taken_in(dir, taken, move |this, taken, cx| this.start_copies(copy, false, Some(taken), cx), cx);
+    }
+
+    /// Start a copy from another server for each item, as jobs in Transfers. `replace` and
+    /// `taken` as for [`Self::start_uploads`].
+    fn start_copies(
+        &mut self, copy: CopyFromServer, replace: bool, taken: Option<HashSet<String>>, cx: &mut Context<Self>,
+    ) {
+        let Some(remote) = self.remote() else { return };
+        let source = cx.entity().downgrade();
+        let host = self.host_label.clone();
+        let CopyFromServer { from, items, dest } = copy;
+        let names = free_names(items.iter().map(|(path, _)| sftp::file_name(path).to_string()), taken);
+        let targets: Vec<String> = names.iter().map(|name| sftp::join(&dest, name)).collect();
+        self.changing(&targets.iter().map(String::as_str).collect::<Vec<_>>());
+        self.transfers.update(cx, |t, cx| {
+            for ((path, is_dir), name) in items.into_iter().zip(names) {
+                let (from, dest, host, source) = (from.clone(), dest.clone(), host.clone(), source.clone());
+                t.start_copy_from(from, path, dest, name, replace, is_dir, host, source, remote.clone(), cx);
+            }
+        });
     }
 
     /// Move entries dragged onto a folder.
@@ -1781,11 +1869,16 @@ fn upload_name(path: &std::path::Path) -> String {
 /// The names uploads get on the server. With `taken` (Keep both), a name in it, or given to
 /// an earlier upload of the same batch, becomes a free one: "app (1).conf".
 fn upload_names(paths: &[PathBuf], taken: Option<HashSet<String>>) -> Vec<String> {
-    let Some(mut taken) = taken else { return paths.iter().map(|p| upload_name(p)).collect() };
-    paths
-        .iter()
-        .map(|path| {
-            let name = sftp::unique_name(&upload_name(path), |n| taken.contains(n));
+    free_names(paths.iter().map(|p| upload_name(p)), taken)
+}
+
+/// `names` as they are, or with `taken` (Keep both), each in it or given to an earlier one of
+/// them made free: "app (1).conf".
+fn free_names(names: impl Iterator<Item = String>, taken: Option<HashSet<String>>) -> Vec<String> {
+    let Some(mut taken) = taken else { return names.collect() };
+    names
+        .map(|name| {
+            let name = sftp::unique_name(&name, |n| taken.contains(n));
             taken.insert(name.clone());
             name
         })
@@ -2111,7 +2204,6 @@ impl FileBrowser {
 
     fn render_toolbar(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let connected = self.remote().is_some();
-        let me = cx.entity_id();
         let can_back = self.history_ix > 0;
         let can_forward = self.history_ix + 1 < self.history.len();
         let can_up = self.has_parent();
@@ -2158,7 +2250,7 @@ impl FileBrowser {
                         .cursor_pointer()
                         .text_color(if last { p.text } else { p.text_muted })
                         .hover(|s| s.bg(p.active).text_color(p.active_text))
-                        .drag_over::<DraggedFiles>(move |s, d, _, _| if d.source == me { s.bg(p.brand_soft) } else { s })
+                        .drag_over::<DraggedFiles>(move |s, _, _, _| s.bg(p.brand_soft))
                         .on_drop(cx.listener({
                             let target = target.clone();
                             move |this, dragged: &DraggedFiles, _, cx| this.drop_files(dragged, target.clone(), cx)
@@ -2348,7 +2440,6 @@ impl FileBrowser {
         let has_parent = self.has_parent();
         let identity = self.identity();
         let view = cx.entity().downgrade();
-        let me = cx.entity_id();
         // What a drag from a selected row carries; worked out once, not once per row.
         let mut selection: Option<Vec<String>> = None;
         // The row the keyboard is on, which a screen reader reads out as the arrows move.
@@ -2414,7 +2505,7 @@ impl FileBrowser {
             };
             let label: SharedString =
                 if dragged.len() == 1 { entry.name.clone().into() } else { format!("{} items", dragged.len()).into() };
-            let drag = DraggedFiles { source: cx.entity_id(), paths: dragged, label };
+            let drag = DraggedFiles { source: cx.entity_id(), browser: cx.entity().downgrade(), paths: dragged, label };
             let click_path = path.clone();
             let right_path = path.clone();
             let more_path = path.clone();
@@ -2469,7 +2560,7 @@ impl FileBrowser {
                     el.on_drag(drag, |drag, _, _, cx| cx.new(|_| DragGhost { label: drag.label.clone() }))
                 })
                 .when(is_dir && !locked, |el| {
-                    el.drag_over::<DraggedFiles>(move |s, d, _, _| if d.source == me { s.bg(p.brand_soft) } else { s })
+                    el.drag_over::<DraggedFiles>(move |s, _, _, _| s.bg(p.brand_soft))
                         .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(p.brand_soft))
                         .on_drop(cx.listener(move |this, dragged: &DraggedFiles, _, cx| {
                             this.drop_files(dragged, drop_dir.clone(), cx)
@@ -2576,7 +2667,6 @@ impl FileBrowser {
         let parent = self.cwd.as_deref().and_then(sftp::parent).unwrap_or_else(|| "/".into());
         let drop_parent = parent.clone();
         let drop_parent_ext = parent.clone();
-        let me = cx.entity_id();
         div()
             .id("sftp-parent")
             .role(gpui::Role::ListBoxOption)
@@ -2594,7 +2684,7 @@ impl FileBrowser {
             .text_size(px(13.))
             .text_color(p.text_muted)
             .hover(|s| s.bg(p.hover))
-            .drag_over::<DraggedFiles>(move |s, d, _, _| if d.source == me { s.bg(p.brand_soft) } else { s })
+            .drag_over::<DraggedFiles>(move |s, _, _, _| s.bg(p.brand_soft))
             .on_drop(cx.listener(move |this, dragged: &DraggedFiles, _, cx| this.drop_files(dragged, drop_parent.clone(), cx)))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                 cx.stop_propagation();
@@ -3237,6 +3327,29 @@ impl FileBrowser {
                     ],
                 )
             }
+            Dialog::CopyFromConflict { copy, existing } => {
+                let (c1, c2, e1) = (copy.clone(), copy.clone(), existing.clone());
+                let (title, body) = conflict_text(existing, "item", &copy.dest, "the copy is complete", p);
+                (
+                    title,
+                    body,
+                    vec![
+                        cancel.into_any_element(),
+                        button("sftp-copy-from-keep-both", "Keep both", ButtonKind::Secondary, p)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.close_dialog(window, cx);
+                                this.copy_from_keeping_both(c1.clone(), e1.clone(), cx);
+                            }))
+                            .into_any_element(),
+                        button("sftp-copy-from-replace", "Replace", ButtonKind::Danger, p)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.close_dialog(window, cx);
+                                this.start_copies(c2.clone(), true, None, cx);
+                            }))
+                            .into_any_element(),
+                    ],
+                )
+            }
             Dialog::CopyConflict { op, pairs, dest, existing } => {
                 let (op, p1, p2, d1, e1) = (*op, pairs.clone(), pairs.clone(), dest.clone(), existing.clone());
                 let done = if op == CopyOp::Copy { "the copy is complete" } else { "the move is done" };
@@ -3445,6 +3558,7 @@ impl Render for FileBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count("file browser render");
         let p = cx.global::<Appearance>().app;
+        let me = cx.entity_id();
         let state = self.render_state(p, cx);
         let count = self.rows.len() + self.has_parent() as usize;
         let body_view = cx.entity().downgrade();
@@ -3478,6 +3592,11 @@ impl Render for FileBrowser {
             .flex_col()
             .on_key_down(cx.listener(Self::on_key_down))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(p.brand).bg(p.brand_soft.opacity(0.4)))
+            // Rows from another browser are copied here: the whole browser takes them, as it
+            // does files from this computer.
+            .drag_over::<DraggedFiles>(move |s, d, _, _| {
+                if d.source == me { s } else { s.border_color(p.brand).bg(p.brand_soft.opacity(0.4)) }
+            })
             .border_1()
             .border_color(gpui::transparent_black())
             .rounded(p.corner(12.))
@@ -3485,6 +3604,12 @@ impl Render for FileBrowser {
                 el.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                     if let Some(cwd) = this.cwd.clone() {
                         this.upload(paths.paths().to_vec(), cwd, cx);
+                    }
+                }))
+                // This browser's own rows are already in the folder on screen.
+                .on_drop(cx.listener(move |this, dragged: &DraggedFiles, _, cx| {
+                    if let Some(cwd) = this.cwd.clone() && dragged.source != me {
+                        this.copy_from(dragged, cwd, cx);
                     }
                 }))
             })
@@ -3602,7 +3727,12 @@ mod tests {
     #[test]
     fn rows_dragged_from_another_browser_are_not_moved() {
         let (here, other) = (EntityId::from(1u64), EntityId::from(2u64));
-        let dragged = DraggedFiles { source: other, paths: vec!["/etc/nginx/nginx.conf".into()], label: "nginx.conf".into() };
+        let dragged = DraggedFiles {
+            source: other,
+            browser: WeakEntity::new_invalid(),
+            paths: vec!["/etc/nginx/nginx.conf".into()],
+            label: "nginx.conf".into(),
+        };
         assert_eq!(dragged.paths_for(here), None);
         assert_eq!(dragged.paths_for(other), Some(&["/etc/nginx/nginx.conf".to_string()][..]));
     }

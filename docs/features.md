@@ -106,6 +106,9 @@ clipboard and certificate checks. See [Remote desktops](remote-desktop.md).
 - **Upload and download** files and whole folders, or drop them in from Explorer or your file
   manager.
 - **Create, rename, copy, move and delete**, with sizes, dates and permissions.
+- **Copy between servers.** With two hosts' files side by side in a split view, drag files or
+  folders from one to the other, onto a folder or anywhere in the list. SFTP and FTP mix freely.
+  The copy goes through a private temporary folder on your computer, removed when it is done.
 - **Favorite folders** like `/var/log`, on every server or just one.
 - **Safe with Windows names.** Remote files called `con`, or `README` and `readme` side by side,
   download without overwriting each other.
