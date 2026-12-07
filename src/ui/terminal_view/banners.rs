@@ -207,14 +207,14 @@ impl TerminalView {
                     cx.notify();
                 }),
             )
-            .child(
+            .when_some(crate::icons::find_symbol("chevron-down"), |el, chevron| el.child(
                 svg()
-                    .path("icons/arrow-down-to-line.svg")
-                    .size(px(11.))
+                    .data(chevron.svg)
+                    .size(px(12.))
                     .flex_shrink_0()
                     .text_color(with_alpha(if can_go_down { 0.55 } else { 0.15 }))
                     .when(can_go_down, |el| el.group_hover("rail-to-bottom", move |s| s.text_color(with_alpha(1.0)))),
-            );
+            ));
         let rail = div()
             .absolute()
             .left_0()
