@@ -222,7 +222,9 @@ impl Workspace {
     /// themes) at low alpha, so it takes no tint from the canvas, and it stops where the
     /// islands' corners start to curve, so it spans only their straight edges. Hovered or
     /// dragged, it takes the accent color, as the sidebar's divider does.
-    pub(super) fn render_split_divider(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_split_divider(&self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // Beside the islands only, below the panes' rows of tabs when they have rows of their own.
+        let rows = if self.split_rows_in_title(window) { 0. } else { super::main_area::PANE_TABS_HEIGHT };
         // Two pixels at half the ink of one: an 8 px gap has no middle pixel, so a 1 px line sits
         // a pixel nearer one island than the other. Two keep it centered, and the same width
         // hovered and dragged, so lighting it up moves nothing.
@@ -236,8 +238,7 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .justify_center()
-            // Beside the islands only, below the panes' rows of tabs.
-            .pt(px(super::main_area::PANE_TABS_HEIGHT + ISLAND_RADIUS))
+            .pt(px(rows + ISLAND_RADIUS))
             .pb(px(ISLAND_RADIUS))
             .cursor_col_resize()
             .tooltip(|window, cx| Tooltip::new("Drag to resize, double-click for halves").build(window, cx))

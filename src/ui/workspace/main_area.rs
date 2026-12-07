@@ -1,7 +1,7 @@
 //! The window's main area: the title bar with the shown item's tabs, the panes, and the
 //! empty and welcome screens.
 
-use super::sessions::Side;
+use super::sessions::{Side, Split};
 use super::tab_strip::{StripAt, TabPlace};
 use super::*;
 
@@ -11,6 +11,9 @@ use super::*;
 const TITLE_BAR_NUDGE: f32 = 1.;
 /// The row of tabs over each pane of a split: a tab (28) and room around it.
 pub(super) const PANE_TABS_HEIGHT: f32 = 36.;
+/// A terminal area at least this wide has room in the title bar for both rows of tabs of a split,
+/// each over its pane; a narrower one gives each pane a row of its own (ADR 0030).
+const TITLE_ROWS_MIN: f32 = 1100.;
 /// A pane narrower than this keeps its tabs to their icons. Wider, they keep their labels while
 /// they fit (see `render_tab_row`).
 const PANE_NARROW: f32 = 300.;
@@ -41,6 +44,135 @@ impl Workspace {
         }
     }
 
+    /// The width of the terminal area, where the Sessions are shown.
+    pub(super) fn terminal_area_width(&self, window: &Window) -> f32 {
+        let window_width = f32::from(window.bounds().size.width);
+        window_width - ISLAND_GAP * 2. - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. }
+    }
+
+    /// Whether a shown split's rows of tabs sit in the title bar, each over its pane, rather than
+    /// in a row of their own over each pane. It goes by the window's width alone, never the
+    /// divider's place: dragging the divider never moves the rows down or up, which would make
+    /// both terminals jump in height.
+    pub(super) fn split_rows_in_title(&self, window: &Window) -> bool {
+        self.sessions.shown_split().is_some() && self.terminal_area_width(window) >= TITLE_ROWS_MIN
+    }
+
+    /// A pane's row: whose tabs they are (the item's icon and name, as its sidebar row has them),
+    /// then its tabs, state and actions. `width` is the pane's. In the title bar over the pane, or
+    /// in a row of its own above it.
+    fn render_pane_row(&self, id: usize, side: Side, width: f32, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let focused = self.sessions.active() == Some(id);
+        // Narrow, tabs keep to their icons.
+        let strip = self.render_session_strip(id, StripAt::Pane(side), width < PANE_NARROW, p, cx);
+        let owner = self.sessions.get(id).and_then(|entry| self.item_for_key(entry.item())).map(|item| {
+            let color = match &item {
+                SidebarItem::Host { project, .. } => project_color(&project.color),
+                _ => p.brand,
+            };
+            let icon = item.icon();
+            div()
+                .flex_shrink_0()
+                .max_w(px(180.))
+                .min_w_0()
+                .pl(px(8.))
+                .pr(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(icon_el(&icon, 14., item.icon_color(&icon, color, p)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(item.label().to_string()),
+                )
+        });
+        div()
+            .id(("pane-tabs", id))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            // As far in from the island's right edge as the name is from its left, so the two
+            // rows sit evenly either side of the divider.
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            // The other pane's row is quieter: the focused pane's is the one Ctrl+Tab and the
+            // shortcuts act on. Opacity alone, so nothing moves as the focus goes from one to the
+            // other.
+            .when(!focused, |el| el.opacity(0.6))
+            .children(owner)
+            .children(strip)
+            .into_any_element()
+    }
+
+    /// The title bar's part over the terminal area in a split wide enough for it: each pane's row
+    /// over that pane, following the divider, the right one ending at Close split view. `end` is
+    /// the room before the window buttons.
+    fn render_split_title_rows(&self, split: Split, end: gpui::Div, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // Where this part of the title bar starts in the window, as last drawn; before that, where
+        // it is beside the sidebar.
+        let fallback = if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP * 2. } else { ISLAND_GAP };
+        let start = self.tab_strip.title_x.get().unwrap_or(fallback);
+        let area_x = ISLAND_GAP + if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
+        let panes = self.terminal_area_width(window) - ISLAND_GAP;
+        let left_width = panes * self.sessions.split_ratio();
+        let right_width = panes - left_width;
+        // The left pane's row starts no further left than this part (the menu buttons are there
+        // while the sidebar is hidden).
+        let left_x = area_x - start;
+        let right_x = left_x + left_width + ISLAND_GAP;
+        let measure = {
+            let x = self.tab_strip.title_x.clone();
+            let view = cx.entity_id();
+            move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, _: &mut gpui::App| {
+                let now = f32::from(bounds.origin.x);
+                if x.get().is_none_or(|was| (was - now).abs() > 0.5) {
+                    x.set(Some(now));
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            }
+        };
+        div()
+            .id("session-strip")
+            .relative()
+            .min_w_0()
+            .flex_1()
+            .h_full()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(left_x.max(0.)))
+                    .w(px(left_width + left_x.min(0.)))
+                    .flex()
+                    .child(self.render_pane_row(split.left, Side::Left, left_width, p, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(right_x))
+                    .right_0()
+                    .flex()
+                    .items_center()
+                    .child(self.render_pane_row(split.right, Side::Right, right_width, p, cx))
+                    .child(
+                        strip_action("close-split", "columns-2", "Close split view", false, p)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_split(window, cx))),
+                    )
+                    .child(end),
+            )
+            .child(gpui::canvas(measure, |_, _, _, _| {}).absolute().size_full())
+            .into_any_element()
+    }
+
     /// What is done in a pane's row of tabs is done in that pane: it takes the keyboard first.
     /// (The row's controls keep the press from the pane itself, as they do in the title bar.)
     pub(super) fn focus_strip(&mut self, at: StripAt, window: &mut Window, cx: &mut Context<Self>) {
@@ -55,6 +187,9 @@ impl Workspace {
     fn render_title_strip(&self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Room between the Session's actions and the window buttons.
         let end = || div().flex_shrink_0().w(px(12.)).h(px(16.)).ml(px(7.)).mr(px(6.)).border_r_1().border_color(p.border);
+        if let Some(split) = self.sessions.shown_split().filter(|_| self.split_rows_in_title(window)) {
+            return Some(self.render_split_title_rows(split, end(), p, window, cx));
+        }
         if self.sessions.shown_split().is_some() {
             return Some(
                 div()
@@ -613,7 +748,7 @@ impl Workspace {
                     .filter_map(|((id, share), side)| self.render_pane(id, Some(share), Some(side), p, window, cx))
                     .collect();
                 if panes.len() == 2 {
-                    panes.insert(1, self.render_split_divider(p, cx));
+                    panes.insert(1, self.render_split_divider(p, window, cx));
                 }
                 div().flex_1().min_w_0().h_full().flex().children(panes).into_any_element()
             }
@@ -643,37 +778,10 @@ impl Workspace {
         let pane = self.render_pane_content(id, share, p, window, cx)?;
         let Some(side) = side else { return Some(pane) };
         let focused = self.sessions.active() == Some(id);
-        // Its width, as the browser works it out: narrow, tabs keep to their icons.
-        let window_width = f32::from(window.bounds().size.width);
-        let area = window_width - ISLAND_GAP * 2. - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
-        let narrow = (area - ISLAND_GAP) * share.unwrap_or(1.) < PANE_NARROW;
-        let strip = self.render_session_strip(id, StripAt::Pane(side), narrow, p, cx);
-        // Whose tabs these are: the item's icon and name, as its sidebar row has them.
-        let owner = self.sessions.get(id).and_then(|entry| self.item_for_key(entry.item())).map(|item| {
-            let color = match &item {
-                SidebarItem::Host { project, .. } => project_color(&project.color),
-                _ => p.brand,
-            };
-            let icon = item.icon();
-            div()
-                .flex_shrink_0()
-                .max_w(px(180.))
-                .min_w_0()
-                .pl(px(8.))
-                .pr(px(4.))
-                .flex()
-                .items_center()
-                .gap(px(7.))
-                .child(icon_el(&icon, 14., item.icon_color(&icon, color, p)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child(item.label().to_string()),
-                )
+        // Over the pane, unless the title bar has room for it (see `split_rows_in_title`).
+        let row = (!self.split_rows_in_title(window)).then(|| {
+            let width = (self.terminal_area_width(window) - ISLAND_GAP) * share.unwrap_or(1.);
+            div().flex_shrink_0().h(px(PANE_TABS_HEIGHT)).flex().child(self.render_pane_row(id, side, width, p, cx))
         });
         let mut column = div()
             .id(("pane-column", id))
@@ -682,23 +790,7 @@ impl Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id(("pane-tabs", id))
-                    .flex_shrink_0()
-                    .h(px(PANE_TABS_HEIGHT))
-                    // As far in from the island's right edge as the name is from its left, so
-                    // the two rows sit evenly either side of the divider.
-                    .pr(px(8.))
-                    .flex()
-                    .items_center()
-                    // The other pane's row is quieter: the focused pane's is the one Ctrl+Tab and
-                    // the shortcuts act on. Opacity alone, so nothing moves as the focus goes
-                    // from one to the other.
-                    .when(!focused, |el| el.opacity(0.6))
-                    .children(owner)
-                    .children(strip),
-            )
+            .children(row)
             .child(div().flex_1().min_h_0().flex().child(pane));
         // Both panes grow from nothing, each by its share: the divider sets how the width splits.
         if let Some(share) = share {

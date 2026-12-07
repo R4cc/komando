@@ -70,6 +70,9 @@ pub(super) struct Layout {
 pub(super) struct TabStrip {
     /// The title bar's row, then the left and right pane's (see `StripAt::index`).
     rows: [Row; 3],
+    /// Where the title bar's part over the terminal area starts in the window, as last drawn:
+    /// a split's rows there are placed over their panes from it.
+    pub(super) title_x: Rc<Cell<Option<f32>>>,
     /// The panel of every tab, open for this item, from this row.
     panel: Option<(ItemKey, StripAt)>,
     panel_focus: Option<FocusHandle>,

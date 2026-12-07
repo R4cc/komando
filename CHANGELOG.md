@@ -35,8 +35,9 @@ All notable changes to Komando are listed here. The format follows
 
 - **Split view gives each side its own tabs.** Each side of a split view now has a row over it
   with its host's name, its tabs and its connection's buttons, so you can always tell which tabs
-  belong where. Choosing a tab changes only that side and keeps the split open. The side you're
-  typing in has the brighter row.
+  belong where. In a wide window the rows sit in the title bar above their sides, so the terminals
+  keep their full height. Choosing a tab changes only that side and keeps the split open. The side
+  you're typing in has the brighter row.
 - A dead SSH connection is noticed after 45 seconds of silence instead of two and a half
   minutes. A connection that drops now says why ("The server stopped answering.") rather than
   "Connection closed.".
