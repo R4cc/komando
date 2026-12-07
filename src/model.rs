@@ -1932,8 +1932,8 @@ impl Settings {
     }
 }
 
-/// A tab remembered for Restore tabs on start: what it opened, and the name it was given with
-/// Rename session….
+/// A tab remembered for Restore tabs on start: what it opened. A `name` written by an earlier
+/// Komando, which could rename Sessions, is ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SavedTab {
@@ -1941,37 +1941,27 @@ pub enum SavedTab {
     Host {
         project: ProjectId,
         host: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
     /// A Host's files over SFTP.
     Files {
         project: ProjectId,
         host: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
     /// A Host's terminal over Telnet.
     Telnet {
         project: ProjectId,
         host: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
     /// A Host's files over FTP.
     Ftp {
         project: ProjectId,
         host: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
     /// A Local Shell, by name; `project` is `None` for a standalone one.
     Shell {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
         shell: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
 }
 
@@ -2559,14 +2549,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_saved_with_a_session_name_still_opens() {
+        // Written by a Komando that could rename Sessions.
+        let text = "version = 2\nactive = 0\n\n[[tabs]]\nkind = \"host\"\nproject = \"prod\"\nhost = \"web01\"\nname = \"logs\"\n";
+        let tabs: OpenTabs = toml_0_8::from_str(text).unwrap();
+        assert_eq!(tabs.tabs, vec![SavedTab::Host { project: "prod".into(), host: "web01".into() }]);
+    }
+
+    #[test]
     fn open_tabs_survive_a_relaunch() {
         let dir = std::env::temp_dir().join(format!("komando-open-tabs-{}", uuid::Uuid::new_v4()));
         assert_eq!(OpenTabs::load(&dir), (OpenTabs::default(), None));
         let tabs = OpenTabs {
             tabs: vec![
-                SavedTab::Shell { project: None, shell: "PowerShell 7".into(), name: None },
-                SavedTab::Host { project: "prod".into(), host: "web01".into(), name: Some("logs".into()) },
-                SavedTab::Shell { project: Some("prod".into()), shell: "bash".into(), name: None },
+                SavedTab::Shell { project: None, shell: "PowerShell 7".into() },
+                SavedTab::Host { project: "prod".into(), host: "web01".into() },
+                SavedTab::Shell { project: Some("prod".into()), shell: "bash".into() },
             ],
             active: Some(1),
         };
@@ -2936,7 +2934,7 @@ mod tests {
     #[test]
     fn telnet_tabs_are_remembered() {
         let tabs = OpenTabs {
-            tabs: vec![SavedTab::Telnet { project: "p1".into(), host: "h1".into(), name: Some("console".into()) }],
+            tabs: vec![SavedTab::Telnet { project: "p1".into(), host: "h1".into() }],
             active: Some(0),
         };
         let text = toml::to_string(&tabs).unwrap();
@@ -2968,7 +2966,7 @@ mod tests {
 
     #[test]
     fn ftp_tabs_are_remembered() {
-        let tabs = OpenTabs { tabs: vec![SavedTab::Ftp { project: "p1".into(), host: "h1".into(), name: None }], active: Some(0) };
+        let tabs = OpenTabs { tabs: vec![SavedTab::Ftp { project: "p1".into(), host: "h1".into() }], active: Some(0) };
         let text = toml::to_string(&tabs).unwrap();
         assert!(text.contains("kind = \"ftp\""), "{text}");
         assert_eq!(toml::from_str::<OpenTabs>(&text).unwrap(), tabs);
@@ -3429,7 +3427,7 @@ mod tests {
         let settings = Settings { font_family: "Cascadia \"Code\"".into(), ..Settings::default() };
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml_0_8::from_str::<Settings>(&text).unwrap(), settings, "{text}");
-        let tabs = OpenTabs { tabs: vec![SavedTab::Shell { project: None, shell: "pwsh".into(), name: Some("\u{1F600}".into()) }], active: Some(0) };
+        let tabs = OpenTabs { tabs: vec![SavedTab::Shell { project: None, shell: "pwsh".into() }], active: Some(0) };
         assert_eq!(toml_0_8::from_str::<OpenTabs>(&toml::to_string_pretty(&tabs).unwrap()).unwrap(), tabs);
     }
 

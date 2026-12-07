@@ -25,7 +25,7 @@ Everything Komando does, in more detail than the [README](../README.md).
   has, and which a click on it opens, in **Edit host… → Sessions**, also under **+ → Edit
   sessions…**.
 - **Several sessions per host.** Ctrl+click a host, click **+** beside its tabs, or Ctrl+click a
-  tab for another of that kind. Each one gets a tab of its own that you can rename.
+  tab for another of that kind. Each one gets a tab of its own.
 - **Reconnect in place**, with your output kept.
 - **Predictive echo.** On a slow connection, what you type at an SSH or Telnet prompt shows at
   once, dimmed until the server echoes it back. Auto does this only while the echo takes 30 ms or

@@ -32,9 +32,9 @@ go back to the session.
 |---|---|
 | Move; fold or unfold a project | ↑ / ↓; ← / → |
 | Connect; another session | Enter; Ctrl+Enter |
-| Rename the session (edit an idle host or a project) | F2 |
+| Edit the host or project | F2 |
 | Disconnect the session (delete an idle host or a project) | Delete |
-| Edit / delete the host | Shift+F2 / Shift+Delete |
+| Delete the host | Shift+Delete |
 | The row's menu | Shift+F10 or the Menu key |
 
 ### Quick connect

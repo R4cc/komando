@@ -42,6 +42,11 @@ All notable changes to Komando are listed here. The format follows
   minutes. A connection that drops now says why ("The server stopped answering.") rather than
   "Connection closed.".
 
+### Removed
+
+- **Rename session.** Sessions can no longer be given a name of their own. F2 in the sidebar
+  now edits the host or project. Tabs saved with a name open as before, without it.
+
 ## [0.10.7] - 2026-12-07
 
 ### Added

@@ -230,8 +230,6 @@ pub(super) struct Entry<P> {
     /// one its main tab stands for; the others are one past the highest given to the kind
     /// since the item last had none of it open (see `next_number`).
     number: usize,
-    /// A name given with Rename session…, shown instead of the shell's title.
-    name: Option<SharedString>,
     /// Its view's status, copied here when it changes. The sidebar reads this rather than the
     /// view: reading a terminal while rendering makes gpui redraw the whole window on every bit
     /// of output it gets, even when it isn't on screen.
@@ -287,10 +285,6 @@ impl<P> Entry<P> {
 
     pub fn number(&self) -> usize {
         self.number
-    }
-
-    pub fn name(&self) -> Option<&SharedString> {
-        self.name.as_ref()
     }
 
     pub fn status(&self) -> &Status {
@@ -349,7 +343,6 @@ impl<P> Sessions<P> {
             kind,
             label,
             number,
-            name: None,
             status: Status::Connecting,
             reached: false,
             busy: false,
@@ -514,14 +507,6 @@ impl<P> Sessions<P> {
     pub fn relabel(&mut self, item: &ItemKey, base_label: &str) {
         for entry in self.entries.iter_mut().filter(|s| s.item == *item) {
             entry.label = session_label(&entry.kind, base_label, entry.number);
-        }
-        self.revision += 1;
-    }
-
-    /// Rename session…; `None` goes back to the shell's title.
-    pub fn set_name(&mut self, id: usize, name: Option<SharedString>) {
-        if let Some(entry) = self.get_mut(id) {
-            entry.name = name;
         }
         self.revision += 1;
     }
@@ -730,15 +715,11 @@ fn session_label(kind: &SessionKind, base_label: &str, number: usize) -> SharedS
 /// Naming, the title bar's tabs and Ctrl+Tab.
 impl<P> Sessions<P> {
     /// How notifications and split view name a Session: "web01", "web01 #2", "web01 #1" once
-    /// the Host has another terminal, and the name it was given after a dot.
+    /// the Host has another terminal.
     pub fn display_name(&self, entry: &Entry<P>) -> SharedString {
         let terminal = entry.protocol() == Protocol::Ssh;
         let others = terminal && self.of(&entry.item).any(|s| s.id != entry.id && s.protocol() == Protocol::Ssh);
-        let base = if entry.number == 1 && others { format!("{} #1", entry.label) } else { entry.label.to_string() };
-        match &entry.name {
-            Some(name) => format!("{base} · {name}").into(),
-            None => base.into(),
-        }
+        if entry.number == 1 && others { format!("{} #1", entry.label).into() } else { entry.label.clone() }
     }
 
     /// Printing output where it can't be seen: not shown in either pane. Output already
@@ -767,13 +748,10 @@ impl<P> Sessions<P> {
         tabs
     }
 
-    /// What a tab says: the name the Session was given, else its kind ("Terminal", "Files",
-    /// "RDP") or a Local Shell's name, with its number after the main one ("Terminal 2").
+    /// What a tab says: its kind ("Terminal", "Files", "RDP") or a Local Shell's name, with its
+    /// number after the main one ("Terminal 2").
     pub fn tab_label(&self, item: &ItemKey, tab: Tab) -> SharedString {
         let entry = tab.session().and_then(|id| self.get(id));
-        if let Some(name) = entry.and_then(|s| s.name.clone()) {
-            return name;
-        }
         let kind = match item {
             ItemKey::Shell { name, .. } => name.as_str(),
             ItemKey::Host { .. } => tab.protocol().session_label(),
@@ -851,22 +829,21 @@ impl<P> Sessions<P> {
     pub fn tabs(&self) -> OpenTabs {
         let mut tabs = OpenTabs::default();
         for entry in &self.entries {
-            let name = entry.name.as_ref().map(|n| n.to_string());
             let tab = match (&entry.kind, &entry.item) {
                 (SessionKind::Ssh { .. }, ItemKey::Host { project, host }) => {
-                    SavedTab::Host { project: project.clone(), host: host.clone(), name }
+                    SavedTab::Host { project: project.clone(), host: host.clone() }
                 }
                 (SessionKind::Files { .. }, ItemKey::Host { project, host }) => {
-                    SavedTab::Files { project: project.clone(), host: host.clone(), name }
+                    SavedTab::Files { project: project.clone(), host: host.clone() }
                 }
                 (SessionKind::Telnet { .. }, ItemKey::Host { project, host }) => {
-                    SavedTab::Telnet { project: project.clone(), host: host.clone(), name }
+                    SavedTab::Telnet { project: project.clone(), host: host.clone() }
                 }
                 (SessionKind::Ftp { .. }, ItemKey::Host { project, host }) => {
-                    SavedTab::Ftp { project: project.clone(), host: host.clone(), name }
+                    SavedTab::Ftp { project: project.clone(), host: host.clone() }
                 }
                 (SessionKind::Local { .. }, ItemKey::Shell { project, name: shell }) => {
-                    SavedTab::Shell { project: project.clone(), shell: shell.clone(), name }
+                    SavedTab::Shell { project: project.clone(), shell: shell.clone() }
                 }
                 _ => continue,
             };
@@ -1009,7 +986,7 @@ mod tests {
         let id = open(&mut sessions, &host("web01"), ssh("web01"));
         let entry = sessions.get(id).unwrap();
         assert_eq!(entry.status(), &Status::Connecting);
-        assert!(entry.is_live() && !entry.busy() && !entry.own_window() && entry.name().is_none());
+        assert!(entry.is_live() && !entry.busy() && !entry.own_window());
     }
 
     #[test]
@@ -1520,8 +1497,6 @@ mod tests {
         assert_eq!(name(&sessions, first), "web01 #1");
         assert_eq!(name(&sessions, second), "web01 #2");
         assert_eq!(name(&sessions, desktop), "web01 · RDP");
-        sessions.set_name(second, Some("logs".into()));
-        assert_eq!(name(&sessions, second), "web01 #2 · logs");
     }
 
     #[test]
@@ -1627,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_is_named_by_its_kind_and_number_or_the_name_it_was_given() {
+    fn a_tab_is_named_by_its_kind_and_number() {
         let mut sessions = Sessions::default();
         let web = host("web01");
         let terminal = open(&mut sessions, &web, ssh("web01"));
@@ -1635,8 +1610,7 @@ mod tests {
         let tabs = sessions.tabs_of(&web, &[Protocol::Ssh, Protocol::Sftp]);
         let names: Vec<String> = tabs.iter().map(|tab| sessions.tab_label(&web, *tab).to_string()).collect();
         assert_eq!(names, ["Terminal", "Terminal 2", "Files"]);
-        sessions.set_name(second, Some("logs".into()));
-        assert_eq!(sessions.tab_label(&web, Tab::Extra { protocol: Protocol::Ssh, session: second }), "logs");
+        assert_eq!(sessions.tab_label(&web, Tab::Extra { protocol: Protocol::Ssh, session: second }), "Terminal 2");
         let shell = ItemKey::Shell { project: None, name: "pwsh".into() };
         let local = sessions.add(shell.clone(), SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
         let other = sessions.add(shell.clone(), SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
@@ -1740,7 +1714,7 @@ mod tests {
         let mut sessions = Sessions::default();
         let web = host("web01");
         open(&mut sessions, &web, files("web01"));
-        assert_eq!(sessions.tabs().tabs, vec![SavedTab::Files { project: "p".into(), host: "web01".into(), name: None }]);
+        assert_eq!(sessions.tabs().tabs, vec![SavedTab::Files { project: "p".into(), host: "web01".into() }]);
     }
 
     #[test]
@@ -1751,14 +1725,13 @@ mod tests {
         open(&mut sessions, &web, ssh("web01"));
         open(&mut sessions, &web, rdp("web01"));
         let local = sessions.add(shell, SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
-        sessions.set_name(local, Some("build".into()));
         sessions.activate(local);
         let tabs = sessions.tabs();
         assert_eq!(
             tabs.tabs,
             vec![
-                SavedTab::Host { project: "p".into(), host: "web01".into(), name: None },
-                SavedTab::Shell { project: None, shell: "pwsh".into(), name: Some("build".into()) },
+                SavedTab::Host { project: "p".into(), host: "web01".into() },
+                SavedTab::Shell { project: None, shell: "pwsh".into() },
             ]
         );
         assert_eq!(tabs.active, Some(1));
@@ -1779,8 +1752,6 @@ mod tests {
         assert!(changed(&sessions), "add");
         sessions.activate(id);
         assert!(changed(&sessions), "activate");
-        sessions.set_name(id, Some("logs".into()));
-        assert!(changed(&sessions), "rename");
         sessions.move_item(&web, &host("web02"), "web01", None);
         assert!(changed(&sessions), "move");
         close(&mut sessions, id);

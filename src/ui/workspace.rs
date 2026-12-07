@@ -424,7 +424,6 @@ enum Overlay {
     /// Ask before something that can't be undone.
     Confirm { title: String, body: String, action: ConfirmAction },
     /// Give a Session a name of its own (or clear it).
-    RenameSession { id: usize, name: Entity<InputState>, _subscription: Subscription },
     /// A Host's Command History.
     History(command_history::HistoryPanel),
     /// The welcome tour, shown on the first start (see `onboarding.rs`).
