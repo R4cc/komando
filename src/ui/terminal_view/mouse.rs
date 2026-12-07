@@ -635,7 +635,7 @@ impl TerminalView {
         }
         self.focus_reported = Some(focused);
         if self.term.lock().mode().contains(TermMode::FOCUS_IN_OUT) {
-            self.write(keys::focus_bytes(focused).to_vec());
+            self.write_report(keys::focus_bytes(focused).to_vec());
         }
     }
 }

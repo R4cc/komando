@@ -6,6 +6,15 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Predictive echo.** On a slow connection, what you type in SSH and Telnet sessions shows at
+  once, dimmed until the server echoes it back, as in VS Code's terminal. This covers characters,
+  Backspace, Delete, the arrow keys and moving by word. It turns itself on when the echo takes
+  30 ms or longer. Choose Off, Auto or Always in **Settings → Terminal input**. Password
+  prompts, full-screen programs such as vim, and the first key of each line still wait for the
+  server.
+
 ### Changed
 
 - Plainer wording in several places. Messages and hints no longer mention internal file names

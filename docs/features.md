@@ -27,6 +27,9 @@ Everything Komando does, in more detail than the [README](../README.md).
 - **Several sessions per host.** Ctrl+click a host, click **+** beside its tabs, or Ctrl+click a
   tab for another of that kind. Each one gets a tab of its own that you can rename.
 - **Reconnect in place**, with your output kept.
+- **Predictive echo.** On a slow connection, what you type at an SSH or Telnet prompt shows at
+  once, dimmed until the server echoes it back. Auto does this only while the echo takes 30 ms or
+  longer. Change it in **Settings → Terminal input**.
 - **Sidebar by keyboard.** See [Keyboard shortcuts](keyboard.md#sidebar).
 - **Resizable sidebar.** Drag the gap beside it to set its width. Komando remembers it.
 - **Local shells.** On Windows, PowerShell 7, Windows PowerShell, Command Prompt and your WSL

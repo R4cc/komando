@@ -145,6 +145,7 @@ impl Workspace {
         let highlight = self.highlights_item(&item);
         let windows_selection = self.settings.windows_selection;
         let option_as_meta = self.settings.option_as_meta;
+        let predictive_echo = if kind.predicts_typing() { self.settings.predictive_echo } else { crate::model::PredictiveEcho::Off };
         let cursor_shape = self.settings.cursor_shape;
         let cursor_blink = self.settings.cursor_blink;
         let command_rail = self.settings.command_rail;
@@ -171,6 +172,7 @@ impl Workspace {
                 view.highlight = highlight;
                 view.windows_selection = windows_selection;
                 view.option_as_meta = option_as_meta;
+                view.set_predictive_echo(predictive_echo);
                 view.set_cursor(cursor_shape, cursor_blink);
                 view.command_rail = command_rail;
                 view.command_history = command_history;

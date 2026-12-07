@@ -5,7 +5,7 @@ use super::*;
 
 impl Workspace {
     pub(super) fn settings_terminal_input(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        use crate::model::{LinkClick, RemoteClipboard, RightClick};
+        use crate::model::{LinkClick, PredictiveEcho, RemoteClipboard, RightClick};
         let pointer = &self.settings.pointer;
         // A switch row for one of the pointer settings.
         let toggle = |id: &'static str, label: &'static str, hint: &'static str, on: bool, set: fn(&mut Settings, bool), cx: &mut Context<Self>| {
@@ -53,6 +53,30 @@ impl Workspace {
             |s, on| s.windows_selection = on,
             cx,
         )];
+        const PREDICTIVE_ECHO: [(PredictiveEcho, &str); 3] =
+            [(PredictiveEcho::Off, "Off"), (PredictiveEcho::Auto, "Auto"), (PredictiveEcho::Always, "Always")];
+        let predictive_echo_hint = match self.settings.predictive_echo {
+            PredictiveEcho::Off => "Typing shows once the server echoes it back.",
+            PredictiveEcho::Auto => {
+                "In SSH and Telnet sessions, typing shows at once, dimmed until the server echoes it back. \
+                 Auto does this only while the echo takes 30 ms or longer."
+            }
+            PredictiveEcho::Always => "In SSH and Telnet sessions, typing shows at once, dimmed until the server echoes it back.",
+        };
+        keyboard_rows.push(setting_row(
+            p,
+            "Predictive echo",
+            predictive_echo_hint,
+            Self::setting_choice(
+                "predictive-echo",
+                &PREDICTIVE_ECHO,
+                self.settings.predictive_echo,
+                p,
+                cx,
+                |s, mode| s.predictive_echo = mode,
+                Self::apply_terminal_settings,
+            ),
+        ));
         if cfg!(target_os = "macos") {
             keyboard_rows.push(toggle(
                 "option-as-meta",

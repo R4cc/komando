@@ -188,6 +188,12 @@ impl SessionKind {
         }
     }
 
+    /// Whether its terminal draws typing before the server echoes it (Predictive Echo): only
+    /// where the echo crosses a network. Local shells and serial lines echo at once.
+    fn predicts_typing(&self) -> bool {
+        matches!(self, SessionKind::Ssh { .. } | SessionKind::Telnet { .. })
+    }
+
     /// The Host it connects to; `None` for a Local Shell or a Serial Port.
     fn host_id(&self) -> Option<&str> {
         match self {

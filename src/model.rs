@@ -1551,6 +1551,8 @@ pub struct Settings {
     pub windows_selection: bool,
     /// macOS: Option is the terminal's Meta key instead of typing characters.
     pub option_as_meta: bool,
+    /// Draw what is typed in SSH and Telnet Sessions before the server echoes it.
+    pub predictive_echo: PredictiveEcho,
     pub cursor_shape: TerminalCursor,
     pub cursor_blink: bool,
     /// Show the command rail: a mark at the terminal's left edge for each line entered.
@@ -1695,6 +1697,18 @@ pub enum LinkClick {
     Click,
 }
 
+/// Predictive Echo: what is typed in an SSH or Telnet Session shows at once, dimmed, before the
+/// server echoes it (docs/adr/0024-predictive-echo.md).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PredictiveEcho {
+    Off,
+    /// While the echo takes 30 ms or more.
+    #[default]
+    Auto,
+    Always,
+}
+
 /// Characters that end a word when double-clicking, besides tabs (see `Pointer::word_separators`).
 pub const DEFAULT_WORD_SEPARATORS: &str = ",│`|:\"' ()[]{}<>";
 
@@ -1781,6 +1795,7 @@ impl Default for Settings {
             pointer: Pointer::default(),
             windows_selection: false,
             option_as_meta: false,
+            predictive_echo: PredictiveEcho::Auto,
             cursor_shape: TerminalCursor::Line,
             cursor_blink: true,
             command_rail: true,

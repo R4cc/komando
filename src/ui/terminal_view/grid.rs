@@ -507,6 +507,37 @@ impl Snapshot {
         }
     }
 
+    /// Draw typing ahead of its echo over row `row` (copied already): each predicted
+    /// character that differs from the cell, dimmed, in the shell's current colors, as the
+    /// shell's echo will draw it.
+    fn predict(
+        &mut self,
+        row: i32,
+        prediction: &super::predict::Overlay,
+        pen: &alacritty_terminal::term::cell::Cell,
+        palette: &crate::theme::TerminalPalette,
+        colors: &alacritty_terminal::term::color::Colors,
+    ) {
+        let mut fg = palette.resolve(pen.fg, colors);
+        let mut bg = palette.resolve(pen.bg, colors);
+        if pen.flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+        let flags = (pen.flags & (Flags::BOLD | Flags::ITALIC)) | Flags::DIM;
+        for cell in self.cells.iter_mut().filter(|cell| cell.row == row) {
+            let Some(&(_, c)) = prediction.cells.iter().find(|(col, _)| *col == cell.col) else { continue };
+            if cell.c == c {
+                continue;
+            }
+            cell.c = c;
+            cell.extra = cell.extra.start..cell.extra.start;
+            cell.fg = fg;
+            cell.bg = bg;
+            cell.underline = None;
+            cell.flags = flags;
+        }
+    }
+
     fn clear(&mut self) {
         self.cells.clear();
         self.extras.clear();
@@ -735,6 +766,9 @@ pub(super) struct GridLook<'a> {
     /// The current search match on screen, (row, columns), and its text color.
     pub(super) current_match: &'a [(i32, Range<usize>)],
     pub(super) match_foreground: Rgb,
+    /// Typing drawn ahead of the server's echo (Predictive Echo): these cells dimmed, and the
+    /// cursor where the typing has got to.
+    pub(super) prediction: Option<&'a super::predict::Overlay>,
 }
 
 /// What the grid keeps from one frame to the next: the rows laid out, and buffers reused.
@@ -761,6 +795,8 @@ pub(super) struct GridCache {
     cursor_row: Option<usize>,
     /// The current search match that `rows` show.
     current_match: Vec<(i32, Range<usize>)>,
+    /// The typing ahead of the echo that `rows` show.
+    prediction: Option<super::predict::Overlay>,
     /// The rows to lay out this frame.
     dirty: Vec<bool>,
 }
@@ -802,7 +838,8 @@ impl<T> PartialEq for ByAddress<T> {
 /// This is the only reader of the terminal's damage, and resets it: the rows of a `GridCache`
 /// are only right if nothing else does.
 pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLook, cache: &mut GridCache) {
-    let GridCache { glyphs, highlights, snapshot, scratch, rows, looked, selection, cursor_row, current_match, dirty } = cache;
+    let GridCache { glyphs, highlights, snapshot, scratch, rows, looked, selection, cursor_row, current_match, prediction, dirty } =
+        cache;
     let font = look.font;
     snapshot.clear();
     let (cursor, highlight) = {
@@ -850,7 +887,17 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
             *looked = Some(now);
             all = true;
         }
-        let cursor = cursor_snap(&term, &content, look.palette).filter(|_| look.cursor_visible);
+        // The row typing is predicted on, as a row of the view.
+        let predicted_row = |p: &super::predict::Overlay| {
+            let row = p.line.0 + offset as i32;
+            (0..lines as i32).contains(&row).then_some(row)
+        };
+        let mut cursor = cursor_snap(&term, &content, look.palette).filter(|_| look.cursor_visible);
+        if let (Some(k), Some(p)) = (cursor.as_mut(), look.prediction)
+            && let Some(row) = predicted_row(p)
+        {
+            *k = CursorSnap { row, col: p.cursor, wide: false, ..*k };
+        }
         if all {
             dirty.fill(true);
         } else {
@@ -872,6 +919,12 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
                     }
                 }
             }
+            // Nor is typing drawn ahead of its echo: the row it was on, and its row.
+            if prediction.as_ref() != look.prediction {
+                for row in [prediction.as_ref(), look.prediction].into_iter().flatten().filter_map(predicted_row) {
+                    dirty[row as usize] = true;
+                }
+            }
             // Nor is the cursor's look (shape, color, focus): the row it was drawn on, and its row.
             for row in [*cursor_row, cursor.map(|k| k.row as usize)].into_iter().flatten() {
                 if let Some(row) = dirty.get_mut(row) {
@@ -884,9 +937,18 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         if current_match.as_slice() != look.current_match {
             *current_match = look.current_match.to_vec();
         }
+        if prediction.as_ref() != look.prediction {
+            *prediction = look.prediction.cloned();
+        }
         rows.resize_with(lines, RowPaint::default);
         let changed = dirty.iter().enumerate().filter_map(|(row, dirty)| dirty.then_some(row));
         snapshot.copy_rows(&term, &content, look.palette, changed);
+        if let Some(p) = look.prediction
+            && let Some(row) = predicted_row(p)
+            && dirty[row as usize]
+        {
+            snapshot.predict(row, p, &term.grid().cursor.template, look.palette, content.colors);
+        }
         (cursor, highlight)
     };
     let ctx = RowContext {
