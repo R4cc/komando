@@ -288,7 +288,7 @@ pub(crate) fn note_line(tag: Option<&str>, kind: LogKind, text: &str) -> String 
 }
 
 /// The error when the user closes a sign-in question (user name, password, key passphrase).
-const CANCELED: &str = "Canceled.";
+const CANCELED: &str = super::SIGN_IN_CANCELED;
 
 
 /// `name (address:port)`, or just `address:port` when the name is the address.
@@ -622,7 +622,9 @@ pub fn spawn(target: Target, size: GridSize, term: SharedTerm, proxy: EventProxy
             Err(err) => {
                 let reason = format!("{err:#}");
                 if !log.is_shell_open() {
-                    log.line(LogKind::Fail, &reason);
+                    // Closing a sign-in question is the user's choice, not a failure.
+                    let canceled = reason.ends_with(super::SIGN_IN_CANCELED);
+                    log.line(if canceled { LogKind::Step } else { LogKind::Fail }, &reason);
                 }
                 (reason, LogKind::Fail, super::is_lost(&err))
             }

@@ -459,7 +459,7 @@ async fn sign_in<C>(
                 return active(connection, link).await;
             }
             Attempt::Retry(why) => error = why,
-            Attempt::Canceled => return Ok("Sign-in canceled.".into()),
+            Attempt::Canceled => return Ok(crate::session::SIGN_IN_CANCELED.into()),
         }
     }
     Ok("Signing in failed too many times.".into())

@@ -85,6 +85,10 @@ pub enum Status {
 /// The [`Status::Disconnected`] reason when the user ended the Session themselves.
 pub const CLOSED_BY_USER: &str = "Session closed.";
 
+/// How a [`Status::Disconnected`] reason ends when the user closed a sign-in question (user
+/// name, password, key passphrase) instead of answering it.
+pub const SIGN_IN_CANCELED: &str = "Sign-in canceled.";
+
 /// How a [`Status::Disconnected`] reason begins when reaching a Host took too long.
 pub const TIMED_OUT: &str = "Timed out connecting to ";
 /// ... when the server stopped answering while signing in.
@@ -140,6 +144,12 @@ pub(crate) fn transport_lost(err: &russh::Error) -> bool {
 }
 
 impl Status {
+    /// The user stopped it: closed the Session, or a sign-in question unanswered. Not a
+    /// failure, though it never connected.
+    pub fn ended_by_user(&self) -> bool {
+        matches!(self, Status::Disconnected(reason) if reason == CLOSED_BY_USER || reason.ends_with(SIGN_IN_CANCELED))
+    }
+
     /// The connection ended because a Host didn't answer in time.
     pub fn timed_out(&self) -> bool {
         matches!(self, Status::Disconnected(reason)
@@ -896,7 +906,7 @@ mod tests {
             assert!(is_lost(err), "{err:#}");
         }
         let not_lost = [
-            anyhow!("Canceled."),
+            anyhow!(SIGN_IN_CANCELED),
             anyhow!("Permission denied for ana@web01."),
             anyhow!("The host key of web01 has changed. Connection blocked: this can mean someone is intercepting the connection."),
             anyhow::Error::new(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited)),
@@ -974,6 +984,9 @@ mod tests {
         assert!(Status::Disconnected(format!("{TIMED_OUT_OPENING_SHELL}example.com:22")).timed_out());
         assert!(!Status::Disconnected("Connection refused (os error 111)".into()).timed_out());
         assert!(!Status::Disconnected(String::new()).timed_out());
+        assert!(Status::Disconnected(CLOSED_BY_USER.into()).ended_by_user());
+        assert!(Status::Disconnected(format!("Couldn't sign in to web01: {SIGN_IN_CANCELED}")).ended_by_user());
+        assert!(!Status::Disconnected("Permission denied for ana@web01.".into()).ended_by_user());
         assert!(!Status::Connecting.timed_out());
     }
 

@@ -44,6 +44,12 @@ All notable changes to Komando are listed here. The format follows
   minutes. A connection that drops now says why ("The server stopped answering.") rather than
   "Connection closed.".
 
+### Fixed
+
+- Closing a sign-in question (the vault's password, a host's password or key passphrase) no
+  longer marks the session as failed with a red dot. It shows as stopped, like a session you
+  closed, and Enter tries again.
+
 ### Removed
 
 - **Rename session.** Sessions can no longer be given a name of their own. F2 in the sidebar

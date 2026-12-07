@@ -304,11 +304,12 @@ impl<P> Entry<P> {
     }
 
     /// Its latest attempt to connect failed (timed out, refused, turned away) rather than
-    /// ending after it connected or being closed by the user.
+    /// ending after it connected, or being stopped by the user: closed, or a sign-in question
+    /// (the Vault's password, the Host's) closed unanswered.
     pub fn failed(&self) -> bool {
         // A Serial Session waiting for its cable hasn't failed: it connects once it is in.
         matches!(&self.status, Status::Disconnected(reason)
-            if !self.reached && reason != crate::session::CLOSED_BY_USER && reason != crate::session::serial::NOT_PLUGGED_IN)
+            if !self.reached && !self.status.ended_by_user() && reason != crate::session::serial::NOT_PLUGGED_IN)
     }
 }
 
@@ -1529,6 +1530,10 @@ mod tests {
         sessions.set_status(id, Status::Connecting);
         sessions.set_status(id, Status::Disconnected(crate::session::CLOSED_BY_USER.into()));
         assert!(!failed(&sessions), "closed by the user while connecting");
+        sessions.set_status(id, Status::Connecting);
+        let canceled = format!("Couldn't sign in to web01: {}", crate::session::SIGN_IN_CANCELED);
+        sessions.set_status(id, Status::Disconnected(canceled));
+        assert!(!failed(&sessions), "a sign-in question closed unanswered");
     }
 
     #[test]

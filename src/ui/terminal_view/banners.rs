@@ -565,7 +565,7 @@ impl TerminalView {
         if self.tells_end || self.route.is_some() {
             return;
         }
-        let failed = !self.was_connected && reason != crate::session::CLOSED_BY_USER;
+        let failed = !self.was_connected && !self.status.ended_by_user();
         let (kind, enter) = if failed { (LogKind::Fail, "Press Enter to retry") } else { (LogKind::Step, "Press Enter to reconnect") };
         let mut term = self.term.lock();
         let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
