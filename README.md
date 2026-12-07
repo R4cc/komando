@@ -2,10 +2,8 @@
 
 Komando is a desktop app for working on servers. SSH terminals, file transfers, serial
 consoles and remote desktops all open as tabs in one window, and your servers are sorted into
-color-coded projects, so a production shell never looks like a staging one. It's a single native
-program written in Rust that needs no OpenSSH, PuTTY, WSL or X server, and its window is up
-about 150 ms after you launch it.
-With ten SSH sessions open it uses about a quarter of MobaXterm's memory and a tenth of Tabby's.
+color-coded projects, so a production shell never looks like a staging one. It's a single
+program that needs no OpenSSH, PuTTY, WSL or X server.
 
 - **Fast.** The window is up 154 ms after a warm launch. A million colored log lines print in
   0.32 s; Windows Terminal with OpenSSH takes 1.41 s and MobaXterm 41 s.
@@ -15,9 +13,8 @@ With ten SSH sessions open it uses about a quarter of MobaXterm's memory and a t
   forwarding.
 - **Projects.** Each has its own color and icon, and a default user, key, jump hosts and startup
   commands that its hosts inherit.
-- **Encrypted vault.** Passwords and keys are stored with Argon2id and XChaCha20-Poly1305 under
-  your master password. `ssh-agent`, Pageant, 1Password, Bitwarden, KeePassXC, Secretive and
-  YubiKeys work too.
+- **Encrypted vault.** Passwords and keys are kept under your master password, or come from your
+  SSH agent or password manager.
 - **Log reading.** Errors turn red and warnings orange, a minimap shows the whole scrollback,
   and search takes regular expressions.
 - **Imports** hosts from `~/.ssh/config`, Tabby and MobaXterm.
@@ -79,7 +76,7 @@ its name. Your hosts and vault are kept in
 - **Startup commands** such as `cd /srv/app`, `sudo -i` or `tmux attach` run once the shell is
   ready.
 - **Tabs per host.** A host's terminal, files, Telnet, FTP and remote desktops sit side by side
-  in the title bar, one click apart.
+  in the title bar.
 - **Sharing.** Export a project as a `.komando` file for a teammate. Passwords and keys from your
   vault stay out of it.
 
