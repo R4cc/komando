@@ -198,6 +198,20 @@ impl Picture {
 
 pub type SharedPicture = Arc<Mutex<Picture>>;
 
+/// TCP to `address`, timing only the handshake: looking the name up can take longer than the
+/// round trip, the first time, and says nothing about the link.
+async fn connect_timed(address: &str, port: u16) -> std::io::Result<(tokio::net::TcpStream, Duration)> {
+    let mut last_error = None;
+    for addr in tokio::net::lookup_host((address, port)).await? {
+        let started = std::time::Instant::now();
+        match tokio::net::TcpStream::connect(addr).await {
+            Ok(tcp) => return Ok((tcp, started.elapsed())),
+            Err(err) => last_error = Some(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{address} has no address"))))
+}
+
 /// How the desktop is reached.
 #[derive(Clone)]
 pub enum Route {
@@ -208,24 +222,41 @@ pub enum Route {
 }
 
 impl Route {
-    async fn open(&self) -> Result<Stream> {
+    /// The connection to the desktop, and how long it took to open once its address was
+    /// known: about one round trip, from which Auto picks the quality (`Quality::on_link`). The
+    /// TCP handshake when direct; opening the tunnel through the Host's SSH connection
+    /// otherwise, which goes the whole way there and back.
+    async fn open(&self) -> Result<(Stream, Duration)> {
         match self {
             Route::Direct { address, port } => {
-                let tcp = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect((address.as_str(), *port)))
+                let (tcp, setup) = tokio::time::timeout(CONNECT_TIMEOUT, connect_timed(address, *port))
                     .await
                     .map_err(|_| anyhow!("{address}:{port} didn't answer within {} seconds.", CONNECT_TIMEOUT.as_secs()))?
                     .with_context(|| format!("Couldn't reach {address}:{port}"))?;
                 tcp.set_nodelay(true)?;
-                Ok(Box::new(tcp))
+                Ok((Box::new(tcp), setup))
             }
             Route::Ssh { sink, port } => {
                 let ended = || anyhow!("The host's SSH session has ended: connect it again, then reconnect.");
+                let started = std::time::Instant::now();
                 let answer = sink.open_tunnel(*port).ok_or_else(ended)?;
                 // Still connected but slow to answer: not the same as an ended session.
                 let slow = || anyhow!("The tunnel to port {port} on the host didn't open within {} seconds.", CONNECT_TIMEOUT.as_secs());
-                tokio::time::timeout(CONNECT_TIMEOUT, answer).await.map_err(|_| slow())?.map_err(|_| ended())?
+                let stream = tokio::time::timeout(CONNECT_TIMEOUT, answer).await.map_err(|_| slow())?.map_err(|_| ended())??;
+                Ok((stream, started.elapsed()))
             }
         }
+    }
+
+    /// The quality to connect with, now that opening the connection took `setup`; Auto's pick
+    /// is shown in the toolbar.
+    fn quality(target: &Target, link: &Link, setup: Duration) -> Quality {
+        let quality = target.quality.on_link(setup);
+        if target.quality == Quality::Auto {
+            log::info!("{} answered in {} ms: {} quality", target.address, setup.as_millis(), quality.label());
+            link.send(DesktopEvent::Quality(quality));
+        }
+        quality
     }
 
     /// The local address the engine reports to the server.
@@ -318,6 +349,8 @@ pub enum DesktopEvent {
     /// Text was copied on the desktop: put it on this PC's clipboard. Its line breaks are
     /// already this PC's (see `for_this_pc`).
     Clipboard(String),
+    /// The quality Auto picked for this connection.
+    Quality(Quality),
 }
 
 pub enum DesktopPrompt {

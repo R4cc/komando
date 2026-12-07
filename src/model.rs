@@ -444,7 +444,7 @@ impl Desktop {
             domain: None,
             credential: None,
             through_ssh: false,
-            viewer: ViewerOptions::default(),
+            viewer: ViewerOptions::for_new_desktop(),
         }
     }
 }
@@ -489,6 +489,12 @@ impl Default for ViewerOptions {
 }
 
 impl ViewerOptions {
+    /// A desktop added now: its quality is picked for the connection. The defaults stay what
+    /// desktops saved without options had, so those keep their quality (High).
+    pub fn for_new_desktop() -> Self {
+        Self { quality: Quality::Auto, ..Self::default() }
+    }
+
     pub fn shares_clipboard(self) -> bool {
         self.share_clipboard && !self.view_only
     }
@@ -527,17 +533,41 @@ impl Scaling {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Quality {
+    /// High, Medium or Low, picked when connecting from how long the desktop took to answer
+    /// (docs/adr/0029-remote-desktop-quality-picked-from-the-link.md). New desktops start with
+    /// it; those saved before it existed keep what they had.
+    Auto,
+    /// What desktops saved without a quality had, before Auto.
     #[default]
     High,
     Medium,
     Low,
 }
 
+/// Auto picks High for a desktop answering within this: a LAN, or a link that feels like one
+/// (as SSH compression and Predictive Echo decide, ADR 0024 and 0026).
+const HIGH_WITHIN: std::time::Duration = std::time::Duration::from_millis(30);
+/// Auto picks Medium up to this, Low beyond: across an ocean, over satellite or a congested
+/// mobile link.
+const MEDIUM_WITHIN: std::time::Duration = std::time::Duration::from_millis(150);
+
 impl Quality {
-    pub const ALL: [Quality; 3] = [Quality::High, Quality::Medium, Quality::Low];
+    pub const ALL: [Quality; 4] = [Quality::Auto, Quality::High, Quality::Medium, Quality::Low];
+
+    /// The quality to connect with: for Auto, the pick for a desktop that took `setup` to
+    /// answer when the connection opened (about a round trip); any other as it is.
+    pub fn on_link(self, setup: std::time::Duration) -> Quality {
+        match self {
+            Quality::Auto if setup < HIGH_WITHIN => Quality::High,
+            Quality::Auto if setup < MEDIUM_WITHIN => Quality::Medium,
+            Quality::Auto => Quality::Low,
+            quality => quality,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
+            Quality::Auto => "Auto",
             Quality::High => "High",
             Quality::Medium => "Medium",
             Quality::Low => "Low",
@@ -547,6 +577,7 @@ impl Quality {
     /// What it means for `protocol`, in a few words.
     pub fn describe(self, protocol: Protocol) -> &'static str {
         match (self, protocol) {
+            (Quality::Auto, _) => "Picked for the connection",
             (Quality::High, Protocol::Rdp) => "All visual effects",
             (Quality::Medium, Protocol::Rdp) => "No wallpaper or animations",
             (Quality::Low, Protocol::Rdp) => "Plain windows, fastest",
@@ -1113,7 +1144,8 @@ impl Library {
     /// Komando would misread as a Host that always has a terminal.
     /// 3: Telnet (`telnet`, `opens = "telnet"`) and FTP (`ftp`, `ftp_server`, `opens = "ftp"`),
     /// which an older Komando can't read.
-    pub const VERSION: DataVersion = 3;
+    /// 4: a Remote Desktop's `quality = "auto"`, which an older Komando can't read.
+    pub const VERSION: DataVersion = 4;
 
     /// The saved Hosts and Projects, or none on first run. A file that can't be read is kept
     /// aside (see [`Unreadable`]): saving over it would lose every Host.
@@ -2693,7 +2725,7 @@ mod tests {
 
     #[test]
     fn viewer_options_default_away_and_keep_what_is_set() {
-        let plain = Desktop::new(Protocol::Vnc);
+        let plain = Desktop { viewer: ViewerOptions::default(), ..Desktop::new(Protocol::Vnc) };
         assert!(!toml::to_string(&plain).unwrap().contains("viewer"));
         let old: Desktop = toml::from_str("port = 5900").unwrap();
         assert_eq!(old.viewer, ViewerOptions::default());
@@ -2705,6 +2737,35 @@ mod tests {
         // A partial set of options fills in the rest.
         let partial: ViewerOptions = toml::from_str("view_only = true").unwrap();
         assert!(partial.view_only && partial.send_shortcuts && partial.scaling == Scaling::Fit);
+    }
+
+    #[test]
+    fn new_desktops_pick_their_quality_and_saved_ones_keep_theirs() {
+        let new = Desktop::new(Protocol::Rdp);
+        assert_eq!(new.viewer.quality, Quality::Auto);
+        let back: Desktop = toml::from_str(&toml::to_string(&new).unwrap()).unwrap();
+        assert_eq!(back.viewer.quality, Quality::Auto, "saved as auto");
+        // Saved before Auto: without options, or with the quality chosen.
+        let untouched: Desktop = toml::from_str("port = 3389").unwrap();
+        assert_eq!(untouched.viewer.quality, Quality::High);
+        let chosen: Desktop = toml::from_str("port = 3389\n[viewer]\nquality = \"low\"").unwrap();
+        assert_eq!(chosen.viewer.quality, Quality::Low);
+        // An older Komando can't read auto (ADR 0019).
+        const _: () = assert!(Library::VERSION >= 4);
+    }
+
+    #[test]
+    fn auto_quality_follows_how_far_away_the_desktop_is() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(Quality::Auto.on_link(ms(1)), Quality::High, "LAN");
+        assert_eq!(Quality::Auto.on_link(ms(29)), Quality::High);
+        assert_eq!(Quality::Auto.on_link(ms(30)), Quality::Medium, "same country over a VPN");
+        assert_eq!(Quality::Auto.on_link(ms(149)), Quality::Medium);
+        assert_eq!(Quality::Auto.on_link(ms(150)), Quality::Low, "across an ocean, satellite");
+        for chosen in [Quality::High, Quality::Medium, Quality::Low] {
+            assert_eq!(chosen.on_link(ms(500)), chosen, "a chosen quality stays");
+            assert_eq!(chosen.on_link(ms(0)), chosen);
+        }
     }
 
     #[test]

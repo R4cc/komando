@@ -190,7 +190,7 @@ impl Workspace {
             // A new desktop connects straight to the Host, like other viewers do: many SSH
             // servers refuse tunnels. The hint suggests the SSH session for VNC.
             through_ssh: desktop.is_some_and(|d| d.through_ssh),
-            viewer: desktop.map(|d| d.viewer).unwrap_or_default(),
+            viewer: desktop.map_or_else(crate::model::ViewerOptions::for_new_desktop, |d| d.viewer),
         }
     }
 

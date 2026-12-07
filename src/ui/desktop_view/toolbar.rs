@@ -51,6 +51,11 @@ impl DesktopView {
         let p = cx.global::<Appearance>().app;
         let view = cx.entity().downgrade();
         let options = self.options;
+        // "Auto · Medium" once connected: what Auto chose shows without opening the menu.
+        let quality_label = match (options.quality, self.picked) {
+            (Quality::Auto, Some(picked)) => format!("Quality: Auto · {}", picked.label()),
+            (quality, _) => format!("Quality: {}", quality.label()),
+        };
         let protocol = self.protocol;
         let input = self.accepts_input();
         let fit_desktop = self.fit_desktop;
@@ -214,7 +219,7 @@ impl DesktopView {
                     .small()
                     .icon(icon("gauge"))
                     // Named, so "High" doesn't need the gauge to be read as the picture's quality.
-                    .label(format!("Quality: {}", options.quality.label()))
+                    .label(quality_label)
                     .dropdown_caret(true)
                     .tooltip("Picture quality")
                     .dropdown_menu(quality_menu),
