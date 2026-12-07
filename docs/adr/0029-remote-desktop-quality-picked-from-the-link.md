@@ -22,8 +22,9 @@ connects, Komando picks High, Medium or Low from how long the connection took to
 - **150 ms or more: Low.** Across an ocean, over satellite or a congested mobile link.
 
 What each level means is as before: for RDP, which visual effects the server leaves out
-(`performance_flags`); for VNC, how many colors it sends (`pixel_format`). The toolbar shows the
-pick ("Quality: Auto · Medium") and the debug log says how long the link took. Choosing High,
+(`performance_flags`); for VNC, how many colors it sends (`pixel_format`). The toolbar button
+stays "Quality: Auto", so the toolbar doesn't shift when the connection comes up; its tooltip and
+menu show the pick ("Medium for this connection"), and the debug log says how long the link took. Choosing High,
 Medium or Low still fixes the quality for that desktop.
 
 ## Scoped down

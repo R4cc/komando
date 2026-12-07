@@ -28,7 +28,7 @@ All notable changes to Komando are listed here. The format follows
   signs in on its own. It then carries on there, even if the terminal is closed.
 - **Auto picture quality for remote desktops.** A remote desktop set to Auto picks High, Medium
   or Low each time it connects, from how quickly the computer answers: High nearby, lower on far
-  or slow links. The toolbar shows what it picked. New remote desktops start at Auto; those you
+  or slow links. The quality button's tooltip and menu show what it picked. New remote desktops start at Auto; those you
   already have keep their quality.
 
 ### Changed
