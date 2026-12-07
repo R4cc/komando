@@ -860,6 +860,8 @@ async fn run(
     // The Host's connection window: the most its shell's paced window grows to.
     let mut host_window = WINDOW;
     let remote_forwards = super::forward::RemoteForwards::default();
+    // "user@address:port" of each hop signed in to: where SFTP channels on it lead.
+    let mut signed_in_at: Vec<String> = Vec::with_capacity(target.hops.len());
     for (index, hop) in target.hops.iter().enumerate() {
         // Closed or replaced while signing in (commands are read once the shell is open).
         if !proxy.is_current() {
@@ -947,6 +949,7 @@ async fn run(
             .await
             .ok_or_else(|| anyhow!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port))??;
         log.line(LogKind::Good, &format!("Signed in to {} as {user}", hop.name));
+        signed_in_at.push(format!("{user}@{}:{}", hop.address, hop.port));
         let at = super::SignedInAt { address: hop.address.clone(), port: hop.port };
         if remember_user {
             proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::User(user.clone()) });
@@ -965,6 +968,7 @@ async fn run(
     if !target.files_only {
         log.clear();
     }
+    let endpoint = crate::sftp::Endpoint::from_hops(&signed_in_at);
     // Shared with SFTP channels opened on the same connection.
     let handles: Vec<_> = handles.into_iter().map(Arc::new).collect();
     let handle = handles.last().ok_or_else(|| anyhow!("Nothing to connect to."))?;
@@ -995,11 +999,11 @@ async fn run(
         }
         let forward_agent = target.forward_agent && target.agent.is_some();
         let host = target.hops.last().map(|hop| format!("{}:{}", hop.address, hop.port)).unwrap_or_default();
-        let result = shell(handle, &host, &mut size, &term, &proxy, &log, &mut commands, sudo, host_window, forward_agent).await;
+        let result = shell(handle, &endpoint, &host, &mut size, &term, &proxy, &log, &mut commands, sudo, host_window, forward_agent).await;
         drop(forwards);
         result
     } else {
-        without_shell(handle, &proxy, &mut commands).await
+        without_shell(handle, &endpoint, &proxy, &mut commands).await
     };
     monitors.shutdown().await;
     // Always end the connection with the terminal, so SFTP channels opened on it end too.
@@ -1018,6 +1022,7 @@ async fn run(
 #[allow(clippy::too_many_arguments)]
 async fn shell(
     handle: &Arc<Handle<Client>>,
+    endpoint: &crate::sftp::Endpoint,
     host: &str,
     size: &mut GridSize,
     term: &SharedTerm,
@@ -1075,6 +1080,8 @@ async fn shell(
     // that ended it, handled next.
     let mut batch = Vec::new();
     let mut held: Option<ChannelMsg> = None;
+    // Commands asked for while typing was held up: handled next, in order.
+    let mut queued = std::collections::VecDeque::new();
     // Until the server prints something: blank lines before it are dropped.
     let mut at_start = true;
     let mut exit_status = None;
@@ -1135,17 +1142,25 @@ async fn shell(
                 }
                 Some(_) => {}
             },
-            command = commands.recv() => match command {
+            command = async { match queued.pop_front() { Some(command) => Some(command), None => commands.recv().await } } => match command {
                 Some(Command::Input(bytes)) => {
-                    match &mut sudo {
+                    // A server that stops reading (its window full) mustn't keep a closed
+                    // tab's connection open.
+                    let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
+                    let sent = match &mut sudo {
                         Some(sudo) => {
                             let typed = sudo.typed(bytes);
                             if typed.clear {
                                 output.feed(term, proxy, super::sudo::CLEAR);
                             }
-                            channel.data(&typed.send[..]).await?;
+                            super::unless_ended(channel.data(&typed.send[..]), commands, &mut queued, ends).await
                         }
-                        None => channel.data_bytes(bytes).await?,
+                        None => super::unless_ended(channel.data_bytes(bytes), commands, &mut queued, ends).await,
+                    };
+                    match sent {
+                        Ok(sent) => sent?,
+                        Err(Some(Command::Replace)) => break REPLACED.to_string(),
+                        Err(_) => break super::CLOSED_BY_USER.to_string(),
                     }
                     // After the key, so the ping doesn't hold it up.
                     if paced && pace.typed(Instant::now()) {
@@ -1161,9 +1176,9 @@ async fn shell(
                     }
                 }
                 Some(Command::OpenSftp(reply)) => {
-                    let handle = handle.clone();
+                    let (handle, endpoint) = (handle.clone(), endpoint.clone());
                     tokio::spawn(async move {
-                        let _ = reply.send(crate::sftp::Remote::open(handle).await);
+                        let _ = reply.send(crate::sftp::Remote::open(handle, endpoint).await);
                     });
                 }
                 Some(Command::OpenTunnel { port, reply }) => {
@@ -1192,7 +1207,12 @@ async fn shell(
 
 /// A connection without a shell (a Files Session): it serves SFTP channels and tunnels until
 /// it is closed or the server goes away.
-async fn without_shell(handle: &Arc<Handle<Client>>, proxy: &EventProxy, commands: &mut mpsc::UnboundedReceiver<Command>) -> Result<String> {
+async fn without_shell(
+    handle: &Arc<Handle<Client>>,
+    endpoint: &crate::sftp::Endpoint,
+    proxy: &EventProxy,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) -> Result<String> {
     proxy.send(SessionEvent::Status(Status::Connected));
     // Nothing reads from the connection here, so check now and then that it is still up.
     let mut check = tokio::time::interval(Duration::from_secs(1));
@@ -1200,9 +1220,9 @@ async fn without_shell(handle: &Arc<Handle<Client>>, proxy: &EventProxy, command
         tokio::select! {
             command = commands.recv() => match command {
                 Some(Command::OpenSftp(reply)) => {
-                    let handle = handle.clone();
+                    let (handle, endpoint) = (handle.clone(), endpoint.clone());
                     tokio::spawn(async move {
-                        let _ = reply.send(crate::sftp::Remote::open(handle).await);
+                        let _ = reply.send(crate::sftp::Remote::open(handle, endpoint).await);
                     });
                 }
                 Some(Command::OpenTunnel { port, reply }) => {

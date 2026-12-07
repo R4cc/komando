@@ -85,6 +85,7 @@ impl Harness {
             cursor_visible: true,
             current_match: &[],
             match_foreground: self.palette.foreground,
+            prediction: None,
         };
         layout_grid(&self.term, &self.text_system, &look, &mut self.cache);
     }

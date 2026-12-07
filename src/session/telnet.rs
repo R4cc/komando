@@ -351,6 +351,8 @@ async fn run(
     let mut output = Output::default();
     let mut buf = vec![0u8; 64 * 1024];
     let (mut data, mut reply) = (Vec::new(), Vec::new());
+    // Asked for while a write was held up: handled next, in order.
+    let mut queued = std::collections::VecDeque::new();
     let reason = loop {
         let sync_deadline = output.sync_deadline();
         tokio::select! {
@@ -369,12 +371,18 @@ async fn run(
                 }
                 Err(err) => return Err(dropped(err)),
             },
-            command = commands.recv() => match command {
+            command = async { match queued.pop_front() { Some(command) => Some(command), None => commands.recv().await } } => match command {
                 Some(Command::Input(bytes)) => {
                     if nvt.local_echo() {
                         output.feed(term, proxy, &crate::serial::SerialConfig::echo(&bytes));
                     }
-                    writer.write_all(&nvt.send(&bytes)).await.map_err(dropped)?;
+                    // A server that stops reading mustn't keep a closed tab's connection open.
+                    let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
+                    match super::unless_ended(writer.write_all(&nvt.send(&bytes)), &mut commands, &mut queued, ends).await {
+                        Ok(written) => written.map_err(dropped)?,
+                        Err(Some(Command::Replace)) => break REPLACED.to_string(),
+                        Err(_) => break CLOSED_BY_USER.to_string(),
+                    }
                 }
                 Some(Command::Resize(size)) => {
                     let bytes = nvt.resize(size.cols, size.rows);

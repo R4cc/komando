@@ -263,6 +263,13 @@ impl Workspace {
         }
     }
 
+    /// Where a Host's Remote Desktop connects: its address and port, and whether through SSH.
+    pub(super) fn desktop_endpoint(&self, host_id: &str, protocol: Protocol) -> Option<String> {
+        let host = self.library.host(host_id)?;
+        let remote = host.desktop(protocol)?;
+        Some(format!("{}:{}{}", host.address, remote.port, if remote.through_ssh { " via SSH" } else { "" }))
+    }
+
     fn remember_desktop_password(
         &mut self,
         host_id: &str,
@@ -276,7 +283,8 @@ impl Workspace {
             return self.save_desktop_password(host_id, protocol, user, password, cx);
         }
         let name = self.library.host(host_id).map(|h| h.name.clone()).unwrap_or_default();
-        self.pending.push(Pending::SaveDesktop { host_id: host_id.to_string(), protocol, user, password });
+        let endpoint = self.desktop_endpoint(host_id, protocol);
+        self.pending.push(Pending::SaveDesktop { host_id: host_id.to_string(), protocol, user, password, endpoint });
         self.show_unlock(format!("To remember the password for {name}'s remote desktop, Komando saves it in your vault."), window, cx);
     }
 
@@ -299,9 +307,13 @@ impl Workspace {
             None => format!("{} ({})", host.name, protocol.label()),
         };
         let credential = Credential { label, secret: Secret::Password { password: std::mem::take(&mut *password) } };
+        // Another account's password goes into a Credential of its own: replaced in place, a
+        // failed Library save would leave the old account with the new password.
+        let new_account = protocol == Protocol::Rdp && user.is_some() && user != remote.user;
         let (result, added) = match &remote.credential {
-            Some(id) => (vault.replace(id, credential).map(|_| id.clone()), false),
-            None => (vault.add(credential), true),
+            // One deleted from the Vault (with the Library not updated) gets a new one.
+            Some(id) if !new_account && vault.get(id).is_some() => (vault.replace(id, credential).map(|_| id.clone()), false),
+            _ => (vault.add(credential), true),
         };
         let credential_id = match result {
             Ok(id) => id,
@@ -319,7 +331,13 @@ impl Workspace {
             return self.show_toast("Password saved to the vault.", cx);
         }
         match self.save_library(&self.library) {
-            Ok(()) => self.show_toast("Password saved to the vault.", cx),
+            Ok(()) => {
+                // The old account's Credential, unless something else still uses it.
+                if let Some(old) = remote.credential.filter(|old| *old != credential_id) {
+                    self.forget_unused_credentials([old]);
+                }
+                self.show_toast("Password saved to the vault.", cx)
+            }
             Err(err) => {
                 self.library = before;
                 if added && let Some(vault) = self.vault.as_mut() {

@@ -175,7 +175,7 @@ impl Workspace {
             (tab, note)
         });
         let subtitle = match (editing, hosts.len()) {
-            (None, _) => "A group of hosts that belong together".to_string(),
+            (None, _) => "No hosts yet".to_string(),
             (Some(_), 0) => "Project with no hosts yet".to_string(),
             (Some(_), n) => format!("Project with {}", crate::ui::widgets::plural(n, "host")),
         };

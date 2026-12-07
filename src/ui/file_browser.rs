@@ -184,8 +184,11 @@ impl Render for DragGhost {
 pub struct FileBrowser {
     host_id: String,
     host_label: SharedString,
-    /// "user@address:port".
+    /// "user@address:port": as the Library had it when the browser opened, then as each
+    /// connection signed in.
     target: SharedString,
+    /// Where the last connection signed in.
+    signed_in_at: Option<sftp::Endpoint>,
     favorites: Entity<FavoriteStore>,
     transfers: Entity<Transfers>,
     conn: Conn,
@@ -296,6 +299,7 @@ impl FileBrowser {
             host_id,
             host_label,
             target,
+            signed_in_at: None,
             favorites,
             transfers,
             conn: Conn::Waiting("Waiting for the session to connect…".into()),
@@ -397,6 +401,9 @@ impl FileBrowser {
 
     /// Open SFTP on the Session's connection.
     pub fn connect(&mut self, sink: Option<InputSink>, cx: &mut Context<Self>) {
+        // A question asked about the connection before (replace, delete) mustn't be answered
+        // on this one.
+        self.dialog = None;
         self.connect_seq += 1;
         let seq = self.connect_seq;
         let Some(answer) = sink.and_then(|s| s.open_sftp()) else {
@@ -416,6 +423,15 @@ impl FileBrowser {
                 let ok = matches!(result, Ok(Ok(_)));
                 match result {
                     Ok(Ok(remote)) => {
+                        // Signed in somewhere else (the Host was edited): the folder and its
+                        // history were the other server's.
+                        if this.signed_in_at.as_ref().is_some_and(|at| *at != remote.endpoint) {
+                            this.forget_folder();
+                        }
+                        this.signed_in_at = Some(remote.endpoint.clone());
+                        if !remote.endpoint.at.is_empty() {
+                            this.target = remote.endpoint.at.clone().into();
+                        }
                         let start = this.cwd.clone().unwrap_or_else(|| remote.home.clone());
                         this.conn = Conn::Ready(Arc::new(remote));
                         this.load(start, History::Stay, cx);
@@ -431,8 +447,21 @@ impl FileBrowser {
         cx.notify();
     }
 
+    /// Forget the folder shown and the way there.
+    fn forget_folder(&mut self) {
+        self.cwd = None;
+        self.history.clear();
+        self.history_ix = 0;
+        self.entries.clear();
+        self.rows.clear();
+        self.selected.clear();
+        self.anchor = None;
+    }
+
     /// The Session's connection ended.
     pub fn disconnected(&mut self, cx: &mut Context<Self>) {
+        // Its question (replace, delete) was about this connection's files.
+        self.dialog = None;
         self.connect_seq += 1;
         self.conn = Conn::Waiting("The session is disconnected. Reconnect it to browse files.".into());
         self.loading = false;
@@ -910,9 +939,12 @@ impl FileBrowser {
         let Some(remote) = self.remote() else { return };
         let targets = paths.iter().map(|p| sftp::join(&dir, &upload_name(p))).collect();
         let task = taken_names(remote, targets);
+        let seq = self.connect_seq;
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {
+                // Looked up on a connection that has since gone: nothing to ask or start.
+                _ if this.connect_seq != seq => {}
                 Ok(existing) if existing.is_empty() => this.start_uploads(paths, dir, false, None, cx),
                 Ok(existing) => {
                     this.dialog = Some(Dialog::Conflict { uploads: paths, dir, existing });
@@ -945,12 +977,14 @@ impl FileBrowser {
         }
         let Some(remote) = self.remote() else { return };
         let task = sftp::spawn(async move { remote.list(&dir).await });
+        let seq = self.connect_seq;
         cx.spawn(async move |this, cx| {
             // Not listed: the names known to be taken still get free ones.
             if let Ok(Ok(listing)) = task.await {
                 taken.extend(listing.entries.into_iter().map(|e| e.name));
             }
-            let _ = this.update(cx, |this, cx| go(this, taken, cx));
+            // Listed on a connection that has since gone: nothing to start.
+            let _ = this.update(cx, |this, cx| if this.connect_seq == seq { go(this, taken, cx) });
         })
         .detach();
     }
@@ -1127,9 +1161,12 @@ impl FileBrowser {
             return;
         };
         let task = taken_names(remote, pairs.iter().map(|(_, to)| to.clone()).collect());
+        let seq = self.connect_seq;
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| match result {
+                // Looked up on a connection that has since gone: nothing to ask or start.
+                _ if this.connect_seq != seq => {}
                 Ok(existing) if existing.is_empty() => this.start_on_server(op.into(), on_server_items(pairs), false, cx),
                 Ok(existing) => {
                     this.dialog = Some(Dialog::CopyConflict { op, pairs, dest, existing });

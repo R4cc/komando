@@ -60,7 +60,7 @@ impl Step {
             Self::Import => "Coming from another SSH client? Import your hosts instead of typing them in again.",
             Self::Minimap => "All of a session's output in miniature, beside the terminal, so you can see where you are and jump anywhere.",
             Self::RemoteDesktop => "A host can have a graphical desktop as well as its terminal, opened right next to it.",
-            Self::More => "Smaller things that make everyday work faster.",
+            Self::More => "Shortcuts and features worth knowing.",
         }
     }
 }
@@ -263,7 +263,6 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(crate::ui::widgets::eyebrow(&format!("Welcome tour · {} of {count}", tour.step + 1), p.brand, p))
                     .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(step.title()))
                     .child(div().text_size(px(13.)).line_height(px(19.)).text_color(p.text_muted).child(step.subtitle())),
             );
@@ -764,17 +763,14 @@ impl Workspace {
     }
 
     fn tour_more(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        // Two columns of plain entries, spaced apart rather than boxed: 2 × 284 + 16 fills the
+        // 584px between the tour's side padding.
         let tip = |icon: &str, title: &str, keys: Option<&str>, about: &str| {
             div()
                 .w(px(284.))
                 .flex()
                 .items_start()
                 .gap(px(10.))
-                .p(px(12.))
-                .rounded(p.corner(10.))
-                .border_1()
-                .border_color(p.border)
-                .bg(p.surface)
                 .child(div().pt(px(1.)).child(icon_el(icon, 16., p.brand)))
                 .child(
                     div()
@@ -797,7 +793,8 @@ impl Workspace {
         let tips = div()
             .flex()
             .flex_wrap()
-            .gap(px(12.))
+            .gap_x(px(16.))
+            .gap_y(px(18.))
             .child(tip("search", "Quick connect", Some("Ctrl+Shift+K"), "Find any host or local shell by name, address, user or project. Ctrl+Enter opens another session."))
             .child(tip("plus", "Several sessions", Some("Ctrl+Shift+T"), "Ctrl+click a host, or click + beside its tabs, for another terminal on it. Each gets a tab at the top; right-click one to rename it."))
             .child(tip("list-tree", "Sidebar by keyboard", Some("Ctrl+Shift+H"), "Arrows move and fold, Enter connects, Ctrl+Enter opens another session, F2 renames, Shift+F10 opens the menu, Escape goes back."))
@@ -805,9 +802,7 @@ impl Workspace {
             .child(tip("columns-2", "Split view", None, "Drag a host or a tab onto the terminal to open it beside the session you're in."))
             .child(tip("highlighter", "Highlights", None, "Errors, warnings, addresses and more are colored in the output. Edit the rules in Settings → Highlight rules."))
             .child(tip("waypoints", "Jump hosts", None, "Reach hosts behind a bastion: add jump hosts in a host's or a project's form."))
-            .child(tip("terminal", "Startup commands", None, "Lines Komando types once the shell is ready, such as sudo -i, set per project or host."))
-            .child(tip("share-2", "Share a project", None, "Right-click a project and choose Share project… to hand its hosts to a colleague, without passwords."))
-            .child(tip("keyboard", "Settings", Some("Ctrl+,"), "Everything in this tour, and more. Replay the tour from Settings → About."));
+            .child(tip("terminal", "Startup commands", None, "Lines Komando types once the shell is ready, such as sudo -i, set per project or host."));
         div()
             .flex()
             .flex_col()

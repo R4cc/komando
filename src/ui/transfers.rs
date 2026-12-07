@@ -115,6 +115,9 @@ pub struct Transfer {
     pub is_dir: bool,
     /// The browser it was started from; asked again for its connection on retry.
     source: WeakEntity<FileBrowser>,
+    /// Where that connection signed in: a retry runs only on a connection to the same place,
+    /// not on one to a Host edited since.
+    destination: sftp::Endpoint,
     download_retry: Arc<DownloadRetry>,
     progress: Arc<Progress>,
     pub state: State,
@@ -509,6 +512,7 @@ impl Transfers {
                 host,
                 is_dir,
                 source,
+                destination: remote.endpoint.clone(),
                 download_retry: Arc::default(),
                 progress: Arc::default(),
                 state: State::Active,
@@ -557,6 +561,7 @@ impl Transfers {
                 host: host.clone(),
                 is_dir,
                 source: source.clone(),
+                destination: remote.endpoint.clone(),
                 progress,
                 state: State::Active,
                 seen: false,
@@ -795,6 +800,24 @@ impl Transfers {
         }
         let browser = t.source.upgrade();
         if let Some(remote) = browser.as_ref().and_then(|b| b.read(cx).remote()).filter(|r| r.is_connected()) {
+            // Signed in somewhere else since (the Host was edited): not where this started.
+            if remote.endpoint.route != t.destination.route {
+                t.retry = None;
+                t.seen = self.open;
+                t.state = State::Failed {
+                    at: Local::now(),
+                    error: OpError::new(
+                        ErrorKind::Connection,
+                        format!(
+                            "{} now connects to {}, not {} where this started. Start it again there to retry.",
+                            t.host, remote.endpoint.route, t.destination.route
+                        ),
+                    ),
+                };
+                cx.emit(TransfersChanged);
+                cx.notify();
+                return;
+            }
             self.run(id, remote, cx);
             return;
         }

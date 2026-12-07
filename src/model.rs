@@ -1128,6 +1128,11 @@ impl Library {
         save_toml(dir, Self::FILE, Self::VERSION, self)
     }
 
+    /// [`Library::save`], giving the [`file_revision`] of what it wrote.
+    pub fn save_revision(&self, dir: &Path) -> Result<u64> {
+        save_toml_revision(dir, Self::FILE, Self::VERSION, self)
+    }
+
     /// Local Shells outside any Project, hidden ones included.
     pub fn standalone_shells(&self) -> Vec<LocalShell> {
         self.shells.clone().unwrap_or_else(default_shells)
@@ -1546,6 +1551,8 @@ pub struct Settings {
     pub windows_selection: bool,
     /// macOS: Option is the terminal's Meta key instead of typing characters.
     pub option_as_meta: bool,
+    /// Draw what is typed in SSH and Telnet Sessions before the server echoes it.
+    pub predictive_echo: PredictiveEcho,
     pub cursor_shape: TerminalCursor,
     pub cursor_blink: bool,
     /// Show the command rail: a mark at the terminal's left edge for each line entered.
@@ -1690,6 +1697,18 @@ pub enum LinkClick {
     Click,
 }
 
+/// Predictive Echo: what is typed in an SSH or Telnet Session shows at once, dimmed, before the
+/// server echoes it (docs/adr/0024-predictive-echo.md).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PredictiveEcho {
+    Off,
+    /// While the echo takes 30 ms or more.
+    #[default]
+    Auto,
+    Always,
+}
+
 /// Characters that end a word when double-clicking, besides tabs (see `Pointer::word_separators`).
 pub const DEFAULT_WORD_SEPARATORS: &str = ",│`|:\"' ()[]{}<>";
 
@@ -1776,6 +1795,7 @@ impl Default for Settings {
             pointer: Pointer::default(),
             windows_selection: false,
             option_as_meta: false,
+            predictive_echo: PredictiveEcho::Auto,
             cursor_shape: TerminalCursor::Line,
             cursor_blink: true,
             command_rail: true,
@@ -1933,6 +1953,14 @@ impl OpenTabs {
         save_toml(dir, Self::FILE, Self::VERSION, self)
     }
 
+    /// Whether a later Komando wrote the tabs file: then it is neither saved over nor removed.
+    /// Only looks; a file that can't be read is left for [`OpenTabs::load`] to deal with.
+    pub fn written_by_newer(dir: &Path) -> bool {
+        fs::read_to_string(dir.join(Self::FILE))
+            .ok()
+            .is_some_and(|text| matches!(parse_toml::<Self>(&text, Self::VERSION), Ok(Versioned::Newer { .. })))
+    }
+
     /// Forget the tabs, when Restore tabs on start is switched off.
     pub fn clear(dir: &Path) -> Result<()> {
         Ok(ignore_not_found(fs::remove_file(dir.join(Self::FILE)))?)
@@ -2033,6 +2061,102 @@ pub fn rename_with_retries(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// What a data file holds, as a fingerprint: another Komando window saving it changes it.
+/// `None` when there is no file (or it can't be read).
+pub fn file_revision(path: &Path) -> Option<u64> {
+    fs::read(path).ok().map(|bytes| bytes_revision(&bytes))
+}
+
+fn bytes_revision(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Run `f` holding the lock that Komando windows take on the data file at `path` (beside it,
+/// as `<file>.lock`): another window's check and write can't come between this one's.
+pub fn with_file_lock<T>(path: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    let lock = path.with_file_name(name);
+    if let Some(dir) = lock.parent() {
+        create_private_dir(dir)?;
+    }
+    let file = private_file_options().write(true).create(true).truncate(false).open(&lock).with_context(|| format!("opening {}", lock.display()))?;
+    file.lock().with_context(|| format!("locking {}", lock.display()))?;
+    // Unlocked when `file` closes, also on a panic.
+    f()
+}
+
+/// Rename `from` to `to` only if nothing is at `to`: otherwise it fails with
+/// `ErrorKind::AlreadyExists` and leaves both alone. Unlike checking first, something put at
+/// `to` in the meantime is never replaced. Retries as [`rename_with_retries`] does on Windows.
+pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match rename_no_replace_once(from, to) {
+            Err(err) if cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33)) && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    let (cfrom, cto) = (c(from)?, c(to)?);
+    // SAFETY: both are valid NUL-terminated paths that outlive the call.
+    #[cfg(target_os = "linux")]
+    let done = unsafe { libc::renameat2(libc::AT_FDCWD, cfrom.as_ptr(), libc::AT_FDCWD, cto.as_ptr(), libc::RENAME_NOREPLACE) };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(cfrom.as_ptr(), cto.as_ptr(), libc::RENAME_EXCL) };
+    if done == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        // A filesystem (or kernel) that can't do it atomically: the next best thing.
+        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => rename_after_check(from, to),
+        _ => Err(err),
+    }
+}
+
+#[cfg(windows)]
+fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+    use windows::core::PCWSTR;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (wfrom, wto) = (wide(from), wide(to));
+    // Without MOVEFILE_REPLACE_EXISTING, which std's rename passes, it fails on an existing `to`.
+    // SAFETY: both are valid NUL-terminated wide strings that outlive the call.
+    match unsafe { MoveFileExW(PCWSTR(wfrom.as_ptr()), PCWSTR(wto.as_ptr()), MOVE_FILE_FLAGS(0)) } {
+        Ok(()) => Ok(()),
+        // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS.
+        Err(err) if matches!(err.code().0 as u32 & 0xFFFF, 80 | 183) => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(err) => Err(std::io::Error::from_raw_os_error((err.code().0 as u32 & 0xFFFF) as i32)),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_after_check(from, to)
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn rename_after_check(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
+}
+
 /// The outcome of removing something, where one that was already gone counts as removed.
 pub fn ignore_not_found(removed: std::io::Result<()>) -> std::io::Result<()> {
     match removed {
@@ -2128,9 +2252,15 @@ pub type DataVersion = u32;
 /// Save `value` as the TOML file `file` in Komando's private folder `dir`, creating the folder
 /// when it is missing. `version` comes first in the file (see [`DataVersion`]).
 pub(crate) fn save_toml(dir: &Path, file: &str, version: DataVersion, value: &impl Serialize) -> Result<()> {
+    save_toml_revision(dir, file, version, value).map(|_| ())
+}
+
+/// [`save_toml`], giving the [`file_revision`] of what it wrote.
+pub(crate) fn save_toml_revision(dir: &Path, file: &str, version: DataVersion, value: &impl Serialize) -> Result<u64> {
     create_private_dir(dir)?;
     let text = format!("version = {version}\n\n{}", toml::to_string_pretty(value)?);
-    write_atomic(&dir.join(file), text.as_bytes())
+    write_atomic(&dir.join(file), text.as_bytes())?;
+    Ok(bytes_revision(text.as_bytes()))
 }
 
 /// What a data file holds, by its version.
@@ -2306,6 +2436,39 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Restore tabs switched on or off leaves alone a tabs file a later Komando wrote.
+    #[test]
+    fn a_tabs_file_from_a_newer_komando_is_recognized() {
+        let dir = std::env::temp_dir().join(format!("komando-newer-tabs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!super::OpenTabs::written_by_newer(&dir), "no file");
+        super::OpenTabs::default().save(&dir).unwrap();
+        assert!(!super::OpenTabs::written_by_newer(&dir), "this version's");
+        std::fs::write(dir.join(super::OpenTabs::FILE), format!("version = {}\n", super::OpenTabs::VERSION + 1)).unwrap();
+        assert!(super::OpenTabs::written_by_newer(&dir));
+        std::fs::write(dir.join(super::OpenTabs::FILE), "not [ TOML").unwrap();
+        assert!(!super::OpenTabs::written_by_newer(&dir), "unreadable is for load to handle");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Never over a file that is there: a download finishing must not replace one that
+    /// appeared after its name was picked.
+    #[test]
+    fn renaming_without_replacing() {
+        let dir = std::env::temp_dir().join(format!("komando-no-replace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("download.part"), dir.join("download"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "theirs").unwrap();
+        assert_eq!(super::rename_no_replace(&from, &to).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "theirs");
+        std::fs::remove_file(&to).unwrap();
+        super::rename_no_replace(&from, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        assert!(!from.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(unix)]
     fn mode(path: &std::path::Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;

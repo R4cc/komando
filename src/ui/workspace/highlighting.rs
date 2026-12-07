@@ -101,13 +101,19 @@ impl Workspace {
         cx.refresh_windows();
     }
 
-    pub(super) fn save_highlights(&mut self, cx: &mut Context<Self>) {
-        if let Some(held) = &self.highlights_read_only {
+    /// Save the highlights and apply them; `false` (the user told why) if they weren't saved.
+    pub(super) fn save_highlights(&mut self, cx: &mut Context<Self>) -> bool {
+        let saved = if let Some(held) = &self.highlights_read_only {
             self.show_toast(format!("Highlights aren't saved: {} {}. {}.", highlight::FILE, held.why(), held.remedy()), cx);
+            false
         } else if let Err(err) = highlight::save(&self.data_dir, &self.highlights) {
             self.show_toast(format!("Couldn't save highlights: {err:#}"), cx);
-        }
+            false
+        } else {
+            true
+        };
         self.apply_highlights(cx);
+        saved
     }
 
     pub(super) fn active_rule_count(&self) -> usize {
@@ -209,7 +215,10 @@ impl Workspace {
                 }
                 let rules: usize = imported.iter().map(|s| s.keywords.len()).sum();
                 let (added, replaced) = highlight::merge(&mut this.highlights, imported);
-                this.save_highlights(cx);
+                // Its toast says why; one saying they were imported would hide it.
+                if !this.save_highlights(cx) {
+                    return;
+                }
                 let plural = crate::ui::widgets::plural;
                 let mut message = format!("Imported {}, {}", plural(added + replaced, "set"), plural(rules, "rule"));
                 if replaced > 0 {

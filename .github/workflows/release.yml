@@ -167,6 +167,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $v = $env:VERSION
+          # A signed file isn't replaced: its signature would no longer match it (see
+          # packaging/sign-release.sh). Delete the .minisig files first to rebuild it.
+          $assets = gh release view $env:TAG --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't list the files on $env:TAG to check for signatures" }
+          foreach ($file in "Komando-$v-x64.msi", "Komando-$v-x64.exe") {
+            if ($assets -contains "$file.minisig") { throw "$file is already signed on $env:TAG; delete its .minisig to rebuild it" }
+          }
           gh release upload $env:TAG "Komando-$v-x64.msi" "Komando-$v-x64.exe" --clobber
 
       - name: Save build timings
@@ -224,7 +231,16 @@ jobs:
       - name: Attach to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "Komando-$VERSION-linux-x86_64.tar.gz" --clobber
+        run: |
+          # A signed file isn't replaced: its signature would no longer match it (see
+          # packaging/sign-release.sh). Delete the .minisig file first to rebuild it.
+          # A failed lookup stops here rather than look like "not signed".
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qxF "Komando-$VERSION-linux-x86_64.tar.gz.minisig" <<<"$assets"; then
+            echo "::error::Komando-$VERSION-linux-x86_64.tar.gz is already signed on $TAG; delete its .minisig to rebuild it"
+            exit 1
+          fi
+          gh release upload "$TAG" "Komando-$VERSION-linux-x86_64.tar.gz" --clobber
 
       - name: Save build timings
         if: always()
@@ -298,7 +314,16 @@ jobs:
       - name: Attach to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "Komando-$VERSION-macos-arm64.dmg" --clobber
+        run: |
+          # A signed file isn't replaced: its signature would no longer match it (see
+          # packaging/sign-release.sh). Delete the .minisig file first to rebuild it.
+          # A failed lookup stops here rather than look like "not signed".
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qxF "Komando-$VERSION-macos-arm64.dmg.minisig" <<<"$assets"; then
+            echo "::error::Komando-$VERSION-macos-arm64.dmg is already signed on $TAG; delete its .minisig to rebuild it"
+            exit 1
+          fi
+          gh release upload "$TAG" "Komando-$VERSION-macos-arm64.dmg" --clobber
 
       - name: Save build timings
         if: always()

@@ -35,18 +35,22 @@ impl TerminalView {
                     self.schedule_startup(STARTUP_QUIET, window, cx);
                 }
                 self.search_output(cx);
+                self.check_predictions(cx);
                 cx.notify();
             }
             SessionEvent::Title(title) => {
                 // An empty title is a reset (vim restores the title it found on exit).
                 let title = if title.is_empty() { self.base_title.clone() } else { title.into() };
                 if title != self.title {
+                    self.predictor.set_title(&title);
                     self.title = title;
                     cx.emit(TerminalEvent::Changed);
                 }
             }
             SessionEvent::Status(status) => {
                 if self.status != status {
+                    // A new connection starts a new shell: guesses for the old one go.
+                    self.predictor.reset();
                     if status != Status::Connected {
                         self.latency.clear();
                     }
@@ -323,12 +327,73 @@ impl TerminalView {
         true
     }
 
+    /// Send input that isn't typing the predictor can guess: a paste, a command typed for the
+    /// user, a mouse click reported to the program. Typing goes through [`Self::write_typed`].
     pub(super) fn write(&mut self, bytes: Vec<u8>) {
+        if self.sink.is_some() && self.predictor.is_on() {
+            self.predictor.unpredicted(&*self.term.lock(), Instant::now());
+        }
+        self.send_input(bytes);
+    }
+
+    /// Send typed keys, drawn at once if Predictive Echo guesses them.
+    pub(super) fn write_typed(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if self.sink.is_some() && self.predictor.is_on() {
+            self.predictor.typed(&*self.term.lock(), &bytes, Instant::now());
+            self.schedule_prediction_check(cx);
+        }
+        self.send_input(bytes);
+    }
+
+    /// Send what the terminal reports on its own (focus changes), which the shell doesn't echo.
+    pub(super) fn write_report(&mut self, bytes: Vec<u8>) {
+        self.send_input(bytes);
+    }
+
+    fn send_input(&mut self, bytes: Vec<u8>) {
         self.reset_cursor();
         if let Some(sink) = &self.sink {
             self.activity.input(Instant::now());
             sink.write(bytes);
         }
+    }
+
+    /// Whether this terminal draws typing before the server echoes it.
+    pub fn set_predictive_echo(&mut self, mode: crate::model::PredictiveEcho) {
+        self.predictor.set_mode(mode);
+        if !self.predictor.is_on() {
+            self.prediction_check = None;
+        }
+    }
+
+    /// Compare what the server shows with the guesses, and check again by the next deadline.
+    fn check_predictions(&mut self, cx: &mut Context<Self>) {
+        if !self.predictor.is_on() || self.predictor.is_idle() {
+            return;
+        }
+        self.predictor.check(&*self.term.lock(), Instant::now());
+        self.schedule_prediction_check(cx);
+    }
+
+    /// Have `check_predictions` run at the predictor's next deadline, unless a check is already
+    /// due by then.
+    fn schedule_prediction_check(&mut self, cx: &mut Context<Self>) {
+        let Some(deadline) = self.predictor.deadline() else {
+            self.prediction_check = None;
+            return;
+        };
+        if self.prediction_check.as_ref().is_some_and(|(due, _)| *due <= deadline) {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(deadline.saturating_duration_since(Instant::now())).await;
+            let _ = this.update(cx, |this, cx| {
+                this.prediction_check = None;
+                this.check_predictions(cx);
+                cx.notify();
+            });
+        });
+        self.prediction_check = Some((deadline, task));
     }
 
     /// Output arrived: note it, and keep `busy` up to date until the output settles.

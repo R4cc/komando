@@ -90,7 +90,7 @@ impl TerminalView {
             if ks.key == "enter" && self.startup.paused {
                 self.startup.paused = false;
             }
-            self.write(bytes);
+            self.write_typed(bytes, cx);
             cx.stop_propagation();
             cx.notify();
         }
@@ -104,7 +104,7 @@ impl TerminalView {
         }
         self.scroll_to_bottom();
         self.term.lock().selection = None;
-        self.write(text.as_bytes().to_vec());
+        self.write_typed(text.as_bytes().to_vec(), cx);
         cx.notify();
     }
 

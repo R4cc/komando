@@ -125,6 +125,12 @@ entered on, kept on this PC per Host for as long as the Host exists. Unlike the 
 history it holds only what was typed in Komando, whoever else uses the server.
 _Avoid_: Log, audit log, shell history
 
+**Predictive Echo**:
+What is typed in an SSH or Telnet Session drawn at once, dimmed, before the server's echo comes
+back, and replaced by the echo when it does. It is drawn over the terminal and never becomes part
+of its Scrollback.
+_Avoid_: Local echo (that is a Serial Session's own echo of what is typed), typeahead
+
 **Split View**:
 Two Sessions shown side by side, made by dragging a sidebar item or a Tab onto a half of the
 terminal area. The divider between them sets how much room each gets. It comes back when either of its

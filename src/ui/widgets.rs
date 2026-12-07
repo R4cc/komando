@@ -875,12 +875,7 @@ pub fn focus_outline(s: gpui::StyleRefinement, color: Hsla) -> gpui::StyleRefine
 
 /// Small uppercase section label. Copy stays in natural case; it is uppercased here.
 pub fn section_label(text: &str, p: AppPalette) -> impl IntoElement {
-    eyebrow(text, p.text_faint, p)
-}
-
-/// [`section_label`] in another color: the small uppercase line over a dialog's title.
-pub fn eyebrow(text: &str, color: Hsla, p: AppPalette) -> gpui::Div {
-    tracked(&text.to_uppercase(), 10.5, FontWeight::SEMIBOLD, 0.6, color, p.font_family)
+    tracked(&text.to_uppercase(), 10.5, FontWeight::SEMIBOLD, 0.6, p.text_faint, p.font_family)
 }
 
 /// Width of the logo per pixel of height.

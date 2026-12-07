@@ -52,6 +52,7 @@ mod events;
 mod grid;
 mod input;
 mod mouse;
+mod predict;
 mod rich_copy;
 mod search;
 mod selection;
@@ -285,6 +286,12 @@ pub struct TerminalView {
     pub windows_selection: bool,
     /// macOS: Option is Meta (ESC + key) rather than typing the layout's characters.
     pub option_as_meta: bool,
+    /// Predictive Echo: typing drawn before the server echoes it (see `predict`). Set with
+    /// [`Self::set_predictive_echo`]; off unless the workspace turns it on for the Session.
+    predictor: predict::Predictor,
+    /// When the predictor must look at the screen again if no output comes first, and the
+    /// timer that does.
+    prediction_check: Option<(Instant, Task<()>)>,
     keyboard_selection: selection::KeyboardSelection,
     cursor_epoch: Instant,
     cursor_timer: Option<Task<()>>,
@@ -495,7 +502,7 @@ impl EntityInputHandler for TerminalView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (col, row) = cursor_cell(&*self.term.lock())?;
+        let (col, row) = cursor_cell(&*self.term.lock(), self.predictor.overlay().as_ref())?;
         let (cw, ch) = self.cell.get();
         let origin = point(element_bounds.left() + px(cw * col as f32), element_bounds.top() + px(ch * row as f32));
         Some(Bounds::new(origin, size(px(cw), px(ch))))
@@ -516,8 +523,12 @@ impl EntityInputHandler for TerminalView {
 }
 
 /// The viewport cell (column, row) the cursor is in, when it is on screen.
-fn cursor_cell<T>(term: &Term<T>) -> Option<(usize, usize)> {
-    let cursor = term.grid().cursor.point;
+fn cursor_cell<T>(term: &Term<T>, prediction: Option<&predict::Overlay>) -> Option<(usize, usize)> {
+    let mut cursor = term.grid().cursor.point;
+    // Where typing shows it, ahead of the server's echo.
+    if let Some(prediction) = prediction {
+        cursor = GridPoint::new(prediction.line, Column(prediction.cursor));
+    }
     let row = cursor.line.0 + term.grid().display_offset() as i32;
     (0..term.screen_lines() as i32).contains(&row).then_some((cursor.column.0, row as usize))
 }
@@ -593,6 +604,8 @@ impl TerminalView {
             highlight: true,
             windows_selection: false,
             option_as_meta: false,
+            predictor: predict::Predictor::default(),
+            prediction_check: None,
             keyboard_selection: Default::default(),
             cursor_epoch: Instant::now(),
             cursor_timer: None,
@@ -921,6 +934,7 @@ impl Render for TerminalView {
         let grid_cache = self.grid_cache.clone();
         let paint_cache = self.grid_cache.clone();
         let marked = self.marked.clone();
+        let prediction = self.predictor.overlay();
         let input_view = cx.entity();
         let input_focus = self.focus.clone();
         let highlighter = self.highlighter(cx);
@@ -1081,6 +1095,7 @@ impl Render for TerminalView {
                     cursor_visible,
                     current_match: &current_match,
                     match_foreground: search_colors.current_text,
+                    prediction: prediction.as_ref(),
                 };
                 layout_grid(&term, &*text_system, &look, &mut grid_cache.borrow_mut());
                 // Search matches: over the cells' backgrounds and the selection, under the text.
@@ -1100,7 +1115,7 @@ impl Render for TerminalView {
                 }
                 // The IME's composition sits at the cursor, underlined, until it is committed.
                 if let Some(text) = marked.filter(|text| !text.contains('\n'))
-                    && let Some((col, row)) = cursor_cell(&*term.lock())
+                    && let Some((col, row)) = cursor_cell(&*term.lock(), prediction.as_ref())
                 {
                     let fg = rgb_to_hsla(palette.foreground);
                     let run = TextRun {

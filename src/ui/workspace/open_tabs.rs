@@ -26,6 +26,11 @@ impl Workspace {
             && let Err(err) = now.save(&self.data_dir)
         {
             log::warn!("Could not remember the open tabs: {err:#}");
+            // Not written: the next change to the tabs tries again.
+            if let Some(memory) = &mut self.tab_memory {
+                memory.revision = Some(revision);
+            }
+            return;
         }
         self.tab_memory = Some(TabMemory { written: now, revision: Some(revision) });
     }
@@ -34,7 +39,17 @@ impl Workspace {
     pub(super) fn set_restore_tabs(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.restore_tabs = on;
         self.save_settings(cx);
-        if on {
+        // Not looked at at start when the switch was off then.
+        if !self.tabs_held && OpenTabs::written_by_newer(&self.data_dir) {
+            self.tabs_held = true;
+            self.show_toast(
+                "A newer version of Komando saved your open tabs, so they won't be remembered here. Update Komando to remember them again.".to_string(),
+                cx,
+            );
+        }
+        if self.tabs_held {
+            // Still the only copy of what it holds.
+        } else if on {
             // Differs from any real set of tabs, so the next frame writes them.
             self.tab_memory = Some(TabMemory { written: OpenTabs { tabs: vec![], active: Some(usize::MAX) }, revision: None });
         } else {
@@ -55,6 +70,7 @@ impl Workspace {
             // Still the only copy of what it holds: don't save over it this run.
             if unreadable.in_place.is_some() {
                 self.tab_memory = None;
+                self.tabs_held = true;
                 return;
             }
         }

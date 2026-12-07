@@ -248,26 +248,31 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Delete a Credential from the Vault, then everything that pointed at it.
+    /// Delete a Credential: first what points at it, then the Credential itself. The other way
+    /// round, a Library that couldn't be saved would keep pointing at a Credential that is
+    /// gone, and saving a new password for those Hosts would fail.
     pub(super) fn delete_credential(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(vault) = self.vault.as_mut() else {
+        if self.vault.is_none() {
             self.show_toast("The vault was locked, so nothing was deleted.", cx);
             return;
-        };
-        if let Err(err) = vault.remove(id) {
-            self.show_toast(format!("Couldn't delete: {err:#}"), cx);
-            return;
         }
-        self.vault_revealed.remove(id);
         let mut library = self.library.clone();
         if library.forget_credential(id) {
-            // The Credential is gone either way; a host still pointing at it just asks.
             if let Err(err) = self.save_library(&library) {
-                self.show_toast(format!("Deleted, but your hosts couldn't be updated: {err:#}"), cx);
+                self.show_toast(format!("Couldn't delete: your hosts couldn't be updated: {err:#}"), cx);
                 return;
             }
             self.library = library;
         }
+        // Nothing uses it any more, so a Credential left behind is only an unused one.
+        if let Some(vault) = self.vault.as_mut()
+            && let Err(err) = vault.remove(id)
+        {
+            self.show_toast(format!("Couldn't delete: {err:#}"), cx);
+            cx.notify();
+            return;
+        }
+        self.vault_revealed.remove(id);
         self.show_toast("Deleted from the vault.", cx);
         cx.notify();
     }

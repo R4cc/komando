@@ -145,6 +145,7 @@ impl Workspace {
         let highlight = self.highlights_item(&item);
         let windows_selection = self.settings.windows_selection;
         let option_as_meta = self.settings.option_as_meta;
+        let predictive_echo = if kind.predicts_typing() { self.settings.predictive_echo } else { crate::model::PredictiveEcho::Off };
         let cursor_shape = self.settings.cursor_shape;
         let cursor_blink = self.settings.cursor_blink;
         let command_rail = self.settings.command_rail;
@@ -171,6 +172,7 @@ impl Workspace {
                 view.highlight = highlight;
                 view.windows_selection = windows_selection;
                 view.option_as_meta = option_as_meta;
+                view.set_predictive_echo(predictive_echo);
                 view.set_cursor(cursor_shape, cursor_blink);
                 view.command_rail = command_rail;
                 view.command_history = command_history;
@@ -663,14 +665,7 @@ impl Workspace {
     fn add_browser(&mut self, id: usize, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.sessions.get(id) else { return };
         let ftp = matches!(entry.kind(), SessionKind::Ftp { .. });
-        let (label, target) = match entry.project_id().and_then(|p| self.library.resolve(p, host_id)) {
-            Some(r) if ftp => (r.name.clone(), self.ftp_target(host_id)),
-            Some(r) => {
-                let user = r.user.clone().map(|u| format!("{u}@")).unwrap_or_default();
-                (r.name.clone(), format!("{user}{}:{}", r.address, r.port))
-            }
-            None => (entry.label().to_string(), String::new()),
-        };
+        let Some((label, target)) = self.browser_target(id) else { return };
         // "Terminal here" goes to an SSH terminal's shell, whose folders an FTP server's
         // needn't match.
         let terminal = !ftp && self.library.host(host_id).is_some_and(|h| h.offers(Protocol::Ssh));
@@ -1120,7 +1115,7 @@ impl Workspace {
             },
             Question::CloseDesktopByKey => Overlay::Confirm {
                 title: format!("Close {name}?"),
-                body: "Ctrl+Shift+W is Komando's shortcut for closing a session, so programs on the remote desktop don't receive it. Closing ends the remote desktop session.".into(),
+                body: "Closing ends the remote desktop session.".into(),
                 action: ConfirmAction::Close(id),
             },
         });
@@ -1343,6 +1338,22 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// The name and "user@address:port" a Files or FTP Session's browser shows, as the
+    /// Library has them now (once connected, the browser shows where it signed in).
+    pub(super) fn browser_target(&self, id: usize) -> Option<(String, String)> {
+        let entry = self.sessions.get(id)?;
+        let host_id = entry.kind().host_id()?;
+        let ftp = matches!(entry.kind(), SessionKind::Ftp { .. });
+        Some(match entry.project_id().and_then(|p| self.library.resolve(p, host_id)) {
+            Some(r) if ftp => (r.name.clone(), self.ftp_target(host_id)),
+            Some(r) => {
+                let user = r.user.clone().map(|u| format!("{u}@")).unwrap_or_default();
+                (r.name.clone(), format!("{user}{}:{}", r.address, r.port))
+            }
+            None => (entry.label().to_string(), String::new()),
+        })
+    }
+
     /// "alice@nas.local:21", or without the user when it is asked: where an FTP Session
     /// connects.
     pub(super) fn ftp_target(&self, host_id: &str) -> String {

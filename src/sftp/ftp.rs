@@ -31,7 +31,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use zeroize::Zeroizing;
 
 use super::{
-    Access, Allowed, DownloadMetadata, DownloadState, Entry, ErrorKind, Kind, Listing, OpError, PARTIAL_SUFFIX, Progress,
+    Access, Allowed, DownloadMetadata, DownloadState, Entry, ErrorKind, Kind, Listing, OpError, Progress,
     Revision, S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
     all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, is_within, join, join_rel,
     local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, unread_error, walk_download_dirs,
@@ -171,7 +171,11 @@ pub async fn sign_in(stream: &mut Stream, login: &Login, features: &Features) ->
         .await
         .map_err(|err| Refusal::Other(format!("The server refused binary transfers: {}", describe(&err))))?;
     if features.utf8 {
-        let _ = timed(stream.opts("UTF8", Some("ON"))).await;
+        // Refused is fine (names stay as they are); a reply that never came could still arrive
+        // and be read as the next command's, so that connection isn't used.
+        if let Err(err @ FtpError::ConnectionError(_)) = timed(stream.opts("UTF8", Some("ON"))).await {
+            return Err(Refusal::Unreachable(format!("The connection dropped while setting it up: {}", describe(&err))));
+        }
     }
     Ok(())
 }
@@ -186,11 +190,17 @@ pub struct Features {
 }
 
 impl Features {
-    /// Ask the server. One that doesn't know FEAT can do none of it.
-    pub async fn ask(stream: &mut Stream) -> Self {
-        let Ok(features) = timed(stream.feat()).await else { return Self::default() };
+    /// Ask the server. One that doesn't know FEAT can do none of it. `Err` when no answer
+    /// came: one could still arrive and be read as the next command's, so `stream` mustn't be
+    /// used again.
+    pub async fn ask(stream: &mut Stream) -> Result<Self, FtpError> {
+        let features = match timed(stream.feat()).await {
+            Ok(features) => features,
+            Err(err @ FtpError::ConnectionError(_)) => return Err(err),
+            Err(_) => return Ok(Self::default()),
+        };
         let has = |name: &str| features.keys().any(|key| key.trim().eq_ignore_ascii_case(name));
-        Self { mlsd: has("MLST"), utf8: has("UTF8") }
+        Ok(Self { mlsd: has("MLST"), utf8: has("UTF8") })
     }
 }
 
@@ -317,22 +327,42 @@ struct Raw {
     access: Access,
 }
 
+/// Takes a connection off `Ftp::open` when dropped, unless forgotten.
+struct Uncount<'a>(&'a AtomicUsize);
+
+impl Drop for Uncount<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl Ftp {
     /// The server signed in to on `stream`, which becomes its first connection.
     pub async fn new(server: Server, login: Login, features: Features, mut stream: Stream) -> Self {
-        let home = timed(stream.pwd()).await.ok().filter(|home| home.starts_with('/')).unwrap_or_else(|| "/".into());
+        let pwd = timed(stream.pwd()).await;
+        // No answer: one could still arrive and be read as the next command's, so the pool
+        // opens a fresh connection instead.
+        let usable = !matches!(pwd, Err(FtpError::ConnectionError(_)));
+        let home = pwd.ok().filter(|home| home.starts_with('/')).unwrap_or_else(|| "/".into());
+        let idle: Vec<Idle> = usable.then(|| Idle { stream, since: Instant::now() }).into_iter().collect();
         Self {
             server,
             login,
             features,
             home,
-            idle: Mutex::new(vec![Idle { stream, since: Instant::now() }]),
+            open: AtomicUsize::new(idle.len()),
+            idle: Mutex::new(idle),
             permits: tokio::sync::Semaphore::new(MAX_CONNECTIONS),
-            open: AtomicUsize::new(1),
             dash_a: AtomicU8::new(DASH_A_UNKNOWN),
             pasv_downloads: AtomicBool::new(false),
             uploading: Mutex::default(),
         }
+    }
+
+    /// Where it signed in: "user@address:port".
+    pub fn endpoint(&self) -> super::Endpoint {
+        let at = format!("{}@{}", self.login.user, self.server.at());
+        super::Endpoint { route: format!("{at}{}", if self.server.tls.is_some() { " (FTPS)" } else { " (FTP)" }), at }
     }
 
     /// A connection: an idle one that still answers, or a new one.
@@ -342,11 +372,14 @@ impl Ftp {
             loop {
                 let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
                 let Some(Idle { mut stream, since }) = idle else { break };
+                // Uncounted if it goes: the server closed it, or the probe was canceled and
+                // dropped it.
+                let counted = Uncount(&self.open);
                 if since.elapsed() < STALE_AFTER || timed(stream.noop()).await.is_ok() {
+                    std::mem::forget(counted);
                     return Ok(Conn { ftp: self, stream: Some(stream), keep: false, _permit: permit });
                 }
-                // The server closed it.
-                self.open.fetch_sub(1, Ordering::Relaxed);
+                drop(counted);
             }
             match self.open_conn().await {
                 Ok(stream) => {
@@ -892,7 +925,9 @@ impl Ftp {
             .await
             .map_err(|err| OpError::new(ErrorKind::Other, format!("Stopped unexpectedly: {err}")))??;
         progress.total.store(plan.iter().map(|(_, size)| size.unwrap_or(0)).sum(), Ordering::Relaxed);
-        let partial = join(remote_dir, &format!(".{name}{PARTIAL_SUFFIX}"));
+        // Its own partial: another window's or tab's upload of the same name (which this
+        // connection's claim doesn't see) writes to another.
+        let partial = copy_partial_path(&target, &crate::model::new_id());
         let existing = {
             let mut c = self.conn().await?;
             let existing = self.stat_on(&mut c, &target).await?;
@@ -904,10 +939,6 @@ impl Ftp {
             }
             existing
         };
-        // Left over from an upload that was interrupted (no upload here is using it: claimed).
-        if self.exists(&partial).await? {
-            self.remove(&partial).await?;
-        }
         let remote_of = |rel: &str| if rel.is_empty() { partial.clone() } else { join(&partial, rel) };
         let result = async {
             // Folders first, parents before what is in them, then the files.
@@ -942,6 +973,11 @@ impl Ftp {
             progress.check()?;
             if existing.is_none() {
                 let mut c = self.conn().await?;
+                // Most servers' RNTO replaces what is there: something put there meanwhile
+                // (from another window) is kept unless replacing was asked for.
+                if !replace && self.stat_on(&mut c, &target).await?.is_some() {
+                    return Err(OpError::new(ErrorKind::Exists, format!("\"{name}\" already exists in {remote_dir}")));
+                }
                 Self::rename_on(&mut c, &partial, &target).await.map_err(|err| err.at(&target))?;
                 return Ok(target.clone());
             }

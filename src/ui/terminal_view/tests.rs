@@ -349,6 +349,7 @@ struct Grid {
     focused: bool,
     cursor_visible: bool,
     current_match: Vec<(i32, Range<usize>)>,
+    prediction: Option<super::predict::Overlay>,
     cache: GridCache,
 }
 
@@ -370,6 +371,7 @@ impl Grid {
             focused: true,
             cursor_visible: true,
             current_match: Vec::new(),
+            prediction: None,
             cache: GridCache::default(),
         }
     }
@@ -380,7 +382,8 @@ impl Grid {
 
     /// Lay out a frame and check it against a fresh layout. Returns how many rows it laid out.
     fn frame(&mut self, what: &str) -> usize {
-        let Grid { term, font, origin, scale, palette, highlighter, focused, cursor_visible, current_match, cache, .. } = self;
+        let Grid { term, font, origin, scale, palette, highlighter, focused, cursor_visible, current_match, prediction, cache, .. } =
+            self;
         let look = GridLook {
             font,
             origin: *origin,
@@ -391,6 +394,7 @@ impl Grid {
             cursor_visible: *cursor_visible,
             current_match,
             match_foreground: MATCH_TEXT,
+            prediction: prediction.as_ref(),
         };
         layout_grid(term, &FakeShaper, &look, cache);
         let mut laid_out: Vec<i32> = cache.snapshot.cells.iter().map(|c| c.row).collect();
@@ -803,6 +807,7 @@ fn bench_grid_frames_while_output_scrolls() {
                 cursor_visible: *cursor_visible,
                 current_match: &[],
                 match_foreground: MATCH_TEXT,
+                prediction: None,
             };
             let start = Instant::now();
             layout_grid(term, &FakeShaper, &look, cache);
@@ -810,4 +815,34 @@ fn bench_grid_frames_while_output_scrolls() {
         }
         eprintln!("{name}: {:?} per 160x45 frame scrolled by output", took / frames);
     }
+}
+
+#[test]
+fn typing_ahead_of_its_echo_is_drawn_dimmed_with_the_cursor_after_it() {
+    use super::predict::Overlay;
+    let mut g = Grid::new(20, 3);
+    g.feed("$ ls");
+    g.frame("prompt");
+    let row = |g: &Grid| (g.cache.rows[0].glyphs.len(), g.cache.rows[0].cursor_bars[0].0.origin.x);
+    let (glyphs, cursor_x) = row(&g);
+    let dimmed = |g: &Grid| g.cache.rows[0].glyphs.iter().filter(|glyph| glyph.color.a < 0.9).count();
+    assert_eq!(dimmed(&g), 0);
+
+    // " -l" typed after "ls", not echoed yet.
+    g.prediction = Some(Overlay { line: Line(0), cells: vec![(4, ' '), (5, '-'), (6, 'l')], cursor: 7 });
+    assert_eq!(g.frame("typed ahead"), 1, "only the typing's row");
+    assert_eq!(row(&g).0, glyphs + 2);
+    assert_eq!(dimmed(&g), 2);
+    assert!((f32::from(row(&g).1 - cursor_x) - f32::from(g.font.cell_w) * 3.).abs() < 0.01, "the cursor is after the typing");
+
+    // The echo of the first two: they show as the server drew them, the rest stays dimmed.
+    g.feed(" -");
+    g.prediction = Some(Overlay { line: Line(0), cells: vec![(6, 'l')], cursor: 7 });
+    g.frame("partly echoed");
+    assert_eq!(dimmed(&g), 1);
+    g.feed("l");
+    g.prediction = None;
+    g.frame("echoed");
+    assert_eq!(dimmed(&g), 0);
+    assert_eq!(row(&g).0, glyphs + 2);
 }

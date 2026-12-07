@@ -101,6 +101,11 @@ fn run(name: String, mut config: SerialConfig, term: SharedTerm, proxy: EventPro
     // What arrived while a write waited: handled next, in order.
     let mut pending = VecDeque::new();
     let reason = loop {
+        // Closed or replaced while a write waited: what was typed before that isn't sent (a
+        // port held back by flow control would keep it open).
+        if let Some(stop) = pending.iter().position(|c| matches!(c, Command::Close | Command::Replace | Command::Ended(_))) {
+            pending.drain(..stop);
+        }
         let command = match pending.pop_front() {
             Some(command) => command,
             None => match rx.recv() {

@@ -728,6 +728,11 @@ pub fn take_install_error(data_dir: &Path) -> Option<String> {
 
 /// Start the (new) program again. The caller quits.
 pub fn relaunch(exe: &Path) -> Result<()> {
+    // Told to wait for this one to quit: otherwise it finds this window still open, hands
+    // over to it and exits, and no Komando is left once this one quits.
+    #[cfg(windows)]
+    crate::platform::instance::relaunch_exe(exe).context("Couldn't start the new version")?;
+    #[cfg(not(windows))]
     std::process::Command::new(exe).spawn().context("Couldn't start the new version")?;
     Ok(())
 }

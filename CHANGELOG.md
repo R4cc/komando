@@ -6,6 +6,70 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.7] - 2026-12-07
+
+### Added
+
+- **Predictive echo.** On a slow connection, what you type in SSH and Telnet sessions shows at
+  once, dimmed until the server echoes it back, as in VS Code's terminal. This covers characters,
+  Backspace, Delete, the arrow keys and moving by word. It turns itself on when the echo takes
+  30 ms or longer. Choose Off, Auto or Always in **Settings → Terminal input**. Password
+  prompts, full-screen programs such as vim, and the first key of each line still wait for the
+  server.
+
+### Changed
+
+- Plainer wording in several places. Messages and hints no longer mention internal file names
+  or escape codes, and hints that only repeated the buttons next to them are gone.
+- The welcome tour and the vault prompt no longer show a small label above their titles. The
+  tour's last step lists its tips without boxes around them.
+- On the connection route, "This PC" no longer shows a check mark, because it never changes.
+
+### Fixed
+
+- In a narrow window, the title bar's tabs no longer overlap the connection status and the
+  buttons beside it. When there is too little room, the new tab button is hidden first. Ctrl+Shift+T
+  still opens another tab.
+- **File transfers** are safer:
+  - Retrying a transfer after its Host's address, user or Jump Hosts were changed no longer
+    sends it to the new server. Start it again there instead.
+  - A replace, delete or move question that was open when the connection dropped closes, so it
+    can't be answered on a later connection, and one still being looked into isn't asked then.
+  - Uploading the same name from two tabs or windows at once no longer mixes up the two uploads.
+    On FTP, a file that appears meanwhile is no longer replaced unless you chose to replace it.
+  - A finished download never replaces a file that appeared in the folder meanwhile. It takes a
+    free name instead.
+  - A file in a downloaded folder that ends before its listed size fails the download instead of
+    being saved short.
+  - Copying on an SFTP server that allows only one channel per connection now copies through
+    Komando instead of failing.
+  - An FTP connection that stopped answering while being set up is no longer reused, and an FTP
+    session no longer loses connections from its pool when an operation is canceled.
+- A terminal no longer stops redrawing after a reconnect while the earlier connection was
+  still signing in.
+- Closing an SSH or Telnet session whose server stopped reading what you type (after a large
+  paste, for example) ends the connection right away. Closing a serial session whose port is
+  held back by flow control closes the port without sending what was still queued.
+- **Windows:** Edits made in an administrator shell window and the main window no longer
+  overwrite each other's Hosts and Projects. A window whose copy is out of date says so instead
+  of saving.
+- **Windows:** Komando reopens after installing a portable update.
+- A remembered remote desktop password is no longer saved for a Host whose address changed
+  while the vault was locked. Signing in to RDP with a different account keeps the previous
+  account's password if saving the new account fails.
+- Deleting a vault password while your Hosts couldn't be saved no longer stops a new password
+  being saved for them. Hosts that still pointed at a deleted password get a new one when you
+  save it.
+- Restore tabs on start tries again at the next change when writing the open tabs fails, and
+  turning it off or on no longer removes or replaces a tabs file saved by a newer Komando.
+- Importing highlight rules no longer reports success when they couldn't be saved.
+- Search in a terminal no longer shows an earlier, closed search's results.
+- Changing the terminal's font weight redraws every row with it.
+
+### Security
+
+- Updated the JSON parser to fix two vulnerabilities in how it handles untrusted input.
+
 ## [0.10.6] - 2026-12-04
 
 ### Changed
@@ -2786,7 +2850,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.6...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.7...HEAD
+[0.10.7]: https://github.com/R4cc/komando/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/R4cc/komando/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/R4cc/komando/compare/v0.10.4...v0.10.5
 [0.10.4]: https://github.com/R4cc/komando/compare/v0.10.3...v0.10.4

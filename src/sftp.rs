@@ -49,8 +49,8 @@ pub const PARTIAL_SUFFIX: &str = ".komando-part";
 /// How uploads and copies create the files they write: always a new file (`EXCLUDE` is
 /// O_EXCL). Every such path is a partial file just removed or inside a folder just created,
 /// so it never exists, unless someone else on the server put it there in between: a symlink
-/// planted at the predictable name of an upload's partial (".name.komando-part" in a shared
-/// folder such as /tmp) would otherwise have the upload truncate and overwrite the file it
+/// planted at the name of an upload's partial (".name.<id>.komando-part" in a shared folder
+/// such as /tmp) would otherwise have the upload truncate and overwrite the file it
 /// points to, with the user's permissions.
 const NEW_REMOTE_FILE: OpenFlags = OpenFlags::CREATE.union(OpenFlags::EXCLUDE).union(OpenFlags::WRITE);
 const CHUNK: usize = 256 * 1024;
@@ -691,6 +691,28 @@ pub struct Remote {
     pub identity: Identity,
     /// The folder the browser starts in (the user's home).
     pub home: String,
+    /// Where the connection signed in (see [`Endpoint`]).
+    pub endpoint: Endpoint,
+}
+
+/// Where a connection signed in, as it did rather than as the Library says now: a transfer
+/// retries only on a connection to the same place.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Endpoint {
+    /// "user@address:port" of the server, to show.
+    pub at: String,
+    /// `at` and the Jump Hosts it was reached through ("… via jump@gateway:22"): the same
+    /// private address behind another Jump Host is another server.
+    pub route: String,
+}
+
+impl Endpoint {
+    /// From the hops signed in to, the Jump Hosts first and the server last.
+    pub fn from_hops(hops: &[String]) -> Self {
+        let at = hops.last().cloned().unwrap_or_default();
+        let route = hops.iter().rev().cloned().collect::<Vec<_>>().join(" via ");
+        Self { at, route }
+    }
 }
 
 enum Backend {
@@ -719,15 +741,16 @@ impl Remote {
     }
 
     /// SFTP on an SSH Session's connection.
-    pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Remote> {
+    pub(crate) async fn open(handle: Arc<Handle<Client>>, endpoint: Endpoint) -> Result<Remote> {
         let sftp = Sftp::open(handle).await?;
-        Ok(Remote { identity: sftp.identity.clone(), home: sftp.home.clone(), backend: Backend::Sftp(Box::new(sftp)) })
+        Ok(Remote { identity: sftp.identity.clone(), home: sftp.home.clone(), endpoint, backend: Backend::Sftp(Box::new(sftp)) })
     }
 
     /// An FTP Session's server. FTP doesn't say who the user is: what they may do comes from
     /// the listings, where the server says.
     pub(crate) fn ftp(ftp: Arc<ftp::Ftp>) -> Remote {
-        Remote { identity: Identity::default(), home: ftp.home.clone(), backend: Backend::Ftp(ftp) }
+        let endpoint = ftp.endpoint();
+        Remote { identity: Identity::default(), home: ftp.home.clone(), endpoint, backend: Backend::Ftp(ftp) }
     }
 
     pub async fn exists(&self, path: &str) -> Result<bool, OpError> {
@@ -1366,7 +1389,12 @@ impl Sftp {
     }
 
     async fn exec_on(handle: &Handle<Client>, command: &str) -> Result<ExecOutput, OpError> {
-        let mut channel = handle.channel_open_session().await.map_err(|_| OpError::connection())?;
+        let mut channel = handle.channel_open_session().await.map_err(|err| match err {
+            // A server that allows one session per connection (the SFTP one) refuses another:
+            // no commands, but the connection is fine.
+            russh::Error::ChannelOpenFailure(_) => OpError::new(ErrorKind::Unsupported, "The server doesn't allow running commands"),
+            _ => OpError::connection(),
+        })?;
         channel.exec(true, command).await.map_err(|_| OpError::connection())?;
         let (mut stdout, mut stderr, mut code) = (Vec::new(), Vec::new(), None);
         loop {
@@ -1451,7 +1479,12 @@ impl Sftp {
                 let err = OpError::from(err);
                 // Across file systems the server can't rename; `mv` copies instead.
                 if err.kind == ErrorKind::Other {
-                    let out = self.exec(&format!("mv -- {} {}", shell_quote(from), shell_quote(to))).await?;
+                    let out = match self.exec(&format!("mv -- {} {}", shell_quote(from), shell_quote(to))).await {
+                        Ok(out) => out,
+                        // No commands here: the rename's own error says more.
+                        Err(exec) if exec.kind == ErrorKind::Unsupported => return Err(err.at(from)),
+                        Err(exec) => return Err(exec),
+                    };
                     if out.code == Some(0) {
                         return Ok(());
                     }
@@ -1875,6 +1908,11 @@ impl Sftp {
                     // folder with an open file in it). Not synced to disk one by one: with
                     // thousands of small files that costs more than the transfer.
                     output.flush().await.map_err(|e| OpError::local(&e, &local))?;
+                    // As for a single file: one that ended early isn't taken for complete.
+                    let written = output.metadata().await.map_err(|e| OpError::local(&e, &local))?.len();
+                    if written < size {
+                        return Err(OpError::new(ErrorKind::Connection, "The file ended before its reported size").at(&remote));
+                    }
                     drop(output);
                     set_local_mode(&local, modes.get(&rel).copied()).await;
                     Ok(())
@@ -1951,11 +1989,9 @@ impl Sftp {
         if let (Some(_), Some(unread)) = (&existing, &unread) {
             return Err(unread_error(name, unread));
         }
-        // Left over from an upload that was interrupted (no upload here is using it: claimed).
-        let partial = join(remote_dir, &format!(".{name}{PARTIAL_SUFFIX}"));
-        if self.exists(&partial).await? {
-            self.remove(&partial).await?;
-        }
+        // Its own partial: another window's or tab's upload of the same name (which this
+        // connection's claim doesn't see) writes to another.
+        let partial = copy_partial_path(&target, &crate::model::new_id());
         let remote_of = |rel: &str| if rel.is_empty() { partial.clone() } else { join(&partial, rel) };
         let result = async {
             // Folders first, a level at a time (each needs its parent), then the files.
@@ -2029,9 +2065,9 @@ fn is_within(path: &str, dir: &str) -> bool {
     path == dir || dir.is_empty() || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// The partial file or folder a copy on the server is written to:
-/// ".name.<id>.komando-part" next to `to`. The id keeps it apart from an upload's partial of
-/// the same name and from another copy's.
+/// The partial file or folder a copy or upload on the server is written to:
+/// ".name.<id>.komando-part" next to `to`. The id keeps it apart from any other copy's or
+/// upload's of the same name, from this connection or another.
 fn copy_partial_path(to: &str, id: &str) -> String {
     let name = format!(".{}.{id}{PARTIAL_SUFFIX}", file_name(to));
     match parent(to) {
@@ -2263,13 +2299,21 @@ async fn finish_local(partial: &Path, target: &Path) -> Result<PathBuf, OpError>
     tokio::task::spawn_blocking(move || {
         // Taken by anything, a link that leads nowhere too (`exists` follows links).
         let taken = |path: &Path| path.symlink_metadata().is_ok();
-        if taken(&target) {
-            let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
-            let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            target = dir.join(unique_name(&name, |n| taken(&dir.join(n))));
+        let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Never over a file: one that appears after a name is picked takes it, and the
+        // download picks another.
+        let mut tries = 0;
+        loop {
+            if taken(&target) {
+                target = dir.join(unique_name(&name, |n| taken(&dir.join(n))));
+            }
+            match crate::model::rename_no_replace(&partial, &target) {
+                Ok(()) => return Ok(target),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 10 => tries += 1,
+                Err(e) => return Err(OpError::local(&e, &target)),
+            }
         }
-        crate::model::rename_with_retries(&partial, &target).map_err(|e| OpError::local(&e, &target))?;
-        Ok(target)
     })
     .await
     .map_err(|e| OpError::new(ErrorKind::Other, e.to_string()))?

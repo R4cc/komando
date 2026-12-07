@@ -25,7 +25,11 @@ const RESTART_FLAG: &str = "--restart-after";
 /// this process to end before it claims the startup gate. Otherwise it would find this
 /// window still closing, hand over to it, and quit, leaving no Komando open.
 pub fn relaunch() -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
+    relaunch_exe(&std::env::current_exe()?)
+}
+
+/// [`relaunch`] with the program at `exe` (an update put in its place).
+pub fn relaunch_exe(exe: &std::path::Path) -> anyhow::Result<()> {
     std::process::Command::new(exe).arg(RESTART_FLAG).arg(std::process::id().to_string()).spawn()?;
     Ok(())
 }

@@ -460,12 +460,17 @@ impl EventProxy {
     }
 
     pub fn send(&self, event: SessionEvent) {
+        self.queue(event);
+    }
+
+    /// Queue `event` for the UI; `false` if it was dropped.
+    fn queue(&self, event: SessionEvent) -> bool {
         // A closed or replaced attempt's status, questions and the like would be taken for
         // the current one's. A question dropped unanswered reads as canceled.
         if !self.is_current() {
-            return;
+            return false;
         }
-        let _ = self.tx.unbounded_send(event);
+        self.tx.unbounded_send(event).is_ok()
     }
 
     fn reply(&self, text: String) {
@@ -480,8 +485,10 @@ impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
         match event {
             Event::Wakeup => {
-                if !self.dirty.swap(true, Ordering::AcqRel) {
-                    self.send(SessionEvent::Wakeup);
+                // Only a Wakeup that was queued arms the flag: one from a superseded attempt is
+                // dropped, and had it set the flag, the current attempt's would never be sent.
+                if self.is_current() && !self.dirty.swap(true, Ordering::AcqRel) && !self.queue(SessionEvent::Wakeup) {
+                    self.dirty.store(false, Ordering::Release);
                 }
             }
             Event::Title(title) => self.send(SessionEvent::Title(title)),
@@ -791,6 +798,29 @@ pub fn tidy_export(raw: &str) -> String {
         out.push_str("\r\n");
     }
     out
+}
+
+/// Run `work` (a write that the other side may hold up for as long as it likes), listening
+/// for the Session to be closed or replaced meanwhile: then it stops, rather than keep a
+/// closed tab's connection open. Other commands that arrive meanwhile wait in `queued`, in
+/// order. `Err` holds the command that ended it, or `None` if the commands' sender went away.
+pub(crate) async fn unless_ended<T, C>(
+    work: impl std::future::Future<Output = T>,
+    commands: &mut tokio::sync::mpsc::UnboundedReceiver<C>,
+    queued: &mut std::collections::VecDeque<C>,
+    ends: impl Fn(&C) -> bool,
+) -> Result<T, Option<C>> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return Ok(done),
+            command = commands.recv() => match command {
+                Some(command) if !ends(&command) => queued.push_back(command),
+                command => return Err(command),
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1327,6 +1357,39 @@ root@web01:~# ");
         assert!(rx.try_recv().is_err());
         proxy.clear_dirty();
         proxy.send_event(Event::Wakeup);
+        assert!(matches!(rx.try_recv(), Ok(SessionEvent::Wakeup)));
+    }
+
+    /// A write the other side holds up stops when the Session is closed; what was typed
+    /// meanwhile is kept, in order.
+    #[test]
+    fn a_held_up_write_stops_when_the_session_closes() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<&str>();
+            let mut queued = std::collections::VecDeque::new();
+            tx.send("a").unwrap();
+            tx.send("b").unwrap();
+            tx.send("close").unwrap();
+            let ended = super::unless_ended(std::future::pending::<()>(), &mut rx, &mut queued, |c| *c == "close").await;
+            assert_eq!(ended, Err(Some("close")));
+            assert_eq!(queued, ["a", "b"]);
+            let done = super::unless_ended(async { 7 }, &mut rx, &mut queued, |c| *c == "close").await;
+            assert_eq!(done, Ok(7));
+        });
+    }
+
+    /// A Wakeup from a superseded connection attempt is dropped, so it mustn't hold back the
+    /// current attempt's: the screen would stop repainting.
+    #[test]
+    fn a_superseded_attempts_wakeup_does_not_block_the_current_ones() {
+        let (tx, mut rx) = mpsc::unbounded();
+        let terminal = EventProxy::new(tx);
+        let old = terminal.attempt();
+        let current = terminal.attempt();
+        old.send_event(Event::Wakeup);
+        assert!(rx.try_recv().is_err());
+        current.send_event(Event::Wakeup);
         assert!(matches!(rx.try_recv(), Ok(SessionEvent::Wakeup)));
     }
 

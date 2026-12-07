@@ -38,12 +38,13 @@ pub(super) enum TabPlace {
     Panel(usize),
 }
 
-/// The tabs in view, and whether they show only their icons.
+/// The tabs in view, whether they show only their icons, and whether the + has room.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Layout {
     pub compact: bool,
     pub start: usize,
     pub end: usize,
+    pub add: bool,
 }
 
 #[derive(Default)]
@@ -89,12 +90,19 @@ impl Measured {
     fn layout(&self, tabs: &[Tab], narrow: bool, active: Option<usize>, start: usize, add: bool) -> Layout {
         // Before the first frame there is nothing to go by: everything, until it is measured.
         if self.room <= 0. {
-            return Layout { compact: narrow, start: 0, end: tabs.len() };
+            return Layout { compact: narrow, start: 0, end: tabs.len(), add };
         }
-        let room = self.room - if add { STRIP_GAP + ADD_WIDTH } else { 0. } - STRIP_GAP - DRAG_ROOM;
-        let compact = narrow || span(&self.widths(tabs, false)) > room;
-        let (start, end) = fit(&self.widths(tabs, compact), room, active, start);
-        Layout { compact, start, end }
+        let room = |add: bool| self.room - if add { STRIP_GAP + ADD_WIDTH } else { 0. } - STRIP_GAP - DRAG_ROOM;
+        let compact = narrow || span(&self.widths(tabs, false)) > room(add);
+        let widths = self.widths(tabs, compact);
+        let (start, end) = fit(&widths, room(add), active, start);
+        // Too narrow for even the shown tab, the chip and the + together: the + goes rather than
+        // the bar's parts drawing over each other. Another tab is still Ctrl+Shift+T.
+        if add && end - start < tabs.len() && span(&widths[start..end]) + STRIP_GAP + CHIP_WIDTH > room(true) {
+            let (start, end) = fit(&widths, room(false), active, start);
+            return Layout { compact, start, end, add: false };
+        }
+        Layout { compact, start, end, add }
     }
 }
 
@@ -260,6 +268,8 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
+            // Narrower still than one tab and the chip: cut off, not drawn under the state.
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(px(STRIP_GAP))
@@ -284,7 +294,7 @@ impl Workspace {
                     ),
             )
             .children(chip)
-            .children(add.map(|add| div().flex_shrink_0().child(add)))
+            .children(add.filter(|_| layout.add).map(|add| div().flex_shrink_0().child(add)))
             // Last, so the tabs are measured by the time it looks.
             .child(canvas(check, |_, _, _, _| {}).absolute().size_full())
             .into_any_element()
@@ -510,11 +520,27 @@ mod tests {
         measured.full.extend(tabs.iter().map(|t| (*t, 130.)));
         measured.compact.extend(tabs.iter().map(|t| (*t, 50.)));
         // 2 × 130 + 2 = 262 doesn't fit in 300 − 33 (+) − 15 (drag room) = 252: compact, both in view.
-        assert_eq!(measured.layout(&tabs, false, Some(1), 0, true), Layout { compact: true, start: 0, end: 2 });
+        assert_eq!(measured.layout(&tabs, false, Some(1), 0, true), Layout { compact: true, start: 0, end: 2, add: true });
         // Room enough: the labels come back.
         measured.room = 400.;
-        assert_eq!(measured.layout(&tabs, false, Some(1), 0, true), Layout { compact: false, start: 0, end: 2 });
+        assert_eq!(measured.layout(&tabs, false, Some(1), 0, true), Layout { compact: false, start: 0, end: 2, add: true });
         // A narrow window is compact anyway.
         assert!(measured.layout(&tabs, true, Some(1), 0, true).compact);
+    }
+
+    #[test]
+    fn the_add_button_goes_before_the_shown_tab_does() {
+        let tabs = [
+            Tab::Main { protocol: Protocol::Ssh, session: Some(1) },
+            Tab::Extra { protocol: Protocol::Ssh, session: 2 },
+            Tab::Extra { protocol: Protocol::Ssh, session: 3 },
+        ];
+        let mut measured = Measured { room: 120., ..Default::default() };
+        measured.compact.extend(tabs.iter().map(|t| (*t, 50.)));
+        // 50 + 7 + 34 (chip) = 91 doesn't fit in 120 − 33 (+) − 15 = 72, but does in 105.
+        assert_eq!(measured.layout(&tabs, true, Some(1), 0, true), Layout { compact: true, start: 1, end: 2, add: false });
+        // Room for the shown tab, the chip and the +: it stays.
+        measured.room = 160.;
+        assert_eq!(measured.layout(&tabs, true, Some(1), 0, true), Layout { compact: true, start: 1, end: 2, add: true });
     }
 }
