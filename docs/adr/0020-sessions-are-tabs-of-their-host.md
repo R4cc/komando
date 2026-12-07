@@ -51,7 +51,8 @@ Key, passwords) and once it drops; the File Browser fills the pane while it is c
   that hold theirs (Sign-in, Jump hosts, Port forwards, Terminal). The host form is larger than
   the project form to fit the two columns, on every page so it doesn't jump between them.
 - Tabs that don't fit drop to their icons first, then the strip keeps as many as fit, always
-  with the shown one, and a "+N" chip opens a panel of all of them over the Session. The panel
+  with the shown one, and a "+N" chip opens a panel of all of them over the Session. Too narrow
+  for even the shown tab, the chip and the + together, the + goes. The panel
   lies over the pane rather than making the title bar taller, so the terminal is never resized
   for looking at tabs.
 - Ctrl+Tab goes through the shown Host's open tabs, no longer through every Session in sidebar

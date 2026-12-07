@@ -16,6 +16,9 @@ All notable changes to Komando are listed here. The format follows
 
 ### Fixed
 
+- In a narrow window, the title bar's tabs no longer overlap the connection status and the
+  buttons beside it. When there is too little room, the new tab button is hidden first. Ctrl+Shift+T
+  still opens another tab.
 - **File transfers** are safer:
   - Retrying a transfer after its Host's address, user or Jump Hosts were changed no longer
     sends it to the new server. Start it again there instead.
