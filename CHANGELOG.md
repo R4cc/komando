@@ -6,6 +6,57 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Reconnect automatically.** When an SSH or Telnet session loses its connection, Komando
+  connects again by itself, keeping the output: after 1 second, then waiting longer each time, up
+  to 30 seconds, for up to 10 minutes. The terminal counts down to the next try, with
+  **Reconnect now** and **Stop**. A session that was closed, whose shell exited, or that needs you
+  (a password, a changed host key, a locked vault) isn't retried. Switch it off in
+  **Settings → General**.
+- When the server stops answering, the top of the terminal says "No reply from the server for
+  N s" until it answers again.
+- **SSH compression.** Connections to servers 30 ms or more away are now compressed, so output,
+  folder listings and file transfers arrive sooner on slow links. Nearby servers stay
+  uncompressed, which is faster there. Choose Off, Auto or On in **Settings → General**.
+- **Faster file browsing.** A folder you opened before shows at once while it is listed again,
+  and over SFTP the first subfolders of the folder you are in are listed ahead, so opening them
+  is quick on slow links too. Folders Komando changes (uploads, new folders, renames, moves and
+  deletions) are always listed afresh.
+- **Files open without waiting for a second sign-in.** Opening a host's files while its SSH
+  terminal is connected shows them at once, over the terminal's connection, while the files tab
+  signs in on its own. It then carries on there, even if the terminal is closed.
+- **Auto picture quality for remote desktops.** A remote desktop set to Auto picks High, Medium
+  or Low each time it connects, from how quickly the computer answers: High nearby, lower on far
+  or slow links. The quality button's tooltip and menu show what it picked. New remote desktops start at Auto; those you
+  already have keep their quality.
+- **Command rail shows where you are.** The commands whose output is on screen are bright, the
+  ones scrolled out of view are dimmed. An arrow under the rail scrolls back to the bottom.
+
+### Changed
+
+- **Split view gives each side its own tabs.** Each side of a split view now has a row over it
+  with its host's name, its tabs and its connection's buttons, so you can always tell which tabs
+  belong where. In a wide window the rows sit in the title bar above their sides, so the terminals
+  keep their full height. Choosing a tab changes only that side and keeps the split open. The side
+  you're typing in has the brighter row.
+- A dead SSH connection is noticed after 45 seconds of silence instead of two and a half
+  minutes. A connection that drops now says why ("The server stopped answering.") rather than
+  "Connection closed.".
+
+### Fixed
+
+- Closing a sign-in question (the vault's password, a host's password or key passphrase) no
+  longer marks the session as failed with a red dot. It shows as stopped, like a session you
+  closed, and Enter tries again.
+- While dragging a host or project to reorder the sidebar, the blue line no longer jumps by
+  2 pixels between the halves of two neighbouring rows.
+
+### Removed
+
+- **Rename session.** Sessions can no longer be given a name of their own. F2 in the sidebar
+  now edits the host or project. Tabs saved with a name open as before, without it.
+
 ## [0.10.7] - 2026-12-07
 
 ### Added

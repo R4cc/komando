@@ -32,6 +32,35 @@ The version lives in `Cargo.toml` (`version = "X.Y.Z"`) and is shown in the app 
 - A release is a GitHub release tagged `vX.Y.Z` on `main`, which must match `Cargo.toml`; the
   release workflow refuses mismatches.
 
+## UI work
+
+Apply these while building a UI, not in a polish pass afterwards. When a `better-ui` skill is
+available, load it before writing UI code.
+
+- **Nothing jumps.** Content that changes (counts, timers, status text, a setting's state) must not
+  resize or move what is around it:
+  - Numbers that update use `widgets::tabular` and keep a fixed number of digits. Pad with a
+    figure space (U+2007) when needed.
+  - Text that switches between states keeps the room of its longest state. For example, draw the
+    longest text invisibly and put the current text over it.
+  - Hide an unavailable action by showing it disabled (`button_enabled`,
+    `icon_text_button_enabled`), not by removing it. Check `enabled` in its click handler too.
+  - A settings hint stays the same for every choice of that setting. Explain all the choices in
+    one hint instead of swapping hints.
+  - A toolbar or button label names the setting, not a value that arrives later. Put a later
+    value in the tooltip or menu.
+  - Overlays that can show at once stack in one container and never cover each other.
+  - A wait shows the old content or `widgets::after_delay`, never a flash of empty state.
+- **Reuse before building.** Look in `src/ui/widgets.rs` and the nearest existing feature before
+  writing a new element. Use buttons, dialog cards, tags, spinners and progress from `widgets`,
+  settings rows from `setting_row`, `setting_switch`, `setting_choice` and `group`, and the
+  floating card over the terminal from `terminal_view::banners::floating_card`. When two places
+  need the same styling, extract a helper instead of copying it.
+- **Copy matches the rest of the app.** Use sentence case, the GLOSSARY's terms and the same
+  words for the same action ("Reconnect", "Edit host").
+- **Don't reformat code.** Never run `cargo fmt`: the code is wrapped by hand at about 120
+  columns.
+
 ## Agent skills
 
 ### Issue tracker

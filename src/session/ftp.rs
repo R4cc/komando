@@ -50,7 +50,7 @@ pub struct Target {
 const REPLACED: &str = "Replaced by a new connection.";
 
 /// The reason when the user canceled a question.
-const CANCELED: &str = "Sign-in canceled.";
+const CANCELED: &str = super::SIGN_IN_CANCELED;
 
 /// What an anonymous sign-in gives as its password: by custom an email address, which servers
 /// don't check.
@@ -74,7 +74,9 @@ pub fn spawn(target: Target, term: SharedTerm, proxy: EventProxy) -> InputSink {
             Err(err) => {
                 let reason = format!("{err:#}");
                 if !log.is_shell_open() {
-                    log.line(LogKind::Fail, &reason);
+                    // Closing a sign-in question is the user's choice, not a failure.
+                    let canceled = reason.ends_with(super::SIGN_IN_CANCELED);
+                    log.line(if canceled { LogKind::Step } else { LogKind::Fail }, &reason);
                 }
                 (reason, LogKind::Fail)
             }

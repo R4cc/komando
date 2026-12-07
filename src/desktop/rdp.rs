@@ -80,10 +80,11 @@ async fn connect(
     user: &str,
     password: &Zeroizing<String>,
 ) -> Result<(Framed, ConnectionResult, Clipboard), Failure> {
-    let stream = target.route.open().await?;
+    let (stream, setup) = target.route.open().await?;
+    let quality = super::Route::quality(target, link, setup);
     let mut framed = Framed::new(stream);
     let (username, domain) = split_domain(user, target.domain.as_deref());
-    let config = config(target, username, password.to_string(), domain);
+    let config = config(target, quality, username, password.to_string(), domain);
     let channels = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     let (cliprdr, clipboard) = Clipboard::new(target.clipboard);
     let mut connector =
@@ -189,7 +190,7 @@ fn failure(err: ConnectorError) -> Failure {
     }
 }
 
-fn config(target: &Target, username: String, password: String, domain: Option<String>) -> ironrdp_connector::Config {
+fn config(target: &Target, quality: Quality, username: String, password: String, domain: Option<String>) -> ironrdp_connector::Config {
     let (width, height) = MonitorLayoutEntry::adjust_display_size(target.size.0, target.size.1);
     ironrdp_connector::Config {
         desktop_size: DesktopSize { width: width as u16, height: height as u16 },
@@ -230,7 +231,7 @@ fn config(target: &Target, username: String, password: String, domain: Option<St
         autologon: true,
         enable_audio_playback: false,
         enable_audio_capture: false,
-        performance_flags: performance_flags(target.quality),
+        performance_flags: performance_flags(quality),
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
         compression_type: None,
@@ -245,10 +246,10 @@ fn config(target: &Target, username: String, password: String, domain: Option<St
 }
 
 /// What the server may leave out to send less: nothing at High, decoration at Medium, all
-/// visual effects at Low.
+/// visual effects at Low. Auto is picked by the time this is asked (`Quality::on_link`).
 fn performance_flags(quality: Quality) -> PerformanceFlags {
     match quality {
-        Quality::High => PerformanceFlags::ENABLE_FONT_SMOOTHING | PerformanceFlags::ENABLE_DESKTOP_COMPOSITION,
+        Quality::High | Quality::Auto => PerformanceFlags::ENABLE_FONT_SMOOTHING | PerformanceFlags::ENABLE_DESKTOP_COMPOSITION,
         Quality::Medium => {
             PerformanceFlags::DISABLE_WALLPAPER
                 | PerformanceFlags::DISABLE_MENUANIMATIONS

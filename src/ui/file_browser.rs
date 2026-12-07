@@ -4,6 +4,10 @@
 //!
 //! Each Session has its own browser, which keeps its folder, history and selection while it is
 //! closed. Transfers go to the shared [`Transfers`] list (the sidebar's Transfers entry).
+//!
+//! A folder listed before shows its last listing at once while it is listed again, and over SFTP
+//! the first subfolders of the folder shown are listed ahead (see [`sftp::listings`] and
+//! docs/adr/0027-folder-listings-are-kept-and-fetched-ahead.md).
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -30,6 +34,13 @@ use crate::ui::popup::{self, Popup};
 use crate::ui::transfers::{self, Job, ServerOp, Transfers};
 use crate::ui::widgets::{Busy, BusyPhase, ButtonKind, busy_done, after_delay, button, focus_outline, icon_el, plural, spinner, status_dot};
 use crate::ui::widgets::{IconButtonSize, disabled_color, icon_button_sized};
+
+/// How many subfolders of the folder shown are listed ahead, in the order they are shown.
+const PREFETCH: usize = 20;
+/// How many of those are listed at once. The server answers the requests on a channel in turn,
+/// so one the user makes waits behind at most this many; each is canceled before its next
+/// request when the user goes elsewhere.
+const PREFETCH_AT_ONCE: usize = 2;
 
 const ROW_HEIGHT: f32 = 30.;
 
@@ -68,6 +79,9 @@ pub enum BrowserEvent {
     ReconnectForTransfer,
     /// "Terminal here": take the Host's terminal to this folder.
     JumpTo(String),
+    /// Browsing started on the Host's terminal's connection, before the Session's own is up:
+    /// the browser shows in place of the connection log from now on.
+    Borrowing,
 }
 
 /// Context-menu entries the user can switch on in Settings (all off by default).
@@ -189,6 +203,9 @@ pub struct FileBrowser {
     target: SharedString,
     /// Where the last connection signed in.
     signed_in_at: Option<sftp::Endpoint>,
+    /// `conn` is an SFTP channel on the Host's terminal's connection, browsed while the Files
+    /// Session's own connection signs in; that one replaces it once it is up (`connect`).
+    borrowed: bool,
     favorites: Entity<FavoriteStore>,
     transfers: Entity<Transfers>,
     conn: Conn,
@@ -251,7 +268,25 @@ pub struct FileBrowser {
     /// Goes up with every `connect` and `disconnected`, so the answer of a connection that was
     /// since replaced is ignored.
     connect_seq: u64,
+    /// The folders listed so far on this Session's server.
+    listings: sftp::listings::Listings,
+    /// Subfolders being listed ahead, until the user goes elsewhere.
+    prefetch: Option<Prefetch>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// Listing the subfolders of the folder shown ahead of the user opening them.
+struct Prefetch {
+    /// The listing on the SSH runtime: aborted between two requests when the user goes on.
+    job: tokio::task::AbortHandle,
+    /// Puts each listing in `listings` as it arrives.
+    _keep: gpui::Task<()>,
+}
+
+impl Drop for Prefetch {
+    fn drop(&mut self) {
+        self.job.abort();
+    }
 }
 
 impl EventEmitter<BrowserEvent> for FileBrowser {}
@@ -300,6 +335,7 @@ impl FileBrowser {
             host_label,
             target,
             signed_in_at: None,
+            borrowed: false,
             favorites,
             transfers,
             conn: Conn::Waiting("Waiting for the session to connect…".into()),
@@ -340,6 +376,8 @@ impl FileBrowser {
             terminal: false,
             protocol: "SFTP",
             connect_seq: 0,
+            listings: Default::default(),
+            prefetch: None,
             _subscriptions: subscriptions,
         }
     }
@@ -399,43 +437,105 @@ impl FileBrowser {
         }
     }
 
-    /// Open SFTP on the Session's connection.
+    /// Browsing on the Host's terminal's connection while the Session's own signs in.
+    pub fn is_borrowing(&self) -> bool {
+        self.borrowed && matches!(self.conn, Conn::Ready(_))
+    }
+
+    /// Browse on an SFTP channel the Host's connected terminal opened (`answer`) until the
+    /// Session's own connection is up, so the files show without waiting for a second sign-in
+    /// (docs/adr/0028-files-start-on-the-terminals-connection.md). `route` is where the Session's
+    /// own connection signs in (see `sftp::Endpoint::route`): a terminal signed in anywhere else,
+    /// as another user say, is not used. Nothing changes if the channel can't be opened, or the
+    /// Session's own connection was quicker.
+    pub fn borrow(&mut self, answer: futures::channel::oneshot::Receiver<anyhow::Result<Remote>>, route: String, cx: &mut Context<Self>) {
+        if self.is_connected() {
+            return;
+        }
+        self.connect_seq += 1;
+        let seq = self.connect_seq;
+        cx.spawn(async move |this, cx| {
+            let result = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connect_seq != seq || this.is_connected() {
+                    return;
+                }
+                match result {
+                    Ok(Ok(remote)) if remote.endpoint.route == route => {
+                        this.use_remote(remote, cx);
+                        this.borrowed = true;
+                        cx.emit(BrowserEvent::Borrowing);
+                    }
+                    Ok(Ok(remote)) => log::info!("not browsing on the terminal's connection: it leads to {}", remote.endpoint.route),
+                    Ok(Err(err)) => log::info!("not browsing on the terminal's connection: {err:#}"),
+                    Err(_) => {}
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Browse on `remote` from now on, in the folder shown or the home folder. Taken for the
+    /// Session's own connection; `borrow` marks it as the terminal's afterwards.
+    fn use_remote(&mut self, remote: Remote, cx: &mut Context<Self>) {
+        self.borrowed = false;
+        // Signed in somewhere else (the Host was edited): the folder and its history were the
+        // other server's.
+        if self.signed_in_at.as_ref().is_some_and(|at| *at != remote.endpoint) {
+            self.forget_folder();
+        }
+        self.signed_in_at = Some(remote.endpoint.clone());
+        if !remote.endpoint.at.is_empty() {
+            self.target = remote.endpoint.at.clone().into();
+        }
+        let start = self.cwd.clone().unwrap_or_else(|| remote.home.clone());
+        self.conn = Conn::Ready(Arc::new(remote));
+        self.load(start, History::Stay, cx);
+    }
+
+    /// Open SFTP on the Session's connection. Browsing on the terminal's connection (`borrow`)
+    /// goes on until the Session's own SFTP is up, and then carries on there in the same folder.
     pub fn connect(&mut self, sink: Option<InputSink>, cx: &mut Context<Self>) {
+        let handover = self.is_borrowing();
         // A question asked about the connection before (replace, delete) mustn't be answered
-        // on this one.
-        self.dialog = None;
+        // on this one. One asked while borrowing is about the same server's files.
+        if !handover {
+            self.dialog = None;
+        }
         self.connect_seq += 1;
         let seq = self.connect_seq;
         let Some(answer) = sink.and_then(|s| s.open_sftp()) else {
+            if handover {
+                return;
+            }
             self.conn = Conn::Waiting("The session isn't connected. Reconnect it to browse files.".into());
             self.indicator.clear();
             cx.notify();
             return;
         };
-        self.conn = Conn::Connecting;
-        self.sync_indicator(true, cx);
+        if !handover {
+            self.conn = Conn::Connecting;
+            self.sync_indicator(true, cx);
+        }
         cx.spawn(async move |this, cx| {
             let result = answer.await;
             let _ = this.update(cx, |this, cx| {
                 if this.connect_seq != seq {
                     return;
                 }
+                if handover {
+                    match result {
+                        Ok(Ok(remote)) => this.use_remote(remote, cx),
+                        // The terminal's channel still works: browse on there rather than fail.
+                        Ok(Err(err)) => log::warn!("SFTP on the session's own connection: {err:#}"),
+                        Err(_) => {}
+                    }
+                    cx.notify();
+                    return;
+                }
                 let ok = matches!(result, Ok(Ok(_)));
                 match result {
-                    Ok(Ok(remote)) => {
-                        // Signed in somewhere else (the Host was edited): the folder and its
-                        // history were the other server's.
-                        if this.signed_in_at.as_ref().is_some_and(|at| *at != remote.endpoint) {
-                            this.forget_folder();
-                        }
-                        this.signed_in_at = Some(remote.endpoint.clone());
-                        if !remote.endpoint.at.is_empty() {
-                            this.target = remote.endpoint.at.clone().into();
-                        }
-                        let start = this.cwd.clone().unwrap_or_else(|| remote.home.clone());
-                        this.conn = Conn::Ready(Arc::new(remote));
-                        this.load(start, History::Stay, cx);
-                    }
+                    Ok(Ok(remote)) => this.use_remote(remote, cx),
                     Ok(Err(err)) => this.conn = Conn::Failed(format!("{err:#}")),
                     Err(_) => this.conn = Conn::Waiting("The session ended. Reconnect it to browse files.".into()),
                 }
@@ -447,8 +547,10 @@ impl FileBrowser {
         cx.notify();
     }
 
-    /// Forget the folder shown and the way there.
+    /// Forget the folder shown, the way there, and every folder listed.
     fn forget_folder(&mut self) {
+        self.listings.clear();
+        self.prefetch = None;
         self.cwd = None;
         self.history.clear();
         self.history_ix = 0;
@@ -464,6 +566,8 @@ impl FileBrowser {
         self.dialog = None;
         self.connect_seq += 1;
         self.conn = Conn::Waiting("The session is disconnected. Reconnect it to browse files.".into());
+        self.borrowed = false;
+        self.prefetch = None;
         self.loading = false;
         self.busy = None;
         self.indicator.clear();
@@ -530,6 +634,7 @@ impl FileBrowser {
 
     /// Something changed in `dir` on the server (an upload finished): show it.
     pub fn changed_on_server(&mut self, dir: &str, cx: &mut Context<Self>) {
+        self.listings.changed_in(dir);
         if self.loading {
             // The listing on its way may have been read before the change: list again after.
             self.refresh_after_load = true;
@@ -548,16 +653,35 @@ impl FileBrowser {
 
     fn load(&mut self, path: String, history: History, cx: &mut Context<Self>) {
         let Some(remote) = self.remote() else { return };
+        // What is listed ahead would only queue in front of this.
+        self.prefetch = None;
         self.load_seq += 1;
         let seq = self.load_seq;
+        let connection = self.connect_seq;
+        // Another folder listed before shows at once, as it was then; this listing replaces it.
+        let mut history = history;
+        if !matches!(history, History::Stay)
+            && let Some(kept) = self.listings.get(&path)
+            && self.cwd.as_deref() != Some(kept.path.as_str())
+        {
+            self.loaded(Ok(kept), history, true, cx);
+            history = History::Stay;
+        }
         self.loading = true;
         self.sync_indicator(true, cx);
+        let asked = path.clone();
         let task = sftp::spawn(async move { remote.list(&path).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
+                // Kept even when the user has gone on meanwhile, unless the connection changed.
+                if let Ok(listing) = &result
+                    && this.connect_seq == connection
+                {
+                    this.listings.put(&asked, listing.clone());
+                }
                 if seq == this.load_seq {
-                    this.loaded(result, history, cx);
+                    this.loaded(result, history, false, cx);
                 }
             });
         })
@@ -565,7 +689,9 @@ impl FileBrowser {
         cx.notify();
     }
 
-    fn loaded(&mut self, result: Result<Listing, OpError>, history: History, cx: &mut Context<Self>) {
+    /// Show a listing, or why there is none. `kept`: it is the folder's last listing, shown
+    /// while the server's own is on its way.
+    fn loaded(&mut self, result: Result<Listing, OpError>, history: History, kept: bool, cx: &mut Context<Self>) {
         self.loading = false;
         let ok = result.is_ok();
         match result {
@@ -600,17 +726,30 @@ impl FileBrowser {
                 // Keep only selections that still exist.
                 let present: HashSet<&str> = self.entries.iter().map(|e| e.path.as_str()).collect();
                 self.selected.retain(|p| present.contains(p.as_str()));
-                if let Some(path) = self.select_after_load.take()
-                    && present.contains(path.as_str())
-                {
+                // An item to select that the kept listing doesn't have yet may be in the new one.
+                let select = match self.select_after_load.take() {
+                    Some(path) if present.contains(path.as_str()) => Some(path),
+                    Some(path) => {
+                        if kept {
+                            self.select_after_load = Some(path);
+                        }
+                        None
+                    }
+                    None => None,
+                };
+                if let Some(path) = select {
                     self.selected = HashSet::from([path.clone()]);
                     self.anchor = Some(path);
                     self.cursor = None;
                 }
                 self.update_rows();
                 self.scroll_to_selection();
-                if std::mem::take(&mut self.refresh_after_load) {
-                    self.refresh(cx);
+                if !kept {
+                    if std::mem::take(&mut self.refresh_after_load) {
+                        self.refresh(cx);
+                    } else {
+                        self.prefetch_subfolders(cx);
+                    }
                 }
             }
             Err(err) => {
@@ -637,6 +776,73 @@ impl FileBrowser {
         }
         self.sync_indicator(ok, cx);
         cx.notify();
+    }
+
+    /// List the first subfolders of the folder shown ahead, so opening one shows it at once.
+    /// Only over SFTP, where a listing is a few requests on the open channel, and not while a
+    /// transfer runs, whose data it would hold up.
+    fn prefetch_subfolders(&mut self, cx: &mut Context<Self>) {
+        self.prefetch = None;
+        let Some(remote) = self.remote().filter(|remote| remote.lists_cheaply()) else { return };
+        if self.transfers.read(cx).has_active() {
+            return;
+        }
+        let folders: Vec<String> = self
+            .rows
+            .iter()
+            .map(|&i| &self.entries[i])
+            .filter(|entry| entry.is_dir() && !entry.locked() && !self.listings.contains(&entry.path))
+            .take(PREFETCH)
+            .map(|entry| entry.path.clone())
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+        let (found, mut arrived) = futures::channel::mpsc::unbounded();
+        let job = crate::session::ssh::runtime().spawn(async move {
+            use futures::StreamExt as _;
+            let listed = futures::stream::iter(folders).map(|path| {
+                let remote = remote.clone();
+                async move {
+                    let listing = remote.list(&path).await;
+                    (path, listing)
+                }
+            });
+            let mut listed = std::pin::pin!(listed.buffer_unordered(PREFETCH_AT_ONCE));
+            while let Some((path, listing)) = listed.next().await {
+                // One that can't be listed is left for when the user opens it, to say why.
+                if let Ok(listing) = listing
+                    && found.unbounded_send((path, listing)).is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let connection = self.connect_seq;
+        let keep = cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some((path, listing)) = arrived.next().await {
+                let kept = this.update(cx, |this, _| {
+                    if this.connect_seq == connection {
+                        this.listings.put(&path, listing);
+                    }
+                });
+                if kept.is_err() {
+                    return;
+                }
+            }
+        });
+        self.prefetch = Some(Prefetch { job: job.abort_handle(), _keep: keep });
+    }
+
+    /// Komando is about to change the items at `paths` on the server (create, rename, move,
+    /// delete, upload over them): the listings that would show them as they were are forgotten,
+    /// and what is being listed ahead stops, as it may read them mid-change.
+    fn changing(&mut self, paths: &[&str]) {
+        self.prefetch = None;
+        for path in paths {
+            self.listings.changed(path);
+        }
     }
 
     // ---- rows and selection ---------------------------------------------------------
@@ -996,6 +1202,8 @@ impl FileBrowser {
         let source = cx.entity().downgrade();
         let host = self.host_label.clone();
         let names = upload_names(&paths, taken);
+        let targets: Vec<String> = names.iter().map(|name| sftp::join(&dir, name)).collect();
+        self.changing(&targets.iter().map(String::as_str).collect::<Vec<_>>());
         self.transfers.update(cx, |t, cx| {
             for (path, name) in paths.into_iter().zip(names) {
                 let is_dir = path.is_dir();
@@ -1080,11 +1288,14 @@ impl FileBrowser {
             EditKind::NewFolder => {
                 let path = sftp::join(&cwd, &name);
                 self.select_after_load = Some(path.clone());
+                self.changing(&[&path]);
+                let made = path.clone();
                 self.run_op(
                     "Creating folder…",
                     move |r| Box::pin(async move { r.mkdir(&path).await }),
                     cx,
                     move |this, result, cx| {
+                        this.changing(&[&made]);
                         if let Err(err) = result {
                             this.select_after_load = None;
                             this.notify_error(explain("create the folder", &err), cx);
@@ -1100,11 +1311,14 @@ impl FileBrowser {
                 }
                 self.select_after_load = Some(to.clone());
                 let old = sftp::file_name(&path).to_string();
+                self.changing(&[&path, &to]);
+                let renamed = [path.clone(), to.clone()];
                 self.run_op(
                     "Renaming…",
                     move |r| Box::pin(async move { r.rename(&path, &to).await }),
                     cx,
                     move |this, result, cx| {
+                        this.changing(&[&renamed[0], &renamed[1]]);
                         if let Err(err) = result {
                             this.select_after_load = None;
                             this.notify_error(explain(&format!("rename {old}"), &err), cx);
@@ -1203,6 +1417,16 @@ impl FileBrowser {
             self.notify_error("Not connected.", cx);
             return;
         };
+        let changed: Vec<&str> = items
+            .iter()
+            .flat_map(|(from, to)| {
+                // A copy leaves what it copies as it was.
+                let from = (op != ServerOp::Copy).then_some(from.as_str());
+                from.into_iter().chain(to.as_deref())
+            })
+            .collect();
+        let changed: Vec<String> = changed.into_iter().map(str::to_string).collect();
+        self.changing(&changed.iter().map(String::as_str).collect::<Vec<_>>());
         let source = cx.entity().downgrade();
         let host = self.host_label.clone();
         let (name, is_dir) = match items.as_slice() {

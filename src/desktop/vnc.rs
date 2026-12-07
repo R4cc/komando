@@ -66,7 +66,7 @@ pub(super) async fn run(target: Target, link: &mut Link) -> Result<String> {
             Err(err) => Err(anyhow!("Connecting failed: {}", describe(&err))),
         }
     };
-    let active = async |client, link: &mut Link| active(client, link, pixel_format(target.quality), target.clipboard).await;
+    let active = async |(client, format), link: &mut Link| active(client, link, format, target.clipboard).await;
     sign_in(link, attempt, active).await
 }
 
@@ -91,8 +91,10 @@ async fn connect(
     typed: Typed,
     sent: Arc<AtomicBool>,
     timeout: Duration,
-) -> Result<VncClient, VncError> {
-    let stream = target.route.open().await.map_err(|err| VncError::General(format!("{err:#}")))?;
+) -> Result<(VncClient, PixelFormat), VncError> {
+    let (stream, setup) = target.route.open().await.map_err(|err| VncError::General(format!("{err:#}")))?;
+    // Kept for the whole connection: vnc-rs asks for it in the handshake only.
+    let format = pixel_format(super::Route::quality(target, link, setup));
     // Paused while the sign-in prompt is open: the user may take longer than the timeout.
     let clock = ConnectClock::new();
     // Asked only if the server wants a password: a saved one first, else the user.
@@ -127,20 +129,22 @@ async fn connect(
             .add_encoding(VncEncoding::Raw)
             .add_encoding(VncEncoding::DesktopSizePseudo)
             .allow_shared(target.shared)
-            .set_pixel_format(pixel_format(target.quality))
+            .set_pixel_format(format)
             .build()?
             .try_start()
             .await?
             .finish()
     };
-    clock.limit(timeout, handshake).await.unwrap_or_else(|| Err(VncError::General(TIMED_OUT.into())))
+    let client = clock.limit(timeout, handshake).await.unwrap_or_else(|| Err(VncError::General(TIMED_OUT.into())))?;
+    Ok((client, format))
 }
 
-/// The pixels asked of the server: full color, or fewer bits per pixel to send less.
+/// The pixels asked of the server: full color, or fewer bits per pixel to send less. Auto is
+/// picked by the time this is asked (`Quality::on_link`).
 fn pixel_format(quality: Quality) -> PixelFormat {
     let mut format = PixelFormat::bgra();
     match quality {
-        Quality::High => {}
+        Quality::High | Quality::Auto => {}
         // RGB565.
         Quality::Medium => {
             format.bits_per_pixel = 16;
@@ -362,7 +366,7 @@ mod tests {
     }
 
     async fn connect_within(target: &Target, link: &Link) -> Result<VncClient, VncError> {
-        connect(target, link, target.password.clone(), None, Typed::default(), Arc::default(), TEST_TIMEOUT).await
+        connect(target, link, target.password.clone(), None, Typed::default(), Arc::default(), TEST_TIMEOUT).await.map(|(client, _)| client)
     }
 
     #[tokio::test]

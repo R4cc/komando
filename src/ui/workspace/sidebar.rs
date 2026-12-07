@@ -180,7 +180,9 @@ impl Workspace {
                         .h(px(2.))
                         .rounded(px(1.))
                         .bg(blue)
-                        .map(|el| if after { el.bottom(px(0.)) } else { el.top(px(0.)) }),
+                        // In the 2 px gap under a row (its `pb`), whether drawn for the row above
+                        // or the row below, so both sides of a gap put it in the same place.
+                        .map(|el| if after { el.bottom(px(0.)) } else { el.top(px(-2.)) }),
                 )
             })
             .when(lit, |el| {
@@ -402,8 +404,8 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &nav::NavCollapse, window, cx| if this.nav_owns(window, cx) { this.nav_collapse(cx) }))
             .on_action(cx.listener(|this, _: &nav::NavOpen, window, cx| if this.nav_owns(window, cx) { this.nav_open(false, window, cx) }))
             .on_action(cx.listener(|this, _: &nav::NavOpenAnother, window, cx| if this.nav_owns(window, cx) { this.nav_open(true, window, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavEdit, window, cx| if this.nav_owns(window, cx) { this.nav_edit(false, window, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavEditHost, window, cx| if this.nav_owns(window, cx) { this.nav_edit(true, window, cx) }))
+            .on_action(cx.listener(|this, _: &nav::NavEdit, window, cx| if this.nav_owns(window, cx) { this.nav_edit(window, cx) }))
+            .on_action(cx.listener(|this, _: &nav::NavEditHost, window, cx| if this.nav_owns(window, cx) { this.nav_edit(window, cx) }))
             .on_action(cx.listener(|this, _: &nav::NavDelete, window, cx| if this.nav_owns(window, cx) { this.nav_delete(false, window, cx) }))
             .on_action(cx.listener(|this, _: &nav::NavDeleteHost, window, cx| if this.nav_owns(window, cx) { this.nav_delete(true, window, cx) }))
             .on_action(cx.listener(|this, _: &nav::NavMenu, window, cx| if this.nav_owns(window, cx) { this.nav_menu(window, cx) }))

@@ -146,6 +146,7 @@ impl Workspace {
         let windows_selection = self.settings.windows_selection;
         let option_as_meta = self.settings.option_as_meta;
         let predictive_echo = if kind.predicts_typing() { self.settings.predictive_echo } else { crate::model::PredictiveEcho::Off };
+        let auto_reconnect = kind.reconnects_by_itself() && self.settings.auto_reconnect;
         let cursor_shape = self.settings.cursor_shape;
         let cursor_blink = self.settings.cursor_blink;
         let command_rail = self.settings.command_rail;
@@ -173,6 +174,7 @@ impl Workspace {
                 view.windows_selection = windows_selection;
                 view.option_as_meta = option_as_meta;
                 view.set_predictive_echo(predictive_echo);
+                view.set_auto_reconnect(auto_reconnect, cx);
                 view.set_cursor(cursor_shape, cursor_blink);
                 view.command_rail = command_rail;
                 view.command_history = command_history;
@@ -239,6 +241,7 @@ impl Workspace {
                     }
                 },
                 TerminalEvent::Reconnect => this.reconnect(id, window, cx),
+                TerminalEvent::Retry => this.retry(id, cx),
                 TerminalEvent::Sized => {
                     // A new Session opens alone: only a pane laid out like that has its size. Half
                     // a split would start the next one at half width.
@@ -425,10 +428,10 @@ impl Workspace {
     }
 
     pub(super) fn start_backend(&mut self, view: &Entity<TerminalView>, kind: &SessionKind, project_id: Option<&str>, cx: &mut Context<Self>) {
-        let (term, proxy, size) = {
+        let (term, proxy, size, retry) = {
             let v = view.read(cx);
             // Events of an earlier attempt in this terminal, still signing in, are not heard.
-            (v.term(), v.proxy().attempt(), v.grid_size())
+            (v.term(), v.proxy().attempt(), v.grid_size(), v.is_reconnecting())
         };
         let sink = match kind {
             SessionKind::Local { shell } => {
@@ -491,6 +494,7 @@ impl Workspace {
                     port: host.port,
                     user: host.user,
                 });
+                let route = ssh::route(&hops);
                 // Port Forwards and Agent Forwarding open with the Host's terminal (ADR 0015),
                 // not with its files.
                 let target = ssh::Target {
@@ -501,8 +505,14 @@ impl Workspace {
                     host_agent: host.agent,
                     forward_agent: host.forward_agent && !files_only,
                     files_only,
+                    compression: self.settings.ssh_compression,
+                    retry,
                 };
-                Some(ssh::spawn(target, size, term, proxy))
+                let sink = ssh::spawn(target, size, term, proxy);
+                if files_only && let (Some(project_id), Some(route)) = (project_id, route) {
+                    self.browse_on_terminal(view, project_id, host_id, route, cx);
+                }
+                Some(sink)
             }
             SessionKind::Telnet { host_id } => {
                 view.update(cx, |v, _| v.begin_connect(None, vec![], true));
@@ -516,6 +526,7 @@ impl Workspace {
                     address: host.address.clone(),
                     port: host.telnet_port,
                     skips_jump_hosts: !resolved.jump_hosts.is_empty(),
+                    retry,
                 };
                 Some(session::telnet::spawn(target, size, term, proxy))
             }
@@ -563,6 +574,27 @@ impl Workspace {
         self.reconnect_with(id, true, window, cx);
     }
 
+    /// The next automatic attempt after Session `id`'s connection was lost (ADR 0025). One that
+    /// would need the Vault unlocked stops the trying instead: nobody may be there to unlock it,
+    /// and the question would pop up out of nowhere. Enter still reconnects, asking first.
+    pub(super) fn retry(&mut self, id: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.sessions.get(id) else { return };
+        let Some(view) = entry.ui.view.terminal().cloned() else { return };
+        let needs_unlock = match (entry.kind(), entry.project_id()) {
+            (SessionKind::Ssh { host_id }, Some(project_id)) => self.host_needs_unlock(project_id, host_id, entry.kind().protocol()),
+            _ => false,
+        };
+        if needs_unlock || !view.read(cx).is_disconnected() {
+            view.update(cx, |v, cx| v.stop_reconnecting(cx));
+            return;
+        }
+        let (kind, project_id) = (entry.kind().clone(), entry.project_id().map(str::to_string));
+        self.cancel_completion_notification(id);
+        view.update(cx, |v, _| v.close_for_reconnect());
+        // The keyboard stays where the user has it: this happens without them.
+        self.start_backend(&view, &kind, project_id.as_deref(), cx);
+    }
+
     /// `use_vault` false: the Vault stayed locked, so reconnect and ask for passwords instead.
     pub(super) fn reconnect_with(&mut self, id: usize, use_vault: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_completion_notification(id);
@@ -589,6 +621,26 @@ impl Workspace {
         view.update(cx, |v, _| v.close_for_reconnect());
         self.start_backend(&view, &kind, project_id.as_deref(), cx);
         self.focus_active(window, cx);
+    }
+
+    /// A Files Session for `host_id` is connecting (`view` is its connection log) and will sign
+    /// in along `route`: if the Host has an SSH terminal connected along the same route, as the
+    /// same users, its browser starts on an SFTP channel of that terminal's connection while its
+    /// own signs in (ADR 0028).
+    fn browse_on_terminal(&mut self, view: &Entity<TerminalView>, project_id: &str, host_id: &str, route: String, cx: &mut Context<Self>) {
+        let Some(browser) = self.sessions.iter().find(|s| s.ui.view.terminal() == Some(view)).and_then(|s| s.ui.browser.clone()) else {
+            return;
+        };
+        if browser.read(cx).is_connected() {
+            return;
+        }
+        let terminal = self.sessions.iter().find_map(|s| {
+            let same_host = matches!(s.kind(), SessionKind::Ssh { host_id: h } if h == host_id) && s.project_id() == Some(project_id);
+            (same_host && *s.status() == Status::Connected).then(|| s.ui.view.terminal()?.read(cx).sink()).flatten()
+        });
+        if let Some(answer) = terminal.and_then(|sink| sink.open_sftp()) {
+            browser.update(cx, |b, cx| b.borrow(answer, route, cx));
+        }
     }
 
     /// What one hop of a Session's way is: one of its Jump Hosts, or the Host at its end.
@@ -699,6 +751,12 @@ impl Workspace {
             },
             BrowserEvent::ReconnectForTransfer => this.reconnect_for_transfer(id, browser, cx),
             BrowserEvent::JumpTo(dir) => this.terminal_here(id, dir, browser, window, cx),
+            BrowserEvent::Borrowing => {
+                if this.sessions.active() == Some(id) {
+                    this.focus_active(window, cx);
+                }
+                cx.notify();
+            }
         });
         let Some(entry) = self.sessions.get_mut(id) else { return };
         entry.ui.browser = Some(browser);
@@ -846,8 +904,10 @@ impl Workspace {
             return;
         }
         if let Some(entry) = self.active_entry() {
+            // A question of its connection's (a Host Key, a password) first.
+            let asks = entry.ui.view.terminal().is_some_and(|view| view.read(cx).has_prompt());
             // A Files Session's browser once connected; before that, its connection log.
-            if let Some(browser) = entry.ui.browsing(entry.status()).cloned() {
+            if !asks && let Some(browser) = entry.ui.browsing(entry.status(), cx).cloned() {
                 let handle = browser.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
                 return;
@@ -1234,71 +1294,6 @@ impl Workspace {
             action: ConfirmAction::CloseRow { key: key.clone(), dont_ask: false },
         });
         cx.notify();
-    }
-
-    /// Rename session…: a name of its own for a Session, shown in the sidebar and title bar.
-    pub(super) fn open_rename_session(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal_open(cx) {
-            return;
-        }
-        let Some(entry) = self.sessions.get(id) else { return };
-        let current = entry.name().unwrap_or(entry.label()).to_string();
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(current));
-        let subscription = cx.subscribe_in(&name, window, move |this, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.save_session_name(window, cx);
-            }
-        });
-        name.update(cx, |f, cx| f.focus(window, cx));
-        self.overlay = Some(Overlay::RenameSession { id, name, _subscription: subscription });
-        cx.notify();
-    }
-
-    fn save_session_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::RenameSession { id, name, .. }) = &self.overlay else { return };
-        let (id, value) = (*id, name.read(cx).value().trim().to_string());
-        if let Some(entry) = self.sessions.get(id) {
-            // The field starts with the host's name; keeping it means no name of its own.
-            let name: Option<SharedString> = (!value.is_empty() && value != entry.label().as_ref()).then(|| value.into());
-            let view = entry.ui.view.clone();
-            self.sessions.set_name(id, name.clone());
-            // A desktop in a window of its own shows it in that window's title.
-            if let SessionView::Desktop(view) = &view {
-                view.update(cx, |view, cx| {
-                    view.session_name = name;
-                    cx.notify();
-                });
-            }
-        }
-        self.close_overlay(window, cx);
-    }
-
-    pub(super) fn render_rename_session(&self, name: &Entity<InputState>, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        form_card(
-            p,
-            "Rename session",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(Input::new(name))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(17.))
-                        .text_color(p.text_muted)
-                        .child("Shown in the sidebar and the title bar until the session is closed. Leave it empty to show the shell's title again."),
-                )
-                .into_any_element(),
-            vec![
-                button("rename-cancel", "Cancel", ButtonKind::Ghost, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
-                    .into_any_element(),
-                button("rename-ok", "Rename", ButtonKind::Primary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save_session_name(window, cx)))
-                    .into_any_element(),
-            ],
-        )
     }
 
     /// Ctrl+Tab and Ctrl+Shift+Tab: the next (or previous) of the shown item's open Sessions,

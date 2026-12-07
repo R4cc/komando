@@ -622,7 +622,6 @@ impl Workspace {
             Overlay::History(panel) => self.render_history(panel, p, cx),
             Overlay::Tour(tour) => self.render_tour(tour, p, cx),
             Overlay::UsageConsent(consent) => self.render_usage_consent(consent, p, cx),
-            Overlay::RenameSession { name, .. } => self.render_rename_session(name, p, cx),
             Overlay::SerialForm(form) => self.render_serial_form(form, p, cx),
             Overlay::Confirm { title, body, action } => form_card(
                 p,

@@ -444,7 +444,7 @@ impl Desktop {
             domain: None,
             credential: None,
             through_ssh: false,
-            viewer: ViewerOptions::default(),
+            viewer: ViewerOptions::for_new_desktop(),
         }
     }
 }
@@ -489,6 +489,12 @@ impl Default for ViewerOptions {
 }
 
 impl ViewerOptions {
+    /// A desktop added now: its quality is picked for the connection. The defaults stay what
+    /// desktops saved without options had, so those keep their quality (High).
+    pub fn for_new_desktop() -> Self {
+        Self { quality: Quality::Auto, ..Self::default() }
+    }
+
     pub fn shares_clipboard(self) -> bool {
         self.share_clipboard && !self.view_only
     }
@@ -527,17 +533,41 @@ impl Scaling {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Quality {
+    /// High, Medium or Low, picked when connecting from how long the desktop took to answer
+    /// (docs/adr/0029-remote-desktop-quality-picked-from-the-link.md). New desktops start with
+    /// it; those saved before it existed keep what they had.
+    Auto,
+    /// What desktops saved without a quality had, before Auto.
     #[default]
     High,
     Medium,
     Low,
 }
 
+/// Auto picks High for a desktop answering within this: a LAN, or a link that feels like one
+/// (as SSH compression and Predictive Echo decide, ADR 0024 and 0026).
+const HIGH_WITHIN: std::time::Duration = std::time::Duration::from_millis(30);
+/// Auto picks Medium up to this, Low beyond: across an ocean, over satellite or a congested
+/// mobile link.
+const MEDIUM_WITHIN: std::time::Duration = std::time::Duration::from_millis(150);
+
 impl Quality {
-    pub const ALL: [Quality; 3] = [Quality::High, Quality::Medium, Quality::Low];
+    pub const ALL: [Quality; 4] = [Quality::Auto, Quality::High, Quality::Medium, Quality::Low];
+
+    /// The quality to connect with: for Auto, the pick for a desktop that took `setup` to
+    /// answer when the connection opened (about a round trip); any other as it is.
+    pub fn on_link(self, setup: std::time::Duration) -> Quality {
+        match self {
+            Quality::Auto if setup < HIGH_WITHIN => Quality::High,
+            Quality::Auto if setup < MEDIUM_WITHIN => Quality::Medium,
+            Quality::Auto => Quality::Low,
+            quality => quality,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
+            Quality::Auto => "Auto",
             Quality::High => "High",
             Quality::Medium => "Medium",
             Quality::Low => "Low",
@@ -547,6 +577,7 @@ impl Quality {
     /// What it means for `protocol`, in a few words.
     pub fn describe(self, protocol: Protocol) -> &'static str {
         match (self, protocol) {
+            (Quality::Auto, _) => "Picked for the connection",
             (Quality::High, Protocol::Rdp) => "All visual effects",
             (Quality::Medium, Protocol::Rdp) => "No wallpaper or animations",
             (Quality::Low, Protocol::Rdp) => "Plain windows, fastest",
@@ -1113,7 +1144,8 @@ impl Library {
     /// Komando would misread as a Host that always has a terminal.
     /// 3: Telnet (`telnet`, `opens = "telnet"`) and FTP (`ftp`, `ftp_server`, `opens = "ftp"`),
     /// which an older Komando can't read.
-    pub const VERSION: DataVersion = 3;
+    /// 4: a Remote Desktop's `quality = "auto"`, which an older Komando can't read.
+    pub const VERSION: DataVersion = 4;
 
     /// The saved Hosts and Projects, or none on first run. A file that can't be read is kept
     /// aside (see [`Unreadable`]): saving over it would lose every Host.
@@ -1553,6 +1585,12 @@ pub struct Settings {
     pub option_as_meta: bool,
     /// Draw what is typed in SSH and Telnet Sessions before the server echoes it.
     pub predictive_echo: PredictiveEcho,
+    /// Connect an SSH or Telnet Session again by itself when its connection is lost, rather
+    /// than wait for Enter (docs/adr/0025-reconnecting-on-its-own.md).
+    pub auto_reconnect: bool,
+    /// Whether SSH connections ask the server to compress their traffic
+    /// (docs/adr/0026-ssh-compression-on-slow-links.md).
+    pub ssh_compression: SshCompression,
     pub cursor_shape: TerminalCursor,
     pub cursor_blink: bool,
     /// Show the command rail: a mark at the terminal's left edge for each line entered.
@@ -1709,6 +1747,17 @@ pub enum PredictiveEcho {
     Always,
 }
 
+/// Whether an SSH connection compresses its traffic (docs/adr/0026-ssh-compression-on-slow-links.md).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SshCompression {
+    Off,
+    /// Each hop that took 30 ms or more to reach compresses; nearer ones don't.
+    #[default]
+    Auto,
+    On,
+}
+
 /// Characters that end a word when double-clicking, besides tabs (see `Pointer::word_separators`).
 pub const DEFAULT_WORD_SEPARATORS: &str = ",│`|:\"' ()[]{}<>";
 
@@ -1796,6 +1845,8 @@ impl Default for Settings {
             windows_selection: false,
             option_as_meta: false,
             predictive_echo: PredictiveEcho::Auto,
+            auto_reconnect: true,
+            ssh_compression: SshCompression::Auto,
             cursor_shape: TerminalCursor::Line,
             cursor_blink: true,
             command_rail: true,
@@ -1881,8 +1932,8 @@ impl Settings {
     }
 }
 
-/// A tab remembered for Restore tabs on start: what it opened, and the name it was given with
-/// Rename session….
+/// A tab remembered for Restore tabs on start: what it opened. A `name` written by an earlier
+/// Komando, which could rename Sessions, is ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum SavedTab {
@@ -1890,37 +1941,27 @@ pub enum SavedTab {
     Host {
         project: ProjectId,
         host: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
     /// A Host's files over SFTP.
     Files {
         project: ProjectId,
         host: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
     /// A Host's terminal over Telnet.
     Telnet {
         project: ProjectId,
         host: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
     /// A Host's files over FTP.
     Ftp {
         project: ProjectId,
         host: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
     /// A Local Shell, by name; `project` is `None` for a standalone one.
     Shell {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
         shell: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
     },
 }
 
@@ -2508,14 +2549,22 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_saved_with_a_session_name_still_opens() {
+        // Written by a Komando that could rename Sessions.
+        let text = "version = 2\nactive = 0\n\n[[tabs]]\nkind = \"host\"\nproject = \"prod\"\nhost = \"web01\"\nname = \"logs\"\n";
+        let tabs: OpenTabs = toml_0_8::from_str(text).unwrap();
+        assert_eq!(tabs.tabs, vec![SavedTab::Host { project: "prod".into(), host: "web01".into() }]);
+    }
+
+    #[test]
     fn open_tabs_survive_a_relaunch() {
         let dir = std::env::temp_dir().join(format!("komando-open-tabs-{}", uuid::Uuid::new_v4()));
         assert_eq!(OpenTabs::load(&dir), (OpenTabs::default(), None));
         let tabs = OpenTabs {
             tabs: vec![
-                SavedTab::Shell { project: None, shell: "PowerShell 7".into(), name: None },
-                SavedTab::Host { project: "prod".into(), host: "web01".into(), name: Some("logs".into()) },
-                SavedTab::Shell { project: Some("prod".into()), shell: "bash".into(), name: None },
+                SavedTab::Shell { project: None, shell: "PowerShell 7".into() },
+                SavedTab::Host { project: "prod".into(), host: "web01".into() },
+                SavedTab::Shell { project: Some("prod".into()), shell: "bash".into() },
             ],
             active: Some(1),
         };
@@ -2674,7 +2723,7 @@ mod tests {
 
     #[test]
     fn viewer_options_default_away_and_keep_what_is_set() {
-        let plain = Desktop::new(Protocol::Vnc);
+        let plain = Desktop { viewer: ViewerOptions::default(), ..Desktop::new(Protocol::Vnc) };
         assert!(!toml::to_string(&plain).unwrap().contains("viewer"));
         let old: Desktop = toml::from_str("port = 5900").unwrap();
         assert_eq!(old.viewer, ViewerOptions::default());
@@ -2686,6 +2735,35 @@ mod tests {
         // A partial set of options fills in the rest.
         let partial: ViewerOptions = toml::from_str("view_only = true").unwrap();
         assert!(partial.view_only && partial.send_shortcuts && partial.scaling == Scaling::Fit);
+    }
+
+    #[test]
+    fn new_desktops_pick_their_quality_and_saved_ones_keep_theirs() {
+        let new = Desktop::new(Protocol::Rdp);
+        assert_eq!(new.viewer.quality, Quality::Auto);
+        let back: Desktop = toml::from_str(&toml::to_string(&new).unwrap()).unwrap();
+        assert_eq!(back.viewer.quality, Quality::Auto, "saved as auto");
+        // Saved before Auto: without options, or with the quality chosen.
+        let untouched: Desktop = toml::from_str("port = 3389").unwrap();
+        assert_eq!(untouched.viewer.quality, Quality::High);
+        let chosen: Desktop = toml::from_str("port = 3389\n[viewer]\nquality = \"low\"").unwrap();
+        assert_eq!(chosen.viewer.quality, Quality::Low);
+        // An older Komando can't read auto (ADR 0019).
+        const _: () = assert!(Library::VERSION >= 4);
+    }
+
+    #[test]
+    fn auto_quality_follows_how_far_away_the_desktop_is() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(Quality::Auto.on_link(ms(1)), Quality::High, "LAN");
+        assert_eq!(Quality::Auto.on_link(ms(29)), Quality::High);
+        assert_eq!(Quality::Auto.on_link(ms(30)), Quality::Medium, "same country over a VPN");
+        assert_eq!(Quality::Auto.on_link(ms(149)), Quality::Medium);
+        assert_eq!(Quality::Auto.on_link(ms(150)), Quality::Low, "across an ocean, satellite");
+        for chosen in [Quality::High, Quality::Medium, Quality::Low] {
+            assert_eq!(chosen.on_link(ms(500)), chosen, "a chosen quality stays");
+            assert_eq!(chosen.on_link(ms(0)), chosen);
+        }
     }
 
     #[test]
@@ -2856,7 +2934,7 @@ mod tests {
     #[test]
     fn telnet_tabs_are_remembered() {
         let tabs = OpenTabs {
-            tabs: vec![SavedTab::Telnet { project: "p1".into(), host: "h1".into(), name: Some("console".into()) }],
+            tabs: vec![SavedTab::Telnet { project: "p1".into(), host: "h1".into() }],
             active: Some(0),
         };
         let text = toml::to_string(&tabs).unwrap();
@@ -2888,7 +2966,7 @@ mod tests {
 
     #[test]
     fn ftp_tabs_are_remembered() {
-        let tabs = OpenTabs { tabs: vec![SavedTab::Ftp { project: "p1".into(), host: "h1".into(), name: None }], active: Some(0) };
+        let tabs = OpenTabs { tabs: vec![SavedTab::Ftp { project: "p1".into(), host: "h1".into() }], active: Some(0) };
         let text = toml::to_string(&tabs).unwrap();
         assert!(text.contains("kind = \"ftp\""), "{text}");
         assert_eq!(toml::from_str::<OpenTabs>(&text).unwrap(), tabs);
@@ -3349,7 +3427,7 @@ mod tests {
         let settings = Settings { font_family: "Cascadia \"Code\"".into(), ..Settings::default() };
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml_0_8::from_str::<Settings>(&text).unwrap(), settings, "{text}");
-        let tabs = OpenTabs { tabs: vec![SavedTab::Shell { project: None, shell: "pwsh".into(), name: Some("\u{1F600}".into()) }], active: Some(0) };
+        let tabs = OpenTabs { tabs: vec![SavedTab::Shell { project: None, shell: "pwsh".into() }], active: Some(0) };
         assert_eq!(toml_0_8::from_str::<OpenTabs>(&toml::to_string_pretty(&tabs).unwrap()).unwrap(), tabs);
     }
 

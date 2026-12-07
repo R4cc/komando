@@ -222,8 +222,13 @@ impl Workspace {
     /// themes) at low alpha, so it takes no tint from the canvas, and it stops where the
     /// islands' corners start to curve, so it spans only their straight edges. Hovered or
     /// dragged, it takes the accent color, as the sidebar's divider does.
-    pub(super) fn render_split_divider(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let ink = if p.dark { gpui::white().opacity(0.25) } else { gpui::black().opacity(0.12) };
+    pub(super) fn render_split_divider(&self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        // Beside the islands only, below the panes' rows of tabs when they have rows of their own.
+        let rows = if self.split_rows_in_title(window) { 0. } else { super::main_area::PANE_TABS_HEIGHT };
+        // Two pixels at half the ink of one: an 8 px gap has no middle pixel, so a 1 px line sits
+        // a pixel nearer one island than the other. Two keep it centered, and the same width
+        // hovered and dragged, so lighting it up moves nothing.
+        let ink = if p.dark { gpui::white().opacity(0.14) } else { gpui::black().opacity(0.07) };
         let workspace = cx.entity().downgrade();
         div()
             .id("split-divider")
@@ -233,7 +238,8 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .justify_center()
-            .py(px(ISLAND_RADIUS))
+            .pt(px(rows + ISLAND_RADIUS))
+            .pb(px(ISLAND_RADIUS))
             .cursor_col_resize()
             .tooltip(|window, cx| Tooltip::new("Drag to resize, double-click for halves").build(window, cx))
             .on_drag(SplitDivider, move |_, _, _, cx| {
@@ -263,12 +269,12 @@ impl Workspace {
             }))
             .child(
                 div()
-                    .w(px(1.))
+                    .w(px(2.))
                     .h_full()
                     .rounded_full()
                     .bg(ink)
-                    .when(self.split_resizing, |el| el.w(px(2.)).bg(p.brand))
-                    .group_hover("split-divider", |s| s.w(px(2.)).bg(p.brand.opacity(0.6))),
+                    .when(self.split_resizing, |el| el.bg(p.brand))
+                    .group_hover("split-divider", |s| s.bg(p.brand.opacity(0.6))),
             )
             .into_any_element()
     }

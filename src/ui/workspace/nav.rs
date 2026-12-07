@@ -3,9 +3,10 @@
 //! folds it (or steps out), Enter connects or shows, Ctrl+Enter opens another Session,
 //! Shift+F10 opens the row's menu, and Escape goes back to the Session.
 //!
-//! F2 and Delete act on the Session a Host's row stands for (rename, close as × does): its only
-//! one, or with several the one last shown, as a click shows it. On an idle Host or a Project
-//! they edit or delete it. Shift+F2 and Shift+Delete always edit or delete the Host.
+//! F2 (and Shift+F2) edits the Host, Project or Serial Port of the row. Delete closes the Session
+//! a Host's row stands for, as × does: its only one, or with several the one last shown, as a
+//! click shows it. On an idle Host or a Project it deletes it. Shift+Delete always deletes the
+//! Host.
 //!
 //! Also the rows' menus, shared by the ⋯ buttons and Shift+F10 (see `open_row_menu`).
 
@@ -407,19 +408,14 @@ impl Workspace {
         }
     }
 
-    /// F2: rename the Session the row stands for; on an idle Host or a Project, edit it.
-    /// `host` (Shift+F2): always edit the Host.
-    pub(super) fn nav_edit(&mut self, host: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.nav_edit_inner(host, window, cx);
+    /// F2 (and Shift+F2): edit the Host, Project or Serial Port the row stands for.
+    pub(super) fn nav_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav_edit_inner(window, cx);
         self.nav.after_dialog.set(self.modal_open(cx));
     }
 
-    fn nav_edit_inner(&mut self, host: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn nav_edit_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((cursor, _)) = self.nav_cursor() else { return };
-        if !host && let Some(id) = self.nav_session(&cursor) {
-            self.open_rename_session(id, window, cx);
-            return;
-        }
         match cursor {
             NavTarget::Project(id) | NavTarget::AddHost(id) => self.open_edit_project(id, window, cx),
             NavTarget::Item(ItemKey::Host { project, host }) => self.open_edit_host(project, host, window, cx),

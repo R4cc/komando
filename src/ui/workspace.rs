@@ -194,6 +194,13 @@ impl SessionKind {
         matches!(self, SessionKind::Ssh { .. } | SessionKind::Telnet { .. })
     }
 
+    /// Whether its terminal connects again by itself when its connection is lost: a remote
+    /// shell's (ADR 0025). A Files Session's browser reconnects for a transfer on its own terms,
+    /// and a local shell or serial line has no network to lose.
+    fn reconnects_by_itself(&self) -> bool {
+        matches!(self, SessionKind::Ssh { .. } | SessionKind::Telnet { .. })
+    }
+
     /// The Host it connects to; `None` for a Local Shell or a Serial Port.
     fn host_id(&self) -> Option<&str> {
         match self {
@@ -386,10 +393,16 @@ impl SessionParts {
         }
     }
 
-    /// A Files Session showing its files: connected. Before that, and once it drops, its
-    /// connection log shows instead, with its questions and how it ended.
-    fn browsing(&self, status: &Status) -> Option<&Entity<FileBrowser>> {
-        self.browser.as_ref().filter(|_| matches!(status, Status::Connected))
+    /// A Files Session showing its files: connected, or browsing on the Host's terminal's
+    /// connection while its own connects (ADR 0028). Before that, and once it drops, its
+    /// connection log shows instead, with how it ended. Its questions are dialogs over the
+    /// window either way.
+    fn browsing(&self, status: &Status, cx: &App) -> Option<&Entity<FileBrowser>> {
+        self.browser.as_ref().filter(|browser| match status {
+            Status::Connected => true,
+            Status::Connecting => browser.read(cx).is_borrowing(),
+            Status::Disconnected(_) => false,
+        })
     }
 }
 
@@ -411,7 +424,6 @@ enum Overlay {
     /// Ask before something that can't be undone.
     Confirm { title: String, body: String, action: ConfirmAction },
     /// Give a Session a name of its own (or clear it).
-    RenameSession { id: usize, name: Entity<InputState>, _subscription: Subscription },
     /// A Host's Command History.
     History(command_history::HistoryPanel),
     /// The welcome tour, shown on the first start (see `onboarding.rs`).

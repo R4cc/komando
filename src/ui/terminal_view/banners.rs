@@ -4,6 +4,8 @@
 use super::*;
 use crate::session::ssh::{LogKind, note_line};
 use crate::ui::widgets::{dialog_card, dialog_mono, dialog_text};
+use gpui::svg;
+use gpui_component::tooltip::Tooltip;
 
 impl TerminalView {
     /// Scroll so the entered line sits near the top of the view, and light it up briefly.
@@ -37,8 +39,9 @@ impl TerminalView {
     }
 
     /// The command rail: one short line per entered command along the left edge, inside the
-    /// terminal's padding so it takes no columns. Hidden until there is output to scroll back
-    /// through. Returns the view row to light up, if any.
+    /// terminal's padding so it takes no columns, and under them an arrow back to the bottom.
+    /// The commands whose lines are in view are bright, the rest dim. Hidden until there is
+    /// output to scroll back through. Returns the view row to light up, if any.
     pub(super) fn render_rail(&mut self, cx: &mut Context<Self>) -> (Option<gpui::AnyElement>, Option<i32>) {
         if !self.command_rail || self.marks.list().is_empty() {
             return (None, None);
@@ -85,9 +88,13 @@ impl TerminalView {
         let with_alpha = |a: f32| Hsla { a, ..fg };
         let hovered = self.hovered_mark;
 
+        // A command is in view while any line from it to the next command is.
+        let bottom = top + screen_rows - 1;
+        let in_view = |i: usize| rows[i].1.0 <= bottom && rows.get(i + 1).is_none_or(|(_, next)| next.0 > top);
+
         let ticks = rows[start..end].iter().enumerate().map(|(i, (id, _))| {
             let id = *id;
-            let is_current = start + i == current;
+            let is_in_view = in_view(start + i);
             let is_hovered = hovered == Some(id);
             let card = is_hovered.then(|| self.marks.get(id)).flatten().map(|mark| {
                 let (prompt, command) = mark.parts();
@@ -161,17 +168,53 @@ impl TerminalView {
                         .ml(px(2.))
                         .h(px(2.))
                         .rounded(px(1.))
-                        .w(px(if is_current || is_hovered { 9. } else { 7. }))
+                        .w(px(if is_hovered { 9. } else { 7. }))
                         .bg(with_alpha(if is_hovered {
                             1.0
-                        } else if is_current {
+                        } else if is_in_view {
                             0.9
                         } else {
-                            0.5
+                            0.3
                         })),
                 )
                 .children(card)
         });
+        // Always there, so the ticks never move; at the bottom already it is faint and does nothing.
+        let can_go_down = offset != 0;
+        let to_bottom = div()
+            .id("rail-to-bottom")
+            .group("rail-to-bottom")
+            .role(gpui::Role::Button)
+            .aria_label("Scroll to bottom")
+            .mt(px(4.))
+            .w(px(PADDING_X))
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(can_go_down, |el| {
+                el.cursor_pointer().tooltip(|window, cx| Tooltip::new("Scroll to bottom").build(window, cx))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if !can_go_down {
+                        return;
+                    }
+                    window.focus(&this.focus, cx);
+                    this.scroll_to_bottom();
+                    cx.notify();
+                }),
+            )
+            .child(
+                svg()
+                    .path("icons/arrow-down-to-line.svg")
+                    .size(px(11.))
+                    .flex_shrink_0()
+                    .text_color(with_alpha(if can_go_down { 0.55 } else { 0.15 }))
+                    .when(can_go_down, |el| el.group_hover("rail-to-bottom", move |s| s.text_color(with_alpha(1.0)))),
+            );
         let rail = div()
             .absolute()
             .left_0()
@@ -182,6 +225,7 @@ impl TerminalView {
             .flex_col()
             .justify_center()
             .children(ticks)
+            .child(to_bottom)
             .into_any_element();
         (Some(rail), flash_row)
     }
@@ -421,14 +465,34 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// What floats at the top of the output, stacked so one never covers another: the
+    /// connection banner, then the Restore scrollback button.
+    pub(super) fn render_top_notices(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let banner = self.render_connection_banner(cx);
+        // The route page covers the output, so there is nothing to restore in view under it.
+        let restore = if self.route.is_none() { self.render_restore(cx) } else { None };
+        if banner.is_none() && restore.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .top(px(8.))
+                .left(px(16.))
+                .right(px(16.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .children(banner)
+                .children(restore)
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_clipboard_ask(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let text = self.clipboard_ask.as_ref()?;
         let p = cx.global::<Appearance>().app;
-        let stop = |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
-            // Not a click on the terminal: no selection, and the keyboard stays where it was.
-            window.prevent_default();
-            cx.stop_propagation();
-        };
         let (summary, preview) = clipboard_preview(text);
         Some(
             div()
@@ -439,27 +503,17 @@ impl TerminalView {
                 .flex()
                 .justify_center()
                 .child(
-                    div()
-                        .id("clipboard-ask")
-                        .role(gpui::Role::AlertDialog)
-                        .aria_label("A program wants to copy to your clipboard")
-                        .min_w_0()
-                        .max_w(px(560.))
+                    floating_card(
+                        "clipboard-ask",
+                        gpui::Role::AlertDialog,
+                        "A program wants to copy to your clipboard",
+                        p,
+                    )
                         .flex()
                         .flex_col()
                         .gap(px(8.))
                         .px(px(14.))
                         .py(px(10.))
-                        .rounded(p.corner(10.))
-                        .bg(p.surface)
-                        .border_1()
-                        .border_color(p.border)
-                        .font_family(p.font_family)
-                        .text_size(px(13.))
-                        .cursor_default()
-                        .on_mouse_down(MouseButton::Left, stop)
-                        .on_mouse_down(MouseButton::Middle, stop)
-                        .on_mouse_down(MouseButton::Right, stop)
                         .child(div().text_color(p.text).child(format!("A program on this host wants to copy {summary} to your clipboard.")))
                         .child(
                             div()
@@ -511,7 +565,7 @@ impl TerminalView {
         if self.tells_end || self.route.is_some() {
             return;
         }
-        let failed = !self.was_connected && reason != crate::session::CLOSED_BY_USER;
+        let failed = !self.was_connected && !self.status.ended_by_user();
         let (kind, enter) = if failed { (LogKind::Fail, "Press Enter to retry") } else { (LogKind::Step, "Press Enter to reconnect") };
         let mut term = self.term.lock();
         let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
@@ -528,4 +582,32 @@ impl TerminalView {
         parser.advance(&mut *term, note_line(None, kind, &said).as_bytes());
         parser.advance(&mut *term, note_line(None, LogKind::Step, enter).as_bytes());
     }
+}
+
+/// A card floating over the output, at most 560 wide: what the terminal tells or asks without
+/// taking the keyboard. Clicks on it don't reach the terminal.
+pub(super) fn floating_card(
+    id: &'static str, role: gpui::Role, label: impl Into<SharedString>, p: crate::theme::AppPalette,
+) -> gpui::Stateful<gpui::Div> {
+    let stop = |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
+        // Not a click on the terminal: no selection, and the keyboard stays where it was.
+        window.prevent_default();
+        cx.stop_propagation();
+    };
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(label.into())
+        .min_w_0()
+        .max_w(px(560.))
+        .rounded(p.corner(10.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.border)
+        .font_family(p.font_family)
+        .text_size(px(13.))
+        .cursor_default()
+        .on_mouse_down(MouseButton::Left, stop)
+        .on_mouse_down(MouseButton::Middle, stop)
+        .on_mouse_down(MouseButton::Right, stop)
 }

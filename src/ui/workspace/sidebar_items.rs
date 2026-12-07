@@ -122,10 +122,6 @@ impl Workspace {
             }
             if let Some(id) = session_id {
                 let live = sessions_live;
-                menu = menu.item(
-                    menu_item("Rename session…", None, &ws, move |this, window, cx| this.open_rename_session(id, window, cx))
-                        .action(Box::new(nav::NavEdit)),
-                );
                 if live {
                     menu = live_session_items(menu, id, true, &ws);
                 } else {
@@ -162,7 +158,7 @@ impl Workspace {
                     .separator()
                     .item(
                         menu_item("Edit host…", None, &ws, move |this, window, cx| this.open_edit_host(pa.clone(), ha.clone(), window, cx))
-                            .action(Box::new(nav::NavEditHost)),
+                            .action(Box::new(nav::NavEdit)),
                     )
                     .item(menu_item("Duplicate host…", None, &ws, move |this, window, cx| {
                         this.duplicate_host(pd.clone(), hd.clone(), window, cx)
@@ -253,17 +249,14 @@ impl Workspace {
             ),
             cx,
         );
-        // A name given to the Session the row stands for, after the Host's.
-        let session_name = main.and_then(|s| s.name());
         let label_color = if active { p.active_text } else if live { p.text } else { p.text_muted };
         div()
             .id(SharedString::from(format!("item-{key:?}")))
             .group("item-row")
             .role(gpui::Role::TreeItem)
-            .aria_label(match (&session_name, &detail) {
-                (Some(name), _) => format!("{}, {name}", item.label()),
-                (None, Some(detail)) => format!("{}, {detail}", item.label()),
-                (None, None) => item.label().to_string(),
+            .aria_label(match &detail {
+                Some(detail) => format!("{}, {detail}", item.label()),
+                None => item.label().to_string(),
             })
             .aria_level(if indent > 10. { 2 } else { 1 })
             .aria_selected(active)
@@ -316,13 +309,13 @@ impl Workspace {
                             .min_w_0()
                             .flex_shrink_1()
                             // Its name keeps its room before the port's details do.
-                            .when(detail.is_some() && session_name.is_none(), |el| el.flex_shrink_0().max_w(gpui::relative(0.7)))
+                            .when(detail.is_some(), |el| el.flex_shrink_0().max_w(gpui::relative(0.7)))
                             .truncate()
                             .text_color(label_color)
                             .when(!active, |el| el.group_hover("item-row", |s| s.text_color(p.hover_text)))
                             .child(item.label().to_string()),
                     )
-                    .when_some(detail.filter(|_| session_name.is_none()), |el, detail| {
+                    .when_some(detail, |el, detail| {
                         el.child(
                             div()
                                 .min_w_0()
@@ -331,17 +324,6 @@ impl Workspace {
                                 .text_size(px(12.))
                                 .text_color(if active { p.active_text.opacity(0.75) } else { p.text_faint })
                                 .child(detail),
-                        )
-                    })
-                    .when_some(session_name, |el, name| {
-                        el.child(
-                            div()
-                                .min_w_0()
-                                .flex_shrink_1()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(if active { p.active_text.opacity(0.75) } else { p.text_faint })
-                                .child(format!("· {name}")),
                         )
                     })
                     .children(linked.and_then(|partner| {
@@ -484,7 +466,6 @@ impl Workspace {
             if in_split {
                 menu = menu.item(menu_item("Close split view", Some("columns-2"), &ws, |this, window, cx| this.close_split(window, cx)));
             }
-            menu = menu.item(menu_item("Rename session…", None, &ws, move |this, window, cx| this.open_rename_session(id, window, cx)));
             menu = menu.separator();
             let mut menu = if dropped {
                 menu.item(menu_item("Reconnect", Some("refresh-cw"), &ws, move |this, window, cx| {

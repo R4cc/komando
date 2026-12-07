@@ -247,27 +247,19 @@ impl TerminalView {
             window.prevent_default();
             cx.stop_propagation();
         };
+        // Placed by `render_top_notices`, under the connection banner when both show.
         Some(
             div()
-                .absolute()
-                .top(px(10.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
+                .rounded(p.corner(8.))
+                .font_family(p.font_family)
+                .text_size(px(13.))
+                .cursor_default()
+                .on_mouse_down(MouseButton::Left, stop)
+                .on_mouse_down(MouseButton::Middle, stop)
+                .on_mouse_down(MouseButton::Right, stop)
                 .child(
-                    div()
-                        .rounded(p.corner(8.))
-                        .font_family(p.font_family)
-                        .text_size(px(13.))
-                        .cursor_default()
-                        .on_mouse_down(MouseButton::Left, stop)
-                        .on_mouse_down(MouseButton::Middle, stop)
-                        .on_mouse_down(MouseButton::Right, stop)
-                        .child(
-                            icon_text_button("restore-scrollback", "rotate-ccw", "Restore scrollback", ButtonKind::Secondary, p)
-                                .on_click(cx.listener(|this, _, _, cx| this.restore_scrollback(cx))),
-                        ),
+                    icon_text_button("restore-scrollback", "rotate-ccw", "Restore scrollback", ButtonKind::Secondary, p)
+                        .on_click(cx.listener(|this, _, _, cx| this.restore_scrollback(cx))),
                 )
                 .into_any_element(),
         )

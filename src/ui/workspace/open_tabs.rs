@@ -78,22 +78,14 @@ impl Workspace {
         let mut missing = 0;
         let mut active = None;
         for (index, tab) in saved.tabs.iter().enumerate() {
-            let (key, name, protocol) = match tab {
-                SavedTab::Host { project, host, name } => {
-                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, Protocol::Ssh)
+            let (key, protocol) = match tab {
+                SavedTab::Host { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Ssh),
+                SavedTab::Files { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Sftp),
+                SavedTab::Telnet { project, host } => {
+                    (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Telnet)
                 }
-                SavedTab::Files { project, host, name } => {
-                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, Protocol::Sftp)
-                }
-                SavedTab::Telnet { project, host, name } => {
-                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, Protocol::Telnet)
-                }
-                SavedTab::Ftp { project, host, name } => {
-                    (ItemKey::Host { project: project.clone(), host: host.clone() }, name, Protocol::Ftp)
-                }
-                SavedTab::Shell { project, shell, name } => {
-                    (ItemKey::Shell { project: project.clone(), name: shell.clone() }, name, Protocol::Ssh)
-                }
+                SavedTab::Ftp { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Ftp),
+                SavedTab::Shell { project, shell } => (ItemKey::Shell { project: project.clone(), name: shell.clone() }, Protocol::Ssh),
             };
             let Some(item) = items.iter().find(|item| item.key() == key).cloned() else {
                 missing += 1;
@@ -112,14 +104,12 @@ impl Workspace {
                 // Never saved (see `Sessions::tabs`).
                 SidebarItem::Serial(_) => {}
             }
-            // Not yet open when waiting for the Vault: that tab comes back without its name.
+            // Not yet open when waiting for the Vault.
             if self.sessions.len() > before
+                && saved.active == Some(index)
                 && let Some(id) = self.sessions.iter().last().map(|s| s.id())
             {
-                self.sessions.set_name(id, name.clone().map(SharedString::from));
-                if saved.active == Some(index) {
-                    active = Some(id);
-                }
+                active = Some(id);
             }
         }
         if let Some(id) = active.or_else(|| self.sessions.iter().next().map(|s| s.id())) {

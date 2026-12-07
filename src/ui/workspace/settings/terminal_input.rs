@@ -55,14 +55,9 @@ impl Workspace {
         )];
         const PREDICTIVE_ECHO: [(PredictiveEcho, &str); 3] =
             [(PredictiveEcho::Off, "Off"), (PredictiveEcho::Auto, "Auto"), (PredictiveEcho::Always, "Always")];
-        let predictive_echo_hint = match self.settings.predictive_echo {
-            PredictiveEcho::Off => "Typing shows once the server echoes it back.",
-            PredictiveEcho::Auto => {
-                "In SSH and Telnet sessions, typing shows at once, dimmed until the server echoes it back. \
-                 Auto does this only while the echo takes 30 ms or longer."
-            }
-            PredictiveEcho::Always => "In SSH and Telnet sessions, typing shows at once, dimmed until the server echoes it back.",
-        };
+        // One hint for every choice, so picking one doesn't resize the row under the pointer.
+        let predictive_echo_hint = "In SSH and Telnet sessions, typing shows at once, dimmed until the server \
+                                    echoes it back. Auto does this only while the echo takes 30 ms or longer.";
         keyboard_rows.push(setting_row(
             p,
             "Predictive echo",

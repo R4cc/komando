@@ -1,5 +1,5 @@
-//! Settings → General: how Komando starts, how the sidebar behaves and, on Windows, the
-//! notification area.
+//! Settings → General: how Komando starts, how the sidebar behaves, how connections behave
+//! and, on Windows, the notification area.
 
 use super::*;
 
@@ -63,6 +63,46 @@ impl Workspace {
                 ),
             ],
         );
+        use crate::model::SshCompression;
+        const COMPRESSION: [(SshCompression, &str); 3] =
+            [(SshCompression::Off, "Off"), (SshCompression::Auto, "Auto"), (SshCompression::On, "On")];
+        // One hint for every choice, so picking one doesn't resize the row under the pointer.
+        let compression_hint = "Sends less over the network, which makes output arrive sooner on a slow link but \
+                                later on a fast one. Auto compresses only connections to servers 30 ms or more away. \
+                                Applies to new connections.";
+        let connections = group(
+            p,
+            vec![
+                setting_row(
+                    p,
+                    "Reconnect automatically",
+                    "When an SSH or Telnet session loses its connection, Komando tries again for up to 10 minutes, keeping the output.",
+                    Self::setting_switch(
+                        "auto-reconnect",
+                        "Reconnect automatically",
+                        self.settings.auto_reconnect,
+                        p,
+                        cx,
+                        |s, on| s.auto_reconnect = on,
+                        Self::apply_terminal_settings,
+                    ),
+                ),
+                setting_row(
+                    p,
+                    "Compress SSH traffic",
+                    compression_hint,
+                    Self::setting_choice(
+                        "ssh-compression",
+                        &COMPRESSION,
+                        self.settings.ssh_compression,
+                        p,
+                        cx,
+                        |s, mode| s.ssh_compression = mode,
+                        Self::save_settings_and_notify,
+                    ),
+                ),
+            ],
+        );
         let mut tray_rows = Vec::new();
         if cfg!(windows) {
             tray_rows.push(setting_row(
@@ -103,6 +143,7 @@ impl Workspace {
             .gap(px(28.))
             .child(settings_block("Startup", p, startup))
             .child(settings_block("Sidebar", p, sidebar))
+            .child(settings_block("Connections", p, connections))
             // Only Windows has the notification area switches.
             .children((!tray_rows.is_empty()).then(|| settings_block("Notification area", p, group(p, tray_rows))))
             .into_any_element()

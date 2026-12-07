@@ -1,7 +1,8 @@
-//! The title bar's tabs when the shown item has more than fit (ADR 0020). The strip keeps as
-//! many as fit, always with the shown one among them, and a "+N" chip after them opens a
-//! panel below the title bar with every tab. The panel lies over the Session rather than making
-//! the bar taller: the terminal keeps its size, and the bar its drag area and window buttons.
+//! A row of tabs when the shown item has more than fit (ADR 0020): the title bar's, or in a
+//! split each pane's own (ADR 0030). The row keeps as many as fit, always with its shown one
+//! among them, and a "+N" chip after them opens a panel below the row with every tab. The panel
+//! lies over the Session rather than making the row taller: the terminal keeps its size, and the
+//! bar its drag area and window buttons.
 //!
 //! Tabs that don't fit are still laid out, hidden and clipped, so every tab is measured on
 //! every frame. A frame drawn from older measurements (a tab was added, a label changed) asks
@@ -13,7 +14,7 @@ use std::rc::Rc;
 
 use gpui::{Bounds, Pixels, Point, canvas};
 
-use super::sessions::Tab;
+use super::sessions::{Side, Tab};
 use super::*;
 
 /// Between two tabs.
@@ -29,10 +30,28 @@ const LABEL_ESTIMATE: f32 = 60.;
 /// A tab never measured, before its first frame.
 const UNMEASURED: f32 = 110.;
 
+/// Where a row of tabs is: the title bar's, over the one Session shown, or a pane's own in a
+/// split.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum StripAt {
+    Title,
+    Pane(Side),
+}
+
+impl StripAt {
+    fn index(self) -> usize {
+        match self {
+            StripAt::Title => 0,
+            StripAt::Pane(Side::Left) => 1,
+            StripAt::Pane(Side::Right) => 2,
+        }
+    }
+}
+
 /// Where a tab is drawn.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TabPlace {
-    /// In the title bar; `hidden` when it doesn't fit and is only laid out, to be measured.
+    /// In a row of tabs; `hidden` when it doesn't fit and is only laid out, to be measured.
     Strip { hidden: bool },
     /// In the panel of every tab, the `n`th.
     Panel(usize),
@@ -49,16 +68,26 @@ pub(super) struct Layout {
 
 #[derive(Default)]
 pub(super) struct TabStrip {
-    measured: Rc<RefCell<Measured>>,
-    /// The first tab in view: the strip stays put until the shown tab leaves it.
-    start: Cell<usize>,
-    /// The panel of every tab, open for this item.
-    panel: Option<ItemKey>,
+    /// The title bar's row, then the left and right pane's (see `StripAt::index`).
+    rows: [Row; 3],
+    /// Where the title bar's part over the terminal area starts in the window, as last drawn:
+    /// a split's rows there are placed over their panes from it.
+    pub(super) title_x: Rc<Cell<Option<f32>>>,
+    /// The panel of every tab, open for this item, from this row.
+    panel: Option<(ItemKey, StripAt)>,
     panel_focus: Option<FocusHandle>,
     /// The panel's tabs', for the arrow keys to go from tab to tab rather than through each ×.
     panel_tabs: RefCell<Vec<FocusHandle>>,
     /// The panel was open when the chip was pressed: the click only closes it.
     open_at_press: bool,
+}
+
+/// One row of tabs, as last drawn.
+#[derive(Default)]
+struct Row {
+    measured: Rc<RefCell<Measured>>,
+    /// The first tab in view: the row stays put until its shown tab leaves it.
+    start: Cell<usize>,
 }
 
 #[derive(Default)]
@@ -69,6 +98,8 @@ struct Measured {
     /// The width for the tabs, the chip and the + together, and where it starts.
     room: f32,
     origin: Point<Pixels>,
+    /// How tall the row is, for what opens below it.
+    height: f32,
     /// What the last frame was drawn from. When the measurements say otherwise, it is drawn again.
     drawn: Option<(Layout, Vec<f32>)>,
 }
@@ -145,8 +176,18 @@ fn fit(widths: &[f32], room: f32, active: Option<usize>, start: usize) -> (usize
 }
 
 impl TabStrip {
-    pub(super) fn panel_open_for(&self, item: &ItemKey) -> bool {
-        self.panel.as_ref() == Some(item)
+    fn row(&self, at: StripAt) -> &Row {
+        &self.rows[at.index()]
+    }
+
+    pub(super) fn panel_open_for(&self, item: &ItemKey, at: StripAt) -> bool {
+        self.panel.as_ref().is_some_and(|(open, open_at)| open == item && *open_at == at)
+    }
+
+    /// Where a row's tabs start, and the bottom of the row: what opens from it opens there.
+    pub(super) fn below(&self, at: StripAt) -> Point<Pixels> {
+        let measured = self.row(at).measured.borrow();
+        gpui::point(measured.origin.x, measured.origin.y + px(measured.height))
     }
 
     pub(super) fn panel_tab_focus(&self, n: usize) -> Option<FocusHandle> {
@@ -179,18 +220,21 @@ impl TabStrip {
 impl Workspace {
     /// The shown item's tabs as many as fit, the chip for the rest, then the + (`add`). The rest
     /// of the width stays empty, to drag the window by.
+    /// `shown` is the row's shown Session: the main window's, or its pane's in a split.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_tab_row(
         &self,
+        at: StripAt,
         item: &ItemKey,
         tabs: &[Tab],
+        shown: Option<usize>,
         narrow: bool,
         add: Option<AnyElement>,
         p: AppPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let strip = &self.tab_strip;
-        let active = self.sessions.active();
-        let active_ix = tabs.iter().position(|tab| tab.session().is_some() && tab.session() == active);
+        let strip = self.tab_strip.row(at);
+        let active_ix = tabs.iter().position(|tab| tab.session().is_some() && tab.session() == shown);
         let has_add = add.is_some();
         let measured = strip.measured.borrow();
         let layout = measured.layout(tabs, narrow, active_ix, strip.start.get(), has_add);
@@ -206,7 +250,7 @@ impl Workspace {
             .enumerate()
             .map(|(i, tab)| {
                 let hidden = i < layout.start || i >= layout.end;
-                self.render_tab(item, *tab, layout.compact, TabPlace::Strip { hidden }, p, cx)
+                self.render_tab(at, item, *tab, layout.compact, TabPlace::Strip { hidden }, p, cx)
             })
             .collect();
 
@@ -235,6 +279,7 @@ impl Workspace {
                 let mut measured = measured.borrow_mut();
                 measured.room = f32::from(bounds.size.width);
                 measured.origin = bounds.origin;
+                measured.height = f32::from(bounds.size.height);
                 let now = measured.layout(&tabs, narrow, active_ix, start, has_add);
                 let now = (now, measured.widths(&tabs, now.compact));
                 let stale = measured.drawn.as_ref().is_none_or(|(layout, widths)| {
@@ -259,7 +304,7 @@ impl Workspace {
                 .filter_map(|(_, tab)| tab.session().and_then(|id| self.sessions.get(id)).and_then(|s| self.tab_mark(s, p)))
                 .max_by_key(|(_, rank)| *rank)
                 .map(|(color, _)| color);
-            self.render_tab_chip(item, hidden_count, mark, p, cx)
+            self.render_tab_chip(at, item, hidden_count, mark, p, cx)
         });
 
         div()
@@ -302,8 +347,10 @@ impl Workspace {
 
     /// "+N": how many tabs are out of view, a dot for the most pressing state among them, and a
     /// click shows them all.
-    fn render_tab_chip(&self, item: &ItemKey, count: usize, mark: Option<Hsla>, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.tab_strip.panel_open_for(item);
+    fn render_tab_chip(
+        &self, at: StripAt, item: &ItemKey, count: usize, mark: Option<Hsla>, p: AppPalette, cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.tab_strip.panel_open_for(item, at);
         let label: SharedString = format!("{count} more {}", if count == 1 { "tab" } else { "tabs" }).into();
         let item = item.clone();
         div()
@@ -333,10 +380,11 @@ impl Workspace {
                 this.tab_strip.open_at_press = this.tab_strip.panel.is_some();
             }))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.focus_strip(at, window, cx);
                 if std::mem::take(&mut this.tab_strip.open_at_press) || this.tab_strip.panel.is_some() {
                     this.close_tab_panel(window, cx);
                 } else {
-                    this.open_tab_panel(item.clone(), window, cx);
+                    this.open_tab_panel(item.clone(), at, window, cx);
                 }
             }))
             .child(format!("+{count}"))
@@ -356,7 +404,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn open_tab_panel(&mut self, item: ItemKey, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_tab_panel(&mut self, item: ItemKey, at: StripAt, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open(cx) {
             return;
         }
@@ -365,12 +413,12 @@ impl Workspace {
         // and Escape closes it.
         let tabs = self.item_tabs(&item);
         self.tab_strip.ensure_panel_tabs(tabs.len(), cx);
-        let active = self.sessions.active();
-        let shown = tabs.iter().position(|tab| tab.session().is_some() && tab.session() == active).unwrap_or(0);
+        let row_shown = self.strip_session(at);
+        let shown = tabs.iter().position(|tab| tab.session().is_some() && tab.session() == row_shown).unwrap_or(0);
         if let Some(focus) = self.tab_strip.panel_tab_focus(shown) {
             window.focus(&focus, cx);
         }
-        self.tab_strip.panel = Some(item);
+        self.tab_strip.panel = Some((item, at));
         cx.notify();
     }
 
@@ -385,26 +433,32 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The panel closes when its item is no longer shown, a dialog opens, or every tab fits.
+    /// The panel closes when its row no longer shows its item, a dialog opens, or every tab fits.
     pub(super) fn close_stale_tab_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = &self.tab_strip.panel else { return };
-        let shown = self.page == Page::Sessions && self.active_entry().is_some_and(|entry| entry.item() == item);
-        let overflow = self.tab_strip.measured.borrow().drawn.as_ref().is_some_and(|(layout, widths)| layout.end - layout.start < widths.len());
+        let Some((item, at)) = &self.tab_strip.panel else { return };
+        let shown = self.page == Page::Sessions
+            && self.strip_session(*at).and_then(|id| self.sessions.get(id)).is_some_and(|entry| entry.item() == item);
+        let overflow = self
+            .tab_strip
+            .row(*at)
+            .measured
+            .borrow()
+            .drawn
+            .as_ref()
+            .is_some_and(|(layout, widths)| layout.end - layout.start < widths.len());
         if !shown || !overflow || self.modal_open(cx) {
             self.close_tab_panel(window, cx);
         }
     }
 
-    /// The panel of every tab: below the title bar, as wide as the tabs' room, the tabs
-    /// wrapping in their order. They act as in the strip; choosing one closes the panel,
-    /// closing one keeps it open.
+    /// The panel of every tab: below its row, as wide as the tabs' room, the tabs wrapping in
+    /// their order. They act as in the row; choosing one closes the panel, closing one keeps it
+    /// open.
     pub(super) fn render_tab_panel(&self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let item = self.tab_strip.panel.clone()?;
+        let (item, at) = self.tab_strip.panel.clone()?;
         let focus = self.tab_strip.panel_focus.clone()?;
-        let (origin, room) = {
-            let measured = self.tab_strip.measured.borrow();
-            (measured.origin, measured.room)
-        };
+        let room = self.tab_strip.row(at).measured.borrow().room;
+        let below = self.tab_strip.below(at);
         let window_width = f32::from(window.bounds().size.width);
         let width = room.max(260.).min(window_width - ISLAND_GAP * 2.);
         // Labelled: there is room for them here.
@@ -412,7 +466,7 @@ impl Workspace {
         let count = tabs.len();
         self.tab_strip.ensure_panel_tabs(count, cx);
         let tabs: Vec<AnyElement> =
-            tabs.into_iter().enumerate().map(|(n, tab)| self.render_tab(&item, tab, false, TabPlace::Panel(n), p, cx)).collect();
+            tabs.into_iter().enumerate().map(|(n, tab)| self.render_tab(at, &item, tab, false, TabPlace::Panel(n), p, cx)).collect();
         let reduce_motion = cx.reduce_motion();
         let panel = div()
             .id("session-tabs-panel")
@@ -463,7 +517,7 @@ impl Workspace {
         Some(
             deferred(
                 anchored()
-                    .position(gpui::point(origin.x - px(6.), px(TITLE_BAR_HEIGHT)))
+                    .position(gpui::point(below.x - px(6.), below.y))
                     .snap_to_window_with_margin(px(ISLAND_GAP))
                     .child(panel),
             )

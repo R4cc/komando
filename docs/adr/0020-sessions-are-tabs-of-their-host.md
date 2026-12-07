@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0030 (tabs in a Split View)
 ---
 
 # A Host's Sessions are tabs in the title bar, and Files is a Session of its own

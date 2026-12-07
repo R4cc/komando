@@ -18,6 +18,7 @@ mod download;
 mod download_watch;
 mod flow;
 pub mod ftp;
+pub mod listings;
 #[cfg(test)]
 mod download_tests;
 
@@ -731,6 +732,12 @@ impl Remote {
             }
             Backend::Ftp(_) => true,
         }
+    }
+
+    /// Whether listing a folder costs only a request on the connection that is open: SFTP's.
+    /// FTP needs a data connection of its own for each listing.
+    pub fn lists_cheaply(&self) -> bool {
+        matches!(self.backend, Backend::Sftp(_))
     }
 
     pub(crate) fn transport_connected(&self) -> bool {

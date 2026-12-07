@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::desktop::capture::{self, Capture, HookedKey};
 use crate::desktop::keys::Code;
 use crate::desktop::{self, Button, Connection, DesktopEvent, DesktopPrompt, Input as DesktopInput, Key, Protocol, SignIn, Status, Target};
-use crate::model::{Scaling, ViewerOptions};
+use crate::model::{Quality, Scaling, ViewerOptions};
 use crate::theme::{Appearance};
 use crate::ui::widgets::{ButtonKind, button, dialog_card, dialog_mono, dialog_text, password_input, spinner};
 
@@ -92,8 +92,6 @@ pub struct DesktopView {
     pub protocol: Protocol,
     /// The Host's name, for the cards.
     pub host: SharedString,
-    /// A name given with Rename session…, for the title of its own window.
-    pub session_name: Option<SharedString>,
     /// "10.0.4.21:3389", with " through SSH" when tunneled.
     pub target: SharedString,
     pub status: Status,
@@ -103,6 +101,8 @@ pub struct DesktopView {
     pub waiting_for_ssh: bool,
     /// Scaling, quality and input options, from the Host and changed in the toolbar.
     pub options: ViewerOptions,
+    /// What Auto quality picked for the last connection, for the toolbar.
+    pub picked: Option<Quality>,
     pub detached: bool,
     focus: FocusHandle,
     connection: Option<Connection>,
@@ -196,12 +196,12 @@ impl DesktopView {
         let mut this = Self {
             protocol,
             host,
-            session_name: None,
             target,
             status: Status::Connecting,
             fit_desktop: true,
             waiting_for_ssh: false,
             options: ViewerOptions::default(),
+            picked: None,
             detached: false,
             focus,
             connection: None,
@@ -600,6 +600,10 @@ impl DesktopView {
                 cx.emit(DesktopViewEvent::Changed);
             }
             DesktopEvent::Clipboard(text) => self.take_clipboard(text, cx),
+            DesktopEvent::Quality(quality) => {
+                self.picked = Some(quality);
+                cx.notify();
+            }
             DesktopEvent::Picture => {}
             DesktopEvent::Prompt(prompt) => self.show_prompt(prompt, window, cx),
             DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember { user, password }),
@@ -627,6 +631,10 @@ impl DesktopView {
             DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember { user, password }),
             // The clipboard is the computer's, not a window's: it still applies.
             DesktopEvent::Clipboard(text) => self.take_clipboard(text, cx),
+            DesktopEvent::Quality(quality) => {
+                self.picked = Some(quality);
+                cx.notify();
+            }
         }
     }
 

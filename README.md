@@ -1,24 +1,22 @@
 # Komando
 
-Komando is a desktop app for working on servers. SSH terminals, file transfers, serial
-consoles and remote desktops all open as tabs in one window, and your servers are sorted into
-color-coded projects, so a production shell never looks like a staging one. It's a single
-program that needs no OpenSSH, PuTTY, WSL or X server.
+Komando is an SSH terminal, file transfer client, serial
+console and remote desktop all in one window. Servers are sorted into
+color-coded projects, so you can clearly distinguish between a production shell and a development one.
 
-- **Fast.** The window is up 154 ms after a warm launch. A million colored log lines print in
-  0.32 s; Windows Terminal with OpenSSH takes 1.41 s and MobaXterm 41 s.
-- **Light.** 36.5 MB of memory with ten idle SSH sessions, against 132 MB for Windows Terminal
-  with OpenSSH, 140 MB for MobaXterm and 384 MB for Tabby.
-- **Protocols.** SSH, SFTP, FTP and FTPS, Telnet, serial, RDP and VNC, with jump hosts and port
+- **Fast.** Launching the app takes ~150 ms. A million log lines print in just over
+  0.30 s; That's **4.7x faster** than Windows Terminal (1.41 s) and **137x faster** than MobaXterm (41 s).
+- **Light.** 36.5 MB of memory with ten open SSH sessions. That's **3.6x less** than Windows Terminal (132 MB), **3.8x less** than MobaXterm (140 MB) and a whopping **10.5x less** than Tabby (384 MB).
+- **Supported Protocols.** SSH, SFTP, FTP and FTPS, Telnet, serial, RDP and VNC, with jump hosts and port
   forwarding.
-- **Projects.** Each has its own color and icon, and a default user, key, jump hosts and startup
+- **Projects.** They can be customized using colors and icons, a default user, jump hosts and startup
   commands that its hosts inherit.
-- **Encrypted vault.** Passwords and keys are kept under your master password, or come from your
+- **Encrypted vault.** SSH Passwords and keys are either kept under a master password, or come from an
   SSH agent or password manager.
-- **Log reading.** Errors turn red and warnings orange, a minimap shows the whole scrollback,
-  and search takes regular expressions.
-- **Imports** hosts from `~/.ssh/config`, Tabby and MobaXterm.
-- **Windows, Linux and macOS.** Free for noncommercial use.
+- **Log reading.** Enhanced spotting of important log entries using customizable syntax highlighting, a "minimap" on the right side that shows the whole color-coded scrollback,
+  and an incredibly fast search.
+- **Imports** Support for host imports from `~/.ssh/config`, Tabby and MobaXterm.
+- **Multiplatform** Windows, Linux and macOS.
 
 <img src="assets/screenshot-dark.png" alt="Komando in dark mode with a discovered USB serial port and color-coded projects in the sidebar, highlighted SSH logs, and a scrollback minimap">
 
@@ -46,13 +44,9 @@ file from **Assets**:
 
 ## Getting started
 
-1. **Start Komando.** The welcome tour sets your theme and a master password for the vault. You
-   can skip any step. To bring your hosts over from OpenSSH, Tabby or MobaXterm, use the tour's
-   import step or **Settings → Import**.
-2. **Click Add host.** Enter a name and the server's address, then click **Add host**. Your first
-   host goes into a new project.
-3. **Click the host to connect.** Komando asks for your user name and password. The first time,
-   compare the server's fingerprint with one you trust before you accept it. Tick
+1. **Start Komando.** The onboarding explains the basic behavior of the application.
+2. **Adding a host.** Enter a name and the server's address, then click **Add host**. 
+3. **Click the host to connect.** Komando asks for the hosts user name and password. Tick
    **Remember for this host** to keep the password in the vault.
 
 To sign in with a key or an SSH agent instead, open the host's **Sign-in** tab. For a remote
@@ -60,7 +54,7 @@ desktop, right-click the host and choose **Set up RDP…** or **Set up VNC…**
 ([guide](docs/remote-desktop.md)).
 
 After that, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> finds any host from a few letters of
-its name. Your hosts and vault are kept in
+its name. Hosts and vault are kept in
 [a folder on your computer](docs/install.md#where-your-data-lives).
 
 ---
@@ -70,33 +64,27 @@ its name. Your hosts and vault are kept in
 ### Projects and hosts
 
 - **Shared defaults.** Set the user, credential, jump hosts and startup commands once for a
-  project. Hosts use them unless they set their own.
-- **Jump hosts and forwarding.** Reach servers behind a bastion. Local, remote and SOCKS forwards
+  project. Hosts use them unless they are excluded and set their own.
+- **Jump hosts and forwarding.** Allows servers to stay reachable behind a bastion. Local, remote and SOCKS forwards
   open with the session.
-- **Startup commands** such as `cd /srv/app`, `sudo -i` or `tmux attach` run once the shell is
-  ready.
-- **Tabs per host.** A host's terminal, files, Telnet, FTP and remote desktops sit side by side
-  in the title bar.
-- **Sharing.** Export a project as a `.komando` file for a teammate. Passwords and keys from your
-  vault stay out of it.
+- **Startup commands** such as `cd /srv/app`, `sudo -i` or `tmux attach` ran once the shell is
+  connected.
+- **Tabs per host.** Terminal, files, Telnet, FTP and remote desktops tabs for the connected host are accessible from the title bar.
+- **Sharing.** A project can be exported as a `.komando` file which allows other Komando users to import them. Passwords and keys are not included for security reasons.
 
 ### Files
 
 <img src="assets/screenshot-sftp.png" alt="Komando's dark-mode Files tab with deployment folders, sizes, dates and permissions, alongside the sidebar and its discovered USB serial port">
 
-- **SFTP in its own tab** next to the host's terminal. It also works on servers that allow SFTP
-  only.
-- **Drag and drop** files and whole folders from your file manager to upload them.
-- **Favorite folders** like `/var/log`, for every server or just one.
-- **FTP and FTPS** in the same browser, for NAS boxes and web hosting. TLS is required unless you
-  switch it off.
+- **Drag and drop** files and whole folders from a file manager to upload them.
+- **Favorite folders** like `/var/log` for quick access.
 
 ### Logs
 
-- **Highlighting.** ERROR in red, WARN in orange, `Active: active` in green. Built-in rules cover
-  Linux and service logs; [add your own](docs/highlights.md) or import Tabby's.
-- **Minimap and command rail.** The whole scrollback in miniature, with errors marked, and a mark
-  beside each command you ran. Click either to jump there.
+- **Highlighting.** Built-in rules cover
+  Linux and service logs; [add your own](docs/highlights.md).
+- **Minimap** The minimap shows the entire scrollback in a miniature and color-coded sidebar .
+- **Command rail** The command rail is displayed on the left of the terminal and allows the user to quickly navigate to past commands. This is helpful when the scrollback has thousands of lines and you want to navigate back to the last command you entered. 
 - **Search** with text or regular expressions across all of the output.
 
 ### Serial and Telnet

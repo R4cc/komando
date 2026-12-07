@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
@@ -35,6 +35,8 @@ pub struct Target {
     pub port: u16,
     /// The Host has Jump Hosts, which Telnet doesn't go through: the log says so.
     pub skips_jump_hosts: bool,
+    /// An automatic retry after the connection was lost (see `ssh::Target::retry`).
+    pub retry: bool,
 }
 
 /// The tag of Komando's own lines in a Telnet Session's output.
@@ -289,15 +291,15 @@ pub fn spawn(target: Target, size: GridSize, term: SharedTerm, proxy: EventProxy
     super::ssh::runtime().spawn(async move {
         proxy.send(SessionEvent::Status(Status::Connecting));
         let log = ConnectLog::new(term.clone(), proxy.clone()).tagged(TAG);
-        let (reason, kind) = match run(target, size, &term, &proxy, &log, rx).await {
+        let (reason, kind, lost) = match run(target, size, &term, &proxy, &log, rx).await {
             Ok(reason) if reason == REPLACED => return,
-            Ok(reason) => (reason, LogKind::Step),
+            Ok(reason) => (reason, LogKind::Step, false),
             Err(err) => {
                 let reason = format!("{err:#}");
                 if !log.is_shell_open() {
                     log.line(LogKind::Fail, &reason);
                 }
-                (reason, LogKind::Fail)
+                (reason, LogKind::Fail, super::is_lost(&err))
             }
         };
         if log.is_shell_open() {
@@ -308,6 +310,9 @@ pub fn spawn(target: Target, size: GridSize, term: SharedTerm, proxy: EventProxy
         } else {
             log.line(kind, &format!("Disconnected: {reason}"));
             log.line(LogKind::Step, "Press Enter to reconnect");
+        }
+        if lost {
+            proxy.send(SessionEvent::Lost);
         }
         proxy.send(SessionEvent::Status(Status::Disconnected(reason)));
     });
@@ -326,6 +331,9 @@ async fn run(
 ) -> Result<String> {
     let at = format!("{}:{}", target.address, target.port);
     let described = if target.name.is_empty() || target.name == target.address { at.clone() } else { format!("{} ({at})", target.name) };
+    if target.retry {
+        log.erase_earlier();
+    }
     log.line(LogKind::Step, &format!("Connecting to {described}"));
     if target.skips_jump_hosts {
         log.line(LogKind::Warn, "Telnet connects straight to the host: its jump hosts are for SSH only");
@@ -333,8 +341,8 @@ async fn run(
     let connect = tokio::time::timeout(CONNECT_TIMEOUT, super::ssh::open_tcp(&target.address, target.port));
     let stream = tokio::select! {
         connected = connect => connected
-            .map_err(|_| anyhow!("{}{at}", super::TIMED_OUT))?
-            .map_err(|err| anyhow!("Couldn't connect to {at}: {err}"))?,
+            .map_err(|_| super::Lost(format!("{}{at}", super::TIMED_OUT)))?
+            .map_err(|err| super::Lost(format!("Couldn't connect to {at}: {err}")))?,
         // Closed or replaced while connecting.
         ended = until_ended(&mut commands) => return Ok(ended),
     };
@@ -346,7 +354,7 @@ async fn run(
     // The pane may have been laid out at another size while connecting.
     let size = proxy.size().unwrap_or(size);
     let mut nvt = Nvt::new(size.cols, size.rows);
-    let dropped = |err: std::io::Error| anyhow!("The connection dropped: {err}");
+    let dropped = |err: std::io::Error| anyhow::Error::new(super::Lost(format!("The connection dropped: {err}")));
     writer.write_all(&nvt.start()).await.map_err(dropped)?;
     let mut output = Output::default();
     let mut buf = vec![0u8; 64 * 1024];
@@ -586,7 +594,7 @@ mod tests {
         let proxy = EventProxy::new(tx);
         let size = GridSize { cols: 40, rows: 5, cell_width: 8, cell_height: 16 };
         let term = new_term(size, 100, proxy.clone());
-        let target = Target { name: "core-sw".into(), address: "127.0.0.1".into(), port, skips_jump_hosts: false };
+        let target = Target { name: "core-sw".into(), address: "127.0.0.1".into(), port, skips_jump_hosts: false, retry: false };
         let sink = spawn(target, size, term.clone(), proxy);
 
         let deadline = Instant::now() + Duration::from_secs(10);

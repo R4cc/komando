@@ -133,7 +133,8 @@ mod tests {
             let proxy = EventProxy::new(tx);
             let term = new_term(size, 100, proxy.clone());
             let sink = super::spawn(&shell, size, term.clone(), proxy).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
+            // PowerShell can take over 10 s to start on a busy CI runner running the other tests.
+            let deadline = Instant::now() + Duration::from_secs(30);
             loop {
                 if let Ok(SessionEvent::Status(Status::Disconnected(_))) = rx.try_recv() {
                     break;
