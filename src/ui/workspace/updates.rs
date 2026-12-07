@@ -260,7 +260,11 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .bg(if matches!(self.update, UpdateState::Failed(_)) { p.danger.opacity(0.10) } else { p.brand_soft })
-                .when(!downloading, |el| el.cursor_pointer().hover(|s| s.bg(p.active)))
+                .when(!downloading, |el| {
+                    // Its fill is the selection's, so a hover darkens that rather than repeat it.
+                    let rest = if matches!(self.update, UpdateState::Failed(_)) { p.background.blend(p.danger.opacity(0.10)) } else { p.brand_soft };
+                    el.cursor_pointer().hover(move |s| s.bg(p.interactive_surface(rest, color, false)))
+                })
                 .child(icon_el(icon, 16., color))
                 // The same ring as the Transfers entry: around the icon, filling clockwise, or
                 // turning until the size is known.
@@ -454,7 +458,7 @@ impl Workspace {
                     p.text_muted,
                     div()
                         .w(px(180.))
-                        .child(crate::ui::widgets::progress_bar("update-bar", Some(fraction), 6., p.active, p.brand, cx.reduce_motion()))
+                        .child(crate::ui::widgets::progress_bar("update-bar", Some(fraction), 6., p.border, p.brand, cx.reduce_motion()))
                         .into_any_element(),
                 )
             }

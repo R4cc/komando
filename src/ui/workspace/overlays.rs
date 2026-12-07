@@ -466,6 +466,8 @@ impl Workspace {
                             |(i, PickerResult { item, icon, color, name, detail, open })| {
                                 let color = color.unwrap_or_else(|| shell_icon_color(icon, p));
                                 let item = item.clone();
+                                // On the selected card's fill, its text in the selection's colors.
+                                let tp = if i == selected { p.highlighted() } else { p };
                                 // The kind is the card's look; what's left says which one.
                                 let short: SharedString = match &item {
                                     // "Serial port…", for a port typed in by name.
@@ -493,12 +495,13 @@ impl Workspace {
                                             .flex_col()
                                             .flex_1()
                                             .min_w_0()
-                                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name.clone()))
-                                            .child(div().truncate().text_size(px(11.5)).text_color(p.text_faint).child(short)),
+                                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(tp.text).child(name.clone()))
+                                            .child(div().truncate().text_size(px(11.5)).text_color(tp.text_faint).child(short)),
                                     )
                                     // Open already: picking it shows its tab (the footer says so).
                                     .when(*open, |el| {
-                                        el.child(div().absolute().top(px(7.)).right(px(7.)).size(px(7.)).rounded_full().bg(p.success))
+                                        let dot = if i == selected { p.active_text } else { p.success };
+                                        el.child(div().absolute().top(px(7.)).right(px(7.)).size(px(7.)).rounded_full().bg(dot))
                                     })
                             },
                         )))
@@ -531,6 +534,7 @@ impl Workspace {
                     let i = local + n;
                     let color = color.unwrap_or_else(|| shell_icon_color(icon, p));
                     let item = item.clone();
+                    let tp = if i == selected { p.highlighted() } else { p };
                     list = list.child(
                         option(i, name, detail, *open, div().id(("pick", i)))
                             .h(px(44.))
@@ -549,8 +553,8 @@ impl Workspace {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name.clone()))
-                                    .child(div().text_size(px(12.)).text_color(p.text_faint).truncate().child(detail.clone())),
+                                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(tp.text).child(name.clone()))
+                                    .child(div().text_size(px(12.)).text_color(tp.text_faint).truncate().child(detail.clone())),
                             )
                             // Like a browser's address bar offering an open tab: picking it shows
                             // the open Session instead of connecting again.

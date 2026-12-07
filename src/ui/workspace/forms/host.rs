@@ -571,6 +571,8 @@ impl Workspace {
                 detail.push_str(&key.fingerprint);
             }
             let fingerprint = key.fingerprint.clone();
+            // On the selected row's fill, its content in the selection's colors.
+            let tp = if selected { p.highlighted() } else { p };
             div()
                 .id(("hf-agent-key", i))
                 .role(gpui::Role::RadioButton)
@@ -596,7 +598,7 @@ impl Workspace {
                     }
                     cx.notify();
                 }))
-                .child(icon_el("key-round", 14., if held { p.text_muted } else { p.text_faint }))
+                .child(icon_el("key-round", 14., if held { tp.text_muted } else { tp.text_faint }))
                 .child(
                     div()
                         .flex_1()
@@ -604,12 +606,12 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(div().truncate().text_size(px(13.)).text_color(if held { p.text } else { p.text_muted }).child(label))
+                        .child(div().truncate().text_size(px(13.)).text_color(if held { tp.text } else { tp.text_muted }).child(label))
                         .when(!detail.is_empty(), |el| {
-                            el.child(div().truncate().text_size(px(11.5)).font_family(p.mono_family).text_color(p.text_muted).child(detail))
+                            el.child(div().truncate().text_size(px(11.5)).font_family(p.mono_family).text_color(tp.text_muted).child(detail))
                         }),
                 )
-                .when(selected, |el| el.child(icon_el("check", 14., p.brand)))
+                .when(selected, |el| el.child(icon_el("check", 14., tp.brand)))
         });
         div().flex().flex_col().gap(px(6.)).children(items).into_any_element()
     }

@@ -290,7 +290,7 @@ impl Workspace {
             })
             // Drag it onto the terminal area to open it beside, or onto another Project.
             .on_drag(dragged, self.drag_preview(cx))
-            .when(unplugged, |el| el.opacity(0.6))
+            .when(unplugged, |el| el.opacity(0.75))
             .child(
                 div()
                     .flex_shrink_0()

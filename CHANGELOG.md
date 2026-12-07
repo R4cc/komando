@@ -13,6 +13,16 @@ All notable changes to Komando are listed here. The format follows
   It works between any mix of SFTP and FTP, asks before replacing what is there, and shows its
   progress in Transfers, where it can be canceled and retried.
 
+### Fixed
+
+- Easier to read in the default light and dark themes. Hovering over rows, tabs and buttons is
+  now visible, the selected sidebar row stands out more, and selected terminal text is easier
+  to find with **Match theme** colors. In light mode, error and success text is darker.
+  Everything drawn on a selection's green now stays legible: selected tabs, Quick Connect
+  results, the Transfers filter, search options and the **Presenting** button.
+  Keyboard focus shows on white and red buttons in dark mode. Progress bars show an empty track,
+  and a folder you drag files over gets an outline.
+
 ## [0.10.8] - 2026-12-07
 
 ### Added

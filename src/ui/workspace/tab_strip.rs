@@ -398,7 +398,7 @@ impl Workspace {
                         .rounded_full()
                         .border_1()
                         .border_color(if open { p.active } else { p.canvas })
-                        .bg(color),
+                        .bg(if open { crate::theme::legible(color, p.active, 3.) } else { color }),
                 )
             })
             .into_any_element()

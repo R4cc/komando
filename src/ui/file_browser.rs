@@ -2053,6 +2053,12 @@ fn file_icon(entry: &Entry) -> &'static str {
 
 // ---- rendering --------------------------------------------------------------------
 
+/// A folder that files dragged over it would go into: a ring in the brand color on the hover
+/// fill, so it stands apart from a selected row and the row's text stays readable.
+fn drop_target(s: gpui::StyleRefinement, p: AppPalette) -> gpui::StyleRefinement {
+    crate::ui::widgets::focus_outline(s.bg(p.hover).text_color(p.hover_text), p.brand)
+}
+
 /// The focus ring of the list's keyboard row, inside its edge so the columns don't move.
 fn keyboard_ring(p: AppPalette) -> Vec<gpui::BoxShadow> {
     vec![gpui::BoxShadow {
@@ -2117,7 +2123,7 @@ fn labeled_button(
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
-        .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(p.active)))
+        .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(p.open_fill())))
         .when(!show_label, |el| el.tooltip(move |window, cx| Tooltip::new(label).build(window, cx)))
         .child(icon_el(icon, 14., if enabled { p.text_muted } else { disabled_color(p) }))
         .when(show_label, |el| el.child(label))
@@ -2249,8 +2255,8 @@ impl FileBrowser {
                         .rounded(p.corner(5.))
                         .cursor_pointer()
                         .text_color(if last { p.text } else { p.text_muted })
-                        .hover(|s| s.bg(p.active).text_color(p.active_text))
-                        .drag_over::<DraggedFiles>(move |s, _, _, _| s.bg(p.brand_soft))
+                        .hover(|s| s.bg(p.hover).text_color(p.hover_text))
+                        .drag_over::<DraggedFiles>(move |s, _, _, _| drop_target(s, p))
                         .on_drop(cx.listener({
                             let target = target.clone();
                             move |this, dragged: &DraggedFiles, _, cx| this.drop_files(dragged, target.clone(), cx)
@@ -2321,8 +2327,8 @@ impl FileBrowser {
                     .rounded(p.corner(8.))
                     .border_1()
                     .border_color(if self.favorites_open { p.brand.opacity(0.6) } else { p.border })
-                    .when(self.favorites_open, |el| el.bg(p.active))
-                    .when(connected, |el| el.cursor_pointer().hover(|s| s.bg(p.active)))
+                    .when(self.favorites_open, |el| el.bg(p.open_fill()))
+                    .when(connected, |el| el.cursor_pointer().hover(move |s| s.bg(p.open_fill())))
                     .tooltip(move |window, cx| {
                         Tooltip::new(if is_favorite { "Favorites (this folder is one)" } else { "Favorites" }).build(window, cx)
                     })
@@ -2455,11 +2461,13 @@ impl FileBrowser {
             let Some(&entry_ix) = self.rows.get(ix - has_parent as usize) else { continue };
             let entry = self.entries[entry_ix].clone();
             let selected = self.selected.contains(&entry.path);
+            let plain = p;
             let p = if selected { p.highlighted() } else { p };
             let locked = entry.locked();
             let renaming = matches!(&self.edit, Some(Edit { kind: EditKind::Rename { path }, .. }) if *path == entry.path);
             let perm_tip: SharedString = permission_text(&entry, &identity).into();
-            let icon_color = if entry.is_dir() { p.warning } else { p.text_muted };
+            // A folder's amber, lightened where it would sink into the selection's fill.
+            let icon_color = if entry.is_dir() { crate::theme::legible(p.warning, p.background, 3.) } else { p.text_muted };
             let path = entry.path.clone();
             let name_color = if locked { p.text_muted } else { p.text };
 
@@ -2560,8 +2568,8 @@ impl FileBrowser {
                     el.on_drag(drag, |drag, _, _, cx| cx.new(|_| DragGhost { label: drag.label.clone() }))
                 })
                 .when(is_dir && !locked, |el| {
-                    el.drag_over::<DraggedFiles>(move |s, _, _, _| s.bg(p.brand_soft))
-                        .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(p.brand_soft))
+                    el.drag_over::<DraggedFiles>(move |s, _, _, _| drop_target(s, plain))
+                        .drag_over::<ExternalPaths>(move |s, _, _, _| drop_target(s, plain))
                         .on_drop(cx.listener(move |this, dragged: &DraggedFiles, _, cx| {
                             this.drop_files(dragged, drop_dir.clone(), cx)
                         }))
@@ -2571,7 +2579,7 @@ impl FileBrowser {
                         }))
                 })
                 .child({
-                    let icon = icon_el(file_icon(&entry), 16., if locked { icon_color.opacity(0.55) } else { icon_color });
+                    let icon = icon_el(file_icon(&entry), 16., if locked { crate::theme::faded(icon_color, p.background, 3.) } else { icon_color });
                     // A link's icon says what it is on hover: its arrow is easy to miss.
                     let link_tip = entry.link.then(|| match (entry.broken_link, entry.is_dir()) {
                         (true, _) => "Broken link",
@@ -2637,7 +2645,7 @@ impl FileBrowser {
                         .rounded(p.corner(5.))
                         .cursor_pointer()
                         .when(!selected, |el| el.invisible().group_hover("sftp-row", |s| s.visible()))
-                        .hover(|s| s.bg(p.active))
+                        .hover(move |s| s.bg(p.interactive_surface(p.background, p.text_muted, true)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
@@ -2684,7 +2692,7 @@ impl FileBrowser {
             .text_size(px(13.))
             .text_color(p.text_muted)
             .hover(|s| s.bg(p.hover))
-            .drag_over::<DraggedFiles>(move |s, _, _, _| s.bg(p.brand_soft))
+            .drag_over::<DraggedFiles>(move |s, _, _, _| drop_target(s, p))
             .on_drop(cx.listener(move |this, dragged: &DraggedFiles, _, cx| this.drop_files(dragged, drop_parent.clone(), cx)))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                 cx.stop_propagation();
@@ -2727,7 +2735,7 @@ impl FileBrowser {
                         cx.stop_propagation();
                     }
                 }))
-                .child(icon_el("folder-plus", 16., p.warning))
+                .child(icon_el("folder-plus", 16., crate::theme::legible(p.warning, p.active, 3.)))
                 .child(div().flex_1().min_w_0().child(Input::new(&edit.input).xsmall()))
                 .into_any_element(),
         )
@@ -2928,7 +2936,8 @@ impl FileBrowser {
                 .bg(p.background.blend(bg))
                 .text_size(px(12.))
                 .line_height(px(17.))
-                .text_color(if notice.error { fg } else { p.text })
+                // The words in the text color: red or green on their own tint reads at about 3:1.
+                .text_color(p.text)
                 .child(div().pt(px(3.)).child(icon_el(icon, 13., fg)))
                 .child(div().flex_1().min_w_0().py(px(2.)).child(notice.text.clone()))
                 .child(
@@ -2983,7 +2992,7 @@ impl FileBrowser {
                     .justify_center()
                     .rounded(p.corner(5.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(p.active))
+                    .hover(move |s| s.bg(p.open_fill()))
                     .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(icon_el(icon, 12., p.text_muted))

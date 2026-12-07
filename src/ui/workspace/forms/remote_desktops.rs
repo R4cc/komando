@@ -342,6 +342,8 @@ impl Workspace {
                 });
                 cx.stop_propagation();
             }));
+        // On the picked row's fill, its content in the selection's colors.
+        let tp = if picked { p.highlighted() } else { p };
         let text_color = match (picked, on) {
             (true, _) => p.active_text,
             (false, true) => p.text,
@@ -359,10 +361,10 @@ impl Workspace {
                         .id(SharedString::from(format!("hf-session-default-mark-{id}")))
                         .flex_shrink_0()
                         .tooltip(|window, cx| Tooltip::new("Opens by default").build(window, cx))
-                        .child(icon_el("mouse-pointer-click", 12., p.text_muted)),
+                        .child(icon_el("mouse-pointer-click", 12., tp.text_muted)),
                 )
             })
-            .when(default && wide, |el| el.child(tag("Default", p.text_muted, p).flex_shrink_0()));
+            .when(default && wide, |el| el.child(tag("Default", tp.text_muted, tp).flex_shrink_0()));
         div()
             .id(row_group.clone())
             .group(row_group)
@@ -390,10 +392,10 @@ impl Workspace {
                 }
                 cx.notify();
             }))
-            .child(badge(protocol.icon(), if on { p.brand } else { p.text_faint }, if wide { 32. } else { 28. }))
+            .child(badge(protocol.icon(), if on { tp.brand } else { tp.text_faint }, if wide { 32. } else { 28. }))
             .child(
                 div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(name_row).when(wide, |el| {
-                    el.child(div().truncate().text_size(px(12.)).text_color(if problem { p.danger } else { p.text_muted }).child(line))
+                    el.child(div().truncate().text_size(px(12.)).text_color(if problem && !picked { p.danger } else { tp.text_muted }).child(line))
                 }),
             )
             .child(more)

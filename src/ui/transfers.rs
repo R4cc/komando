@@ -1203,7 +1203,7 @@ impl Transfers {
                             .map(|el| if active { el.whitespace_nowrap().truncate() } else { el.whitespace_normal() })
                             .text_size(px(12.))
                             .line_height(px(17.))
-                            .text_color(if failed && color == p.danger { p.danger.opacity(0.9) } else { p.text_faint })
+                            .text_color(if failed && color == p.danger { p.danger } else { p.text_faint })
                             .child(detail),
                     )
                     .when(active, |el| {
@@ -1223,7 +1223,7 @@ impl Transfers {
                                 .aria_max_numeric_value(100.)
                                 .when_some(shown, |el, f| el.aria_numeric_value((f64::from(f) * 100.).round()))
                                 .mt(px(3.))
-                                .child(progress_bar(("transfer-bar", id), shown, 3., p.hover, p.brand, reduce_motion)),
+                                .child(progress_bar(("transfer-bar", id), shown, 3., p.border, p.brand, reduce_motion)),
                         )
                     })
                     // The bar's room stays once it is done, so the row (and the panel's top,
@@ -1261,14 +1261,14 @@ impl Render for Transfers {
                 .cursor_pointer()
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
-                .when(selected, |el| el.bg(p.brand_soft).border_color(p.brand.opacity(0.6)).text_color(p.brand))
+                .when(selected, |el| el.bg(p.brand_soft).border_color(p.brand.opacity(0.6)).text_color(p.active_text))
                 .when(!selected, |el| el.border_color(p.border).text_color(p.text_muted).hover(|s| s.bg(p.hover)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.filter = filter;
                     cx.notify();
                 }))
                 .child(label.to_string())
-                .child(div().text_color(if selected { p.brand } else { p.text_faint }).child(count.to_string()))
+                .child(div().text_color(if selected { p.active_text } else { p.text_faint }).child(count.to_string()))
         };
         let shown: Vec<AnyElement> = self
             .items

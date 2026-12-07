@@ -80,8 +80,8 @@ impl Workspace {
             .iter()
             .any(|f| matches!(f.state, ForwardState::Failed(_) | ForwardState::Open { problem: Some(_), .. }));
         let color = match (trouble, open) {
-            (true, _) => p.warning,
-            (false, true) => p.active_text,
+            (_, true) => p.active_text,
+            (true, false) => p.warning,
             (false, false) => p.text_muted,
         };
         let tip: SharedString = summary(forwards).into();
@@ -108,7 +108,8 @@ impl Workspace {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color)
                 .cursor_pointer()
-                .hover(|s| s.bg(p.hover))
+                // Open, its count stays in the selection's ink: a hover darkens that fill instead.
+                .hover(move |s| s.bg(if open { p.interactive_surface(p.brand_soft, p.active_text, false) } else { p.hover }))
                 // Its hitbox hides the title bar's drag area: see `strip_action`.
                 .occlude()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -170,7 +171,9 @@ impl Workspace {
                         }
                         None => ("unplug", p.text_faint, "Disconnected".to_string(), false),
                     };
-                    let state_color = if bad { icon_color } else { p.text_muted };
+                    // What went wrong in the menu's text color: red or amber on the hovered
+                    // row's gray falls under 4.5:1. The icon carries the color.
+                    let state_color = if bad { p.popover_text } else { p.text_muted };
                     div()
                         .py(px(3.))
                         .flex()

@@ -166,7 +166,7 @@ impl Workspace {
                 // No tooltip while the menu is open: it would cover the menu's first item.
                 .when(!menu_open, |el| el.tooltip(|window, cx| Tooltip::new("Main menu").build(window, cx)))
                 .aria_expanded(menu_open)
-                .when(menu_open, |el| el.bg(p.active))
+                .when(menu_open, |el| el.bg(p.open_fill()))
                 .when(locked, |el| el.opacity(0.45).cursor_default())
                 // Capture runs before the open menu's click-outside handler closes it.
                 .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
@@ -227,16 +227,16 @@ impl Workspace {
                     .border_color(p.brand.opacity(0.45))
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.brand)
+                    .text_color(p.active_text)
                     .cursor_pointer()
-                    .hover(|s| s.bg(p.hover))
+                    .hover(move |s| s.bg(p.interactive_surface(p.brand_soft, p.active_text, false)))
                     // In the title bar, whose drag area is behind it: see `strip_action`.
                     .occlude()
                     .tooltip(|window, cx| Tooltip::new("Exit presentation mode (Ctrl+Shift+P)").build(window, cx))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_presentation(window, cx)))
-                    .child(icon_el("presentation", 13., p.brand))
+                    .child(icon_el("presentation", 13., p.active_text))
                     .child("Presenting")
-                    .child(icon_el("x", 12., p.brand))
+                    .child(icon_el("x", 12., p.active_text))
                     .into_any_element(),
             );
         }

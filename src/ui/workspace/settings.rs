@@ -475,7 +475,7 @@ impl Workspace {
                     .when(active, |el| el.bg(p.active).text_color(p.active_text).font_weight(FontWeight::MEDIUM))
                     .when(!active, |el| el.hover(|st| st.bg(p.hover).text_color(p.hover_text)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_settings(s, window, cx)))
-                    .when(!found, |el| el.opacity(0.45))
+                    .when(!found, |el| el.opacity(0.7))
                     .flex_shrink_0()
                     .child(icon_el(s.icon(), 16., if active { p.active_text } else { p.text_faint }))
                     .child(s.label())

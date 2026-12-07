@@ -104,7 +104,7 @@ impl Workspace {
             // The other pane's row is quieter: the focused pane's is the one Ctrl+Tab and the
             // shortcuts act on. Opacity alone, so nothing moves as the focus goes from one to the
             // other.
-            .when(!focused, |el| el.opacity(0.6))
+            .when(!focused, |el| el.opacity(0.75))
             .children(owner)
             .children(strip)
             .into_any_element()
@@ -412,7 +412,8 @@ impl Workspace {
         let in_panel = matches!(place, TabPlace::Panel(_));
         // Behind the mark's ring: what the tab sits on.
         let backdrop = if in_panel { p.surface } else { p.canvas };
-        // Not opened yet: there, but fainter than one that is closed or dropped.
+        // Not opened yet: there, but fainter than one that is closed or dropped, as faint as
+        // still reads.
         let text_color = if active {
             p.active_text
         } else if live {
@@ -420,13 +421,16 @@ impl Workspace {
         } else if session.is_some() {
             p.text_faint
         } else {
-            p.text_faint.opacity(0.6)
+            crate::theme::faded(p.text_faint, backdrop, 4.5)
         };
         let icon_color = match &sidebar_item {
             Some(shell @ SidebarItem::Shell { .. }) => shell.icon_color(&icon, color, p),
-            _ if active => color,
+            // The project's color where it shows on the selection's fill, else as near as does.
+            _ if active => crate::theme::legible(color, p.active, 3.),
             _ => text_color,
         };
+        // What sits on the selected tab's fill is drawn in the selection's colors.
+        let tp = if active { p.highlighted() } else { p };
         // × on another Session, and on a main one while it is connected.
         let close = match (main, live) {
             (false, _) => Some((EndRequest::Close, "Close")),
@@ -520,7 +524,7 @@ impl Workspace {
                                 .rounded_full()
                                 .border_1()
                                 .border_color(if active { p.active } else { backdrop })
-                                .bg(color),
+                                .bg(if active { crate::theme::legible(color, p.active, 3.) } else { color }),
                         )
                     }),
             )
@@ -530,14 +534,14 @@ impl Workspace {
                 (true, Some(number)) => el.child(div().text_size(px(11.)).child(number.to_string())),
                 (true, None) => el,
             })
-            .when(own_window, |el| el.child(icon_el("app-window", 12., p.text_faint)))
+            .when(own_window, |el| el.child(icon_el("app-window", 12., tp.text_faint)))
             // The ×'s room is always there once it is opened, empty when there's nothing to
             // close, so a tab keeps its width as its Session connects and disconnects.
             .when(session.is_some(), |el| el.child(match close.zip(id) {
                 Some(((request, tip), id)) => {
                     let tip: SharedString = tip.into();
                     // The sidebar row's ×, so the two look and act alike.
-                    crate::ui::widgets::close_button(SharedString::from(format!("tab-close-{id}")), 20., p)
+                    crate::ui::widgets::close_button(SharedString::from(format!("tab-close-{id}")), 20., tp)
                         .aria_label(tip.clone())
                         .flex_shrink_0()
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -605,7 +609,7 @@ impl Workspace {
             .size(px(26.))
             .when(!menu_open, |el| el.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)))
             .aria_expanded(menu_open)
-            .when(menu_open, |el| el.bg(p.active))
+            .when(menu_open, |el| el.bg(p.open_fill()))
             .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
                 this.tab_menu_open_at_press = this.tab_menu.is_open();
             }))
