@@ -393,10 +393,16 @@ impl SessionParts {
         }
     }
 
-    /// A Files Session showing its files: connected. Before that, and once it drops, its
-    /// connection log shows instead, with its questions and how it ended.
-    fn browsing(&self, status: &Status) -> Option<&Entity<FileBrowser>> {
-        self.browser.as_ref().filter(|_| matches!(status, Status::Connected))
+    /// A Files Session showing its files: connected, or browsing on the Host's terminal's
+    /// connection while its own connects (ADR 0028). Before that, and once it drops, its
+    /// connection log shows instead, with how it ended. Its questions are dialogs over the
+    /// window either way.
+    fn browsing(&self, status: &Status, cx: &App) -> Option<&Entity<FileBrowser>> {
+        self.browser.as_ref().filter(|browser| match status {
+            Status::Connected => true,
+            Status::Connecting => browser.read(cx).is_borrowing(),
+            Status::Disconnected(_) => false,
+        })
     }
 }
 

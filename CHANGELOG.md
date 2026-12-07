@@ -23,6 +23,9 @@ All notable changes to Komando are listed here. The format follows
   and over SFTP the first subfolders of the folder you are in are listed ahead, so opening them
   is quick on slow links too. Folders Komando changes (uploads, new folders, renames, moves and
   deletions) are always listed afresh.
+- **Files open without waiting for a second sign-in.** Opening a host's files while its SSH
+  terminal is connected shows them at once, over the terminal's connection, while the files tab
+  signs in on its own. It then carries on there, even if the terminal is closed.
 
 ### Changed
 

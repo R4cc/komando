@@ -598,7 +598,7 @@ impl Workspace {
         }
         let focused = self.sessions.active() == Some(id);
         let term_bg = cx.global::<Appearance>().term.background_hsla();
-        let browser = entry.ui.browsing(entry.status()).cloned();
+        let browser = entry.ui.browsing(entry.status(), cx).cloned();
         let session = match &browser {
             Some(browser) => {
                 // Narrow panes drop columns: the browser goes by the pane's width.

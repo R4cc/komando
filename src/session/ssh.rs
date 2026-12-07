@@ -89,6 +89,21 @@ pub struct Hop {
     pub secret: Option<Secret>,
 }
 
+impl Hop {
+    /// This hop as `sftp::Endpoint` names it once signed in as `user`.
+    fn signed_in_as(&self, user: &str) -> String {
+        format!("{user}@{}:{}", self.address, self.port)
+    }
+}
+
+/// The route a connection along `hops` (the Jump Hosts first) will have signed in along, as
+/// `sftp::Endpoint::route` says once it has. Known before connecting only when every hop's user
+/// is saved; None when one is asked for.
+pub fn route(hops: &[Hop]) -> Option<String> {
+    let signed_in_at = hops.iter().map(|hop| Some(hop.signed_in_as(hop.user.as_deref()?))).collect::<Option<Vec<_>>>()?;
+    Some(crate::sftp::Endpoint::from_hops(&signed_in_at).route)
+}
+
 /// What a connection log line reports, which sets its color.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LogKind {
@@ -1099,7 +1114,7 @@ async fn run(
             .await
             .ok_or_else(|| super::Lost(format!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port)))??;
         log.line(LogKind::Good, &format!("Signed in to {} as {user}", hop.name));
-        signed_in_at.push(format!("{user}@{}:{}", hop.address, hop.port));
+        signed_in_at.push(hop.signed_in_as(&user));
         let at = super::SignedInAt { address: hop.address.clone(), port: hop.port };
         if remember_user {
             proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::User(user.clone()) });
@@ -2239,6 +2254,20 @@ mod tests {
             let config = client_config(WINDOW, false, false, compression_for(mode, setup));
             assert_eq!(&config.preferred.compression[..], &wanted[..], "{mode:?} after {setup:?}");
         }
+    }
+
+    #[test]
+    fn a_files_session_knows_its_route_before_connecting_only_with_every_user_saved() {
+        use super::{Hop, route};
+        let hop = |address: &str, user: Option<&str>| Hop { name: address.into(), address: address.into(), port: 22, user: user.map(Into::into), secret: None };
+        let hops = [hop("bastion", Some("ops")), hop("db", Some("ana"))];
+        // As the connection's `sftp::Endpoint` says once signed in, which a terminal's SFTP
+        // channel is compared with.
+        let signed_in = crate::sftp::Endpoint::from_hops(&["ops@bastion:22".into(), "ana@db:22".into()]);
+        assert_eq!(route(&hops).as_deref(), Some(signed_in.route.as_str()));
+        assert_ne!(route(&[hop("bastion", Some("ops")), hop("db", Some("root"))]), route(&hops), "another user, another route");
+        assert_ne!(route(&hops[1..]), route(&hops), "not through the Jump Host");
+        assert_eq!(route(&[hop("bastion", None), hop("db", Some("ana"))]), None, "a user asked for when connecting");
     }
 
     #[test]

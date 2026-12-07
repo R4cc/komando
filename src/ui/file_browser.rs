@@ -79,6 +79,9 @@ pub enum BrowserEvent {
     ReconnectForTransfer,
     /// "Terminal here": take the Host's terminal to this folder.
     JumpTo(String),
+    /// Browsing started on the Host's terminal's connection, before the Session's own is up:
+    /// the browser shows in place of the connection log from now on.
+    Borrowing,
 }
 
 /// Context-menu entries the user can switch on in Settings (all off by default).
@@ -200,6 +203,9 @@ pub struct FileBrowser {
     target: SharedString,
     /// Where the last connection signed in.
     signed_in_at: Option<sftp::Endpoint>,
+    /// `conn` is an SFTP channel on the Host's terminal's connection, browsed while the Files
+    /// Session's own connection signs in; that one replaces it once it is up (`connect`).
+    borrowed: bool,
     favorites: Entity<FavoriteStore>,
     transfers: Entity<Transfers>,
     conn: Conn,
@@ -329,6 +335,7 @@ impl FileBrowser {
             host_label,
             target,
             signed_in_at: None,
+            borrowed: false,
             favorites,
             transfers,
             conn: Conn::Waiting("Waiting for the session to connect…".into()),
@@ -430,43 +437,105 @@ impl FileBrowser {
         }
     }
 
-    /// Open SFTP on the Session's connection.
+    /// Browsing on the Host's terminal's connection while the Session's own signs in.
+    pub fn is_borrowing(&self) -> bool {
+        self.borrowed && matches!(self.conn, Conn::Ready(_))
+    }
+
+    /// Browse on an SFTP channel the Host's connected terminal opened (`answer`) until the
+    /// Session's own connection is up, so the files show without waiting for a second sign-in
+    /// (docs/adr/0028-files-start-on-the-terminals-connection.md). `route` is where the Session's
+    /// own connection signs in (see `sftp::Endpoint::route`): a terminal signed in anywhere else,
+    /// as another user say, is not used. Nothing changes if the channel can't be opened, or the
+    /// Session's own connection was quicker.
+    pub fn borrow(&mut self, answer: futures::channel::oneshot::Receiver<anyhow::Result<Remote>>, route: String, cx: &mut Context<Self>) {
+        if self.is_connected() {
+            return;
+        }
+        self.connect_seq += 1;
+        let seq = self.connect_seq;
+        cx.spawn(async move |this, cx| {
+            let result = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connect_seq != seq || this.is_connected() {
+                    return;
+                }
+                match result {
+                    Ok(Ok(remote)) if remote.endpoint.route == route => {
+                        this.use_remote(remote, cx);
+                        this.borrowed = true;
+                        cx.emit(BrowserEvent::Borrowing);
+                    }
+                    Ok(Ok(remote)) => log::info!("not browsing on the terminal's connection: it leads to {}", remote.endpoint.route),
+                    Ok(Err(err)) => log::info!("not browsing on the terminal's connection: {err:#}"),
+                    Err(_) => {}
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Browse on `remote` from now on, in the folder shown or the home folder. Taken for the
+    /// Session's own connection; `borrow` marks it as the terminal's afterwards.
+    fn use_remote(&mut self, remote: Remote, cx: &mut Context<Self>) {
+        self.borrowed = false;
+        // Signed in somewhere else (the Host was edited): the folder and its history were the
+        // other server's.
+        if self.signed_in_at.as_ref().is_some_and(|at| *at != remote.endpoint) {
+            self.forget_folder();
+        }
+        self.signed_in_at = Some(remote.endpoint.clone());
+        if !remote.endpoint.at.is_empty() {
+            self.target = remote.endpoint.at.clone().into();
+        }
+        let start = self.cwd.clone().unwrap_or_else(|| remote.home.clone());
+        self.conn = Conn::Ready(Arc::new(remote));
+        self.load(start, History::Stay, cx);
+    }
+
+    /// Open SFTP on the Session's connection. Browsing on the terminal's connection (`borrow`)
+    /// goes on until the Session's own SFTP is up, and then carries on there in the same folder.
     pub fn connect(&mut self, sink: Option<InputSink>, cx: &mut Context<Self>) {
+        let handover = self.is_borrowing();
         // A question asked about the connection before (replace, delete) mustn't be answered
-        // on this one.
-        self.dialog = None;
+        // on this one. One asked while borrowing is about the same server's files.
+        if !handover {
+            self.dialog = None;
+        }
         self.connect_seq += 1;
         let seq = self.connect_seq;
         let Some(answer) = sink.and_then(|s| s.open_sftp()) else {
+            if handover {
+                return;
+            }
             self.conn = Conn::Waiting("The session isn't connected. Reconnect it to browse files.".into());
             self.indicator.clear();
             cx.notify();
             return;
         };
-        self.conn = Conn::Connecting;
-        self.sync_indicator(true, cx);
+        if !handover {
+            self.conn = Conn::Connecting;
+            self.sync_indicator(true, cx);
+        }
         cx.spawn(async move |this, cx| {
             let result = answer.await;
             let _ = this.update(cx, |this, cx| {
                 if this.connect_seq != seq {
                     return;
                 }
+                if handover {
+                    match result {
+                        Ok(Ok(remote)) => this.use_remote(remote, cx),
+                        // The terminal's channel still works: browse on there rather than fail.
+                        Ok(Err(err)) => log::warn!("SFTP on the session's own connection: {err:#}"),
+                        Err(_) => {}
+                    }
+                    cx.notify();
+                    return;
+                }
                 let ok = matches!(result, Ok(Ok(_)));
                 match result {
-                    Ok(Ok(remote)) => {
-                        // Signed in somewhere else (the Host was edited): the folder and its
-                        // history were the other server's.
-                        if this.signed_in_at.as_ref().is_some_and(|at| *at != remote.endpoint) {
-                            this.forget_folder();
-                        }
-                        this.signed_in_at = Some(remote.endpoint.clone());
-                        if !remote.endpoint.at.is_empty() {
-                            this.target = remote.endpoint.at.clone().into();
-                        }
-                        let start = this.cwd.clone().unwrap_or_else(|| remote.home.clone());
-                        this.conn = Conn::Ready(Arc::new(remote));
-                        this.load(start, History::Stay, cx);
-                    }
+                    Ok(Ok(remote)) => this.use_remote(remote, cx),
                     Ok(Err(err)) => this.conn = Conn::Failed(format!("{err:#}")),
                     Err(_) => this.conn = Conn::Waiting("The session ended. Reconnect it to browse files.".into()),
                 }
@@ -497,6 +566,7 @@ impl FileBrowser {
         self.dialog = None;
         self.connect_seq += 1;
         self.conn = Conn::Waiting("The session is disconnected. Reconnect it to browse files.".into());
+        self.borrowed = false;
         self.prefetch = None;
         self.loading = false;
         self.busy = None;

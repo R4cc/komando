@@ -494,6 +494,7 @@ impl Workspace {
                     port: host.port,
                     user: host.user,
                 });
+                let route = ssh::route(&hops);
                 // Port Forwards and Agent Forwarding open with the Host's terminal (ADR 0015),
                 // not with its files.
                 let target = ssh::Target {
@@ -507,7 +508,11 @@ impl Workspace {
                     compression: self.settings.ssh_compression,
                     retry,
                 };
-                Some(ssh::spawn(target, size, term, proxy))
+                let sink = ssh::spawn(target, size, term, proxy);
+                if files_only && let (Some(project_id), Some(route)) = (project_id, route) {
+                    self.browse_on_terminal(view, project_id, host_id, route, cx);
+                }
+                Some(sink)
             }
             SessionKind::Telnet { host_id } => {
                 view.update(cx, |v, _| v.begin_connect(None, vec![], true));
@@ -618,6 +623,26 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
+    /// A Files Session for `host_id` is connecting (`view` is its connection log) and will sign
+    /// in along `route`: if the Host has an SSH terminal connected along the same route, as the
+    /// same users, its browser starts on an SFTP channel of that terminal's connection while its
+    /// own signs in (ADR 0028).
+    fn browse_on_terminal(&mut self, view: &Entity<TerminalView>, project_id: &str, host_id: &str, route: String, cx: &mut Context<Self>) {
+        let Some(browser) = self.sessions.iter().find(|s| s.ui.view.terminal() == Some(view)).and_then(|s| s.ui.browser.clone()) else {
+            return;
+        };
+        if browser.read(cx).is_connected() {
+            return;
+        }
+        let terminal = self.sessions.iter().find_map(|s| {
+            let same_host = matches!(s.kind(), SessionKind::Ssh { host_id: h } if h == host_id) && s.project_id() == Some(project_id);
+            (same_host && *s.status() == Status::Connected).then(|| s.ui.view.terminal()?.read(cx).sink()).flatten()
+        });
+        if let Some(answer) = terminal.and_then(|sink| sink.open_sftp()) {
+            browser.update(cx, |b, cx| b.borrow(answer, route, cx));
+        }
+    }
+
     /// What one hop of a Session's way is: one of its Jump Hosts, or the Host at its end.
     pub(super) fn hop_target(&self, session_id: usize, hop: usize) -> Option<HopTarget> {
         let entry = self.sessions.get(session_id)?;
@@ -726,6 +751,12 @@ impl Workspace {
             },
             BrowserEvent::ReconnectForTransfer => this.reconnect_for_transfer(id, browser, cx),
             BrowserEvent::JumpTo(dir) => this.terminal_here(id, dir, browser, window, cx),
+            BrowserEvent::Borrowing => {
+                if this.sessions.active() == Some(id) {
+                    this.focus_active(window, cx);
+                }
+                cx.notify();
+            }
         });
         let Some(entry) = self.sessions.get_mut(id) else { return };
         entry.ui.browser = Some(browser);
@@ -873,8 +904,10 @@ impl Workspace {
             return;
         }
         if let Some(entry) = self.active_entry() {
+            // A question of its connection's (a Host Key, a password) first.
+            let asks = entry.ui.view.terminal().is_some_and(|view| view.read(cx).has_prompt());
             // A Files Session's browser once connected; before that, its connection log.
-            if let Some(browser) = entry.ui.browsing(entry.status()).cloned() {
+            if !asks && let Some(browser) = entry.ui.browsing(entry.status(), cx).cloned() {
                 let handle = browser.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
                 return;

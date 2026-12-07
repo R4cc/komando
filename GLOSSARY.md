@@ -56,7 +56,7 @@ _Avoid_: Session row, sub-session
 A terminal Session connected to a Host. The shell runs on the remote machine; no local shell is involved.
 
 **Files Session**:
-A Session browsing a Host's files over SFTP in its File Browser, on a connection of its own signed in without a shell, so it also works on servers that allow SFTP only.
+A Session browsing a Host's files over SFTP in its File Browser, on a connection of its own signed in without a shell, so it also works on servers that allow SFTP only. While that connection signs in, it browses on the connection of the Host's connected SSH Session, if one leads to the same place as the same users, and moves to its own once it is up.
 _Avoid_: SFTP session, file manager
 
 **Telnet Session**:
