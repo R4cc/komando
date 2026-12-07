@@ -72,6 +72,8 @@ pub struct Target {
     /// No shell once signed in (a Files Session): the connection only carries SFTP and
     /// Remote Desktop tunnels, so a server that refuses shells still works.
     pub files_only: bool,
+    /// Whether each hop's connection asks for compression (see [`compression_for`]).
+    pub compression: crate::model::SshCompression,
     /// An automatic retry after the connection was lost: the lines earlier attempts left in
     /// the output are erased first, so minutes of retrying don't fill it with them.
     pub retry: bool,
@@ -398,8 +400,14 @@ fn window_for(round_trip: Duration) -> u32 {
 /// channels and, on a Jump Host's connection, the tunnel onward get. The shell's channel has a
 /// paced window of its own instead (see `shell`). With `certificates`, the server is asked for
 /// a host certificate ahead of a plain key: only when a trusted authority covers the host,
-/// since a certificate from anyone else would be refused (see `host_cert`).
-fn client_config(window: u32, certificates: bool, files_only: bool) -> Arc<client::Config> {
+/// since a certificate from anyone else would be refused (see `host_cert`). `compression` is
+/// what the hop offers to compress with, best first (see [`compression_for`]).
+fn client_config(
+    window: u32,
+    certificates: bool,
+    files_only: bool,
+    compression: &'static [russh::compression::Name],
+) -> Arc<client::Config> {
     let window = FIXED_WINDOW.lock().unwrap().map_or(window, |(window, _)| window);
     let (keepalive_interval, keepalive_max) = keepalive(files_only);
     Arc::new(client::Config {
@@ -412,6 +420,7 @@ fn client_config(window: u32, certificates: bool, files_only: bool) -> Arc<clien
             cipher: std::borrow::Cow::Borrowed(ciphers()),
             mac: std::borrow::Cow::Borrowed(MACS),
             host_key_certificates: if certificates { russh::Preferred::DEFAULT.key } else { std::borrow::Cow::Borrowed(&[]) },
+            compression: std::borrow::Cow::Borrowed(compression),
             ..Default::default()
         },
         ..Default::default()
@@ -438,6 +447,39 @@ fn client_config(window: u32, certificates: bool, files_only: bool) -> Arc<clien
 /// connection the way a shell's is watched: it gives up after 80 s (20 s × 3).
 fn keepalive(files_only: bool) -> (Duration, usize) {
     if files_only { (Duration::from_secs(20), 3) } else { (Duration::from_secs(15), 2) }
+}
+
+/// The round trip from which [`SshCompression::Auto`](crate::model::SshCompression) compresses
+/// a hop's traffic.
+const COMPRESS_FROM: Duration = Duration::from_millis(30);
+
+/// What a hop offers to compress with, best first, for the `mode` chosen in Settings and
+/// `setup`, the time the hop took to answer before its key exchange: the TCP handshake of a
+/// direct hop, or the tunnel's opening through the Jump Host before it. Both take a round
+/// trip to the hop.
+///
+/// The server takes the first method of this list it knows, so a list that starts with
+/// `none` never compresses (unless the server knows nothing else), and one that starts with
+/// zlib compresses wherever the server can. `zlib@openssh.com` waits until signed in, so
+/// nothing an attacker sends before then reaches the decompressor; servers that don't offer it
+/// may still offer plain `zlib`.
+///
+/// Off and Auto on a near link don't compress: on a LAN, zlib's own speed would cap output that
+/// otherwise arrives at hundreds of MB/s (OpenSSH compresses at zlib's default level, some tens
+/// of MB/s on one core). From 30 ms away,
+/// output is held back by the round trip rather than by the CPU, and text compresses to a
+/// third or less, so it arrives sooner and costs less on a metered link.
+pub(crate) fn compression_for(mode: crate::model::SshCompression, setup: Duration) -> &'static [russh::compression::Name] {
+    use crate::model::SshCompression;
+    use russh::compression::{NONE, ZLIB, ZLIB_LEGACY};
+    const PLAIN: &[russh::compression::Name] = &[NONE, ZLIB_LEGACY, ZLIB];
+    const COMPRESSED: &[russh::compression::Name] = &[ZLIB_LEGACY, ZLIB, NONE];
+    match mode {
+        SshCompression::Off => PLAIN,
+        SshCompression::On => COMPRESSED,
+        SshCompression::Auto if setup >= COMPRESS_FROM => COMPRESSED,
+        SshCompression::Auto => PLAIN,
+    }
 }
 
 /// The key exchanges to offer, best first: russh's defaults, then what network gear such as
@@ -501,6 +543,12 @@ fn ciphers() -> &'static [russh::cipher::Name] {
 /// A TCP connection to `address:port`, trying each address it resolves to in turn, with a
 /// receive buffer of [`RECEIVE_BUFFER`].
 pub(crate) async fn open_tcp(address: &str, port: u16) -> std::io::Result<tokio::net::TcpStream> {
+    open_tcp_timed(address, port).await.map(|(stream, _)| stream)
+}
+
+/// [`open_tcp`], with how long the handshake of the address that answered took: about a round
+/// trip to it. Looking the name up isn't counted.
+pub(crate) async fn open_tcp_timed(address: &str, port: u16) -> std::io::Result<(tokio::net::TcpStream, Duration)> {
     let mut last_error = None;
     for addr in tokio::net::lookup_host((address, port)).await? {
         let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
@@ -509,11 +557,13 @@ pub(crate) async fn open_tcp(address: &str, port: u16) -> std::io::Result<tokio:
         if set_buffer && let Err(err) = socket.set_recv_buffer_size(RECEIVE_BUFFER) {
             log::warn!("setting the TCP receive buffer: {err}");
         }
+        let started = Instant::now();
         match socket.connect(addr).await {
             Ok(stream) => {
+                let handshake = started.elapsed();
                 // Keystrokes go out at once rather than waiting to be batched.
                 stream.set_nodelay(true)?;
-                return Ok(stream);
+                return Ok((stream, handshake));
             }
             Err(err) => last_error = Some(err),
         }
@@ -983,10 +1033,12 @@ async fn run(
         let mut handle = match handles.last() {
             None => clock
                 .limit(CONNECT_TIMEOUT, async {
-                    let stream = open_tcp(&hop.address, hop.port).await?;
+                    let (stream, handshake) = open_tcp_timed(&hop.address, hop.port).await?;
                     let window = if is_jump { MAX_WINDOW } else { WINDOW };
                     host_window = window;
-                    client::connect_stream(client_config(window, certificates, target.files_only), stream, handler).await
+                    let compression = compression_for(target.compression, handshake);
+                    log::debug!("connected to {} in {handshake:?}: compression {:?}", describe(hop), compression.first());
+                    client::connect_stream(client_config(window, certificates, target.files_only, compression), stream, handler).await
                 })
                 .await
                 .ok_or_else(timed_out)??,
@@ -1010,9 +1062,16 @@ async fn run(
                 let round_trip = opening.elapsed();
                 let window = if is_jump { MAX_WINDOW } else { window_for(round_trip) };
                 host_window = window;
-                log::debug!("tunnel to {} opened in {round_trip:?}: window {} KiB", describe(hop), window / 1024);
+                let compression = compression_for(target.compression, round_trip);
+                log::debug!(
+                    "tunnel to {} opened in {round_trip:?}: window {} KiB, compression {:?}",
+                    describe(hop),
+                    window / 1024,
+                    compression.first()
+                );
+                let config = client_config(window, certificates, target.files_only, compression);
                 clock
-                    .limit(CONNECT_TIMEOUT, client::connect_stream(client_config(window, certificates, target.files_only), tunnel.into_stream(), handler))
+                    .limit(CONNECT_TIMEOUT, client::connect_stream(config, tunnel.into_stream(), handler))
                     .await
                     .ok_or_else(timed_out)??
             }
@@ -2158,6 +2217,31 @@ mod tests {
     }
 
     #[test]
+    fn compression_is_asked_for_on_slow_links_or_when_switched_on() {
+        use super::{client_config, compression_for};
+        use crate::model::SshCompression;
+        use russh::compression::{NONE, ZLIB, ZLIB_LEGACY};
+        let ms = Duration::from_millis;
+        let plain = [NONE, ZLIB_LEGACY, ZLIB];
+        let compressed = [ZLIB_LEGACY, ZLIB, NONE];
+        for (mode, setup, wanted) in [
+            (SshCompression::Off, ms(1), plain),
+            (SshCompression::Off, ms(400), plain),
+            (SshCompression::On, ms(1), compressed),
+            (SshCompression::On, ms(400), compressed),
+            (SshCompression::Auto, ms(0), plain),
+            (SshCompression::Auto, ms(29), plain),
+            (SshCompression::Auto, ms(30), compressed),
+            (SshCompression::Auto, ms(180), compressed),
+        ] {
+            assert_eq!(compression_for(mode, setup), wanted, "{mode:?} after {setup:?}");
+            // What the hop's connection offers the server, in that order.
+            let config = client_config(WINDOW, false, false, compression_for(mode, setup));
+            assert_eq!(&config.preferred.compression[..], &wanted[..], "{mode:?} after {setup:?}");
+        }
+    }
+
+    #[test]
     fn a_dead_shell_link_is_given_up_in_under_a_minute() {
         use super::{client_config, keepalive};
         // russh gives up when the interval after `max` unanswered questions runs out.
@@ -2166,7 +2250,7 @@ mod tests {
         assert!(silence(keepalive(false)) < Duration::from_secs(60));
         assert!(keepalive(false).0 <= Duration::from_secs(15), "often enough to keep NATs from forgetting the connection");
         assert_eq!(silence(keepalive(true)), Duration::from_secs(80), "Files Sessions as before");
-        let config = client_config(WINDOW, false, false);
+        let config = client_config(WINDOW, false, false, &[]);
         assert_eq!((config.keepalive_interval, config.keepalive_max), (Some(Duration::from_secs(15)), 2));
     }
 

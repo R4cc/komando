@@ -16,6 +16,9 @@ All notable changes to Komando are listed here. The format follows
   **Settings → General**.
 - When the server stops answering, the top of the terminal says "No reply from the server for
   N s" until it answers again.
+- **SSH compression.** Connections to servers 30 ms or more away are now compressed, so output,
+  folder listings and file transfers arrive sooner on slow links. Nearby servers stay
+  uncompressed, which is faster there. Choose Off, Auto or On in **Settings → General**.
 
 ### Changed
 

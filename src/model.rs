@@ -1556,6 +1556,9 @@ pub struct Settings {
     /// Connect an SSH or Telnet Session again by itself when its connection is lost, rather
     /// than wait for Enter (docs/adr/0025-reconnecting-on-its-own.md).
     pub auto_reconnect: bool,
+    /// Whether SSH connections ask the server to compress their traffic
+    /// (docs/adr/0026-ssh-compression-on-slow-links.md).
+    pub ssh_compression: SshCompression,
     pub cursor_shape: TerminalCursor,
     pub cursor_blink: bool,
     /// Show the command rail: a mark at the terminal's left edge for each line entered.
@@ -1712,6 +1715,17 @@ pub enum PredictiveEcho {
     Always,
 }
 
+/// Whether an SSH connection compresses its traffic (docs/adr/0026-ssh-compression-on-slow-links.md).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SshCompression {
+    Off,
+    /// Each hop that took 30 ms or more to reach compresses; nearer ones don't.
+    #[default]
+    Auto,
+    On,
+}
+
 /// Characters that end a word when double-clicking, besides tabs (see `Pointer::word_separators`).
 pub const DEFAULT_WORD_SEPARATORS: &str = ",│`|:\"' ()[]{}<>";
 
@@ -1800,6 +1814,7 @@ impl Default for Settings {
             option_as_meta: false,
             predictive_echo: PredictiveEcho::Auto,
             auto_reconnect: true,
+            ssh_compression: SshCompression::Auto,
             cursor_shape: TerminalCursor::Line,
             cursor_blink: true,
             command_rail: true,

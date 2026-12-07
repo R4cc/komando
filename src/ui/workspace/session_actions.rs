@@ -504,6 +504,7 @@ impl Workspace {
                     host_agent: host.agent,
                     forward_agent: host.forward_agent && !files_only,
                     files_only,
+                    compression: self.settings.ssh_compression,
                     retry,
                 };
                 Some(ssh::spawn(target, size, term, proxy))
