@@ -19,6 +19,10 @@ All notable changes to Komando are listed here. The format follows
 - **SSH compression.** Connections to servers 30 ms or more away are now compressed, so output,
   folder listings and file transfers arrive sooner on slow links. Nearby servers stay
   uncompressed, which is faster there. Choose Off, Auto or On in **Settings → General**.
+- **Faster file browsing.** A folder you opened before shows at once while it is listed again,
+  and over SFTP the first subfolders of the folder you are in are listed ahead, so opening them
+  is quick on slow links too. Folders Komando changes (uploads, new folders, renames, moves and
+  deletions) are always listed afresh.
 
 ### Changed
 
