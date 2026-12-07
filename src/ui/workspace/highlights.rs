@@ -308,7 +308,7 @@ impl Workspace {
                     }))
                     .child(self.form_checkbox("hl-rule-case", "Match case", form.case_sensitive, p, cx, |form| &mut form.case_sensitive)),
             )
-            .when(form.regex, |el| el.child(hint("Rust regex syntax: like JavaScript's, without look-around or back-references.", p)))
+            .when(form.regex, |el| el.child(hint("Regular expressions as in JavaScript, without look-around or back-references.", p)))
             .into_any_element();
 
         // The rule's sentence, top to bottom: what it matches, then how it looks. Labels sit

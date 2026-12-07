@@ -690,7 +690,7 @@ impl Workspace {
             .gap(px(18.))
             .bg(p.background)
             .child(wordmark(34., p.text))
-            .child(div().text_size(px(13.)).text_color(p.text_muted).child("No open sessions. Connect to a host, or start a new project."))
+            .child(div().text_size(px(13.)).text_color(p.text_muted).child("No open sessions."))
             .child(
                 div()
                     .flex()

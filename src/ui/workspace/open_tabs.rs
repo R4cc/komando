@@ -43,7 +43,7 @@ impl Workspace {
         if !self.tabs_held && OpenTabs::written_by_newer(&self.data_dir) {
             self.tabs_held = true;
             self.show_toast(
-                format!("A newer version of Komando saved {}. Open tabs won't be remembered, so it isn't replaced. Update Komando to remember them again.", OpenTabs::FILE),
+                "A newer version of Komando saved your open tabs, so they won't be remembered here. Update Komando to remember them again.".to_string(),
                 cx,
             );
         }

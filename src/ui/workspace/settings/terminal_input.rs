@@ -139,7 +139,7 @@ impl Workspace {
             vec![setting_row_below(
                 p,
                 "Programs may copy to the clipboard",
-                "When a program such as tmux or vim copies text (OSC 52) on a host or a serial device. A host can set its \
+                "When a program such as tmux or vim copies text on a host or a serial device. A host can set its \
                  own in its Terminal settings. Programs in local shells always may.",
                 Self::setting_choice(
                     "remote-clipboard",

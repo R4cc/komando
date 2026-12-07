@@ -453,7 +453,7 @@ impl Workspace {
                     "Connection",
                     p,
                     self.page_links(
-                        format!("Connects to {address} and signs in as these pages say."),
+                        format!("Connects to {address}."),
                         form,
                         project,
                         &[FormTab::SignIn, FormTab::JumpHosts, FormTab::Forwards, FormTab::Terminal],

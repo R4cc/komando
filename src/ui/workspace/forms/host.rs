@@ -776,7 +776,7 @@ impl Workspace {
         let clipboard = setting_row(
             p,
             "Programs may copy to the clipboard",
-            "When a program on the host, such as tmux or vim, copies text to your clipboard (OSC 52). Settings → Terminal input has the default.",
+            "When a program on the host, such as tmux or vim, copies text to your clipboard. Settings → Terminal input has the default.",
             segmented("hf-clipboard", &labels, p, cx, |this, i, _, cx| {
                 if let Some(form) = this.host_form() {
                     form.clipboard = CLIPBOARD[i].1;

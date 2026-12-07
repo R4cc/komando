@@ -213,13 +213,17 @@ impl ConnectRoute {
                 (c.name.clone(), c.detail.clone(), c.icon.clone(), c.color, self.state(i), self.step_text(i))
             }
         };
+        // This PC is always there, so it shows no progress: a plain card where the route starts.
+        let local = index.is_none();
         let (border, step_color) = match state {
+            _ if local => (p.border, p.text_faint),
             CardState::Done => (p.success.opacity(0.45), p.success),
             CardState::Active => (p.success, p.success),
             CardState::Failed => (p.danger, p.danger),
             CardState::Waiting => (p.border, p.text_faint),
         };
         let mark = match state {
+            _ if local => None,
             CardState::Done => Some(("check", p.success)),
             CardState::Failed => Some(("x", p.danger)),
             _ => None,
@@ -270,6 +274,8 @@ impl ConnectRoute {
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(step_color)
+                    // Kept for its height, so every card in the row lines up.
+                    .when(local, |el| el.invisible())
                     .child(step),
             );
 

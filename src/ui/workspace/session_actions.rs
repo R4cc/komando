@@ -1113,7 +1113,7 @@ impl Workspace {
             },
             Question::CloseDesktopByKey => Overlay::Confirm {
                 title: format!("Close {name}?"),
-                body: "Ctrl+Shift+W is Komando's shortcut for closing a session, so programs on the remote desktop don't receive it. Closing ends the remote desktop session.".into(),
+                body: "Closing ends the remote desktop session.".into(),
                 action: ConfirmAction::Close(id),
             },
         });

@@ -331,7 +331,6 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(crate::ui::widgets::eyebrow("Komando vault", p.brand, p))
                     .child(
                         div()
                             .text_size(px(15.))

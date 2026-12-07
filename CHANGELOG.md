@@ -6,6 +6,14 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Plainer wording in several places. Messages and hints no longer mention internal file names
+  or escape codes, and hints that only repeated the buttons next to them are gone.
+- The welcome tour and the vault prompt no longer show a small label above their titles. The
+  tour's last step lists its tips without boxes around them.
+- On the connection route, "This PC" no longer shows a check mark, because it never changes.
+
 ### Fixed
 
 - **File transfers** are safer:

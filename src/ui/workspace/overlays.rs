@@ -521,7 +521,7 @@ impl Workspace {
                 if results.is_empty() {
                     // A typo, or nothing to find yet: say which, and how to go on.
                     let hint = if self.library.hosts.is_empty() {
-                        "No matches. Hosts you add show up here too: add one with the + next to a project."
+                        "No matches. Add a host with the + next to a project."
                     } else {
                         "No host or local shell matches. Search by name, address, port, user or project."
                     };
