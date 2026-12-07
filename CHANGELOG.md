@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.8] - 2026-12-07
+
 ### Added
 
 - **Reconnect automatically.** When an SSH or Telnet session loses its connection, Komando
@@ -2901,7 +2903,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.7...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.8...HEAD
+[0.10.8]: https://github.com/R4cc/komando/compare/v0.10.7...v0.10.8
 [0.10.7]: https://github.com/R4cc/komando/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/R4cc/komando/compare/v0.10.5...v0.10.6
 [0.10.5]: https://github.com/R4cc/komando/compare/v0.10.4...v0.10.5
