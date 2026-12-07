@@ -66,6 +66,10 @@ All notable changes to Komando are listed here. The format follows
 - Search in a terminal no longer shows an earlier, closed search's results.
 - Changing the terminal's font weight redraws every row with it.
 
+### Security
+
+- Updated the JSON parser to fix two vulnerabilities in how it handles untrusted input.
+
 ## [0.10.6] - 2026-12-04
 
 ### Changed
