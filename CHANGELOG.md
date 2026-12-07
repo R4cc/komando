@@ -49,6 +49,8 @@ All notable changes to Komando are listed here. The format follows
 - Closing a sign-in question (the vault's password, a host's password or key passphrase) no
   longer marks the session as failed with a red dot. It shows as stopped, like a session you
   closed, and Enter tries again.
+- While dragging a host or project to reorder the sidebar, the blue line no longer jumps by
+  2 pixels between the halves of two neighbouring rows.
 
 ### Removed
 

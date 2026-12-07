@@ -180,7 +180,9 @@ impl Workspace {
                         .h(px(2.))
                         .rounded(px(1.))
                         .bg(blue)
-                        .map(|el| if after { el.bottom(px(0.)) } else { el.top(px(0.)) }),
+                        // In the 2 px gap under a row (its `pb`), whether drawn for the row above
+                        // or the row below, so both sides of a gap put it in the same place.
+                        .map(|el| if after { el.bottom(px(0.)) } else { el.top(px(-2.)) }),
                 )
             })
             .when(lit, |el| {
