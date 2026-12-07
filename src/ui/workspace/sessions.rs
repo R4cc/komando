@@ -129,6 +129,14 @@ impl Split {
         }
     }
 
+    /// The split with `new` where `old` was.
+    fn replace(self, old: usize, new: usize) -> Self {
+        Split {
+            left: if self.left == old { new } else { self.left },
+            right: if self.right == old { new } else { self.right },
+        }
+    }
+
     pub fn other(&self, id: usize) -> Option<usize> {
         if self.left == id {
             Some(self.right)
@@ -419,13 +427,21 @@ impl<P> Sessions<P> {
         self.last_shown.get(item).copied()
     }
 
-    /// Show a Session in the main window, unless it is a desktop in a window of its own.
+    /// Show a Session in the main window, unless it is a desktop in a window of its own. In a
+    /// shown split, another Session of the focused pane's item takes that pane's place: each
+    /// pane has its item's tabs, and they change only that pane (ADR 0030).
     pub fn activate(&mut self, id: usize) -> Shown {
         let Some(entry) = self.get(id) else { return Shown::Gone };
         if entry.own_window {
             return Shown::InOwnWindow;
         }
         let item = entry.item.clone();
+        if let (Some(split), Some(active)) = (self.shown_split(), self.active)
+            && !split.contains(id)
+            && self.get(active).is_some_and(|shown| shown.item == item)
+        {
+            self.split = Some(split.replace(active, id));
+        }
         self.active = Some(id);
         self.last_shown.insert(item, id);
         self.revision += 1;
@@ -1316,6 +1332,48 @@ mod tests {
         assert!(sessions.in_split(left));
         sessions.activate(right);
         assert_eq!(sessions.shown_split(), Some(Split { left, right }));
+    }
+
+    #[test]
+    fn another_session_of_the_focused_panes_item_takes_that_pane() {
+        let mut sessions = Sessions::default();
+        let (web, db) = (host("web01"), host("db01"));
+        let left = open(&mut sessions, &web, ssh("web01"));
+        let right = open(&mut sessions, &db, ssh("db01"));
+        let files = open(&mut sessions, &web, SessionKind::Files { host_id: "web01".into() });
+        split(&mut sessions, left, right);
+        // The left pane's tabs: its Files tab shows there, and the split stays.
+        sessions.activate(files);
+        assert_eq!(sessions.shown_split(), Some(Split { left: files, right }));
+        assert_eq!(sessions.active(), Some(files));
+        // The terminal it replaced is a tab of its own again, and comes back to that pane.
+        sessions.activate(left);
+        assert_eq!(sessions.shown_split(), Some(Split { left, right }));
+    }
+
+    #[test]
+    fn a_session_of_the_focused_panes_item_in_the_other_pane_is_focused_there() {
+        let mut sessions = Sessions::default();
+        let web = host("web01");
+        let terminal = open(&mut sessions, &web, ssh("web01"));
+        let files = open(&mut sessions, &web, SessionKind::Files { host_id: "web01".into() });
+        split(&mut sessions, terminal, files);
+        sessions.activate(files);
+        assert_eq!(sessions.shown_split(), Some(Split { left: terminal, right: files }));
+        assert_eq!(sessions.active(), Some(files));
+    }
+
+    #[test]
+    fn a_new_session_of_the_focused_panes_item_opens_in_that_pane() {
+        let mut sessions = Sessions::default();
+        let (web, db) = (host("web01"), host("db01"));
+        let left = open(&mut sessions, &web, ssh("web01"));
+        let right = open(&mut sessions, &db, ssh("db01"));
+        split(&mut sessions, left, right);
+        sessions.activate(right);
+        let another = open(&mut sessions, &db, ssh("db01"));
+        sessions.activate(another);
+        assert_eq!(sessions.shown_split(), Some(Split { left, right: another }));
     }
 
     #[test]

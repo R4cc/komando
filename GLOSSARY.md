@@ -49,7 +49,7 @@ What a Host's Session is: Terminal (SSH), Files (SFTP), Telnet, FTP, RDP or VNC.
 _Avoid_: Protocol (that is how a Session Type connects), connection type
 
 **Tab**:
-A Session's place in the title bar, among the shown Host's (or Local Shell's). Each Session Type the Host offers has a main tab, there even while its Session is closed; further Sessions of a type get tabs after it ("Terminal 2"). The sidebar lists the Host once, never its Sessions.
+A Session's place in the title bar, among the shown Host's (or Local Shell's), or in a Split View in its pane's own row. Each Session Type the Host offers has a main tab, there even while its Session is closed; further Sessions of a type get tabs after it ("Terminal 2"). The sidebar lists the Host once, never its Sessions.
 _Avoid_: Session row, sub-session
 
 **SSH Session**:
@@ -133,7 +133,7 @@ _Avoid_: Local echo (that is a Serial Session's own echo of what is typed), type
 
 **Split View**:
 Two Sessions shown side by side, made by dragging a sidebar item or a Tab onto a half of the
-terminal area. The divider between them sets how much room each gets. It comes back when either of its
+terminal area. Each pane has its own row of tabs over it, and its tabs change only that pane. The divider between them sets how much room each gets. It comes back when either of its
 Sessions is activated, and ends when one is discarded or it is closed.
 _Avoid_: Pane layout, tiling
 

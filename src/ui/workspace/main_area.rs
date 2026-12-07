@@ -1,13 +1,19 @@
 //! The window's main area: the title bar with the shown item's tabs, the panes, and the
 //! empty and welcome screens.
 
-use super::tab_strip::TabPlace;
+use super::sessions::Side;
+use super::tab_strip::{StripAt, TabPlace};
 use super::*;
 
 /// While the window has its frame, the frame's top line covers the bar's first pixel, so the
 /// bar's buttons and tabs move down half a pixel to sit evenly between it and the pane's
 /// border. Maximized, the bar starts at the screen's edge and they sit dead centre.
 const TITLE_BAR_NUDGE: f32 = 1.;
+/// The row of tabs over each pane of a split: a tab (28) and room around it.
+pub(super) const PANE_TABS_HEIGHT: f32 = 36.;
+/// A pane narrower than this keeps its tabs to their icons. Wider, they keep their labels while
+/// they fit (see `render_tab_row`).
+const PANE_NARROW: f32 = 300.;
 
 impl Workspace {
     /// The kinds of Session an item offers, which have tabs even before they are opened: a
@@ -24,18 +30,66 @@ impl Workspace {
         self.sessions.tabs_of(item, &self.item_offers(item))
     }
 
-    /// The title bar over the Sessions: the shown item's tabs, one for each kind of Session it
-    /// offers and one for each other Session it has open (ADR 0020), then the shown Session's
-    /// state and actions. In a split, the tabs are the focused pane's item's.
-    fn render_session_strip(&self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let entry = self.active_entry()?;
-        let item = entry.item().clone();
-        let tabs = self.item_tabs(&item);
+    /// The Session a row of tabs is for: the one shown, or in a split the pane's.
+    pub(super) fn strip_session(&self, at: StripAt) -> Option<usize> {
+        match (at, self.sessions.shown_split()) {
+            (StripAt::Title, None) => self.sessions.active(),
+            (StripAt::Title, Some(_)) => None,
+            (StripAt::Pane(Side::Left), Some(split)) => Some(split.left),
+            (StripAt::Pane(Side::Right), Some(split)) => Some(split.right),
+            (StripAt::Pane(_), None) => None,
+        }
+    }
+
+    /// What is done in a pane's row of tabs is done in that pane: it takes the keyboard first.
+    /// (The row's controls keep the press from the pane itself, as they do in the title bar.)
+    pub(super) fn focus_strip(&mut self, at: StripAt, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.strip_session(at).filter(|&id| self.sessions.active() != Some(id)) {
+            self.activate(id, window, cx);
+        }
+    }
+
+    /// The title bar over the Sessions: the shown Session's row of tabs and its state and
+    /// actions. In a split each pane has its own (ADR 0030), and the bar keeps only Close split
+    /// view, where the state ends otherwise.
+    fn render_title_strip(&self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Room between the Session's actions and the window buttons.
+        let end = || div().flex_shrink_0().w(px(12.)).h(px(16.)).ml(px(7.)).mr(px(6.)).border_r_1().border_color(p.border);
+        if self.sessions.shown_split().is_some() {
+            return Some(
+                div()
+                    .id("session-strip")
+                    .min_w_0()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        strip_action("close-split", "columns-2", "Close split view", false, p)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_split(window, cx))),
+                    )
+                    .child(end())
+                    .into_any_element(),
+            );
+        }
+        let id = self.sessions.active()?;
         // A narrow window keeps each tab to its icon (and number), as do tabs whose labels
         // don't all fit (see `render_tab_row`).
         let narrow = f32::from(window.bounds().size.width) - if self.sidebar_visible { self.sidebar_width(window) } else { 0. } < 760.;
+        let strip = self.render_session_strip(id, StripAt::Title, narrow, p, cx)?;
+        Some(div().id("session-strip").min_w_0().flex_1().h_full().flex().items_center().child(strip).child(end()).into_any_element())
+    }
+
+    /// A Session's row: its item's tabs, one for each kind of Session it offers and one for each
+    /// other Session it has open (ADR 0020), then the Session's state and actions. In the title
+    /// bar, or over its pane in a split.
+    fn render_session_strip(&self, id: usize, at: StripAt, narrow: bool, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let entry = self.sessions.get(id)?;
+        let item = entry.item().clone();
+        let tabs = self.item_tabs(&item);
         // A Serial Port has one Session: nothing to add.
-        let add = (!matches!(item, ItemKey::Serial { .. })).then(|| self.render_new_tab_button(&item, p, cx));
+        let add = (!matches!(item, ItemKey::Serial { .. })).then(|| self.render_new_tab_button(&item, at, p, cx));
         let target = match entry.kind() {
             SessionKind::Ssh { host_id } | SessionKind::Files { host_id } => entry
                 .project_id()
@@ -66,7 +120,6 @@ impl Workspace {
             Status::Connected => "Connected",
             Status::Disconnected(_) => "Disconnected",
         };
-        let id = entry.id();
         let live = entry.is_live();
         let failed = entry.failed();
         let ssh = matches!(
@@ -135,7 +188,7 @@ impl Workspace {
         let tip: SharedString = if target.is_empty() { status_text.into() } else { format!("{status_text} · {target}").into() };
         Some(
             div()
-                .id("session-strip")
+                .id("session-row")
                 .min_w_0()
                 .flex_1()
                 .h_full()
@@ -145,19 +198,12 @@ impl Workspace {
                 .gap(px(7.))
                 // Too many to fit: as many as fit, then "+N" for the rest, then +. The empty
                 // middle after them stays draggable: only the controls catch the mouse.
-                .child(self.render_tab_row(&item, &tabs, narrow, add, p, cx))
+                .child(self.render_tab_row(at, &item, &tabs, Some(id), narrow, add, p, cx))
                 // Left of the state, so the forwards appearing as it connects don't move it:
                 // everything from the state rightwards keeps its place while a Session connects
                 // and disconnects.
                 .children(forwards_button)
                 .children(serial_settings)
-                // Also left of the state, so opening or closing a split doesn't move it.
-                .when(self.sessions.shown_split().is_some(), |el| {
-                    el.child(
-                        strip_action("close-split", "columns-2", "Close split view", false, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_split(window, cx))),
-                    )
-                })
                 .child(
                     div()
                         .id("session-state")
@@ -192,8 +238,6 @@ impl Workspace {
                 })
                 // In the same place as a terminal's disconnect and reconnect.
                 .children(desktop_buttons)
-                // Room between the session's actions and the window buttons.
-                .child(div().w(px(12.)).h(px(16.)).mr(px(6.)).border_r_1().border_color(p.border))
                 .into_any_element(),
         )
     }
@@ -201,7 +245,10 @@ impl Workspace {
     /// One of the shown item's tabs. A main tab stays while its Session is closed, dimmed: a
     /// click opens it. × closes another Session, and disconnects a live main one, keeping its
     /// output. Ctrl+click opens another of its kind; a right-click has the Session's menu.
-    pub(super) fn render_tab(&self, item: &ItemKey, tab: sessions::Tab, compact: bool, place: TabPlace, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_tab(
+        &self, at: StripAt, item: &ItemKey, tab: sessions::Tab, compact: bool, place: TabPlace, p: AppPalette, cx: &mut Context<Self>,
+    ) -> AnyElement {
         let session = tab.session().and_then(|id| self.sessions.get(id));
         let id = session.map(|s| s.id());
         let protocol = tab.protocol();
@@ -311,6 +358,7 @@ impl Workspace {
                 if in_panel {
                     this.close_tab_panel(window, cx);
                 }
+                this.focus_strip(at, window, cx);
                 this.click_tab(&click_item, protocol, id, another, window, cx);
             }))
             .when_some(close.filter(|_| quick_close.on_middle_click()).zip(id), |el, ((request, _), id)| {
@@ -414,7 +462,7 @@ impl Workspace {
 
     /// The + after the tabs: a menu of the kinds of Session a Host offers (a Local Shell's opens
     /// another at once).
-    fn render_new_tab_button(&self, item: &ItemKey, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_new_tab_button(&self, item: &ItemKey, at: StripAt, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let menu_open = self.tab_menu.is_open();
         let item = item.clone();
         let tip = if matches!(item, ItemKey::Host { .. }) { "New session" } else { "New session (Ctrl+Shift+T)" };
@@ -432,8 +480,10 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
+                // What it opens goes into this pane (see `Sessions::activate`).
+                this.focus_strip(at, window, cx);
                 let x = event.position().x;
-                this.open_new_tab_menu(&item, x, window, cx);
+                this.open_new_tab_menu(&item, x, at, window, cx);
             }))
             .into_any_element()
     }
@@ -442,7 +492,7 @@ impl Workspace {
     /// then Edit sessions…. One it offers opens its main tab, or another of its kind while that
     /// one is connected (a desktop only ever has its main tab); one it doesn't offer opens its
     /// settings.
-    fn open_new_tab_menu(&mut self, item: &ItemKey, x: gpui::Pixels, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_tab_menu(&mut self, item: &ItemKey, x: gpui::Pixels, at: StripAt, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open(cx) {
             return;
         }
@@ -461,7 +511,10 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         // Shortcut hints resolve against the Workspace (see `toggle_main_menu`).
         let workspace_focus = self.focus.clone();
-        let position = gpui::point(x - px(12.), px(TITLE_BAR_HEIGHT - 4.));
+        // Below the row it is in, as from the title bar.
+        let below = self.tab_strip.below(at).y;
+        let below = if below > px(0.) { below } else { px(TITLE_BAR_HEIGHT) };
+        let position = gpui::point(x - px(12.), below - px(4.));
         self.tab_menu = crate::ui::popup::Popup::open(position, |this: &mut Workspace| &mut this.tab_menu, window, cx, move |menu, _, _| {
             let mut menu = menu.action_context(workspace_focus).min_w(px(200.));
             // What it offers, in tab order, then what it could: a group each, so the list
@@ -504,7 +557,7 @@ impl Workspace {
     pub(super) fn render_title_bar(&self, minimal: bool, p: AppPalette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let nudge = px(if window_frame::visible(window) { TITLE_BAR_NUDGE } else { 0. });
         let strip = match (&self.page, minimal) {
-            (Page::Sessions, false) => self.render_session_strip(p, window, cx),
+            (Page::Sessions, false) => self.render_title_strip(p, window, cx),
             _ => None,
         };
         div()
@@ -556,14 +609,15 @@ impl Workspace {
                 let ratio = self.sessions.split_ratio();
                 let mut panes: Vec<AnyElement> = [(split.left, ratio), (split.right, 1. - ratio)]
                     .into_iter()
-                    .filter_map(|(id, share)| self.render_pane(id, Some(share), p, window, cx))
+                    .zip([Side::Left, Side::Right])
+                    .filter_map(|((id, share), side)| self.render_pane(id, Some(share), Some(side), p, window, cx))
                     .collect();
                 if panes.len() == 2 {
                     panes.insert(1, self.render_split_divider(p, cx));
                 }
                 div().flex_1().min_w_0().h_full().flex().children(panes).into_any_element()
             }
-            (Some(entry), None) => self.render_pane(entry.id(), None, p, window, cx).unwrap_or_else(|| div().into_any_element()),
+            (Some(entry), None) => self.render_pane(entry.id(), None, None, p, window, cx).unwrap_or_else(|| div().into_any_element()),
         };
         div()
             .id("main-area")
@@ -581,22 +635,93 @@ impl Workspace {
     }
 
     /// One Session: its terminal or desktop, or a Files Session's browser once connected. In a
-    /// split, `share` is its part of the width, and a press anywhere in the pane activates it.
-    pub(super) fn render_pane(&self, id: usize, share: Option<f32>, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let entry = self.sessions.get(id)?;
-        let in_split = share.is_some();
+    /// split, `share` is its part of the width, `side` where it is, and a press anywhere in the
+    /// pane activates it. A pane of a split has its own row of tabs over it (ADR 0030).
+    pub(super) fn render_pane(
+        &self, id: usize, share: Option<f32>, side: Option<Side>, p: AppPalette, window: &Window, cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pane = self.render_pane_content(id, share, p, window, cx)?;
+        let Some(side) = side else { return Some(pane) };
+        let focused = self.sessions.active() == Some(id);
+        // Its width, as the browser works it out: narrow, tabs keep to their icons.
+        let window_width = f32::from(window.bounds().size.width);
+        let area = window_width - ISLAND_GAP * 2. - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
+        let narrow = (area - ISLAND_GAP) * share.unwrap_or(1.) < PANE_NARROW;
+        let strip = self.render_session_strip(id, StripAt::Pane(side), narrow, p, cx);
+        // Whose tabs these are: the item's icon and name, as its sidebar row has them.
+        let owner = self.sessions.get(id).and_then(|entry| self.item_for_key(entry.item())).map(|item| {
+            let color = match &item {
+                SidebarItem::Host { project, .. } => project_color(&project.color),
+                _ => p.brand,
+            };
+            let icon = item.icon();
+            div()
+                .flex_shrink_0()
+                .max_w(px(180.))
+                .min_w_0()
+                .pl(px(8.))
+                .pr(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(icon_el(&icon, 14., item.icon_color(&icon, color, p)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(item.label().to_string()),
+                )
+        });
+        let mut column = div()
+            .id(("pane-column", id))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(("pane-tabs", id))
+                    .flex_shrink_0()
+                    .h(px(PANE_TABS_HEIGHT))
+                    .pr(px(2.))
+                    .flex()
+                    .items_center()
+                    // The other pane's row is quieter: the focused pane's is the one Ctrl+Tab and
+                    // the shortcuts act on. Opacity alone, so nothing moves as the focus goes
+                    // from one to the other.
+                    .when(!focused, |el| el.opacity(0.6))
+                    .children(owner)
+                    .children(strip),
+            )
+            .child(div().flex_1().min_h_0().flex().child(pane));
         // Both panes grow from nothing, each by its share: the divider sets how the width splits.
-        let grow = move |mut el: gpui::Stateful<gpui::Div>| {
-            if let Some(share) = share {
-                el.style().flex_grow = Some(share);
-            }
-            el
-        };
+        if let Some(share) = share {
+            column.style().flex_grow = Some(share);
+        }
+        Some(
+            column
+                .when(!focused, |el| {
+                    el.capture_any_mouse_down(cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                        if this.sessions.active() != Some(id) && !this.modal_open(cx) {
+                            this.activate(id, window, cx);
+                        }
+                    }))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// What a pane shows, without the row of tabs a split gives it.
+    fn render_pane_content(&self, id: usize, share: Option<f32>, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let entry = self.sessions.get(id)?;
         if entry.own_window() {
             let placeholder = self.render_in_own_window(id, p, cx);
-            return Some(grow(div().id(("pane", id)).flex_1().min_w_0().h_full().flex().child(placeholder)).into_any_element());
+            return Some(div().id(("pane", id)).flex_1().min_w_0().h_full().flex().child(placeholder).into_any_element());
         }
-        let focused = self.sessions.active() == Some(id);
         let term_bg = cx.global::<Appearance>().term.background_hsla();
         let browser = entry.ui.browsing(entry.status(), cx).cloned();
         let session = match &browser {
@@ -633,17 +758,9 @@ impl Workspace {
                 .id(("pane", id))
                 .relative()
                 .flex_1()
-                .map(grow)
                 .min_w_0()
                 .h_full()
                 .flex()
-                .when(in_split && !focused, |el| {
-                    el.capture_any_mouse_down(cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
-                        if this.sessions.active() != Some(id) && !this.modal_open(cx) {
-                            this.activate(id, window, cx);
-                        }
-                    }))
-                })
                 .child(session)
                 .into_any_element(),
         )

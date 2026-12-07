@@ -233,7 +233,9 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .justify_center()
-            .py(px(ISLAND_RADIUS))
+            // Beside the islands only, below the panes' rows of tabs.
+            .pt(px(super::main_area::PANE_TABS_HEIGHT + ISLAND_RADIUS))
+            .pb(px(ISLAND_RADIUS))
             .cursor_col_resize()
             .tooltip(|window, cx| Tooltip::new("Drag to resize, double-click for halves").build(window, cx))
             .on_drag(SplitDivider, move |_, _, _, cx| {
