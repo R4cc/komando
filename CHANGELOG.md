@@ -30,6 +30,8 @@ All notable changes to Komando are listed here. The format follows
   or Low each time it connects, from how quickly the computer answers: High nearby, lower on far
   or slow links. The quality button's tooltip and menu show what it picked. New remote desktops start at Auto; those you
   already have keep their quality.
+- **Command rail shows where you are.** The commands whose output is on screen are bright, the
+  ones scrolled out of view are dimmed. An arrow under the rail scrolls back to the bottom.
 
 ### Changed
 

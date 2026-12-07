@@ -4,6 +4,8 @@
 use super::*;
 use crate::session::ssh::{LogKind, note_line};
 use crate::ui::widgets::{dialog_card, dialog_mono, dialog_text};
+use gpui::svg;
+use gpui_component::tooltip::Tooltip;
 
 impl TerminalView {
     /// Scroll so the entered line sits near the top of the view, and light it up briefly.
@@ -37,8 +39,9 @@ impl TerminalView {
     }
 
     /// The command rail: one short line per entered command along the left edge, inside the
-    /// terminal's padding so it takes no columns. Hidden until there is output to scroll back
-    /// through. Returns the view row to light up, if any.
+    /// terminal's padding so it takes no columns, and under them an arrow back to the bottom.
+    /// The commands whose lines are in view are bright, the rest dim. Hidden until there is
+    /// output to scroll back through. Returns the view row to light up, if any.
     pub(super) fn render_rail(&mut self, cx: &mut Context<Self>) -> (Option<gpui::AnyElement>, Option<i32>) {
         if !self.command_rail || self.marks.list().is_empty() {
             return (None, None);
@@ -85,9 +88,13 @@ impl TerminalView {
         let with_alpha = |a: f32| Hsla { a, ..fg };
         let hovered = self.hovered_mark;
 
+        // A command is in view while any line from it to the next command is.
+        let bottom = top + screen_rows - 1;
+        let in_view = |i: usize| rows[i].1.0 <= bottom && rows.get(i + 1).is_none_or(|(_, next)| next.0 > top);
+
         let ticks = rows[start..end].iter().enumerate().map(|(i, (id, _))| {
             let id = *id;
-            let is_current = start + i == current;
+            let is_in_view = in_view(start + i);
             let is_hovered = hovered == Some(id);
             let card = is_hovered.then(|| self.marks.get(id)).flatten().map(|mark| {
                 let (prompt, command) = mark.parts();
@@ -161,17 +168,53 @@ impl TerminalView {
                         .ml(px(2.))
                         .h(px(2.))
                         .rounded(px(1.))
-                        .w(px(if is_current || is_hovered { 9. } else { 7. }))
+                        .w(px(if is_hovered { 9. } else { 7. }))
                         .bg(with_alpha(if is_hovered {
                             1.0
-                        } else if is_current {
+                        } else if is_in_view {
                             0.9
                         } else {
-                            0.5
+                            0.3
                         })),
                 )
                 .children(card)
         });
+        // Always there, so the ticks never move; at the bottom already it is faint and does nothing.
+        let can_go_down = offset != 0;
+        let to_bottom = div()
+            .id("rail-to-bottom")
+            .group("rail-to-bottom")
+            .role(gpui::Role::Button)
+            .aria_label("Scroll to bottom")
+            .mt(px(4.))
+            .w(px(PADDING_X))
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(can_go_down, |el| {
+                el.cursor_pointer().tooltip(|window, cx| Tooltip::new("Scroll to bottom").build(window, cx))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if !can_go_down {
+                        return;
+                    }
+                    window.focus(&this.focus, cx);
+                    this.scroll_to_bottom();
+                    cx.notify();
+                }),
+            )
+            .child(
+                svg()
+                    .path("icons/arrow-down-to-line.svg")
+                    .size(px(11.))
+                    .flex_shrink_0()
+                    .text_color(with_alpha(if can_go_down { 0.55 } else { 0.15 }))
+                    .when(can_go_down, |el| el.group_hover("rail-to-bottom", move |s| s.text_color(with_alpha(1.0)))),
+            );
         let rail = div()
             .absolute()
             .left_0()
@@ -182,6 +225,7 @@ impl TerminalView {
             .flex_col()
             .justify_center()
             .children(ticks)
+            .child(to_bottom)
             .into_any_element();
         (Some(rail), flash_row)
     }
