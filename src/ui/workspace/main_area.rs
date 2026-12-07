@@ -687,7 +687,9 @@ impl Workspace {
                     .id(("pane-tabs", id))
                     .flex_shrink_0()
                     .h(px(PANE_TABS_HEIGHT))
-                    .pr(px(2.))
+                    // As far in from the island's right edge as the name is from its left, so
+                    // the two rows sit evenly either side of the divider.
+                    .pr(px(8.))
                     .flex()
                     .items_center()
                     // The other pane's row is quieter: the focused pane's is the one Ctrl+Tab and
