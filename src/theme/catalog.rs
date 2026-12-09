@@ -9,24 +9,28 @@ struct Source<'a> {
     id: &'a str,
     name: &'a str,
     source: &'a str,
-    styles: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(borrow)]
+    styles: BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>,
 }
 
 static SOURCES: LazyLock<Vec<Source<'static>>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../assets/themes/catalog.json")).expect("bundled theme catalog")
 });
 
-type Refinements = BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>>;
-static REFINEMENTS: LazyLock<Refinements> = LazyLock::new(|| {
+type Refinements<'a> = BTreeMap<&'a str, BTreeMap<&'a str, BTreeMap<&'a str, &'a str>>>;
+static REFINEMENTS: LazyLock<Refinements<'static>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../assets/themes/refinements.json")).expect("bundled theme refinements")
 });
 
 pub(super) fn load(dark: bool) -> Vec<ThemeSpec> {
+    let mode = if dark { "dark" } else { "light" };
     SOURCES.iter().map(|source| {
-        let mode = if dark { "dark" } else { "light" };
-        let mut styles = source.styles[mode].clone();
-        styles.extend(REFINEMENTS[source.id][mode].clone());
-        let color = |key: &str| parse_color(&styles[key]).unwrap_or_else(|e| panic!("{} {key}: {e}", source.name));
+        let base = &source.styles[mode];
+        let overrides = &REFINEMENTS[source.id][mode];
+        let color = |key: &str| {
+            let value = overrides.get(key).or_else(|| base.get(key)).unwrap_or_else(|| panic!("{} missing {key}", source.name));
+            parse_color(value).unwrap_or_else(|e| panic!("{} {key}: {e}", source.name))
+        };
         ThemeSpec {
             id: source.id, name: source.name, source: source.source, dark,
             colors: ThemeColors::read(&color),
@@ -47,9 +51,15 @@ pub(super) fn parse_color(value: &str) -> Result<u32, String> {
         if hex.len() == 8 && &hex[6..] != "ff" && &hex[6..] != "FF" { return Err(format!("non-opaque token {value}")); }
         return Ok(rgb);
     } else if let Some(args) = value.strip_prefix("oklch(").and_then(|s| s.strip_suffix(')')) {
-        let v: Vec<f32> = args.split_whitespace().map(str::parse).collect::<Result<_, _>>().map_err(|e: std::num::ParseFloatError| e.to_string())?;
-        if v.len() != 3 || !v.iter().all(|v| v.is_finite()) { return Err(format!("invalid OKLCH {value}")); }
-        gpui_component::oklch(v[0], v[1], v[2])
+        let mut parts = args.split_whitespace();
+        let mut next = || -> Result<f32, String> {
+            parts.next().ok_or_else(|| format!("invalid OKLCH {value}"))?.parse().map_err(|e: std::num::ParseFloatError| e.to_string())
+        };
+        let (l, c, h) = (next()?, next()?, next()?);
+        if parts.next().is_some() || !l.is_finite() || !c.is_finite() || !h.is_finite() {
+            return Err(format!("invalid OKLCH {value}"));
+        }
+        gpui_component::oklch(l, c, h)
     } else if value == "hsl(0 0% 0%)" {
         return Ok(0);
     } else { return Err(format!("unsupported bundled color {value}")); };

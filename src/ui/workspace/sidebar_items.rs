@@ -65,10 +65,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static {
         let key = item.key();
-        let ItemState { sessions, main, linked, .. } = self.item_state(&key);
+        let state = self.item_state(&key);
+        self.item_menu_with_state(item, &key, &state, cx)
+    }
+
+    fn item_menu_with_state(
+        &self,
+        item: &SidebarItem,
+        key: &ItemKey,
+        state: &ItemState<'_>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static + use<> {
+        let ItemState { sessions, main, linked, .. } = state;
         let session_id = main.map(|s| s.id());
         let sessions_live = main.is_some_and(|s| s.is_live());
-        let open_session = self.sessions.item_session(&key).and_then(|id| sessions.iter().find(|s| s.id() == id));
+        let open_session = self.sessions.item_session(key).and_then(|id| sessions.iter().copied().find(|s| s.id() == id));
         let open_live = open_session.is_some_and(|s| s.is_live());
         let open_id = open_session.map(|s| s.id());
         // A dropped Session reconnects in place: "Reconnect", as its tab's menu and the
@@ -85,11 +96,11 @@ impl Workspace {
         // What "Close all" acts on: every Session, live or dropped (see `end_item_sessions`).
         let count = sessions.len();
         // Beside the Session shown, unless that is the one this would show.
-        let can_split = self.sessions.can_place(&key, None, Side::Right);
+        let can_split = self.sessions.can_place(key, None, Side::Right);
         let history = self.settings.command_history;
         let completion_ids: Vec<usize> = sessions.iter().map(|s| s.id()).collect();
         let linked = linked.is_some();
-        let serial = self.serial_menu_items(&key, cx);
+        let serial = self.serial_menu_items(key, cx);
         move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let item = menu_item_src.clone();
             let (open, another, elsewhere) = (item.clone(), item.clone(), item.clone());
@@ -224,11 +235,12 @@ impl Workspace {
     /// a look.
     pub(super) fn render_item(&self, item: &SidebarItem, color: Hsla, indent: f32, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let key = item.key();
-        let ItemState { sessions, main, beside, linked, status, live, busy, failed, active } = self.item_state(&key);
+        let state = self.item_state(&key);
+        let item_menu = self.item_menu_with_state(item, &key, &state, cx);
+        let ItemState { sessions, main, beside, linked, status, live, busy, failed, active } = state;
         let icon = item.icon();
         let icon_size = if matches!(item, SidebarItem::Shell { .. }) { 16. } else { 15. };
         let icon_color = item.icon_color(&icon, if active || live { color } else { p.text_faint }, p);
-        let item_menu = self.item_menu(item, cx);
 
         let item_for_click = item.clone();
         let click_key = key.clone();

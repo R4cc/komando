@@ -29,7 +29,7 @@ impl Workspace {
 
     /// Standalone shells removed in Settings whose Sessions are still open, so those Sessions
     /// stay reachable until they are closed.
-    fn orphan_shells(&self) -> Vec<LocalShell> {
+    pub(super) fn orphan_shells(&self) -> Vec<LocalShell> {
         let saved = self.library.standalone_shells();
         let mut orphans: Vec<LocalShell> = vec![];
         for s in &self.sessions {

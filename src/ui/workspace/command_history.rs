@@ -30,14 +30,16 @@ pub(super) struct HistoryPanel {
 }
 
 impl HistoryPanel {
+    fn reload_all_rows(&mut self) {
+        self.all_rows = history::rows(&self.entries, &self.current, "").len();
+    }
+
     fn refresh(&mut self, cx: &App) {
         let filter = self.filter.read(cx).value().to_string();
         self.rows = history::rows(&self.entries, &self.current, &filter);
-        self.all_rows = if filter.trim().is_empty() {
-            self.rows.len()
-        } else {
-            history::rows(&self.entries, &self.current, "").len()
-        };
+        if filter.trim().is_empty() {
+            self.all_rows = self.rows.len();
+        }
     }
 }
 
@@ -104,6 +106,7 @@ impl Workspace {
             if panel.entries.len() > history::MAX_ENTRIES {
                 panel.entries.remove(0);
             }
+            panel.reload_all_rows();
             panel.refresh(cx);
             cx.notify();
         }
@@ -192,6 +195,7 @@ impl Workspace {
                 let result = history::forget(&data_dir, &panel.host_id);
                 if result.is_ok() {
                     panel.entries.clear();
+                    panel.all_rows = 0;
                     panel.refresh(cx);
                 }
                 result.err()

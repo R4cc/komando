@@ -81,54 +81,111 @@ impl Workspace {
     }
 
     /// Quick connect: every sidebar item, filtered by name, address (with its port), user or
-    /// Project.
+    /// Project. Filters against borrowed library data first so non-matching hosts never resolve
+    /// or clone into `Arc`s.
     fn picker_results(&self, query: &str) -> Vec<PickerResult> {
+        use std::fmt::Write as _;
+
         let needle = query.to_lowercase();
-        let found = |hay: String| needle.is_empty() || hay.to_lowercase().contains(&needle);
-        let mut results: Vec<PickerResult> = self.sidebar_items()
-            .into_iter()
-            .filter_map(|item| {
-                let (icon, color, name, detail) = match &item {
-                    SidebarItem::Host { project, host } => {
-                        let r = model::resolve(host, project);
-                        let dest = destination(&r);
-                        // `user@address:port` as shown, so a pasted destination finds its Host.
-                        if !found(format!("{} {} {} {}", host.name, dest, project.name, r.port)) {
-                            return None;
-                        }
-                        let via = match r.jump_hosts.as_slice() {
-                            [] => String::new(),
-                            [one] => format!(" · via {}", one.jump.address),
-                            more => format!(" · via {} jump hosts", more.len()),
-                        };
-                        (r.icon.clone(), Some(project_color(&r.color)), host.name.clone(), format!("{dest}{via} · {}", project.name))
+        let mut hay = String::with_capacity(128);
+        let matches_hay = |hay: &str| needle.is_empty() || contains_ignore_case(hay, &needle);
+        let mut results: Vec<PickerResult> = Vec::new();
+
+        for shell in self.library.standalone_shells().into_iter().chain(self.orphan_shells()) {
+            if !needle.is_empty() {
+                hay.clear();
+                let _ = write!(&mut hay, "{}  local", shell.name);
+                if !matches_hay(&hay) {
+                    continue;
+                }
+            }
+            let icon = crate::icons::shell_icon(&shell).to_string();
+            let name = shell.name.clone();
+            let item = SidebarItem::Shell { project: None, shell };
+            let open = self.sessions.of(&item.key()).next().is_some();
+            results.push(PickerResult { item, icon, color: None, name: name.into(), detail: "Local shell".into(), open });
+        }
+
+        for port in self.serial_items() {
+            if !needle.is_empty() {
+                hay.clear();
+                let product = port.product.as_deref().unwrap_or("");
+                let _ = write!(&mut hay, "{} {} {product} serial console", port.name, port.port);
+                if !matches_hay(&hay) {
+                    continue;
+                }
+            }
+            let detail = match port.detail() {
+                Some(detail) if detail != port.name => format!("Serial port · {detail}"),
+                _ => "Serial port".to_string(),
+            };
+            let name = port.name.clone();
+            let item = SidebarItem::Serial(Arc::new(port));
+            let open = self.sessions.of(&item.key()).next().is_some();
+            results.push(PickerResult { item, icon: "usb".into(), color: None, name: name.into(), detail: detail.into(), open });
+        }
+
+        let host_map = self.library.host_indices();
+        for project in &self.library.projects {
+            let mut project_arc: Option<Arc<model::Project>> = None;
+            let mut dest_buf = String::new();
+            for id in &project.hosts {
+                let Some(&host_ix) = host_map.get(id.as_str()) else { continue };
+                let host = &self.library.hosts[host_ix];
+                dest_buf.clear();
+                if let Some(user) = host.user.or_project(project.default_user.as_ref()) {
+                    dest_buf.push_str(user);
+                    dest_buf.push('@');
+                }
+                dest_buf.push_str(&host.address);
+                if host.port != 22 {
+                    let _ = write!(&mut dest_buf, ":{}", host.port);
+                }
+                if !needle.is_empty() {
+                    hay.clear();
+                    // `user@address:port` as shown, so a pasted destination finds its Host.
+                    let _ = write!(&mut hay, "{} {} {} {}", host.name, dest_buf, project.name, host.port);
+                    if !matches_hay(&hay) {
+                        continue;
                     }
-                    SidebarItem::Shell { project, shell } => {
-                        if !found(format!("{} {} local", shell.name, project.as_ref().map(|p| p.name.as_str()).unwrap_or(""))) {
-                            return None;
-                        }
-                        let detail = match project {
-                            Some(project) => format!("Local shell · {}", project.name),
-                            None => "Local shell".to_string(),
-                        };
-                        (crate::icons::shell_icon(shell).to_string(), None, shell.name.clone(), detail)
-                    }
-                    SidebarItem::Serial(port) => {
-                        let product = port.product.clone().unwrap_or_default();
-                        if !found(format!("{} {} {product} serial console", port.name, port.port)) {
-                            return None;
-                        }
-                        let detail = match port.detail() {
-                            Some(detail) if detail != port.name => format!("Serial port · {detail}"),
-                            _ => "Serial port".to_string(),
-                        };
-                        ("usb".to_string(), None, port.name.clone(), detail)
-                    }
+                }
+                let r = model::resolve(host, project);
+                let via = match r.jump_hosts.as_slice() {
+                    [] => String::new(),
+                    [one] => format!(" · via {}", one.jump.address),
+                    more => format!(" · via {} jump hosts", more.len()),
                 };
+                let detail = format!("{dest_buf}{via} · {}", project.name);
+                let project_shared = Arc::clone(project_arc.get_or_insert_with(|| Arc::new(project.clone())));
+                let item = SidebarItem::Host { project: project_shared, host: Arc::new(host.clone()) };
                 let open = self.sessions.of(&item.key()).next().is_some();
-                Some(PickerResult { item, icon, color, name: name.into(), detail: detail.into(), open })
-            })
-            .collect();
+                results.push(PickerResult {
+                    item,
+                    icon: r.icon,
+                    color: Some(project_color(&r.color)),
+                    name: host.name.clone().into(),
+                    detail: detail.into(),
+                    open,
+                });
+            }
+            for shell in &project.shells {
+                if !needle.is_empty() {
+                    hay.clear();
+                    let _ = write!(&mut hay, "{} {} local", shell.name, project.name);
+                    if !matches_hay(&hay) {
+                        continue;
+                    }
+                }
+                let icon = crate::icons::shell_icon(shell).to_string();
+                let name = shell.name.clone();
+                let detail = format!("Local shell · {}", project.name);
+                let project_shared = Arc::clone(project_arc.get_or_insert_with(|| Arc::new(project.clone())));
+                let item = SidebarItem::Shell { project: Some(project_shared), shell: shell.clone() };
+                let open = self.sessions.of(&item.key()).next().is_some();
+                results.push(PickerResult { item, icon, color: None, name: name.into(), detail: detail.into(), open });
+            }
+        }
+
         let extras = self.serial_picker_extras(query, &results);
         results.extend(extras);
         // What runs on this PC first, as cards over the Hosts: shells, then serial ports.
@@ -727,5 +784,40 @@ impl Workspace {
                 .when(asking_discard, |el| el.child(discard_question(p, cx)))
                 .into_any_element(),
         )
+    }
+}
+
+/// Case-insensitive substring search where `needle_lower` is already lowercased. Avoids allocating
+/// a lowercased copy of `hay` for the common ASCII case.
+fn contains_ignore_case(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        let hb = hay.as_bytes();
+        if nb.len() > hb.len() {
+            return false;
+        }
+        let first = nb[0];
+        return hb
+            .windows(nb.len())
+            .any(|w| w[0].to_ascii_lowercase() == first && w[1..].iter().zip(&nb[1..]).all(|(&a, &b)| a.to_ascii_lowercase() == b));
+    }
+    hay.to_lowercase().contains(needle_lower)
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::contains_ignore_case;
+
+    #[test]
+    fn case_insensitive_search_handles_ascii_and_unicode() {
+        assert!(contains_ignore_case("Web01 root@10.0.0.5:2222 Prod", "root@10.0.0.5:2222"));
+        assert!(contains_ignore_case("Web01 Prod", "web01"));
+        assert!(contains_ignore_case("Web01 Prod", ""));
+        assert!(!contains_ignore_case("Web01", "web01-long"));
+        assert!(!contains_ignore_case("Web01", "db02"));
+        assert!(contains_ignore_case("Ärger Server", "ärger"));
     }
 }
