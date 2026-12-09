@@ -83,6 +83,9 @@ impl Damage {
         if self.all || width == 0 || height == 0 || self.rects.iter().any(contains) {
             return;
         }
+        // Drop any smaller rectangles already covered by this one so `update_frame` doesn't copy
+        // the same pixels twice.
+        self.rects.retain(|&[ox, oy, ow, oh]| !(x <= ox && y <= oy && ox + ow <= x + width && oy + oh <= y + height));
         if self.rects.len() == DAMAGE_RECTS {
             let around = self.rects.drain(..).fold(rect, |[x, y, w, h], [ox, oy, ow, oh]| {
                 let (left, top) = (x.min(ox), y.min(oy));
@@ -105,39 +108,78 @@ pub(crate) fn check_size(width: u32, height: u32) -> Result<()> {
 }
 
 impl Picture {
+    fn mark_damage(&mut self, rect: Rect) {
+        if rect == [0, 0, self.width, self.height] {
+            self.damage.all = true;
+            self.damage.rects.clear();
+        } else {
+            self.damage.add(rect);
+        }
+    }
+
     /// A new size, black, as servers expect a fresh desktop to start.
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         check_size(width, height)?;
         if (width, height) != (self.width, self.height) {
             self.width = width;
             self.height = height;
-            self.bgra = [0, 0, 0, 0xff].repeat(width as usize * height as usize);
+            let len = width as usize * height as usize * 4;
+            self.bgra.resize(len, 0);
+            self.bgra.as_chunks_mut::<4>().0.fill([0, 0, 0, 0xff]);
         }
         self.damage = Damage { all: true, rects: Vec::new() };
         self.version += 1;
         Ok(())
     }
 
-    /// Copy a rectangle of 4-byte pixels in. Rows of `src` are `stride` bytes apart. Parts
-    /// outside the picture are left out.
+    /// Copy a rectangle of 4-byte pixels in, forcing alpha to 0xff. Rows of `src` are `stride`
+    /// bytes apart. Parts outside the picture are left out.
     fn put(&mut self, x: u32, y: u32, width: u32, height: u32, src: &[u8], stride: usize) {
+        self.put_pixels(x, y, width, height, src, stride, true);
+    }
+
+    /// Copy a rectangle of 4-byte pixels whose alpha is already 0xff.
+    fn put_opaque(&mut self, x: u32, y: u32, width: u32, height: u32, src: &[u8], stride: usize) {
+        self.put_pixels(x, y, width, height, src, stride, false);
+    }
+
+    fn put_pixels(&mut self, x: u32, y: u32, width: u32, height: u32, src: &[u8], stride: usize, force_opaque: bool) {
         if x >= self.width || y >= self.height {
             return;
         }
         let width = width.min(self.width.saturating_sub(x));
         let height = height.min(self.height.saturating_sub(y));
         let row_bytes = width as usize * 4;
-        for row in 0..height as usize {
-            let Some(from) = src.get(row * stride..row * stride + row_bytes) else { break };
-            let start = ((y as usize + row) * self.width as usize + x as usize) * 4;
-            let to = &mut self.bgra[start..start + row_bytes];
-            to.copy_from_slice(from);
-            // Servers leave the fourth byte as padding (often 0): the picture is opaque.
-            for pixel in to.as_chunks_mut::<4>().0 {
-                pixel[3] = 0xff;
+        if row_bytes == 0 || height == 0 {
+            self.mark_damage([x, y, width, height]);
+            self.version += 1;
+            return;
+        }
+        // Full-width tightly packed update: copy in one contiguous pass instead of per row.
+        if width == self.width && stride == row_bytes {
+            let max_rows = (src.len() / row_bytes).min(height as usize);
+            let total = max_rows * row_bytes;
+            let start = y as usize * self.width as usize * 4;
+            let to = &mut self.bgra[start..start + total];
+            let from = &src[..total];
+            if force_opaque {
+                copy_opaque(to, from);
+            } else {
+                to.copy_from_slice(from);
+            }
+        } else {
+            for row in 0..height as usize {
+                let Some(from) = src.get(row * stride..row * stride + row_bytes) else { break };
+                let start = ((y as usize + row) * self.width as usize + x as usize) * 4;
+                let to = &mut self.bgra[start..start + row_bytes];
+                if force_opaque {
+                    copy_opaque(to, from);
+                } else {
+                    to.copy_from_slice(from);
+                }
             }
         }
-        self.damage.add([x, y, width, height]);
+        self.mark_damage([x, y, width, height]);
         self.version += 1;
     }
 
@@ -164,8 +206,19 @@ impl Picture {
         } else {
             (0..height as usize).for_each(&mut move_row);
         }
-        self.damage.add([to.0, to.1, width, height]);
+        self.mark_damage([to.0, to.1, width, height]);
         self.version += 1;
+    }
+
+    /// Whether the view needs a full copy of `bgra` rather than patching its previous frame.
+    pub fn needs_full_frame(&self, expected_len: usize) -> bool {
+        self.damage.all || expected_len != self.bgra.len()
+    }
+
+    /// Take a full copy of the picture and clear pending damage.
+    pub fn take_full_frame(&mut self) -> Vec<u8> {
+        self.damage = Damage::default();
+        self.bgra.clone()
     }
 
     /// Bring `frame`, a copy of the picture as this method last left it, up to date. Only what
@@ -193,6 +246,14 @@ impl Picture {
                 frame[span.clone()].copy_from_slice(&self.bgra[span]);
             }
         }
+    }
+}
+
+/// Copy 4-byte BGRA pixels while setting every alpha byte to 0xff in a single pass.
+#[inline]
+fn copy_opaque(to: &mut [u8], from: &[u8]) {
+    for (dst, src) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+        *dst = [src[0], src[1], src[2], 0xff];
     }
 }
 
@@ -961,6 +1022,26 @@ mod tests {
         assert_eq!(damage.rects.len(), DAMAGE_RECTS);
         damage.add([100, 1, 2, 3]);
         assert_eq!(damage.rects, [[0, 0, 102, 2 * DAMAGE_RECTS as u32 - 1]]);
+    }
+
+    #[test]
+    fn full_screen_put_marks_full_damage_and_prunes_covered_rects() {
+        let mut p = numbered(4, 3);
+        let mut frame = p.take_full_frame();
+        assert!(!p.needs_full_frame(frame.len()));
+        // A larger rect drops smaller rects already inside it.
+        p.put(1, 1, 1, 1, &[1, 2, 3, 0], 4);
+        p.put(0, 0, 3, 3, &[4, 5, 6, 0].repeat(9), 12);
+        assert_eq!(p.damage.rects, [[0, 0, 3, 3]]);
+        assert!(!p.needs_full_frame(frame.len()));
+        // A full-screen put switches to full damage so the view skips cloning the previous frame.
+        let full = [7, 8, 9, 0xff].repeat(12);
+        p.put_opaque(0, 0, 4, 3, &full, 16);
+        assert!(p.needs_full_frame(frame.len()));
+        assert!(p.damage.rects.is_empty());
+        frame = p.take_full_frame();
+        assert_eq!(frame, full);
+        assert!(!p.needs_full_frame(frame.len()));
     }
 
     #[test]

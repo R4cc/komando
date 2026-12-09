@@ -449,28 +449,32 @@ fn copy_rect(picture: &mut Picture, image: &DecodedImage, rect: &InclusiveRectan
 }
 
 /// The view's input as IronRDP operations.
-fn operations(event: Input) -> Vec<Operation> {
+fn operations(event: Input) -> smallvec::SmallVec<[Operation; 2]> {
     let scancode = |code: keys::Code| Scancode::from_u16(code.scancode);
     match event {
-        Input::Key { key: Key::Char(c), down: true } => vec![Operation::UnicodeKeyPressed(c), Operation::UnicodeKeyReleased(c)],
-        Input::Key { key: Key::Char(_), down: false } => vec![],
-        Input::Key { key: Key::Code(code), down } => {
-            vec![if down { Operation::KeyPressed(scancode(code)) } else { Operation::KeyReleased(scancode(code)) }]
+        Input::Key { key: Key::Char(c), down: true } => {
+            smallvec::smallvec![Operation::UnicodeKeyPressed(c), Operation::UnicodeKeyReleased(c)]
         }
-        Input::Pointer { x, y } => vec![Operation::MouseMove(MousePosition { x, y })],
+        Input::Key { key: Key::Char(_), down: false } => smallvec::SmallVec::new(),
+        Input::Key { key: Key::Code(code), down } => {
+            smallvec::smallvec![if down { Operation::KeyPressed(scancode(code)) } else { Operation::KeyReleased(scancode(code)) }]
+        }
+        Input::Pointer { x, y } => smallvec::smallvec![Operation::MouseMove(MousePosition { x, y })],
         Input::Button { button, down } => {
             let button = match button {
                 Button::Left => MouseButton::Left,
                 Button::Middle => MouseButton::Middle,
                 Button::Right => MouseButton::Right,
             };
-            vec![if down { Operation::MouseButtonPressed(button) } else { Operation::MouseButtonReleased(button) }]
+            smallvec::smallvec![if down { Operation::MouseButtonPressed(button) } else { Operation::MouseButtonReleased(button) }]
         }
         Input::Wheel { vertical, amount } => {
-            vec![Operation::WheelRotations(WheelRotations { is_vertical: vertical, rotation_units: amount })]
+            smallvec::smallvec![Operation::WheelRotations(WheelRotations { is_vertical: vertical, rotation_units: amount })]
         }
         // Handled by the caller.
-        Input::ReleaseAll | Input::Resize { .. } | Input::Clipboard(_) | Input::ShareClipboard(_) | Input::Close => vec![],
+        Input::ReleaseAll | Input::Resize { .. } | Input::Clipboard(_) | Input::ShareClipboard(_) | Input::Close => {
+            smallvec::SmallVec::new()
+        }
     }
 }
 

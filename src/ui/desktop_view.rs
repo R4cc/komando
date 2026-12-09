@@ -918,24 +918,33 @@ impl DesktopView {
         let Some(connection) = &self.connection else { return };
         // Before reading: a change made while reading tells the view again.
         connection.drawn();
-        {
-            let picture = connection.picture.lock().expect("picture");
+        let (width, height, frame) = {
+            let mut picture = connection.picture.lock().expect("picture");
             if picture.version == self.drawn_version || picture.width == 0 || picture.height == 0 {
                 return;
             }
-        }
-        // gpui keeps the frame it is given, so each frame is a new buffer. Copy the last one
-        // before locking, so the engine waits only while what changed since is copied in. A
-        // frame from an earlier connection (`drawn_version` 0) is no starting point.
-        let mut frame = match &self.image {
-            Some(image) if self.drawn_version != 0 => image.as_bytes(0).map(<[u8]>::to_vec).unwrap_or_default(),
-            _ => Vec::new(),
+            let existing_len = if self.drawn_version != 0 {
+                self.image.as_ref().and_then(|img| img.as_bytes(0)).map_or(0, <[u8]>::len)
+            } else {
+                0
+            };
+            // On a full-frame update or resize, skip cloning the previous RenderImage: we would
+            // overwrite every byte immediately afterwards.
+            if picture.needs_full_frame(existing_len) {
+                let frame = picture.take_full_frame();
+                self.drawn_version = picture.version;
+                (picture.width, picture.height, frame)
+            } else {
+                drop(picture);
+                // gpui keeps the frame it is given, so each frame is a new buffer. Copy the last
+                // one before locking, so the engine waits only while what changed since is copied.
+                let mut frame = self.image.as_ref().and_then(|img| img.as_bytes(0)).map(<[u8]>::to_vec).unwrap_or_default();
+                let mut picture = connection.picture.lock().expect("picture");
+                picture.update_frame(&mut frame);
+                self.drawn_version = picture.version;
+                (picture.width, picture.height, frame)
+            }
         };
-        let mut picture = connection.picture.lock().expect("picture");
-        picture.update_frame(&mut frame);
-        let (width, height) = (picture.width, picture.height);
-        self.drawn_version = picture.version;
-        drop(picture);
         self.remote_size = (width, height);
         let Some(buffer) = image::RgbaImage::from_raw(width, height, frame) else {
             // Not drawn: the next frame must not start from the one kept.
