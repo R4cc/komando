@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
 ### Added
 
 - **Copy files between servers.** In a split view showing two hosts' files, drag files or
@@ -46,6 +48,7 @@ All notable changes to Komando are listed here. The format follows
     far less.
 - **Faster startup on Windows.** The first frame is drawn **15% sooner** (~194 → 164 ms), and
   the window no longer appears empty before it.
+- Updated dependencies.
 
 ### Fixed
 
@@ -2965,7 +2968,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.8...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/R4cc/komando/compare/v0.10.8...v0.11.0
 [0.10.8]: https://github.com/R4cc/komando/compare/v0.10.7...v0.10.8
 [0.10.7]: https://github.com/R4cc/komando/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/R4cc/komando/compare/v0.10.5...v0.10.6
