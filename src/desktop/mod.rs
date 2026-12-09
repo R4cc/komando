@@ -143,6 +143,7 @@ impl Picture {
         self.put_pixels(x, y, width, height, src, stride, false);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn put_pixels(&mut self, x: u32, y: u32, width: u32, height: u32, src: &[u8], stride: usize, force_opaque: bool) {
         if x >= self.width || y >= self.height {
             return;

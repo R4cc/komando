@@ -160,14 +160,14 @@ pub(super) trait EnterWindow {
         f: impl Fn(&mut Workspace, &E, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> impl Fn(&E, &mut Window, &mut App) + 'static;
 
-    fn subscribe_entered<T: 'static, Evt: 'static>(
+    fn subscribe_entered<T, Evt: 'static>(
         &mut self,
         emitter: &Entity<T>,
         window: &Window,
         f: impl FnMut(&mut Workspace, &Entity<T>, &Evt, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Subscription
     where
-        T: gpui::EventEmitter<Evt>;
+        T: 'static + gpui::EventEmitter<Evt>;
 
     fn defer_entered(&mut self, window: &Window, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static);
 }
@@ -183,14 +183,14 @@ impl EnterWindow for Context<'_, Workspace> {
         })
     }
 
-    fn subscribe_entered<T: 'static, Evt: 'static>(
+    fn subscribe_entered<T, Evt: 'static>(
         &mut self,
         emitter: &Entity<T>,
         window: &Window,
         mut f: impl FnMut(&mut Workspace, &Entity<T>, &Evt, &mut Window, &mut Context<Workspace>) + 'static,
     ) -> Subscription
     where
-        T: gpui::EventEmitter<Evt>,
+        T: 'static + gpui::EventEmitter<Evt>,
     {
         // Pinned to `window`: gpui's `subscribe_in` would run it in whichever window drew the
         // Workspace last.

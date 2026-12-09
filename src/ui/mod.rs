@@ -16,14 +16,14 @@ pub mod workspace;
 /// that last drew the subscriber, which for a view drawn in several windows (the Workspace draws
 /// every Komando window) can be any of them. A window closed since drops the event, as gpui's
 /// does once the subscriber's window is gone.
-pub fn subscribe_in_window<V: 'static, E: 'static, Evt: 'static>(
+pub fn subscribe_in_window<V: 'static, E, Evt: 'static>(
     cx: &mut gpui::Context<V>,
     emitter: &gpui::Entity<E>,
     window: &gpui::Window,
     mut on_event: impl FnMut(&mut V, &gpui::Entity<E>, &Evt, &mut gpui::Window, &mut gpui::Context<V>) + 'static,
 ) -> gpui::Subscription
 where
-    E: gpui::EventEmitter<Evt>,
+    E: 'static + gpui::EventEmitter<Evt>,
 {
     let handle = window.window_handle();
     let view = cx.weak_entity();

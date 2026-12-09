@@ -77,7 +77,7 @@ mod tests {
         let source = SOURCES.iter().find(|s| s.id == crate::theme::DEFAULT_THEME).unwrap();
         for dark in [false, true] {
             let styles = &source.styles[if dark { "dark" } else { "light" }];
-            let expected = ThemeColors::read(&|key| parse_color(&styles[key]).unwrap());
+            let expected = ThemeColors::read(&|key| parse_color(styles[key]).unwrap());
             let resolved = load(dark).into_iter().find(|t| t.id == crate::theme::DEFAULT_THEME).unwrap();
             assert_eq!(resolved.colors, expected, "the supplied default must not inherit palette refinements");
             assert_eq!(resolved.colors.background == 0, dark);

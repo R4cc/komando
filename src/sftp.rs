@@ -1548,7 +1548,8 @@ impl Sftp {
         let links: Vec<(usize, String)> = raw
             .iter()
             .enumerate()
-            .filter_map(|(i, (name, attrs))| is_link_mode(attrs.permissions).then(|| (i, join(&path, name))))
+            .filter(|(_, (_, attrs))| is_link_mode(attrs.permissions))
+            .map(|(i, (name, _))| (i, join(&path, name)))
             .collect();
         let entries = if links.is_empty() {
             raw.into_iter().map(|(name, attrs)| Entry::from_attrs(&path, name, &attrs, None, &self.identity)).collect()

@@ -233,7 +233,7 @@ impl Converter {
             Self::Lut16 { r_shift, g_shift, b_shift, r_mask, g_mask, b_mask, r_lut, g_lut, b_lut } => {
                 let pixels = data.len() / 2;
                 scratch.resize(pixels * 4, 0);
-                for (dst, px) in scratch.as_chunks_mut::<4>().0.iter_mut().zip(data.chunks_exact(2)) {
+                for (dst, px) in scratch.as_chunks_mut::<4>().0.iter_mut().zip(data.as_chunks::<2>().0) {
                     let v = u16::from_le_bytes([px[0], px[1]]);
                     *dst = [
                         b_lut[((v >> *b_shift) & *b_mask) as usize],
@@ -516,16 +516,16 @@ mod tests {
         let mut scratch = Vec::new();
         let (out_8, opaque_8) = Converter::new(&low).convert(&all_8, &mut scratch);
         assert!(opaque_8);
-        for (i, px) in out_8.chunks_exact(4).enumerate() {
-            assert_eq!(px, reference(i as u32, &low), "8-bit pixel {i}");
+        for (i, px) in out_8.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*px, reference(i as u32, &low), "8-bit pixel {i}");
         }
 
         let medium = pixel_format(Quality::Medium);
         let all_16: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
         let (out_16, opaque_16) = Converter::new(&medium).convert(&all_16, &mut scratch);
         assert!(opaque_16);
-        for (i, px) in out_16.chunks_exact(4).enumerate() {
-            assert_eq!(px, reference(i as u32, &medium), "16-bit pixel {i}");
+        for (i, px) in out_16.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*px, reference(i as u32, &medium), "16-bit pixel {i}");
         }
     }
 
