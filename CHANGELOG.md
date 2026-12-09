@@ -44,6 +44,8 @@ All notable changes to Komando are listed here. The format follows
   - Opening cached folders no longer copies the full listing, the Transfers drawer checks local
     files off the UI thread, and filtering Quick Connect, command history, and themes allocates
     far less.
+- **Faster startup on Windows.** The first frame is drawn **15% sooner** (~194 → 164 ms), and
+  the window no longer appears empty before it.
 
 ### Fixed
 

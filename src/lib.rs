@@ -181,7 +181,7 @@ pub fn run(options: Options) {
             export::clean_up();
             init(cx);
             perf::startup("app initialized");
-            // Read before the window opens: opening it waits for the GPU driver, which gpui
+            // Read before the window opens: its first frame waits for the GPU driver, which gpui
             // started loading on another thread, and this work fills that wait.
             let loaded = ui::workspace::Loaded::load(&options.data_dir);
             // Where it was when Komando last closed, with Restore tabs on start; it reopens the

@@ -68,9 +68,18 @@ pub struct WindowsWindowState {
     pub last_reported_capslock: Cell<Option<Capslock>>,
     pub hovered: Cell<bool>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
-    pub direct_manipulation: DirectManipulationHandler,
+    /// Komando: initialized in a deferred task after the window opens (or on the first
+    /// `DM_POINTERHITTEST`), avoiding COM activation on the critical path to the first frame.
+    pub direct_manipulation: RefCell<Option<DirectManipulationHandler>>,
 
-    pub renderer: RefCell<DirectXRenderer>,
+    /// Komando: created up front (in staging mode while `DirectXDevices` is still loading on its
+    /// background thread) so the first frame can rasterize glyphs and SVGs before GPU attach.
+    pub atlas: Arc<DirectXAtlas>,
+    pub renderer: RefCell<Option<DirectXRenderer>>,
+    /// Komando: set when the window's initial reveal is deferred until the first frame is
+    /// presented, letting `Window::new`, view construction, layout and glyph rasterization
+    /// overlap with `D3D11CreateDevice` and avoiding an undrawn flash.
+    pending_show: Cell<Option<PendingShow>>,
     /// Set when the next `draw_window` call must be treated as a forced
     /// render. Used after a GPU device-lost recovery, where the next frame
     /// must both re-enable drawing (via `mark_drawable`) and bypass the GPUI
@@ -102,7 +111,11 @@ pub struct WindowsWindowState {
 pub(crate) struct WindowsWindowInner {
     hwnd: HWND,
     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
-    drop_target_helper: IDropTargetHelper,
+    drop_target_helper: Rc<RefCell<Option<IDropTargetHelper>>>,
+    drag_drop_registered: Cell<bool>,
+    closing: Cell<bool>,
+    disable_direct_composition: bool,
+    pending_gpu: Rc<PendingGpu>,
     pub(crate) state: WindowsWindowState,
     system_settings: WindowsSystemSettings,
     pub(crate) handle: AnyWindowHandle,
@@ -120,7 +133,7 @@ pub(crate) struct WindowsWindowInner {
 impl WindowsWindowState {
     fn new(
         hwnd: HWND,
-        directx_devices: &DirectXDevices,
+        directx_devices: Option<&DirectXDevices>,
         window_params: &CREATESTRUCTW,
         current_cursor: Option<HCURSOR>,
         cursor_visible: Arc<AtomicBool>,
@@ -128,6 +141,7 @@ impl WindowsWindowState {
         min_size: Option<Size<Pixels>>,
         appearance: WindowAppearance,
         disable_direct_composition: bool,
+        initial_size: (u32, u32),
         invalidate_devices: Arc<AtomicBool>,
         draw_coordinator: Rc<DrawCoordinator>,
     ) -> Result<Self> {
@@ -149,8 +163,22 @@ impl WindowsWindowState {
         };
         let border_offset = WindowBorderOffset::default();
         let restore_from_minimized = None;
-        let renderer = DirectXRenderer::new(hwnd, directx_devices, disable_direct_composition)
-            .context("Creating DirectX renderer")?;
+        let (atlas, renderer) = match directx_devices {
+            Some(devices) => {
+                let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
+                let renderer = DirectXRenderer::new_with_atlas(
+                    hwnd,
+                    devices,
+                    disable_direct_composition,
+                    initial_size.0,
+                    initial_size.1,
+                    atlas.clone(),
+                )
+                .context("Creating DirectX renderer")?;
+                (atlas, Some(renderer))
+            }
+            None => (Arc::new(DirectXAtlas::new_pending()), None),
+        };
         let callbacks = Callbacks::default();
         let input_handler = None;
         let pending_surrogate = None;
@@ -161,9 +189,6 @@ impl WindowsWindowState {
         let nc_button_pressed = None;
         let fullscreen = None;
         let initial_placement = None;
-
-        let direct_manipulation = DirectManipulationHandler::new(hwnd, scale_factor)
-            .context("initializing Direct Manipulation")?;
 
         Ok(Self {
             origin: Cell::new(origin),
@@ -186,7 +211,9 @@ impl WindowsWindowState {
             last_reported_capslock: Cell::new(last_reported_capslock),
             hovered: Cell::new(hovered),
             last_visibility: Cell::new(None),
+            atlas,
             renderer: RefCell::new(renderer),
+            pending_show: Cell::new(None),
             force_render_pending: Cell::new(false),
             click_state,
             current_cursor: Cell::new(current_cursor),
@@ -198,10 +225,19 @@ impl WindowsWindowState {
             hwnd,
             invalidate_devices,
             draw_coordinator,
-            direct_manipulation,
+            direct_manipulation: RefCell::new(None),
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
         })
+    }
+
+    pub(crate) fn ensure_direct_manipulation(&self) {
+        let mut dm = self.direct_manipulation.borrow_mut();
+        if dm.is_none() {
+            *dm = DirectManipulationHandler::new(self.hwnd, self.scale_factor.get())
+                .context("initializing Direct Manipulation")
+                .log_err();
+        }
     }
 
     #[inline]
@@ -268,6 +304,9 @@ impl WindowsWindowInner {
     /// has no notification for a window fully covered by other windows, so
     /// that case reports `Visible`.
     pub(crate) fn visibility(&self) -> WindowVisibility {
+        if self.state.pending_show.get().is_some() {
+            return WindowVisibility::Visible;
+        }
         let is_visible =
             unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() };
         if is_visible {
@@ -280,7 +319,7 @@ impl WindowsWindowInner {
     fn new(context: &mut WindowCreateContext, hwnd: HWND, cs: &CREATESTRUCTW) -> Result<Rc<Self>> {
         let state = WindowsWindowState::new(
             hwnd,
-            &context.directx_devices,
+            context.directx_devices.as_ref(),
             cs,
             context.current_cursor,
             context.cursor_visible.clone(),
@@ -288,6 +327,7 @@ impl WindowsWindowInner {
             context.min_size,
             context.appearance,
             context.disable_direct_composition,
+            context.initial_size,
             context.invalidate_devices.clone(),
             context.draw_coordinator.clone(),
         )?;
@@ -296,6 +336,10 @@ impl WindowsWindowInner {
             hwnd,
             dialog_owner: crate::dialog::DialogOwner::new(hwnd),
             drop_target_helper: context.drop_target_helper.clone(),
+            drag_drop_registered: Cell::new(false),
+            closing: Cell::new(false),
+            disable_direct_composition: context.disable_direct_composition,
+            pending_gpu: context.pending_gpu.clone(),
             state,
             handle: context.handle,
             hide_title_bar: context.hide_title_bar,
@@ -402,6 +446,54 @@ impl WindowsWindowInner {
     pub(crate) fn system_settings(&self) -> &WindowsSystemSettings {
         &self.system_settings
     }
+
+    fn drop_target_helper(&self) -> Option<IDropTargetHelper> {
+        let mut slot = self.drop_target_helper.borrow_mut();
+        if slot.is_none() {
+            *slot = unsafe {
+                CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)
+                    .context("Error creating drop target helper.")
+                    .log_err()
+            };
+        }
+        slot.clone()
+    }
+
+    /// Komando: finishes attaching `DirectXDevices` and creates `DirectXRenderer` (uploading
+    /// any atlas tiles staged during the first frame's paint) if the window opened before the
+    /// background GPU thread finished.
+    fn ensure_renderer(&self) {
+        if self.state.renderer.borrow().is_some() {
+            return;
+        }
+        let devices = self.pending_gpu.ensure_attached();
+        let (width, height) = unsafe {
+            let mut rect = RECT::default();
+            if GetClientRect(self.hwnd, &mut rect).is_ok()
+                && rect.right > rect.left
+                && rect.bottom > rect.top
+            {
+                ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32)
+            } else {
+                let sz = self
+                    .state
+                    .logical_size
+                    .get()
+                    .to_device_pixels(self.state.scale_factor.get());
+                (sz.width.0.max(1) as u32, sz.height.0.max(1) as u32)
+            }
+        };
+        let renderer = DirectXRenderer::new_with_atlas(
+            self.hwnd,
+            &devices,
+            self.disable_direct_composition,
+            width,
+            height,
+            self.state.atlas.clone(),
+        )
+        .unwrap_or_else(|error| panic!("failed to initialize DirectX renderer: {error:#}"));
+        *self.state.renderer.borrow_mut() = Some(renderer);
+    }
 }
 
 #[derive(Default)]
@@ -432,13 +524,15 @@ struct WindowCreateContext {
     executor: ForegroundExecutor,
     current_cursor: Option<HCURSOR>,
     cursor_visible: Arc<AtomicBool>,
-    drop_target_helper: IDropTargetHelper,
+    drop_target_helper: Rc<RefCell<Option<IDropTargetHelper>>>,
     validation_number: usize,
     main_receiver: PriorityQueueReceiver<RunnableVariant>,
     platform_window_handle: HWND,
     appearance: WindowAppearance,
     disable_direct_composition: bool,
-    directx_devices: DirectXDevices,
+    initial_size: (u32, u32),
+    directx_devices: Option<DirectXDevices>,
+    pending_gpu: Rc<PendingGpu>,
     invalidate_devices: Arc<AtomicBool>,
     draw_coordinator: Rc<DrawCoordinator>,
     parent_hwnd: Option<HWND>,
@@ -467,6 +561,7 @@ impl WindowsWindow {
             platform_window_handle,
             disable_direct_composition,
             directx_devices,
+            pending_gpu,
             invalidate_devices,
             draw_coordinator,
         } = creation_info;
@@ -533,6 +628,19 @@ impl WindowsWindow {
         .or_else(WindowsDisplay::primary_monitor)
         .context("failed to find any monitor")?;
         let appearance = system_appearance().unwrap_or_default();
+        // Komando: resolve the initial physical client size before creating the window so the
+        // swap chain is created at its real size instead of 1x1 (skipping a throwaway swap chain
+        // and immediate `ResizeBuffers` inside `SetWindowPlacement`).
+        let resolved_bounds = if display.check_given_bounds(params.bounds) {
+            params.bounds
+        } else {
+            display.default_bounds()
+        };
+        let initial_physical = resolved_bounds.to_device_pixels(display.scale_factor());
+        let initial_size = (
+            initial_physical.size.width.0.max(1) as u32,
+            initial_physical.size.height.0.max(1) as u32,
+        );
         let mut context = WindowCreateContext {
             inner: None,
             handle,
@@ -551,7 +659,9 @@ impl WindowsWindow {
             platform_window_handle,
             appearance,
             disable_direct_composition,
+            initial_size,
             directx_devices,
+            pending_gpu,
             invalidate_devices,
             draw_coordinator,
             parent_hwnd,
@@ -579,24 +689,62 @@ impl WindowsWindow {
         let hwnd = creation_result?;
         let this = this.unwrap();
 
-        register_drag_drop(&this)?;
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
         this.state.border_offset.update(hwnd)?;
         let placement =
-            retrieve_window_placement(hwnd, display, params.bounds, &this.state.border_offset)?;
-        if params.show {
+            retrieve_window_placement(hwnd, initial_physical, &this.state.border_offset)?;
+        let renderer_ready = this.state.renderer.borrow().is_some();
+        if params.show && renderer_ready {
             let mut placement = placement;
             if !params.focus {
                 placement.showCmd = SW_SHOWNOACTIVATE.0 as u32;
             }
             unsafe { SetWindowPlacement(hwnd, &placement)? };
+        } else if params.show {
+            // Komando: position and size the window while still hidden (`SW_HIDE`) so its
+            // client rect, DPI and `logical_size` are exact for the first layout, then show
+            // it right after the first frame is presented (`WindowsWindow::draw`).
+            let mut hidden = placement;
+            hidden.showCmd = SW_HIDE.0 as u32;
+            unsafe { SetWindowPlacement(hwnd, &hidden)? };
+            this.state
+                .pending_show
+                .set(Some(PendingShow::Windowed { focus: params.focus }));
         } else {
             this.state.initial_placement.set(Some(WindowOpenStatus {
                 placement,
                 state: WindowOpenState::Windowed,
             }));
         }
+
+        // Komando: when the renderer is deferred while `early_devices` finishes creating the GPU
+        // device, finish attaching the GPU and present the already-built first frame as soon as
+        // `open_window` returns, then register OLE drag-drop and Direct Manipulation afterwards
+        // so neither delays the first frame.
+        let deferred = this.clone();
+        this.executor
+            .spawn(async move {
+                if deferred.closing.get() {
+                    return;
+                }
+                if deferred.state.renderer.borrow().is_none() {
+                    deferred.ensure_renderer();
+                    if deferred.state.pending_show.get().is_some() {
+                        deferred.draw_window_presenting(deferred.hwnd);
+                    }
+                }
+                if deferred.closing.get() {
+                    return;
+                }
+                if !deferred.drag_drop_registered.get()
+                    && register_drag_drop(&deferred).log_err().is_some()
+                {
+                    deferred.drag_drop_registered.set(true);
+                }
+                deferred.state.ensure_direct_manipulation();
+            })
+            .detach();
 
         Ok(Self(this))
     }
@@ -620,6 +768,7 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
+        self.0.closing.set(true);
         self.0.dialog_owner.close();
         unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
@@ -633,7 +782,9 @@ impl Drop for WindowsWindow {
                 this.dialog_owner.when_idle().await;
                 let handle = this.hwnd;
                 unsafe {
-                    RevokeDragDrop(handle).log_err();
+                    if this.drag_drop_registered.replace(false) {
+                        RevokeDragDrop(handle).log_err();
+                    }
                     DestroyWindow(handle).log_err();
                 }
             })
@@ -956,7 +1107,9 @@ impl PlatformWindow for WindowsWindow {
 
     fn zoom(&self) {
         unsafe {
-            if IsWindowVisible(self.0.hwnd).as_bool() {
+            if self.state.pending_show.get().is_some() {
+                self.state.pending_show.set(Some(PendingShow::Maximized));
+            } else if IsWindowVisible(self.0.hwnd).as_bool() {
                 ShowWindowAsync(self.0.hwnd, SW_MAXIMIZE).ok().log_err();
             } else if let Some(mut status) = self.state.initial_placement.take() {
                 status.state = WindowOpenState::Maximized;
@@ -966,7 +1119,9 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn toggle_fullscreen(&self) {
-        if unsafe { IsWindowVisible(self.0.hwnd).as_bool() } {
+        if self.state.pending_show.get().is_some() {
+            self.state.pending_show.set(Some(PendingShow::Fullscreen));
+        } else if unsafe { IsWindowVisible(self.0.hwnd).as_bool() } {
             self.0.toggle_fullscreen();
         } else if let Some(mut status) = self.state.initial_placement.take() {
             status.state = WindowOpenState::Fullscreen;
@@ -1044,23 +1199,48 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) {
-        self.state
-            .renderer
-            .borrow_mut()
-            .draw(scene, self.state.background_appearance.get())
-            .log_err();
+        self.0.ensure_renderer();
+        if let Some(renderer) = self.state.renderer.borrow_mut().as_mut() {
+            renderer
+                .draw(scene, self.state.background_appearance.get())
+                .log_err();
+        }
+        if let Some(show) = self.state.pending_show.take() {
+            // Komando: the first frame is already presented to DirectComposition; reveal the
+            // window now. Hold the draw guard across `ShowWindow` so the synchronous
+            // `WM_SHOWWINDOW` does not re-enter `draw_window` mid-`open_window`.
+            let _guard = self.state.draw_coordinator.try_begin_draw();
+            match show {
+                PendingShow::Windowed { focus } => unsafe {
+                    let cmd = if focus { SW_SHOWNORMAL } else { SW_SHOWNOACTIVATE };
+                    let _ = ShowWindow(self.0.hwnd, cmd);
+                },
+                PendingShow::Maximized => unsafe {
+                    let _ = ShowWindow(self.0.hwnd, SW_SHOWMAXIMIZED);
+                },
+                PendingShow::Fullscreen => {
+                    unsafe {
+                        let _ = ShowWindow(self.0.hwnd, SW_SHOWNORMAL);
+                    }
+                    self.0.toggle_fullscreen();
+                }
+            }
+        }
     }
 
     #[cfg(feature = "test-support")]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+        self.0.ensure_renderer();
         self.state
             .renderer
             .borrow_mut()
+            .as_mut()
+            .expect("renderer initialized")
             .render_to_image(scene, self.state.background_appearance.get())
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-        self.state.renderer.borrow().sprite_atlas()
+        self.state.atlas.clone()
     }
 
     fn get_raw_handle(&self) -> HWND {
@@ -1068,7 +1248,13 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
-        self.state.renderer.borrow().gpu_specs().log_err()
+        self.0.ensure_renderer();
+        self.state
+            .renderer
+            .borrow()
+            .as_ref()?
+            .gpu_specs()
+            .log_err()
     }
 
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
@@ -1088,30 +1274,22 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
-        let action_handler = A11yActionHandler(callbacks.action);
-        let is_focused = unsafe { GetForegroundWindow() } == self.0.hwnd;
-
-        let adapter = accesskit_windows::Adapter::new(
-            accesskit_windows::HWND(self.0.hwnd.0),
-            is_focused,
-            action_handler,
-        );
-
-        let activation_handler = A11yActivationHandler {
-            callback: callbacks.activation,
-        };
-
-        *self.state.a11y.borrow_mut() = Some(A11yState {
-            adapter,
-            activation_handler,
+        // Komando: defer `accesskit_windows::Adapter::new` until the first client `WM_GETOBJECT`
+        // arrives, avoiding loading `uiautomationcore.dll` and COM UIA setup at startup when no
+        // screen reader or assistive tool is querying the window.
+        *self.state.a11y.borrow_mut() = Some(A11yState::Pending {
+            hwnd: self.0.hwnd,
+            callbacks,
         });
     }
 
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
         let events = {
             let mut a11y = self.state.a11y.borrow_mut();
-            a11y.as_mut()
-                .and_then(|a11y| a11y.adapter.update_if_active(|| tree_update))
+            match a11y.as_mut() {
+                Some(A11yState::Ready { adapter, .. }) => adapter.update_if_active(|| tree_update),
+                _ => None,
+            }
         };
         // The borrow must be dropped before raising events, because
         // `events.raise()` calls `UiaRaiseAutomationPropertyChangedEvent`
@@ -1128,9 +1306,59 @@ impl PlatformWindow for WindowsWindow {
     }
 }
 
-pub(crate) struct A11yState {
-    pub(crate) adapter: accesskit_windows::Adapter,
-    pub(crate) activation_handler: A11yActivationHandler,
+pub(crate) enum A11yState {
+    Pending {
+        hwnd: HWND,
+        callbacks: gpui::A11yCallbacks,
+    },
+    Ready {
+        adapter: accesskit_windows::Adapter,
+        activation_handler: A11yActivationHandler,
+    },
+}
+
+impl A11yState {
+    pub(crate) fn ensure_ready(
+        &mut self,
+    ) -> (&mut accesskit_windows::Adapter, &mut A11yActivationHandler) {
+        if matches!(self, Self::Pending { .. }) {
+            let placeholder = std::mem::replace(
+                self,
+                Self::Pending {
+                    hwnd: HWND::default(),
+                    callbacks: gpui::A11yCallbacks {
+                        activation: Box::new(|| None),
+                        action: Box::new(|_| {}),
+                        deactivation: Box::new(|| {}),
+                    },
+                },
+            );
+            let Self::Pending { hwnd, callbacks } = placeholder else {
+                unreachable!()
+            };
+            let action_handler = A11yActionHandler(callbacks.action);
+            let is_focused = unsafe { GetForegroundWindow() } == hwnd;
+            let adapter = accesskit_windows::Adapter::new(
+                accesskit_windows::HWND(hwnd.0),
+                is_focused,
+                action_handler,
+            );
+            let activation_handler = A11yActivationHandler {
+                callback: callbacks.activation,
+            };
+            *self = Self::Ready {
+                adapter,
+                activation_handler,
+            };
+        }
+        match self {
+            Self::Ready {
+                adapter,
+                activation_handler,
+            } => (adapter, activation_handler),
+            Self::Pending { .. } => unreachable!(),
+        }
+    }
 }
 
 pub(crate) struct A11yActivationHandler {
@@ -1215,10 +1443,11 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
             } else {
                 *pdweffect = DROPEFFECT_NONE;
             }
-            self.0
-                .drop_target_helper
-                .DragEnter(self.0.hwnd, idata_obj, &cursor_position, *pdweffect)
-                .log_err();
+            if let Some(helper) = self.0.drop_target_helper() {
+                helper
+                    .DragEnter(self.0.hwnd, idata_obj, &cursor_position, *pdweffect)
+                    .log_err();
+            }
         }
         Ok(())
     }
@@ -1232,10 +1461,9 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         unsafe {
             *pdweffect = DROPEFFECT_COPY;
-            self.0
-                .drop_target_helper
-                .DragOver(&cursor_position, *pdweffect)
-                .log_err();
+            if let Some(helper) = self.0.drop_target_helper() {
+                helper.DragOver(&cursor_position, *pdweffect).log_err();
+            }
             ScreenToClient(self.0.hwnd, &mut cursor_position)
                 .ok()
                 .log_err();
@@ -1255,7 +1483,9 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         unsafe {
-            self.0.drop_target_helper.DragLeave().log_err();
+            if let Some(helper) = self.0.drop_target_helper() {
+                helper.DragLeave().log_err();
+            }
         }
         let input = PlatformInput::FileDrop(FileDropEvent::Exited);
         self.handle_drag_drop(input);
@@ -1274,10 +1504,11 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         unsafe {
             *pdweffect = DROPEFFECT_COPY;
-            self.0
-                .drop_target_helper
-                .Drop(idata_obj, &cursor_position, *pdweffect)
-                .log_err();
+            if let Some(helper) = self.0.drop_target_helper() {
+                helper
+                    .Drop(idata_obj, &cursor_position, *pdweffect)
+                    .log_err();
+            }
             ScreenToClient(self.0.hwnd, &mut cursor_position)
                 .ok()
                 .log_err();
@@ -1429,6 +1660,13 @@ enum WindowOpenState {
     Maximized,
     Fullscreen,
     Windowed,
+}
+
+#[derive(Clone, Copy)]
+enum PendingShow {
+    Windowed { focus: bool },
+    Maximized,
+    Fullscreen,
 }
 
 const WINDOW_CLASS_NAME: PCWSTR = w!("Zed::Window");
@@ -1584,8 +1822,7 @@ fn calculate_client_rect(
 
 fn retrieve_window_placement(
     hwnd: HWND,
-    display: WindowsDisplay,
-    initial_bounds: Bounds<Pixels>,
+    bounds: Bounds<DevicePixels>,
     border_offset: &WindowBorderOffset,
 ) -> Result<WINDOWPLACEMENT> {
     let mut placement = WINDOWPLACEMENT {
@@ -1593,20 +1830,6 @@ fn retrieve_window_placement(
         ..Default::default()
     };
     unsafe { GetWindowPlacement(hwnd, &mut placement)? };
-    // the bounds may be not inside the display
-    let bounds = if display.check_given_bounds(initial_bounds) {
-        initial_bounds
-    } else {
-        display.default_bounds()
-    };
-    // `bounds` is expressed in logical pixels for `display`, so it must be converted
-    // to device pixels using that display's own scale factor. The window's current
-    // scale factor can't be used here: `CreateWindowExW` was called with
-    // `CW_USEDEFAULT`, so at this point the window may still be sitting on whichever
-    // monitor Windows picked by default, which can have a different DPI than `display`
-    // and would otherwise throw off the physical position (e.g. leaving the window
-    // partially off-screen when moved to a monitor with a different scale factor).
-    let bounds = bounds.to_device_pixels(display.scale_factor());
     placement.rcNormalPosition = calculate_window_rect(bounds, border_offset);
     Ok(placement)
 }

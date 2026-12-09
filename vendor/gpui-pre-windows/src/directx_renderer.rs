@@ -149,21 +149,29 @@ impl DirectXRendererDevices {
 }
 
 impl DirectXRenderer {
-    pub(crate) fn new(
+    pub(crate) fn new_with_atlas(
         hwnd: HWND,
         directx_devices: &DirectXDevices,
         disable_direct_composition: bool,
+        initial_width: u32,
+        initial_height: u32,
+        atlas: Arc<DirectXAtlas>,
     ) -> Result<Self> {
         if disable_direct_composition {
             log::info!("Direct Composition is disabled.");
         }
 
+        let width = initial_width.max(1);
+        let height = initial_height.max(1);
         let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
             .context("Creating DirectX devices")?;
-        let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
+        atlas
+            .attach_devices(&devices.device, &devices.device_context)
+            .context("Attaching DirectX devices to atlas")?;
 
-        let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
-            .context("Creating DirectX resources")?;
+        let resources =
+            DirectXResources::new(&devices, width, height, hwnd, disable_direct_composition)
+                .context("Creating DirectX resources")?;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
@@ -180,6 +188,8 @@ impl DirectXRenderer {
             Some(composition)
         };
 
+        let font_info = Self::get_font_info();
+
         Ok(DirectXRenderer {
             hwnd,
             atlas,
@@ -188,15 +198,11 @@ impl DirectXRenderer {
             globals,
             pipelines,
             direct_composition,
-            font_info: Self::get_font_info(),
-            width: 1,
-            height: 1,
+            font_info,
+            width,
+            height,
             skip_draws: false,
         })
-    }
-
-    pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-        self.atlas.clone()
     }
 
     fn pre_draw(&self, clear_color: &[f32; 4]) -> Result<()> {
@@ -932,19 +938,21 @@ impl DirectXResources {
 
 impl DirectXRenderPipelines {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
+        // Komando: the pipelines with the default blending share one blend state.
+        let default_blend = create_blend_state(device)?;
         let shadow_pipeline = PipelineState::new(
             device,
             "shadow_pipeline",
             ShaderModule::Shadow,
             4,
-            create_blend_state(device)?,
+            default_blend.clone(),
         )?;
         let quad_pipeline = PipelineState::new(
             device,
             "quad_pipeline",
             ShaderModule::Quad,
             64,
-            create_blend_state(device)?,
+            default_blend.clone(),
         )?;
         let path_rasterization_pipeline = PipelineState::new(
             device,
@@ -965,14 +973,14 @@ impl DirectXRenderPipelines {
             "underline_pipeline",
             ShaderModule::Underline,
             4,
-            create_blend_state(device)?,
+            default_blend.clone(),
         )?;
         let mono_sprites = PipelineState::new(
             device,
             "monochrome_sprite_pipeline",
             ShaderModule::MonochromeSprite,
             512,
-            create_blend_state(device)?,
+            default_blend.clone(),
         )?;
         let subpixel_sprites = PipelineState::new(
             device,
@@ -986,7 +994,7 @@ impl DirectXRenderPipelines {
             "polychrome_sprite_pipeline",
             ShaderModule::PolychromeSprite,
             16,
-            create_blend_state(device)?,
+            default_blend,
         )?;
 
         Ok(Self {

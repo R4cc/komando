@@ -671,6 +671,10 @@ pub struct Loaded {
     library_revision: Option<u64>,
     /// The tabs and windows to reopen, read while Restore tabs on start is on.
     tabs: Option<(crate::model::OpenTabs, Option<Unreadable>)>,
+    favorite_folders: crate::favorites::Favorites,
+    favorites_unreadable: Option<Unreadable>,
+    serial: serial_ports::SerialPorts,
+    serial_unreadable: Option<Unreadable>,
 }
 
 impl Loaded {
@@ -693,6 +697,8 @@ impl Loaded {
         let compiled_highlights = highlighting::compile_highlights(&highlights, &settings);
         crate::perf::startup("highlights compiled");
         let tabs = settings.restore_tabs.then(|| crate::model::OpenTabs::load(data_dir));
+        let (favorite_folders, favorites_unreadable) = crate::favorites::Favorites::load(data_dir);
+        let (serial, serial_unreadable) = serial_ports::SerialPorts::load(data_dir);
         Self {
             settings,
             library,
@@ -703,6 +709,10 @@ impl Loaded {
             highlights_unreadable,
             library_revision,
             tabs,
+            favorite_folders,
+            favorites_unreadable,
+            serial,
+            serial_unreadable,
         }
     }
 
@@ -749,9 +759,11 @@ impl Workspace {
             highlights_unreadable,
             library_revision,
             tabs,
+            favorite_folders,
+            favorites_unreadable,
+            serial,
+            serial_unreadable,
         } = loaded;
-        let (favorite_folders, favorites_unreadable) = crate::favorites::Favorites::load(&data_dir);
-        let (serial, serial_unreadable) = serial_ports::SerialPorts::load(&data_dir);
         let transfers = cx.new(Transfers::new);
         let favorites = cx.new(|_| {
             let in_place = favorites_unreadable.as_ref().and_then(|u| u.in_place.clone());

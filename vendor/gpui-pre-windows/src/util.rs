@@ -158,6 +158,21 @@ pub(crate) fn logical_point(x: f32, y: f32, scale_factor: f32) -> Point<Pixels> 
 // https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/apply-windows-themes
 #[inline]
 pub(crate) fn system_appearance() -> Result<WindowAppearance> {
+    // Komando: read AppsUseLightTheme from the registry when High Contrast is off, avoiding
+    // WinRT `UISettings` activation (~1 ms + WinRT DLL loads) on startup. Fall back to
+    // `UISettings` when High Contrast is on or the value is absent.
+    if !is_high_contrast() {
+        if let Ok(key) = windows_registry::CURRENT_USER
+            .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            && let Ok(light) = key.get_u32("AppsUseLightTheme")
+        {
+            return Ok(if light == 0 {
+                WindowAppearance::Dark
+            } else {
+                WindowAppearance::Light
+            });
+        }
+    }
     let ui_settings = UISettings::new()?;
     let foreground_color = ui_settings.GetColorValue(UIColorType::Foreground)?;
     // If the foreground is light, then is_color_light will evaluate to true,
@@ -166,6 +181,31 @@ pub(crate) fn system_appearance() -> Result<WindowAppearance> {
         Ok(WindowAppearance::Dark)
     } else {
         Ok(WindowAppearance::Light)
+    }
+}
+
+fn is_high_contrast() -> bool {
+    #[repr(C)]
+    struct HighContrast {
+        cb_size: u32,
+        dw_flags: u32,
+        lpsz_default_scheme: *mut u16,
+    }
+    const HCF_HIGHCONTRASTON: u32 = 0x0000_0001;
+    let mut hc = HighContrast {
+        cb_size: std::mem::size_of::<HighContrast>() as u32,
+        dw_flags: 0,
+        lpsz_default_scheme: std::ptr::null_mut(),
+    };
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cb_size,
+            Some(&mut hc as *mut _ as _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && (hc.dw_flags & HCF_HIGHCONTRASTON) != 0
     }
 }
 
