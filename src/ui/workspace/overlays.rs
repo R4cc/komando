@@ -326,7 +326,7 @@ impl Workspace {
     }
 
     /// A press on the backdrop beside a dialog. Quick connect, a question and the history
-    /// close; a host, project, shell or highlight form stays, since a stray click would throw away what was
+    /// close; a host, project, shell, highlight or master password form stays, since a stray click would throw away what was
     /// typed into it, and so do the tour and the usage question after it. Escape, Cancel and the
     /// close button still close it.
     fn backdrop_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -339,6 +339,7 @@ impl Workspace {
                     | Overlay::RuleForm(_)
                     | Overlay::SetForm(_)
                     | Overlay::SerialForm(_)
+                    | Overlay::MasterPassword(_)
                     | Overlay::Tour(_)
                     | Overlay::UsageConsent(_)
             )
@@ -627,6 +628,7 @@ impl Workspace {
             Overlay::Tour(tour) => self.render_tour(tour, p, cx),
             Overlay::UsageConsent(consent) => self.render_usage_consent(consent, p, cx),
             Overlay::SerialForm(form) => self.render_serial_form(form, p, cx),
+            Overlay::MasterPassword(form) => self.render_master_password_form(form, p, cx),
             Overlay::Confirm { title, body, action } => form_card(
                 p,
                 title,

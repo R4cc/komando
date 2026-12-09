@@ -645,10 +645,11 @@ fn swatch(id: SharedString, name: &'static str, color: Option<Rgb8>, selected: b
         )
 }
 
-/// The frame of a highlight dialog: title (and the set it belongs to), a scrolling body, and a
-/// footer with the error, an optional action on the left, Cancel and the main action.
+/// The frame of a highlight dialog (and the master password one): title (and the set it
+/// belongs to), a scrolling body, and a footer with the error, an optional action on the left,
+/// Cancel and the main action.
 #[allow(clippy::too_many_arguments)]
-fn form_dialog(
+pub(super) fn form_dialog(
     id: &'static str,
     title: &'static str,
     subtitle: Option<String>,

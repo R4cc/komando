@@ -432,6 +432,8 @@ enum Overlay {
     UsageConsent(onboarding::UsageConsent),
     /// A Serial Port's settings, or one to open by name (see `serial_ports.rs`).
     SerialForm(Box<serial_ports::SerialForm>),
+    /// Change the Master Password, from Settings → Vault (see `vault_page.rs`).
+    MasterPassword(vault_page::MasterPasswordForm),
 }
 
 #[derive(Clone)]

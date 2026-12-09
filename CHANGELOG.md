@@ -15,6 +15,9 @@ All notable changes to Komando are listed here. The format follows
 - The command rail has an arrow at its top that scrolls to the start of the output, beside the
   one at its bottom. After a clear, it stops at the clear; what the clear hid comes back only
   with **Restore scrollback**.
+- **Change master password** in Settings → Vault. It asks for the current master password
+  and keeps every saved password and key. Other open Komando windows ask for the new password
+  before they save to the vault again.
 
 ### Fixed
 
