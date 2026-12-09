@@ -147,6 +147,9 @@ pub struct Transfer {
     in_burst: bool,
     /// How fast it is going while it runs.
     rate: Rate,
+    /// Cached existence of a finished download's local file; checked off the UI thread when the
+    /// panel opens instead of calling `path.exists()` on every render tick.
+    local_exists: Option<bool>,
 }
 
 /// A running transfer's speed, smoothed so the speed and time left shown don't jump about.
@@ -342,6 +345,7 @@ fn runs_when_opened(path: &std::path::Path) -> bool {
 
 /// Bytes done over bytes to transfer, as (done, total) per transfer. Transfers whose size
 /// isn't known yet are left out; `None` if no size is known at all.
+#[cfg(test)]
 fn combined_progress(parts: impl Iterator<Item = (u64, u64)>) -> Option<f32> {
     let (done, total) =
         parts.filter(|(_, total)| *total > 0).fold((0u128, 0u128), |(d, t), (done, total)| (d + u128::from(done.min(total)), t + u128::from(total)));
@@ -439,24 +443,43 @@ impl Transfers {
 
     /// How far the current burst of transfers is, for the ring on the Transfers entry.
     pub fn activity(&self) -> Activity {
-        if !self.has_active() {
+        let mut active = false;
+        let (mut byte_done, mut byte_total) = (0u128, 0u128);
+        let (mut op_done, mut op_total) = (0u128, 0u128);
+        for t in &self.items {
+            if matches!(t.state, State::Active) {
+                active = true;
+            }
+            if !t.in_burst {
+                continue;
+            }
+            let total = t.progress.total.load(Ordering::Relaxed);
+            if total == 0 {
+                continue;
+            }
+            let done = match t.state {
+                State::Active => t.progress.completed().min(total),
+                // Ended (even failed): no longer moving, so it counts as complete.
+                _ => total,
+            };
+            if t.on_server().is_some() {
+                op_done += u128::from(done);
+                op_total += u128::from(total);
+            } else {
+                byte_done += u128::from(done);
+                byte_total += u128::from(total);
+            }
+        }
+        if !active {
             return Activity::Idle;
         }
-        let parts = |on_server: bool| {
-            self.items.iter().filter(move |t| t.in_burst && t.on_server().is_some() == on_server).map(|t| {
-                let total = t.progress.total.load(Ordering::Relaxed);
-                let done = match t.state {
-                    State::Active => t.progress.completed(),
-                    // Ended (even failed): no longer moving, so it counts as complete.
-                    _ => total,
-                };
-                (done, total)
-            })
-        };
         // Bytes when anything moves bytes; items counted on the server don't add up with them.
-        match combined_progress(parts(false)).or_else(|| combined_progress(parts(true))) {
-            Some(fraction) => Activity::Progress(fraction),
-            None => Activity::Unknown,
+        if byte_total > 0 {
+            Activity::Progress(byte_done as f32 / byte_total as f32)
+        } else if op_total > 0 {
+            Activity::Progress(op_done as f32 / op_total as f32)
+        } else {
+            Activity::Unknown
         }
     }
 
@@ -474,10 +497,49 @@ impl Transfers {
         }
         self.open = true;
         self.mark_seen();
+        self.refresh_local_exists(cx);
         self.return_focus = window.focused(cx);
         window.focus(&self.focus, cx);
         cx.emit(TransfersChanged);
         cx.notify();
+    }
+
+    /// Re-check on a background thread whether finished downloads are still on disk, so opening
+    /// the panel reflects moved/deleted files without doing synchronous `stat` calls per render.
+    fn refresh_local_exists(&self, cx: &mut Context<Self>) {
+        let paths: Vec<(usize, PathBuf)> = self
+            .items
+            .iter()
+            .filter_map(|t| match &t.state {
+                State::Done { local: Some(path), .. } => Some((t.id, path.clone())),
+                _ => None,
+            })
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let check = cx.background_executor().spawn(async move {
+            paths.into_iter().map(|(id, path)| (id, path.exists())).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = check.await;
+            let _ = this.update(cx, |this, cx| {
+                let mut changed = false;
+                for (id, exists) in results {
+                    if let Some(ix) = this.transfer_index(id)
+                        && matches!(this.items[ix].state, State::Done { local: Some(_), .. })
+                        && this.items[ix].local_exists != Some(exists)
+                    {
+                        this.items[ix].local_exists = Some(exists);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Escape is the panel's: it is open, has the keyboard, and no menu of its own is open.
@@ -583,6 +645,7 @@ impl Transfers {
                 seen: false,
                 in_burst: false,
                 rate: Rate::default(),
+                local_exists: None,
             },
         );
         self.run(id, remote, cx);
@@ -633,6 +696,7 @@ impl Transfers {
                 download_retry,
                 attempt: 1,
                 retry: None,
+                local_exists: None,
             });
         }
         let ids = first..self.next_id;
@@ -682,11 +746,13 @@ impl Transfers {
                 t.in_burst = false;
             }
         }
-        let Some(t) = self.items.iter_mut().find(|t| t.id == id) else { return };
+        let Some(ix) = self.transfer_index(id) else { return };
+        let t = &mut self.items[ix];
         t.in_burst = true;
         let progress = Arc::new(Progress::default());
         t.progress = progress.clone();
         t.rate = Rate::default();
+        t.local_exists = None;
         t.state = State::Active;
         t.retry = None;
         t.seen = false;
@@ -766,6 +832,7 @@ impl Transfers {
                 }
                 // New, unless the panel shows it finishing or it opened right away.
                 t.seen = self.open || opened;
+                t.local_exists = local.as_ref().map(|_| true);
                 t.state = State::Done { at, local, remote };
             }
             Err(error) => {
@@ -848,7 +915,8 @@ impl Transfers {
     }
 
     pub fn cancel(&mut self, id: usize, cx: &mut Context<Self>) {
-        if let Some(t) = self.items.iter().find(|t| t.id == id) {
+        if let Some(ix) = self.transfer_index(id) {
+            let t = &self.items[ix];
             t.progress.cancel();
             if t.retry.is_some() {
                 self.finish(id, Err(OpError::canceled()), cx);
@@ -859,7 +927,8 @@ impl Transfers {
     }
 
     pub fn retry(&mut self, id: usize, cx: &mut Context<Self>) {
-        let Some(t) = self.items.iter_mut().find(|t| t.id == id) else { return };
+        let Some(ix) = self.transfer_index(id) else { return };
+        let t = &mut self.items[ix];
         let retry = t.retry.take();
         if retry.is_none() && !matches!(t.state, State::Failed { .. }) {
             return;
@@ -951,8 +1020,14 @@ impl Transfers {
     }
 
     fn counts(&self) -> (usize, usize, usize) {
-        let ok = self.items.iter().filter(|t| matches!(t.state, State::Done { .. })).count();
-        let failed = self.items.iter().filter(|t| matches!(t.state, State::Failed { .. })).count();
+        let (mut ok, mut failed) = (0, 0);
+        for t in &self.items {
+            match t.state {
+                State::Done { .. } => ok += 1,
+                State::Failed { .. } => failed += 1,
+                State::Active => {}
+            }
+        }
         (self.items.len(), ok, failed)
     }
 
@@ -965,7 +1040,8 @@ impl Transfers {
     }
 
     fn show_on_server(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.items.iter().find(|t| t.id == id) else { return };
+        let Some(ix) = self.transfer_index(id) else { return };
+        let t = &self.items[ix];
         let path = match &t.state {
             State::Done { remote: Some(remote), .. } => remote.clone(),
             _ => t.remote_path(),
@@ -1031,10 +1107,7 @@ impl Transfers {
             State::Failed { error, .. } if error.kind == ErrorKind::Canceled => ("circle-x", p.text_faint),
             State::Failed { .. } => ("circle-alert", p.danger),
         };
-        let local_exists = match &t.state {
-            State::Done { local: Some(path), .. } => Some(path.exists()),
-            _ => None,
-        };
+        let local_exists = t.local_exists;
         let waiting = done == 0 && t.progress.waiting.load(Ordering::Relaxed) > 0;
         let now = Instant::now();
         // While it runs: how fast, and how long until it's done once the size is known.

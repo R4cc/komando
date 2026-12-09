@@ -176,7 +176,7 @@ pub struct DraggedFiles {
     /// The browser they were dragged from.
     source: EntityId,
     browser: WeakEntity<FileBrowser>,
-    paths: Vec<String>,
+    paths: Arc<[String]>,
     label: SharedString,
 }
 
@@ -185,7 +185,7 @@ impl DraggedFiles {
     /// Session's browser is on screen too: its paths are on another Host (or another
     /// connection), so dropped here they would move whatever has the same path on this one.
     fn paths_for(&self, browser: EntityId) -> Option<&[String]> {
-        (self.source == browser).then_some(self.paths.as_slice())
+        (self.source == browser).then_some(self.paths.as_ref())
     }
 }
 
@@ -226,7 +226,8 @@ pub struct FileBrowser {
     cwd: Option<String>,
     history: Vec<String>,
     history_ix: usize,
-    entries: Vec<Entry>,
+    /// Shared with the listing cache so cached and fresh listings swap in without cloning entries.
+    listing: Option<Arc<Listing>>,
     /// What the user may do in the current folder (create, rename, delete need write).
     dir_access: Access,
     /// `entries` indices in display order (sorted, hidden files filtered).
@@ -339,7 +340,7 @@ impl FileBrowser {
             cwd: None,
             history: vec![],
             history_ix: 0,
-            entries: vec![],
+            listing: None,
             dir_access: Access::UNKNOWN,
             rows: vec![],
             loading: false,
@@ -577,10 +578,14 @@ impl FileBrowser {
         self.cwd = None;
         self.history.clear();
         self.history_ix = 0;
-        self.entries.clear();
+        self.listing = None;
         self.rows.clear();
         self.selected.clear();
         self.anchor = None;
+    }
+
+    fn entries(&self) -> &[Entry] {
+        self.listing.as_deref().map_or(&[], |l| l.entries.as_slice())
     }
 
     /// The Session's connection ended.
@@ -695,13 +700,13 @@ impl FileBrowser {
         let asked = path.clone();
         let task = sftp::spawn(async move { remote.list(&path).await });
         cx.spawn(async move |this, cx| {
-            let result = task.await.and_then(|r| r);
+            let result = task.await.and_then(|r| r).map(Arc::new);
             let _ = this.update(cx, |this, cx| {
                 // Kept even when the user has gone on meanwhile, unless the connection changed.
                 if let Ok(listing) = &result
                     && this.connect_seq == connection
                 {
-                    this.listings.put(&asked, listing.clone());
+                    this.listings.put(&asked, Arc::clone(listing));
                 }
                 if seq == this.load_seq {
                     this.loaded(result, history, false, cx);
@@ -714,7 +719,7 @@ impl FileBrowser {
 
     /// Show a listing, or why there is none. `kept`: it is the folder's last listing, shown
     /// while the server's own is on its way.
-    fn loaded(&mut self, result: Result<Listing, OpError>, history: History, kept: bool, cx: &mut Context<Self>) {
+    fn loaded(&mut self, result: Result<Arc<Listing>, OpError>, history: History, kept: bool, cx: &mut Context<Self>) {
         self.loading = false;
         let ok = result.is_ok();
         match result {
@@ -742,23 +747,37 @@ impl FileBrowser {
                     self.editing_path = false;
                     self.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 }
-                self.cwd = Some(listing.path);
-                self.entries = listing.entries;
+                self.cwd = Some(listing.path.clone());
                 self.dir_access = listing.access;
+                self.listing = Some(listing);
                 self.load_error = None;
-                // Keep only selections that still exist.
-                let present: HashSet<&str> = self.entries.iter().map(|e| e.path.as_str()).collect();
-                self.selected.retain(|p| present.contains(p.as_str()));
-                // An item to select that the kept listing doesn't have yet may be in the new one.
-                let select = match self.select_after_load.take() {
-                    Some(path) if present.contains(path.as_str()) => Some(path),
-                    Some(path) => {
-                        if kept {
-                            self.select_after_load = Some(path);
+                // Keep only selections that still exist. Skip building a HashSet over every entry
+                // when nothing is selected (the common case when opening a new folder).
+                let entries = self.listing.as_deref().map_or(&[][..], |l| l.entries.as_slice());
+                let select = if !self.selected.is_empty() {
+                    let present: HashSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+                    self.selected.retain(|p| present.contains(p.as_str()));
+                    match self.select_after_load.take() {
+                        Some(path) if present.contains(path.as_str()) => Some(path),
+                        Some(path) => {
+                            if kept {
+                                self.select_after_load = Some(path);
+                            }
+                            None
                         }
-                        None
+                        None => None,
                     }
-                    None => None,
+                } else {
+                    match self.select_after_load.take() {
+                        Some(path) if entries.iter().any(|e| e.path == path) => Some(path),
+                        Some(path) => {
+                            if kept {
+                                self.select_after_load = Some(path);
+                            }
+                            None
+                        }
+                        None => None,
+                    }
                 };
                 if let Some(path) = select {
                     self.selected = HashSet::from([path.clone()]);
@@ -782,7 +801,7 @@ impl FileBrowser {
                     // Reloading the folder on screen failed: it's gone or no longer readable.
                     (Some(_), History::Stay) | (None, _) => {
                         self.load_error = Some(err);
-                        self.entries.clear();
+                        self.listing = None;
                         self.update_rows();
                     }
                     // Going somewhere else failed: stay here and say why.
@@ -810,10 +829,11 @@ impl FileBrowser {
         if self.transfers.read(cx).has_active() {
             return;
         }
+        let entries = self.entries();
         let folders: Vec<String> = self
             .rows
             .iter()
-            .map(|&i| &self.entries[i])
+            .map(|&i| &entries[i])
             .filter(|entry| entry.is_dir() && !entry.locked() && !self.listings.contains(&entry.path))
             .take(PREFETCH)
             .map(|entry| entry.path.clone())
@@ -872,9 +892,9 @@ impl FileBrowser {
 
     fn update_rows(&mut self) {
         let (key, asc) = self.sort;
+        let entries = self.entries();
         let mut rows: Vec<usize> =
-            (0..self.entries.len()).filter(|&i| self.show_hidden || !self.entries[i].is_hidden()).collect();
-        let entries = &self.entries;
+            (0..entries.len()).filter(|&i| self.show_hidden || !entries[i].is_hidden()).collect();
         // Permissions sort by their text; worked out once per entry, not on every comparison.
         let modes: Vec<String> =
             if key == SortKey::Perms { entries.iter().map(|e| e.mode_string()).collect() } else { Vec::new() };
@@ -902,9 +922,9 @@ impl FileBrowser {
 
     pub fn set_show_hidden(&mut self, show: bool, cx: &mut Context<Self>) {
         self.show_hidden = show;
-        if !show {
-            let visible: HashSet<&str> =
-                self.entries.iter().filter(|e| !e.is_hidden()).map(|e| e.path.as_str()).collect();
+        if !show && !self.selected.is_empty() {
+            let entries = self.listing.as_deref().map_or(&[][..], |l| l.entries.as_slice());
+            let visible: HashSet<&str> = entries.iter().filter(|e| !e.is_hidden()).map(|e| e.path.as_str()).collect();
             self.selected.retain(|p| visible.contains(p.as_str()));
         }
         self.update_rows();
@@ -917,16 +937,23 @@ impl FileBrowser {
     }
 
     fn entry(&self, path: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.path == path)
+        self.entries().iter().find(|e| e.path == path)
+    }
+
+    /// Selected entries in display order, borrowed without cloning.
+    fn selected_entries(&self) -> impl Iterator<Item = &Entry> + '_ {
+        let entries = self.entries();
+        self.rows.iter().map(move |&i| &entries[i]).filter(|e| self.selected.contains(&e.path))
     }
 
     /// Selected entries, in display order.
     fn selection(&self) -> Vec<Entry> {
-        self.rows.iter().map(|&i| &self.entries[i]).filter(|e| self.selected.contains(&e.path)).cloned().collect()
+        self.selected_entries().cloned().collect()
     }
 
     fn visible_index(&self, path: &str) -> Option<usize> {
-        self.rows.iter().position(|&i| self.entries[i].path == path)
+        let entries = self.entries();
+        self.rows.iter().position(|&i| entries[i].path == path)
     }
 
     fn scroll_to_selection(&self) {
@@ -955,7 +982,7 @@ impl FileBrowser {
                 self.selected.clear();
             }
             for &i in &self.rows[lo..=hi] {
-                self.selected.insert(self.entries[i].path.clone());
+                self.selected.insert(self.entries()[i].path.clone());
             }
             self.cursor = Some(path);
         } else if mods.control || mods.platform {
@@ -993,11 +1020,12 @@ impl FileBrowser {
             None if delta < 0 => self.rows.len() - 1,
             None => 0,
         };
-        let path = self.entries[self.rows[next]].path.clone();
+        let path = self.entries()[self.rows[next]].path.clone();
         // Shift: the selection runs from the anchor to the new row, as with Shift+click.
         if extend && let Some(anchor) = self.anchor.as_deref().and_then(|p| self.visible_index(p)) {
             let (lo, hi) = if anchor <= next { (anchor, next) } else { (next, anchor) };
-            self.selected = self.rows[lo..=hi].iter().map(|&i| self.entries[i].path.clone()).collect();
+            let entries = self.entries();
+            self.selected = self.rows[lo..=hi].iter().map(|&i| entries[i].path.clone()).collect();
             self.cursor = Some(path);
         } else {
             self.selected = HashSet::from([path.clone()]);
@@ -1009,7 +1037,8 @@ impl FileBrowser {
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.selected = self.rows.iter().map(|&i| self.entries[i].path.clone()).collect();
+        let entries = self.entries();
+        self.selected = self.rows.iter().map(|&i| entries[i].path.clone()).collect();
         cx.notify();
     }
 
@@ -1188,7 +1217,7 @@ impl FileBrowser {
     /// "Keep both" on the conflict dialog: upload under free names. `existing` are the names
     /// found taken in `dir`.
     fn keep_both(&mut self, paths: Vec<PathBuf>, dir: String, existing: Vec<String>, cx: &mut Context<Self>) {
-        let taken = names_in(&dir, self.cwd.as_deref(), &self.entries, &existing);
+        let taken = names_in(&dir, self.cwd.as_deref(), self.entries(), &existing);
         let list_dir = dir.clone();
         self.with_names_taken_in(list_dir, taken, move |this, taken, cx| this.start_uploads(paths, dir, false, Some(taken), cx), cx);
     }
@@ -1244,7 +1273,7 @@ impl FileBrowser {
             self.notify_error("You don't have permission to create folders here.", cx);
             return;
         }
-        let taken: HashSet<String> = self.entries.iter().map(|e| e.name.clone()).collect();
+        let taken: HashSet<String> = self.entries().iter().map(|e| e.name.clone()).collect();
         let name = sftp::unique_name("New folder", |n| taken.contains(n));
         self.begin_edit(EditKind::NewFolder, &name, window, cx);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -1379,7 +1408,7 @@ impl FileBrowser {
             return;
         }
         let dest = self.expand(&text);
-        let taken: HashSet<String> = self.entries.iter().map(|e| e.name.clone()).collect();
+        let taken: HashSet<String> = self.entries().iter().map(|e| e.name.clone()).collect();
         let pairs = copy_targets(op, paths, &dest, &taken);
         if pairs.is_empty() {
             // Moving to where it already is: say so rather than close without a word.
@@ -1421,7 +1450,7 @@ impl FileBrowser {
     /// "Keep both" on the copy and move conflict dialog: the items whose names are taken in
     /// `dest` go there under free names ("app (1).conf").
     fn copy_or_move_keeping_both(&mut self, op: CopyOp, pairs: Vec<(String, String)>, dest: String, existing: Vec<String>, cx: &mut Context<Self>) {
-        let mut taken = names_in(&dest, self.cwd.as_deref(), &self.entries, &existing);
+        let mut taken = names_in(&dest, self.cwd.as_deref(), self.entries(), &existing);
         // Nor a name another of the items goes to.
         taken.extend(pairs.iter().map(|(_, to)| sftp::file_name(to).to_string()));
         self.with_names_taken_in(dest.clone(), taken, move |this, taken, cx| {
@@ -1453,7 +1482,7 @@ impl FileBrowser {
         let source = cx.entity().downgrade();
         let host = self.host_label.clone();
         let (name, is_dir) = match items.as_slice() {
-            [(path, _)] => (sftp::file_name(path).to_string(), self.entries.iter().any(|e| &e.path == path && e.is_dir())),
+            [(path, _)] => (sftp::file_name(path).to_string(), self.entries().iter().any(|e| &e.path == path && e.is_dir())),
             many => (plural(many.len(), "item"), false),
         };
         self.transfers.update(cx, |t, cx| t.start(Job::OnServer { op, items, replace }, name, is_dir, host, source, remote, cx));
@@ -1475,7 +1504,7 @@ impl FileBrowser {
         let Some(browser) = dragged.browser.upgrade() else { return };
         let (from_remote, host, items) = {
             let from = browser.read(cx);
-            let is_dir = |path: &String| from.entries.iter().any(|e| &e.path == path && e.is_dir());
+            let is_dir = |path: &String| from.entries().iter().any(|e| &e.path == path && e.is_dir());
             let items: Vec<(String, bool)> = dragged.paths.iter().map(|path| (path.clone(), is_dir(path))).collect();
             (from.remote().filter(|r| r.is_connected()), from.host_label.clone(), items)
         };
@@ -1515,7 +1544,7 @@ impl FileBrowser {
     /// "Keep both" on the dialog asking about a copy from another server: the items whose names
     /// are taken get free ones.
     fn copy_from_keeping_both(&mut self, copy: CopyFromServer, existing: Vec<String>, cx: &mut Context<Self>) {
-        let taken = names_in(&copy.dest, self.cwd.as_deref(), &self.entries, &existing);
+        let taken = names_in(&copy.dest, self.cwd.as_deref(), self.entries(), &existing);
         let dir = copy.dest.clone();
         self.with_names_taken_in(dir, taken, move |this, taken, cx| this.start_copies(copy, false, Some(taken), cx), cx);
     }
@@ -2048,8 +2077,15 @@ fn file_icon(entry: &Entry) -> &'static str {
     if entry.link {
         return "file-symlink";
     }
-    let ext = entry.name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
-    match ext.as_str() {
+    let Some((_, ext)) = entry.name.rsplit_once('.') else { return "file-text" };
+    if ext.len() > 10 || !ext.is_ascii() {
+        return "file-text";
+    }
+    let mut lower = [0u8; 10];
+    for (dst, &b) in lower.iter_mut().zip(ext.as_bytes()) {
+        *dst = b.to_ascii_lowercase();
+    }
+    match std::str::from_utf8(&lower[..ext.len()]).unwrap_or("") {
         "conf" | "cfg" | "ini" | "toml" | "yaml" | "yml" | "env" | "service" | "properties" => "file-cog",
         "sh" | "bash" | "zsh" | "ps1" | "py" | "rb" | "pl" => "file-terminal",
         "rs" | "js" | "ts" | "go" | "c" | "h" | "cpp" | "java" | "php" | "html" | "css" | "json" | "xml" | "sql" => "file-code",
@@ -2224,8 +2260,7 @@ impl FileBrowser {
         let can_up = self.has_parent();
         let wide = self.width >= 560.;
         let is_favorite = self.cwd.as_deref().is_some_and(|c| self.favorites.read(cx).data.contains(&self.host_id, c));
-        let selection = self.selection();
-        let can_download = !selection.is_empty() && selection.iter().any(|e| !e.locked() && e.kind != Kind::Other);
+        let can_download = !self.selected.is_empty() && self.selected_entries().any(|e| !e.locked() && e.kind != Kind::Other);
         let can_upload = connected && self.cwd.is_some() && self.dir_access.write != Allowed::No;
         let view = cx.entity().downgrade();
 
@@ -2455,26 +2490,27 @@ impl FileBrowser {
         let has_parent = self.has_parent();
         let identity = self.identity();
         let view = cx.entity().downgrade();
-        // What a drag from a selected row carries; worked out once, not once per row.
-        let mut selection: Option<Vec<String>> = None;
+        // What a drag from a selected row carries; shared across selected rows via Arc so
+        // selecting thousands of items doesn't clone the full path list for every visible row.
+        let mut selection: Option<Arc<[String]>> = None;
         // The row the keyboard is on, which a screen reader reads out as the arrows move.
         let keyboard_row = self.cursor.clone().or_else(|| self.anchor.clone());
         let ringed = self.keyboard_in_list(window);
         let set_size = self.rows.len() + has_parent as usize;
-        let mut out = vec![];
+        let mut out = Vec::with_capacity(range.len());
         for ix in range {
             if has_parent && ix == 0 {
                 out.push(self.render_parent_row(p, show_modified, show_perms, cx));
                 continue;
             }
             let Some(&entry_ix) = self.rows.get(ix - has_parent as usize) else { continue };
-            let entry = self.entries[entry_ix].clone();
+            let entry = &self.entries()[entry_ix];
             let selected = self.selected.contains(&entry.path);
             let plain = p;
             let p = if selected { p.highlighted() } else { p };
             let locked = entry.locked();
             let renaming = matches!(&self.edit, Some(Edit { kind: EditKind::Rename { path }, .. }) if *path == entry.path);
-            let perm_tip: SharedString = permission_text(&entry, &identity).into();
+            let perm_tip: Option<SharedString> = (locked || show_perms).then(|| permission_text(entry, &identity).into());
             // A folder's amber, lightened where it would sink into the selection's fill.
             let icon_color = if entry.is_dir() { crate::theme::legible(p.warning, p.background, 3.) } else { p.text_muted };
             let path = entry.path.clone();
@@ -2502,7 +2538,7 @@ impl FileBrowser {
                     .gap(px(6.))
                     .child(div().min_w_0().truncate().text_color(name_color).group_hover("sftp-row", |s| s.text_color(p.hover_text)).child(entry.name.clone()))
                     .when(locked, |el| {
-                        let tip = perm_tip.clone();
+                        let tip = perm_tip.clone().expect("perm_tip computed for locked entry");
                         el.child(
                             div()
                                 .id(("lock", ix))
@@ -2515,10 +2551,10 @@ impl FileBrowser {
                     .into_any_element()
             };
 
-            let dragged = if selected {
-                selection.get_or_insert_with(|| self.selection().into_iter().map(|e| e.path).collect()).clone()
+            let dragged: Arc<[String]> = if selected {
+                Arc::clone(selection.get_or_insert_with(|| self.selected_entries().map(|e| e.path.clone()).collect::<Vec<_>>().into()))
             } else {
-                vec![entry.path.clone()]
+                Arc::from([path.clone()])
             };
             let label: SharedString =
                 if dragged.len() == 1 { entry.name.clone().into() } else { format!("{} items", dragged.len()).into() };
@@ -2527,16 +2563,21 @@ impl FileBrowser {
             let right_path = path.clone();
             let more_path = path.clone();
             let is_dir = entry.is_dir();
-            let drop_dir = entry.path.clone();
-            let drop_dir_ext = entry.path.clone();
+            let mtime_text = if entry.mtime.is_some() || show_modified { Some(format_time(entry.mtime)) } else { None };
+            let size_text = match (entry.kind, entry.size) {
+                (Kind::Dir, _) | (_, None) => None,
+                (_, Some(size)) => Some(format_size(size)),
+            };
             let description = {
-                let mut text = match (entry.kind, entry.size) {
+                let mut text = match (entry.kind, &size_text) {
                     (Kind::Dir, _) => format!("{}, folder", entry.name),
-                    (_, Some(size)) => format!("{}, {}", entry.name, format_size(size)),
+                    (_, Some(size)) => format!("{}, {size}", entry.name),
                     (_, None) => entry.name.clone(),
                 };
-                if entry.mtime.is_some() {
-                    text.push_str(&format!(", modified {}", format_time(entry.mtime)));
+                if entry.mtime.is_some()
+                    && let Some(modified) = &mtime_text
+                {
+                    text.push_str(&format!(", modified {modified}"));
                 }
                 if locked {
                     text.push_str(", no access");
@@ -2577,6 +2618,8 @@ impl FileBrowser {
                     el.on_drag(drag, |drag, _, _, cx| cx.new(|_| DragGhost { label: drag.label.clone() }))
                 })
                 .when(is_dir && !locked, |el| {
+                    let drop_dir = path.clone();
+                    let drop_dir_ext = path;
                     el.drag_over::<DraggedFiles>(move |s, _, _, _| drop_target(s, plain))
                         .drag_over::<ExternalPaths>(move |s, _, _, _| drop_target(s, plain))
                         .on_drop(cx.listener(move |this, dragged: &DraggedFiles, _, cx| {
@@ -2588,7 +2631,7 @@ impl FileBrowser {
                         }))
                 })
                 .child({
-                    let icon = icon_el(file_icon(&entry), 16., if locked { crate::theme::faded(icon_color, p.background, 3.) } else { icon_color });
+                    let icon = icon_el(file_icon(entry), 16., if locked { crate::theme::faded(icon_color, p.background, 3.) } else { icon_color });
                     // A link's icon says what it is on hover: its arrow is easy to miss.
                     let link_tip = entry.link.then(|| match (entry.broken_link, entry.is_dir()) {
                         (true, _) => "Broken link",
@@ -2610,10 +2653,7 @@ impl FileBrowser {
                         .text_right()
                         .text_size(px(12.))
                         .text_color(p.text_muted).group_hover("sftp-row", |s| s.text_color(p.hover_text))
-                        .child(match (entry.kind, entry.size) {
-                            (Kind::Dir, _) | (_, None) => "—".to_string(),
-                            (_, Some(size)) => format_size(size),
-                        }),
+                        .child(size_text.unwrap_or_else(|| "—".to_string())),
                 )
                 .when(show_modified, |el| {
                     el.child(
@@ -2623,11 +2663,11 @@ impl FileBrowser {
                             .truncate()
                             .text_size(px(12.))
                             .text_color(p.text_muted).group_hover("sftp-row", |s| s.text_color(p.hover_text))
-                            .child(format_time(entry.mtime)),
+                            .child(mtime_text.unwrap_or_else(|| "—".to_string())),
                     )
                 })
                 .when(show_perms, |el| {
-                    let tip = perm_tip.clone();
+                    let tip = perm_tip.expect("perm_tip computed when show_perms is true");
                     el.child(
                         div()
                             .id(("perms", ix))
@@ -2811,7 +2851,7 @@ impl FileBrowser {
                 } else if self.cwd.is_none() {
                     after_delay("sftp-state-wait", message("loader-circle", p.text_faint, "Loading…".into(), None))
                 } else if self.rows.is_empty() && self.edit.is_none() && !self.loading {
-                    if self.entries.is_empty() {
+                    if self.entries().is_empty() {
                         let hint = (self.dir_access.write != Allowed::No).then(|| "Drop files here to upload them.".into());
                         message("folder-open", p.text_faint, "This folder is empty".into(), hint).into_any_element()
                     } else {
@@ -2833,14 +2873,14 @@ impl FileBrowser {
 
     fn render_footer(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let total = self.rows.len();
-        let hidden = self.entries.len() - total;
+        let hidden = self.entries().len() - total;
         let selected = self.selected.len();
         let mut text = plural(total, "item");
         if hidden > 0 {
             text.push_str(&format!(" ({hidden} hidden)"));
         }
         if selected > 0 {
-            let bytes: u64 = self.selection().iter().filter_map(|e| if e.is_dir() { None } else { e.size }).sum();
+            let bytes: u64 = self.selected_entries().filter_map(|e| if e.is_dir() { None } else { e.size }).sum();
             text.push_str(&format!(" · {selected} selected"));
             if bytes > 0 {
                 text.push_str(&format!(", {}", format_size(bytes)));
@@ -3593,8 +3633,9 @@ impl Render for FileBrowser {
         });
         let ready = self.remote().is_some() && self.cwd.is_some();
         // Tabbed into the list before the keyboard is on any row: the list itself wears the ring.
-        let on_row = self.cursor.as_ref().or(self.anchor.as_ref()).and_then(|path| self.visible_index(path)).is_some();
-        let ring_list = list.is_some() && !on_row && self.keyboard_in_list(window);
+        let ring_list = list.is_some()
+            && self.keyboard_in_list(window)
+            && self.cursor.as_ref().or(self.anchor.as_ref()).and_then(|path| self.visible_index(path)).is_none();
         let cwd = self.cwd.clone();
         let show_hidden = self.show_hidden;
         let connected = self.remote().is_some();
@@ -3748,7 +3789,7 @@ mod tests {
         let dragged = DraggedFiles {
             source: other,
             browser: WeakEntity::new_invalid(),
-            paths: vec!["/etc/nginx/nginx.conf".into()],
+            paths: Arc::from(["/etc/nginx/nginx.conf".to_string()]),
             label: "nginx.conf".into(),
         };
         assert_eq!(dragged.paths_for(here), None);
@@ -3809,5 +3850,31 @@ mod tests {
             explain("delete shadow", &err),
             "Couldn't delete shadow: Permission denied (EACCES): /etc/shadow. You don't have permission for this on the server."
         );
+    }
+
+    #[test]
+    fn file_icons_match_extensions_case_insensitively() {
+        let file = |name: &str| Entry {
+            name: name.into(),
+            path: format!("/{name}"),
+            kind: Kind::File,
+            link: false,
+            broken_link: false,
+            size: Some(1),
+            mtime: None,
+            mode: None,
+            uid: None,
+            gid: None,
+            access: Access::UNKNOWN,
+        };
+        assert_eq!(file_icon(&file("CONFIG.TOML")), "file-cog");
+        assert_eq!(file_icon(&file("Deploy.SH")), "file-terminal");
+        assert_eq!(file_icon(&file("Main.RS")), "file-code");
+        assert_eq!(file_icon(&file("photo.JPEG")), "file-image");
+        assert_eq!(file_icon(&file("archive.ZST")), "file-archive");
+        assert_eq!(file_icon(&file("report.XLSX")), "sheet");
+        assert_eq!(file_icon(&file("notes.very_long_extension")), "file-text");
+        assert_eq!(file_icon(&file("file.üb")), "file-text");
+        assert_eq!(file_icon(&file("README")), "file-text");
     }
 }

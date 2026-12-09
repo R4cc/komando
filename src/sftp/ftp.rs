@@ -34,7 +34,7 @@ use super::{
     Access, Allowed, DownloadMetadata, DownloadState, Entry, ErrorKind, Kind, Listing, OpError, Progress,
     Revision, S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
     all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, is_within, join, join_rel,
-    local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, unread_error, walk_download_dirs,
+    local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, transfer_buf_len, unread_error, walk_download_dirs,
 };
 use download::{read_data, receive};
 pub use tls::Tls;
@@ -474,12 +474,12 @@ impl Ftp {
             let result = timed(c.mlsd(None)).await;
             let lines = c.settle(result).map_err(|err| ftp_error(err).at(dir))?;
             let mut access = Access::UNKNOWN;
-            let mut entries = vec![];
+            let mut entries = Vec::with_capacity(lines.len());
             for line in &lines {
                 if let Some(facts) = mlsx_facts(line) {
-                    match facts.kind.as_deref() {
-                        Some("cdir") => access = facts.access(true),
-                        Some("pdir") => {}
+                    match facts.kind {
+                        Some(MlsxKind::Cdir) => access = facts.access(true),
+                        Some(MlsxKind::Pdir) => {}
                         _ => entries.extend(facts.raw().filter(|raw| crate::sftp::one_name(&raw.name))),
                     }
                 }
@@ -522,13 +522,19 @@ impl Ftp {
             let lines = self.list_lines(c, &dir).await?;
             let links: Vec<&String> =
                 lines.iter().filter(|line| parse_list_line(line).is_some_and(|raw| raw.seen == Seen::Link)).collect();
-            for raw in &mut raws {
-                // A link's name is what comes before " -> " in its LIST line, as far as the
-                // parser can tell; a name that itself holds " -> " is cut short there. So a
-                // name is found in the line instead, followed by the arrow.
-                let named = format!(" {} -> ", raw.name);
-                if links.iter().any(|line| line.contains(&named)) {
-                    raw.seen = Seen::Link;
+            if !links.is_empty() {
+                let mut named = String::new();
+                for raw in &mut raws {
+                    // A link's name is what comes before " -> " in its LIST line, as far as the
+                    // parser can tell; a name that itself holds " -> " is cut short there. So a
+                    // name is found in the line instead, followed by the arrow.
+                    named.clear();
+                    named.push(' ');
+                    named.push_str(&raw.name);
+                    named.push_str(" -> ");
+                    if links.iter().any(|line| line.contains(named.as_str())) {
+                        raw.seen = Seen::Link;
+                    }
                 }
             }
         }
@@ -955,8 +961,8 @@ impl Ftp {
             }
             let jobs: Vec<_> = plan
                 .iter()
-                .filter_map(|(rel, size)| size.map(|_| rel))
-                .map(|rel| {
+                .filter_map(|(rel, size)| size.map(|size| (rel, size)))
+                .map(|(rel, size)| {
                     let remote = remote_of(rel);
                     async move {
                         let mut c = self.conn().await?;
@@ -965,7 +971,7 @@ impl Ftp {
                         let mut input = tokio::fs::File::open(&local_path).await.map_err(|e| OpError::local(&e, &local_path))?;
                         let result = timed(c.put_with_stream(remote.as_str())).await;
                         let output = c.settle(result).map_err(|err| ftp_error(err).at(remote_dir))?;
-                        send(&mut c, &mut input, output, &local_path, &remote, progress).await
+                        send(&mut c, &mut input, output, &local_path, &remote, Some(size), progress).await
                     }
                 })
                 .collect();
@@ -1026,9 +1032,10 @@ async fn send(
     mut output: suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>,
     local: &Path,
     remote: &str,
+    size: Option<u64>,
     progress: &Progress,
 ) -> Result<(), OpError> {
-    let mut buf = vec![0u8; CHUNK];
+    let mut buf = vec![0u8; transfer_buf_len(size, CHUNK)];
     loop {
         progress.check()?;
         let n = input.read(&mut buf).await.map_err(|e| OpError::local(&e, local))?;
@@ -1175,14 +1182,67 @@ impl Raw {
     }
 }
 
-/// An MLSD or MLST line's facts (RFC 3659), names lowercased.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MlsxKind {
+    Dir,
+    Cdir,
+    Pdir,
+    File,
+    Link,
+    Other,
+}
+
+const PERM_R: u8 = 1 << 0;
+const PERM_W: u8 = 1 << 1;
+const PERM_L: u8 = 1 << 2;
+const PERM_E: u8 = 1 << 3;
+const PERM_C: u8 = 1 << 4;
+const PERM_M: u8 = 1 << 5;
+
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.is_char_boundary(prefix.len()) && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+fn parse_mlsx_kind(value: &str) -> MlsxKind {
+    if value.eq_ignore_ascii_case("dir") {
+        MlsxKind::Dir
+    } else if value.eq_ignore_ascii_case("cdir") {
+        MlsxKind::Cdir
+    } else if value.eq_ignore_ascii_case("pdir") {
+        MlsxKind::Pdir
+    } else if value.eq_ignore_ascii_case("file") {
+        MlsxKind::File
+    } else if starts_with_ignore_ascii_case(value, "os.unix=slink") || starts_with_ignore_ascii_case(value, "os.unix=symlink") {
+        MlsxKind::Link
+    } else {
+        MlsxKind::Other
+    }
+}
+
+fn parse_mlsx_perm(value: &str) -> u8 {
+    let mut bits = 0u8;
+    for b in value.bytes() {
+        match b.to_ascii_lowercase() {
+            b'r' => bits |= PERM_R,
+            b'w' => bits |= PERM_W,
+            b'l' => bits |= PERM_L,
+            b'e' => bits |= PERM_E,
+            b'c' => bits |= PERM_C,
+            b'm' => bits |= PERM_M,
+            _ => {}
+        }
+    }
+    bits
+}
+
+/// An MLSD or MLST line's facts (RFC 3659), parsed without intermediate allocations.
 #[derive(Debug, Default)]
 struct Facts {
     name: String,
-    kind: Option<String>,
+    kind: Option<MlsxKind>,
     size: Option<u64>,
     modified: Option<chrono::NaiveDateTime>,
-    perm: Option<String>,
+    perm: Option<u8>,
     mode: Option<u32>,
     uid: Option<u32>,
     gid: Option<u32>,
@@ -1199,15 +1259,20 @@ fn mlsx_facts(line: &str) -> Option<Facts> {
     let mut out = Facts { name: name.to_string(), ..Facts::default() };
     for fact in facts.split(';').filter(|f| !f.is_empty()) {
         let Some((key, value)) = fact.split_once('=') else { continue };
-        match key.to_ascii_lowercase().as_str() {
-            "type" => out.kind = Some(value.to_ascii_lowercase()),
-            "size" | "sizd" => out.size = value.parse().ok(),
-            "modify" => out.modified = ftp_time(value),
-            "perm" => out.perm = Some(value.to_ascii_lowercase()),
-            "unix.mode" => out.mode = u32::from_str_radix(value, 8).ok().map(|m| m & 0o7777),
-            "unix.uid" | "unix.owner" => out.uid = value.parse().ok().or(out.uid),
-            "unix.gid" | "unix.group" => out.gid = value.parse().ok().or(out.gid),
-            _ => {}
+        if key.eq_ignore_ascii_case("type") {
+            out.kind = Some(parse_mlsx_kind(value));
+        } else if key.eq_ignore_ascii_case("size") || key.eq_ignore_ascii_case("sizd") {
+            out.size = value.parse().ok();
+        } else if key.eq_ignore_ascii_case("modify") {
+            out.modified = ftp_time(value);
+        } else if key.eq_ignore_ascii_case("perm") {
+            out.perm = Some(parse_mlsx_perm(value));
+        } else if key.eq_ignore_ascii_case("unix.mode") {
+            out.mode = u32::from_str_radix(value, 8).ok().map(|m| m & 0o7777);
+        } else if key.eq_ignore_ascii_case("unix.uid") || key.eq_ignore_ascii_case("unix.owner") {
+            out.uid = value.parse().ok().or(out.uid);
+        } else if key.eq_ignore_ascii_case("unix.gid") || key.eq_ignore_ascii_case("unix.group") {
+            out.gid = value.parse().ok().or(out.gid);
         }
     }
     Some(out)
@@ -1228,31 +1293,31 @@ fn parse_mlsx(line: &str) -> Option<Raw> {
 
 impl Facts {
     fn seen(&self) -> Option<Seen> {
-        let kind = self.kind.as_deref()?;
+        let kind = self.kind?;
         Some(match kind {
-            "dir" | "cdir" | "pdir" => Seen::Dir,
-            "file" => Seen::File,
-            kind if kind.starts_with("os.unix=slink") || kind.starts_with("os.unix=symlink") => Seen::Link,
-            _ => Seen::Other,
+            MlsxKind::Dir | MlsxKind::Cdir | MlsxKind::Pdir => Seen::Dir,
+            MlsxKind::File => Seen::File,
+            MlsxKind::Link => Seen::Link,
+            MlsxKind::Other => Seen::Other,
         })
     }
 
     /// What the user may do with it, from `perm`: for a folder, `l` lists it, `e` enters it,
     /// `c` and `m` create in it; for a file, `r` reads it and `w` writes it.
     fn access(&self, is_dir: bool) -> Access {
-        let Some(perm) = &self.perm else { return Access::UNKNOWN };
-        let has = |c: char| if perm.contains(c) { Allowed::Yes } else { Allowed::No };
+        let Some(perm) = self.perm else { return Access::UNKNOWN };
+        let has = |bit: u8| if perm & bit != 0 { Allowed::Yes } else { Allowed::No };
         if is_dir {
-            let write = if perm.contains('c') || perm.contains('m') { Allowed::Yes } else { Allowed::No };
-            Access { read: has('l'), write, exec: has('e') }
+            let write = if perm & (PERM_C | PERM_M) != 0 { Allowed::Yes } else { Allowed::No };
+            Access { read: has(PERM_L), write, exec: has(PERM_E) }
         } else {
-            Access { read: has('r'), write: has('w'), exec: Allowed::Unknown }
+            Access { read: has(PERM_R), write: has(PERM_W), exec: Allowed::Unknown }
         }
     }
 
     /// An entry, unless it is the folder itself or its parent.
     fn raw(&self) -> Option<Raw> {
-        if matches!(self.kind.as_deref(), Some("cdir" | "pdir")) {
+        if matches!(self.kind, Some(MlsxKind::Cdir | MlsxKind::Pdir)) {
             return None;
         }
         let seen = self.seen().unwrap_or(Seen::File);
@@ -1270,9 +1335,34 @@ impl Facts {
     }
 }
 
-/// MLST and MDTM both report UTC time, with optional fractional seconds.
+/// MLST and MDTM both report UTC time (`YYYYMMDDHHMMSS[.f]`), with optional fractional seconds.
 fn ftp_time(value: &str) -> Option<chrono::NaiveDateTime> {
-    chrono::NaiveDateTime::parse_from_str(value, "%Y%m%d%H%M%S%.f").ok()
+    let bytes = value.as_bytes();
+    if bytes.len() < 14 || !bytes[..14].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let d2 = |i: usize| -> u32 { u32::from(bytes[i] - b'0') * 10 + u32::from(bytes[i + 1] - b'0') };
+    let year = (d2(0) * 100 + d2(2)) as i32;
+    let date = chrono::NaiveDate::from_ymd_opt(year, d2(4), d2(6))?;
+    let nanos = match bytes.get(14) {
+        None => 0,
+        Some(b'.') => {
+            let frac = &bytes[15..];
+            if frac.is_empty() || !frac.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            let mut ns = 0u32;
+            let mut scale = 100_000_000u32;
+            for &b in frac.iter().take(9) {
+                ns += u32::from(b - b'0') * scale;
+                scale /= 10;
+            }
+            ns
+        }
+        Some(_) => return None,
+    };
+    let time = chrono::NaiveTime::from_hms_nano_opt(d2(8), d2(10), d2(12), nanos)?;
+    Some(chrono::NaiveDateTime::new(date, time))
 }
 
 /// One line of a LIST, in the Unix `ls -l` style or the Windows `dir` style. `None` for lines

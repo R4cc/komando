@@ -8,6 +8,7 @@
 //! show at all.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::Listing;
 
@@ -31,19 +32,19 @@ pub struct Listings {
 }
 
 struct Kept {
-    listing: Listing,
+    listing: Arc<Listing>,
     used: u64,
 }
 
 impl Listings {
     /// The last listing of the folder at `path`, if one is kept.
-    pub fn get(&mut self, path: &str) -> Option<Listing> {
+    pub fn get(&mut self, path: &str) -> Option<Arc<Listing>> {
         self.clock += 1;
         let clock = self.clock;
-        let key = self.resolve(path).to_string();
-        let kept = self.folders.get_mut(&key)?;
+        let key = self.aliases.get(path).map_or(path, String::as_str);
+        let kept = self.folders.get_mut(key)?;
         kept.used = clock;
-        Some(kept.listing.clone())
+        Some(Arc::clone(&kept.listing))
     }
 
     /// Whether a listing of the folder at `path` is kept.
@@ -52,7 +53,8 @@ impl Listings {
     }
 
     /// Keep `listing`, the folder asked for as `asked`.
-    pub fn put(&mut self, asked: &str, listing: Listing) {
+    pub fn put(&mut self, asked: &str, listing: impl Into<Arc<Listing>>) {
+        let listing = listing.into();
         // Too many items for the cache as a whole: such a folder is listed each time.
         if listing.entries.len() > MAX_ENTRIES / 4 {
             self.forget(&listing.path);
@@ -76,7 +78,9 @@ impl Listings {
     pub fn changed_in(&mut self, dir: &str) {
         let key = self.resolve(dir).to_string();
         self.forget(&key);
-        self.forget(dir);
+        if key != dir {
+            self.forget(dir);
+        }
     }
 
     /// The item at `path` was created, replaced, renamed, moved or deleted: the listing of the
@@ -86,8 +90,11 @@ impl Listings {
         if let Some(parent) = super::parent(path) {
             self.changed_in(&parent);
         }
-        for path in [path.to_string(), self.resolve(path).to_string()] {
-            let below = |folder: &str| folder == path || folder.starts_with(&format!("{}/", path.trim_end_matches('/')));
+        let resolved = self.resolve(path).to_string();
+        let targets: &[&str] = if resolved == path { &[path] } else { &[path, resolved.as_str()] };
+        for &target in targets {
+            let prefix = format!("{}/", target.trim_end_matches('/'));
+            let below = |folder: &str| folder == target || folder.starts_with(prefix.as_str());
             let gone: Vec<String> = self.folders.keys().filter(|folder| below(folder)).cloned().collect();
             for folder in gone {
                 self.forget(&folder);
@@ -139,8 +146,8 @@ mod tests {
         Listing { path: path.to_string(), entries, access: Access::UNKNOWN }
     }
 
-    fn names(listing: Option<Listing>) -> Option<Vec<String>> {
-        listing.map(|l| l.entries.into_iter().map(|e| e.name).collect())
+    fn names(listing: Option<Arc<Listing>>) -> Option<Vec<String>> {
+        listing.map(|l| l.entries.iter().map(|e| e.name.clone()).collect())
     }
 
     #[test]

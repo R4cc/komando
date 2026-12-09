@@ -23,6 +23,73 @@ fn mlsd_lines_say_what_each_entry_is_and_what_may_be_done_with_it() {
     assert!(cdir.raw().is_none());
     assert_eq!(cdir.access(true).write, Allowed::Yes);
     assert!(mlsx_facts("type=pdir;perm=el; ..").is_none());
+
+    // Mixed-case fact names, values and symlink prefixes parse identically without allocating.
+    let mixed = mlsx_facts("TYPE=OS.UNIX=SYMLINK:/target;PERM=RW;SIZE=99; mylink").unwrap().raw().unwrap();
+    assert_eq!((mixed.seen, mixed.size), (Seen::Link, Some(99)));
+    assert_eq!(mixed.access, Access { read: Allowed::Yes, write: Allowed::Yes, exec: Allowed::Unknown });
+}
+
+#[test]
+fn ftp_time_matches_chrono_format_parser() {
+    let cases = [
+        "20240102030405",
+        "20240229235959",
+        "20240102030405.1",
+        "20240102030405.123",
+        "20240102030405.123456",
+        "20240102030405.123456789",
+        "20230229120000",
+        "20240102030405.",
+        "20240102030405.1234567890",
+        "20240102030405x",
+        "20241301000000",
+        "not-a-timestamp",
+    ];
+    for value in cases {
+        let expected = chrono::NaiveDateTime::parse_from_str(value, "%Y%m%d%H%M%S%.f").ok();
+        assert_eq!(ftp_time(value), expected, "mismatch for {value:?}");
+    }
+    // RFC 3659 requires all 14 digits before optional fractional seconds.
+    assert_eq!(ftp_time("2024010203040"), None);
+}
+
+#[test]
+#[ignore = "MLSD parsing micro-benchmark"]
+fn bench_mlsd_parsing() {
+    let lines: Vec<String> = (0..10_000)
+        .map(|i| format!("type=file;size={};modify=20240102030405.123;perm=rw;UNIX.mode=0644;UNIX.uid=1000;UNIX.gid=1000; file_{i}.log", i * 137))
+        .collect();
+    let t0 = std::time::Instant::now();
+    let mut parsed = 0usize;
+    for line in &lines {
+        if let Some(f) = mlsx_facts(line)
+            && let Some(raw) = f.raw()
+        {
+            parsed += raw.name.len();
+        }
+    }
+    let fast = t0.elapsed();
+    let t0 = std::time::Instant::now();
+    let mut ts_ok = 0usize;
+    for _ in 0..10_000 {
+        if chrono::NaiveDateTime::parse_from_str("20240102030405.123", "%Y%m%d%H%M%S%.f").is_ok() {
+            ts_ok += 1;
+        }
+    }
+    let chrono_only = t0.elapsed();
+    let t0 = std::time::Instant::now();
+    let mut fast_ts = 0usize;
+    for _ in 0..10_000 {
+        if ftp_time("20240102030405.123").is_some() {
+            fast_ts += 1;
+        }
+    }
+    let fast_only = t0.elapsed();
+    eprintln!(
+        "10k MLSD lines={fast:?} (bytes={parsed}); 10k ftp_time={fast_only:?} vs chrono={chrono_only:?} ({:.2}x, ok={fast_ts}/{ts_ok})",
+        chrono_only.as_secs_f64() / fast_only.as_secs_f64(),
+    );
 }
 
 #[test]
