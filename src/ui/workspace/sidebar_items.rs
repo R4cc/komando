@@ -3,6 +3,17 @@
 use super::*;
 
 impl Workspace {
+    /// The Host last clicked whose Session waits for the Vault, while what was shown then
+    /// still is: its row stands selected, as it would once open, instead of the shown one's.
+    fn waiting_to_open(&self) -> Option<ItemKey> {
+        match self.pending.iter().rev().find(|job| matches!(job, Pending::Open { .. }))? {
+            Pending::Open { project_id, host_id, shown, .. } if *shown == self.sessions.active() => {
+                Some(ItemKey::Host { project: project_id.clone(), host: host_id.clone() })
+            }
+            _ => None,
+        }
+    }
+
     /// What an item's row shows, worked out from its Sessions.
     pub(super) fn item_state(&self, key: &ItemKey) -> ItemState<'_> {
         let sessions: Vec<&SessionEntry> = self.sessions_of(key).collect();
@@ -11,7 +22,10 @@ impl Workspace {
             [only] => Some(only),
             _ => None,
         };
-        let active = sessions.iter().any(|s| Some(s.id()) == self.sessions.active());
+        let active = match self.waiting_to_open() {
+            Some(waiting) => waiting == *key,
+            None => sessions.iter().any(|s| Some(s.id()) == self.sessions.active()),
+        };
         // Shown in the other half of the split: lit, more faintly than the active row.
         let split = self.sessions.shown_split();
         let beside = !active && sessions.iter().any(|s| split.is_some_and(|split| split.contains(s.id())));

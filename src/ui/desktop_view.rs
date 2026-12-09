@@ -99,6 +99,9 @@ pub struct DesktopView {
     pub fit_desktop: bool,
     /// Waiting for the Host's SSH Session before connecting through it.
     pub waiting_for_ssh: bool,
+    /// Waiting for the Vault to be unlocked, or gone on without, before connecting with the
+    /// password saved there.
+    waiting_for_vault: bool,
     /// Scaling, quality and input options, from the Host and changed in the toolbar.
     pub options: ViewerOptions,
     /// What Auto quality picked for the last connection, for the toolbar.
@@ -200,6 +203,7 @@ impl DesktopView {
             status: Status::Connecting,
             fit_desktop: true,
             waiting_for_ssh: false,
+            waiting_for_vault: false,
             options: ViewerOptions::default(),
             picked: None,
             detached: false,
@@ -320,6 +324,7 @@ impl DesktopView {
     pub fn connect(&mut self, target: Target, cx: &mut Context<Self>) {
         self.close();
         self.waiting_for_ssh = false;
+        self.waiting_for_vault = false;
         self.drawn_version = 0;
         self.image_current = false;
         self.requested = Some(target.size);
@@ -361,7 +366,19 @@ impl DesktopView {
     pub fn wait_for_ssh(&mut self, reason: &str, cx: &mut Context<Self>) {
         self.close();
         self.waiting_for_ssh = true;
+        self.waiting_for_vault = false;
         self.status = Status::Disconnected(reason.into());
+        cx.emit(DesktopViewEvent::Changed);
+        cx.notify();
+    }
+
+    /// Show that the desktop waits for the Vault, whose unlock popover is open: not
+    /// connecting yet, and not failed either.
+    pub fn wait_for_vault(&mut self, cx: &mut Context<Self>) {
+        self.close();
+        self.waiting_for_ssh = false;
+        self.waiting_for_vault = true;
+        self.status = Status::Disconnected(crate::session::WAITING_FOR_VAULT.into());
         cx.emit(DesktopViewEvent::Changed);
         cx.notify();
     }
@@ -370,6 +387,7 @@ impl DesktopView {
     pub fn end(&mut self, reason: &str, cx: &mut Context<Self>) {
         self.close();
         self.waiting_for_ssh = false;
+        self.waiting_for_vault = false;
         self.status = Status::Disconnected(reason.into());
         cx.emit(DesktopViewEvent::Changed);
         cx.notify();
@@ -1202,6 +1220,14 @@ impl DesktopView {
                     .child(spinner("rd-connecting", 16., p.brand))
                     .child(text(format!("Remote desktop ({protocol}) · {}", self.target)))
                     .into_any_element(),
+                vec![],
+            )),
+            // No actions: the unlock popover beside it has them, and either answer ends this.
+            Status::Disconnected(_) if self.waiting_for_vault => Some(card(
+                "Waiting for the vault".into(),
+                text(format!(
+                    "{host}'s password is saved in your vault. Unlock it to connect, or go on without it and type the password."
+                )),
                 vec![],
             )),
             Status::Disconnected(reason) if self.waiting_for_ssh => Some(card(

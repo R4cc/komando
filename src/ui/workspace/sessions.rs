@@ -307,9 +307,13 @@ impl<P> Entry<P> {
     /// ending after it connected, or being stopped by the user: closed, or a sign-in question
     /// (the Vault's password, the Host's) closed unanswered.
     pub fn failed(&self) -> bool {
-        // A Serial Session waiting for its cable hasn't failed: it connects once it is in.
+        // A Serial Session waiting for its cable hasn't failed: it connects once it is in. Nor
+        // has a desktop waiting for the Vault.
         matches!(&self.status, Status::Disconnected(reason)
-            if !self.reached && !self.status.ended_by_user() && reason != crate::session::serial::NOT_PLUGGED_IN)
+            if !self.reached
+                && !self.status.ended_by_user()
+                && reason != crate::session::serial::NOT_PLUGGED_IN
+                && reason != crate::session::WAITING_FOR_VAULT)
     }
 }
 
@@ -1534,6 +1538,14 @@ mod tests {
         let canceled = format!("Couldn't sign in to web01: {}", crate::session::SIGN_IN_CANCELED);
         sessions.set_status(id, Status::Disconnected(canceled));
         assert!(!failed(&sessions), "a sign-in question closed unanswered");
+    }
+
+    #[test]
+    fn a_desktop_waiting_for_the_vault_has_not_failed() {
+        let mut sessions = Sessions::default();
+        let id = open(&mut sessions, &host("web01"), rdp("web01"));
+        sessions.set_status(id, Status::Disconnected(crate::session::WAITING_FOR_VAULT.into()));
+        assert!(!sessions.get(id).unwrap().failed());
     }
 
     #[test]

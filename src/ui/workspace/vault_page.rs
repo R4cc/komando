@@ -641,6 +641,26 @@ mod tests {
         }
     }
 
+    /// A Host clicked while the Vault is locked has no Session yet, but its row is the one
+    /// selected until something else is shown.
+    #[test]
+    fn a_host_waiting_for_the_vault_stands_selected() {
+        with_a_vault(|this, _, _, _| {
+            let web = ItemKey::Host { project: "p".into(), host: "web01".into() };
+            let db = ItemKey::Host { project: "p".into(), host: "db01".into() };
+            let open = |host: &str, shown| Pending::Open { project_id: "p".into(), host_id: host.into(), protocol: Protocol::Ssh, shown };
+            this.pending.push(open("web01", this.sessions.active()));
+            assert!(this.item_state(&web).active);
+            assert!(!this.item_state(&db).active);
+            // The last one clicked.
+            this.pending.push(open("db01", this.sessions.active()));
+            assert!(!this.item_state(&web).active && this.item_state(&db).active);
+            // Something else was shown since it was clicked.
+            this.pending.push(open("web01", Some(999)));
+            assert!(!this.item_state(&web).active && !this.item_state(&db).active);
+        });
+    }
+
     #[test]
     fn mistakes_are_caught_before_the_vault_is_touched() {
         with_a_vault(|this, _, window, cx| {

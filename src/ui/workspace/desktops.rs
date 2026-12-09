@@ -146,6 +146,8 @@ impl Workspace {
             if !self.pending.iter().any(|job| matches!(job, Pending::Desktop { session } if *session == id)) {
                 self.pending.push(Pending::Desktop { session: id });
             }
+            // Not "Connecting…": nothing connects until the vault is unlocked or skipped.
+            view.update(cx, |v, cx| v.wait_for_vault(cx));
             // Opening the desktop says why, so the popover doesn't.
             self.show_unlock("", window, cx);
             return;

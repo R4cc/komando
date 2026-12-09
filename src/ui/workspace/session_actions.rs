@@ -99,7 +99,7 @@ impl Workspace {
         }
         // Clicked again while it waits for the Vault: it opens once, not twice.
         let waiting = self.pending.iter().any(|job| {
-            matches!(job, Pending::Open { project_id: p, host_id: h, protocol: waits } if p == project_id && h == host_id && *waits == protocol)
+            matches!(job, Pending::Open { project_id: p, host_id: h, protocol: waits, .. } if p == project_id && h == host_id && *waits == protocol)
         });
         if !another && waiting {
             self.show_unlock("", window, cx);
@@ -333,7 +333,8 @@ impl Workspace {
 
     fn open_ssh(&mut self, project_id: &str, host_id: &str, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
         if self.host_needs_unlock(project_id, host_id, protocol) {
-            self.pending.push(Pending::Open { project_id: project_id.into(), host_id: host_id.into(), protocol });
+            let shown = self.sessions.active();
+            self.pending.push(Pending::Open { project_id: project_id.into(), host_id: host_id.into(), protocol, shown });
             // Opening the host says why, so the popover doesn't.
             self.show_unlock("", window, cx);
             return;

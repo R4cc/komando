@@ -84,6 +84,9 @@ pub enum Status {
 
 /// The [`Status::Disconnected`] reason when the user ended the Session themselves.
 pub const CLOSED_BY_USER: &str = "Session closed.";
+/// Why a Remote Desktop isn't connecting yet: its saved password is in the locked Vault, and
+/// the user hasn't unlocked it or gone on without it. Nothing has failed.
+pub const WAITING_FOR_VAULT: &str = "Waiting for the vault.";
 
 /// How a [`Status::Disconnected`] reason ends when the user closed a sign-in question (user
 /// name, password, key passphrase) instead of answering it.

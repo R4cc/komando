@@ -465,7 +465,9 @@ enum ConfirmAction {
 enum Pending {
     /// Open a Host's terminal (`Protocol::Ssh`), its files (`Protocol::Sftp`) or its FTP
     /// Session (`Protocol::Ftp`).
-    Open { project_id: String, host_id: String, protocol: Protocol },
+    /// `shown`: the Session shown when it was asked for. While that one still is, the Host's
+    /// row stands selected (see `Workspace::waiting_to_open`).
+    Open { project_id: String, host_id: String, protocol: Protocol, shown: Option<usize> },
     /// Reconnect a dropped SSH Session that signs in with a saved Credential.
     Reconnect { session: usize },
     /// Connect a Remote Desktop Session whose password is in the Vault.

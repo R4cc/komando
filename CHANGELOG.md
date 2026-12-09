@@ -28,6 +28,11 @@ All notable changes to Komando are listed here. The format follows
   results, the Transfers filter, search options and the **Presenting** button.
   Keyboard focus shows on white and red buttons in dark mode. Progress bars show an empty track,
   and a folder you drag files over gets an outline.
+- Spinners no longer show stray specks that turn with them.
+- A host clicked while the vault is locked is selected in the sidebar while Komando asks for
+  the master password.
+- A remote desktop whose password is in the locked vault says it is waiting for the vault,
+  instead of seeming to connect until the vault is unlocked or skipped.
 
 ### Removed
 
