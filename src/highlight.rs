@@ -311,10 +311,18 @@ pub struct Style {
     pub bold: bool,
 }
 
+/// Bytes `start..end` of a line, colored by a highlight rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyledSpan {
+    pub start: u32,
+    pub end: u32,
+    pub style: Style,
+}
+
 enum Group {
     Whole,
     Index(usize),
-    Name(String),
+    Missing,
 }
 
 struct Rule {
@@ -394,8 +402,13 @@ impl Highlighter {
             };
             let group = match (kw.is_match_group.unwrap_or(false), kw.match_group.as_deref().map(str::trim)) {
                 (true, Some(g)) if !g.is_empty() => match g.parse::<usize>() {
-                    Ok(i) => Group::Index(i),
-                    Err(_) => Group::Name(g.to_string()),
+                    Ok(i) if i < regex.captures_len() => Group::Index(i),
+                    Ok(_) => Group::Missing,
+                    Err(_) => regex
+                        .capture_names()
+                        .enumerate()
+                        .find_map(|(i, name)| (name == Some(g)).then_some(Group::Index(i)))
+                        .unwrap_or(Group::Missing),
                 },
                 _ => Group::Whole,
             };
@@ -433,10 +446,12 @@ impl Highlighter {
         for index in set.matches(line).iter() {
             let rule = &self.rules[index];
             let mut hit = None;
-            rule.spans(line, |start, end| {
-                if hit.is_none() && (start..end).contains(&at) {
+            rule.spans_until(line, |start, end| {
+                if (start..end).contains(&at) {
                     hit = Some(line[start..end].to_string());
+                    return false;
                 }
+                start <= at
             });
             if let Some(matched) = hit {
                 return rule.source.clone().map(|source| RuleHit { source, matched });
@@ -455,6 +470,12 @@ impl Highlighter {
         self.match_styles(line, |rule| rule.style, &mut out).then_some(out)
     }
 
+    /// Sorted, non-overlapping spans of `line` colored by the rules, with unadjusted rule
+    /// styles, into `out` (reused from line to line). False when no rule colors any byte.
+    pub fn spans_into(&self, line: &str, out: &mut Vec<StyledSpan>) -> bool {
+        self.match_spans(line, |rule| rule.style, out)
+    }
+
     /// Colors adjusted once when rules compile, rather than for every matched character
     /// on every repaint. Rules with their own background retain their original colors.
     pub fn styles_for_background(&self, line: &str, dark: bool) -> Option<Vec<Option<Style>>> {
@@ -468,6 +489,12 @@ impl Highlighter {
         self.match_styles(line, |rule| rule.display[usize::from(dark)], out)
     }
 
+    /// Sorted, non-overlapping spans of `line` with background-adjusted styles, into `out`
+    /// (reused from line to line). False when no rule colors any byte.
+    pub fn spans_for_background_into(&self, line: &str, dark: bool, out: &mut Vec<StyledSpan>) -> bool {
+        self.match_spans(line, |rule| rule.display[usize::from(dark)], out)
+    }
+
     fn match_styles(&self, line: &str, style: impl Fn(&Rule) -> Style, out: &mut Vec<Option<Style>>) -> bool {
         let Some(set) = self.set.as_ref() else { return false };
         let matched = set.matches(line);
@@ -478,41 +505,118 @@ impl Highlighter {
         out.resize(line.len(), None);
         for index in matched.iter() {
             let rule = &self.rules[index];
+            let rule_style = style(rule);
             rule.spans(line, |start, end| {
                 for slot in &mut out[start..end] {
                     if slot.is_none() {
-                        *slot = Some(style(rule));
+                        *slot = Some(rule_style);
                     }
                 }
             });
         }
         true
     }
+
+    fn match_spans(&self, line: &str, style: impl Fn(&Rule) -> Style, out: &mut Vec<StyledSpan>) -> bool {
+        let Some(set) = self.set.as_ref() else { return false };
+        let matched = set.matches(line);
+        if !matched.matched_any() {
+            return false;
+        }
+        out.clear();
+        for index in matched.iter() {
+            let rule = &self.rules[index];
+            let rule_style = style(rule);
+            rule.spans(line, |start, end| add_span(out, start, end, rule_style));
+        }
+        !out.is_empty()
+    }
+}
+
+/// Record `start..end` with `style` into `out` (sorted, non-overlapping, adjacent same-style
+/// spans merged) without overwriting bytes already colored by an earlier rule.
+fn add_span(out: &mut Vec<StyledSpan>, start: usize, end: usize, style: Style) {
+    if start >= end {
+        return;
+    }
+    let (mut s, e) = (start as u32, end as u32);
+    if out.last().is_none_or(|last| last.end <= s) {
+        match out.last_mut() {
+            Some(last) if last.end == s && last.style == style => last.end = e,
+            _ => out.push(StyledSpan { start: s, end: e, style }),
+        }
+        return;
+    }
+    let mut idx = out.partition_point(|span| span.end <= s);
+    while s < e {
+        if idx == out.len() || out[idx].start >= e {
+            insert_span(out, idx, s, e, style);
+            break;
+        }
+        let existing_start = out[idx].start;
+        let existing_end = out[idx].end;
+        if s < existing_start {
+            insert_span(out, idx, s, existing_start, style);
+        }
+        s = existing_end;
+        while idx < out.len() && out[idx].end <= s {
+            idx += 1;
+        }
+    }
+}
+
+fn insert_span(out: &mut Vec<StyledSpan>, idx: usize, start: u32, end: u32, style: Style) {
+    if idx > 0 && out[idx - 1].end == start && out[idx - 1].style == style {
+        out[idx - 1].end = end;
+        if idx < out.len() && out[idx - 1].end == out[idx].start && out[idx - 1].style == out[idx].style {
+            out[idx - 1].end = out[idx].end;
+            out.remove(idx);
+        }
+    } else if idx < out.len() && end == out[idx].start && style == out[idx].style {
+        out[idx].start = start;
+    } else {
+        out.insert(idx, StyledSpan { start, end, style });
+    }
 }
 
 impl Rule {
     /// Each stretch of `line` this rule colors, as byte ranges.
     fn spans(&self, line: &str, mut each: impl FnMut(usize, usize)) {
-        match &self.group {
+        self.spans_until(line, |start, end| {
+            each(start, end);
+            true
+        });
+    }
+
+    /// Like `spans`, stopping early once `each` returns false.
+    fn spans_until(&self, line: &str, mut each: impl FnMut(usize, usize) -> bool) {
+        match self.group {
             Group::Whole => {
                 for m in self.regex.find_iter(line) {
-                    each(m.start(), m.end());
+                    if m.start() < m.end() && !each(m.start(), m.end()) {
+                        break;
+                    }
                 }
             }
             Group::Index(i) => {
-                for caps in self.regex.captures_iter(line) {
-                    if let Some(m) = caps.get(*i) {
-                        each(m.start(), m.end());
+                let mut locs = self.regex.capture_locations();
+                let mut at = 0;
+                while let Some(m) = self.regex.captures_read_at(&mut locs, line, at) {
+                    if let Some((start, end)) = locs.get(i)
+                        && start < end
+                        && !each(start, end)
+                    {
+                        break;
+                    }
+                    if m.end() > m.start() {
+                        at = m.end();
+                    } else {
+                        let Some(ch) = line[m.end()..].chars().next() else { break };
+                        at = m.end() + ch.len_utf8();
                     }
                 }
             }
-            Group::Name(name) => {
-                for caps in self.regex.captures_iter(line) {
-                    if let Some(m) = caps.name(name) {
-                        each(m.start(), m.end());
-                    }
-                }
-            }
+            Group::Missing => {}
         }
     }
 }
@@ -1458,6 +1562,58 @@ mod tests {
                     ..s
                 })).collect::<Vec<_>>());
                 assert_eq!(h.styles_for_background(line, dark), expected, "{line}, dark={dark}");
+            }
+        }
+    }
+
+    #[test]
+    fn spans_match_per_byte_styles_for_overlapping_and_adjacent_rules() {
+        let mut group = kw(r"status=(?P<code>\d+)", "#00ff00");
+        group.is_reg_exp = Some(true);
+        group.is_match_group = Some(true);
+        group.match_group = Some("code".into());
+        let mut missing = kw(r"(abc)", "#123456");
+        missing.is_reg_exp = Some(true);
+        missing.is_match_group = Some(true);
+        missing.match_group = Some("nope".into());
+        let mut empty = kw(r"z*", "#abcdef");
+        empty.is_reg_exp = Some(true);
+        let sets = parse(DEFAULT_SET).unwrap();
+        let extra = [
+            kw("bc", "#ff0000"),
+            kw("ab", "#ff0000"),
+            kw("cd", "#ff0000"),
+            kw("abcdef", "#0000ff"),
+            group,
+            missing,
+            empty,
+        ];
+        let h = Highlighter::new(sets[0].keywords.iter().chain(extra.iter()));
+        let lines = [
+            "abcdef abcdef",
+            "WARNING WARN ERROR status=404 café 日本語",
+            "Active: active (running) health: starting avc:  denied permissive=1",
+            "zzza",
+            "no matches at all here",
+            "",
+        ];
+        let mut spans = Vec::new();
+        for dark in [false, true] {
+            for line in lines {
+                let mut expanded = vec![None; line.len()];
+                let any = h.spans_for_background_into(line, dark, &mut spans);
+                if any {
+                    for w in spans.windows(2) {
+                        assert!(w[0].end <= w[1].start, "overlapping or unsorted: {spans:?}");
+                        assert!(w[0].end < w[1].start || w[0].style != w[1].style, "unmerged adjacent: {spans:?}");
+                    }
+                    for span in &spans {
+                        assert!(span.start < span.end);
+                        expanded[span.start as usize..span.end as usize].fill(Some(span.style));
+                    }
+                }
+                let expected = h.styles_for_background(line, dark).unwrap_or_else(|| vec![None; line.len()]);
+                assert_eq!(expanded, expected, "{line:?}, dark={dark}");
             }
         }
     }

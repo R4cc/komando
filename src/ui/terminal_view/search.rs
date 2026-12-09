@@ -402,7 +402,7 @@ impl TerminalView {
                 break;
             }
             let current = bar.current == Some(i);
-            for (row, bytes) in snapshot.spans(range.clone()) {
+            for (row, bytes) in snapshot.spans_from(bar.matches.starts[i], range.clone()) {
                 if row < first || row > last {
                     continue;
                 }

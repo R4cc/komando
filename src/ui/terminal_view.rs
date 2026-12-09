@@ -330,6 +330,7 @@ pub struct TerminalView {
     pub in_split: bool,
     minimap_state: Rc<crate::ui::minimap::MinimapState>,
     grid_cache: Rc<RefCell<GridCache>>,
+    grid_font: Rc<RefCell<Option<Rc<GridFont>>>>,
     marks: Marks,
     /// Where the last right-click landed, for the menu it opens.
     menu_point: Option<GridPoint>,
@@ -624,6 +625,7 @@ impl TerminalView {
             in_split: false,
             minimap_state: Rc::new(Default::default()),
             grid_cache: Rc::new(RefCell::new(GridCache::default())),
+            grid_font: Rc::new(RefCell::new(None)),
             marks: Marks::default(),
             menu_point: None,
             minimap_right_press: false,
@@ -652,6 +654,7 @@ impl TerminalView {
     /// activation is moved there, and the session's events are handled in it.
     pub fn bind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = Some(window.window_handle());
+        self.grid_font.borrow_mut().take();
         self.proxy.set_window_active(window.is_window_active());
         let focus = self.focus.clone();
         self._window_subscriptions = vec![
@@ -996,6 +999,7 @@ impl Render for TerminalView {
         let cell_cell = self.cell.clone();
         let grid_cache = self.grid_cache.clone();
         let paint_cache = self.grid_cache.clone();
+        let grid_font = self.grid_font.clone();
         let marked = self.marked.clone();
         let prediction = self.predictor.overlay();
         let input_view = cx.entity();
@@ -1009,7 +1013,9 @@ impl Render for TerminalView {
         let pad_right = if beside { 0. } else { PADDING_X };
         let app = cx.global::<Appearance>().app;
         let caps_lock = window.capslock().on;
-        let password_prompt = focused && self.status == Status::Connected && {
+        // Only lock and read the cursor line when Caps Lock is actually on: toggling Caps Lock
+        // triggers a refresh below so the badge still appears immediately on password prompts.
+        let password_prompt = caps_lock && focused && self.status == Status::Connected && {
             let term = self.term.lock();
             !term.mode().contains(TermMode::ALT_SCREEN) && {
                 let row = &term.grid()[term.grid().cursor.point.line];
@@ -1055,7 +1061,14 @@ impl Render for TerminalView {
         let surface = canvas(
             move |bounds, window, cx| crate::perf::time("terminal grid prepaint", || {
                 let text_system = window.text_system().clone();
-                let font = GridFont::new(&text_system, family.clone(), font_size, weights);
+                let font = {
+                    let mut cached = grid_font.borrow_mut();
+                    let reuse = cached.as_ref().is_some_and(|f| f.matches(&family, font_size, weights));
+                    if !reuse {
+                        *cached = Some(Rc::new(GridFont::new(&text_system, family.clone(), font_size, weights)));
+                    }
+                    cached.as_ref().expect("grid font").clone()
+                };
                 let (cell_w, line_h) = (font.cell_w, font.line_h);
                 let cw = f32::from(cell_w);
                 let lh = f32::from(line_h);
@@ -1306,8 +1319,8 @@ impl Render for TerminalView {
         div()
             .id("terminal")
             .on_modifiers_changed(move |event, window, _| {
-                // Ctrl turns the pointer into a hand over a link.
-                if (password_prompt && event.capslock.on != caps_lock) || watch_ctrl {
+                // Ctrl turns the pointer into a hand over a link; Caps Lock toggles the password badge.
+                if event.capslock.on != caps_lock || watch_ctrl {
                     window.refresh();
                 }
             })

@@ -16,13 +16,12 @@
 //! way VS Code's minimap does: its position follows the viewport proportionally.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::Line;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::{self, Colors};
@@ -32,6 +31,7 @@ use gpui::{
     AnyElement, Bounds, Context, Hsla, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Stateful, canvas, div,
     fill, point, prelude::*, px, relative, size,
 };
+use rustc_hash::FxHashMap;
 
 use crate::highlight::{self, Highlighter};
 use crate::search::{self, Matches, Snapshot};
@@ -276,15 +276,21 @@ struct Run {
 /// minimap slow on long logs. With the cache a line is only worked out again when it changes.
 #[derive(Default)]
 struct LineCache {
-    lines: HashMap<u64, Rc<[Run]>>,
+    lines: FxHashMap<u64, Rc<[Run]>>,
     /// The generation before `lines`: kept for one more round so lines still on the minimap
     /// aren't worked out again just because `lines` filled up. Moved back to `lines` when used.
-    old: HashMap<u64, Rc<[Run]>>,
+    old: FxHashMap<u64, Rc<[Run]>>,
     /// What the runs depend on besides the line itself: the Highlight Rules, the Terminal
     /// Colors and the colors programs set (OSC 4). When it changes, everything is worked out
     /// again: a line's hash has its colors as the terminal stores them, not as they show.
     /// The `Arc` itself rather than its address: a freed address can be reused by new rules.
     key: Option<(Arc<Highlighter>, TerminalPalette, Colors)>,
+    /// Reusable scratch buffers shared across `collect` and `finish` to avoid per-repaint churn.
+    lines_buf: Vec<Pending>,
+    cells_buf: Vec<(u16, char, Rgb)>,
+    text_buf: String,
+    spans_buf: Vec<highlight::StyledSpan>,
+    runs_buf: Vec<Run>,
 }
 
 /// Lines kept in a cache generation before it becomes the old one; a few screens' worth.
@@ -308,9 +314,10 @@ impl LineCache {
     }
 }
 
-/// A minimap line as read from the terminal: its runs, or its cells to work them out from
-/// once the terminal is unlocked.
+/// A minimap line as read from the terminal: empty, cached runs, or cells to work out once
+/// the terminal is unlocked.
 enum Pending {
+    Empty,
     Ready(Rc<[Run]>),
     New { hash: u64, cells: std::ops::Range<usize> },
 }
@@ -321,7 +328,7 @@ struct Collected {
     char_w: f32,
     lines: Vec<Pending>,
     /// The cells of the new lines, one after another.
-    cells: Vec<(usize, char, Rgb)>,
+    cells: Vec<(u16, char, Rgb)>,
     slider: Option<Bounds<Pixels>>,
 }
 
@@ -517,11 +524,9 @@ pub fn width_for(width: f32) -> f32 {
 /// cursor), not the blank rows below it.
 fn content_lines<T>(term: &Term<T>) -> usize {
     let grid = term.grid();
-    let cols = grid.columns();
     let mut used = grid.cursor.point.line.0.max(0) as usize + 1;
     for row in (used..grid.screen_lines()).rev() {
-        let line = &grid[Line(row as i32)];
-        if (0..cols).any(|c| line[Column(c)].c != ' ') {
+        if grid[Line(row as i32)][..].iter().any(|cell| cell.c != ' ') {
             used = row + 1;
             break;
         }
@@ -579,7 +584,7 @@ fn match_quads<T>(term: &Term<T>, geometry: &Geometry, bounds: Bounds<Pixels>, m
             break;
         }
         let is_current = *current == Some(i);
-        for (row, bytes) in snapshot.spans(range.clone()) {
+        for (row, bytes) in snapshot.spans_from(matches.starts[i], range.clone()) {
             let Some(abs) = row.checked_sub(*moved).filter(|abs| (start..end).contains(abs)) else { continue };
             let line = Line(abs as i32 - history as i32);
             if !*same[abs - start].get_or_insert_with(|| search::row_equals(&grid[line], snapshot.row_text(row))) {
@@ -692,19 +697,31 @@ fn collect<T>(
     // later. Keep column positions in the cache and compress them only when drawing.
     let char_w = char_width(bounds, cols);
     let end = total.min(start + capacity);
-    let mut lines = Vec::with_capacity(end.saturating_sub(start));
-    let mut cells: Vec<(usize, char, Rgb)> = Vec::new();
+    let mut lines = std::mem::take(&mut cache.lines_buf);
+    lines.clear();
+    lines.reserve(end.saturating_sub(start));
+    let mut cells = std::mem::take(&mut cache.cells_buf);
+    cells.clear();
+    let mut last_fg = (
+        Color::Named(NamedColor::Foreground),
+        palette.resolve(Color::Named(NamedColor::Foreground), colors),
+    );
+    let mut last_bg = (
+        Color::Named(NamedColor::Background),
+        palette.resolve(Color::Named(NamedColor::Background), colors),
+    );
     for abs in start..end {
-        let row = &grid[Line(abs as i32 - history as i32)];
+        let row = &grid[Line(abs as i32 - history as i32)][..];
         // Identify the line by its raw cells: characters, colors as the terminal stores them
         // and the flags that change how they show. Cheap enough for every line at every
         // repaint; the colors are only resolved and the rules only run when it's new.
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for col in 0..cols {
-            let cell = &row[Column(col)];
+        let mut last_content: Option<usize> = None;
+        for (col, cell) in row.iter().enumerate() {
             if cell.c == ' ' && !cell.flags.intersects(Flags::INVERSE) && !has_background(cell.bg) {
                 continue;
             }
+            last_content = Some(col);
             let flags = (cell.flags & (Flags::INVERSE | Flags::HIDDEN | Flags::WIDE_CHAR_SPACER)).bits() as u64;
             let color = |c: Color| match c {
                 Color::Spec(rgb) => (rgb.r as u64) << 16 | (rgb.g as u64) << 8 | rgb.b as u64,
@@ -715,28 +732,45 @@ fn collect<T>(
                 hash = (hash ^ word).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
             }
         }
+        let Some(last_col) = last_content else {
+            lines.push(Pending::Empty);
+            continue;
+        };
         match cache.get(hash) {
             Some(runs) => lines.push(Pending::Ready(runs)),
             None => {
                 let from = cells.len();
-                for col in 0..cols {
-                    let cell = &row[Column(col)];
+                for (col, cell) in row[..=last_col].iter().enumerate() {
                     if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                         continue;
                     }
-                    let mut fg = palette.resolve(cell.fg, colors);
+                    let inverse = cell.flags.contains(Flags::INVERSE);
+                    let colored_bg = !inverse && has_background(cell.bg);
                     let mut ch = if cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
-                    if cell.flags.contains(Flags::INVERSE) {
-                        fg = palette.resolve(cell.bg, colors);
-                    } else if has_background(cell.bg) {
-                        // A colored block, such as apt's progress bar: drawn in its background
-                        // color, spaces and all, as it shows on screen.
-                        fg = palette.resolve(cell.bg, colors);
-                        if ch == ' ' {
+                    let fg = if inverse || colored_bg {
+                        if colored_bg && ch == ' ' {
+                            // A colored block, such as apt's progress bar: drawn in its background
+                            // color, spaces and all, as it shows on screen.
                             ch = BLOCK;
                         }
-                    }
-                    cells.push((col, ch, fg));
+                        if cell.bg == last_bg.0 {
+                            last_bg.1
+                        } else {
+                            let rgb = palette.resolve(cell.bg, colors);
+                            last_bg = (cell.bg, rgb);
+                            rgb
+                        }
+                    } else if ch == ' ' {
+                        // Plain spaces are skipped by `line_runs`, so their color is unused.
+                        palette.foreground
+                    } else if cell.fg == last_fg.0 {
+                        last_fg.1
+                    } else {
+                        let rgb = palette.resolve(cell.fg, colors);
+                        last_fg = (cell.fg, rgb);
+                        rgb
+                    };
+                    cells.push((col as u16, ch, fg));
                 }
                 lines.push(Pending::New { hash, cells: from..cells.len() });
             }
@@ -807,71 +841,145 @@ fn finish(
     highlighter: &Highlighter,
     bounds: Bounds<Pixels>,
 ) -> (Geometry, Quads, Option<Bounds<Pixels>>) {
-    let Collected { geometry, char_w, lines, cells, slider } = collected;
-    let mut rects: Quads = Vec::new();
-    for (i, line) in lines.into_iter().enumerate() {
+    let Collected { geometry, char_w, mut lines, mut cells, slider } = collected;
+    let mut text_buf = std::mem::take(&mut cache.text_buf);
+    let mut spans_buf = std::mem::take(&mut cache.spans_buf);
+    let mut runs_buf = std::mem::take(&mut cache.runs_buf);
+    let plain_alpha = if palette.dark { 0.3 } else { 0.25 };
+    let mut plain_fg = rgb_to_hsla(palette.foreground);
+    plain_fg.a *= plain_alpha;
+    let origin_x = f32::from(bounds.origin.x) + PAD_X;
+    let origin_y = f32::from(bounds.origin.y);
+    let right_limit = f32::from(bounds.right()) - PAD_X;
+    let mut rects: Quads = Vec::with_capacity(lines.len() * 4);
+    for (i, line) in lines.drain(..).enumerate() {
         let runs = match line {
+            Pending::Empty => continue,
             Pending::Ready(runs) => runs,
             Pending::New { hash, cells: range } => {
-                let runs = line_runs(&cells[range], palette, highlighter);
+                let runs = line_runs_into(
+                    &cells[range],
+                    palette,
+                    plain_alpha,
+                    plain_fg,
+                    highlighter,
+                    &mut text_buf,
+                    &mut spans_buf,
+                    &mut runs_buf,
+                );
                 cache.insert(hash, runs.clone());
                 runs
             }
         };
-        let y = f32::from(bounds.origin.y) + i as f32 * LINE_H;
-        // Paint the faint text first, then emphasize matches at their scaled columns.
-        // Leave a gap between rows even in a wall of errors so other levels remain distinct.
-        // Red matches go last so nearby enlarged highlights cannot cover them.
-        for attention in 0..=2 {
-            let emphasized = attention > 0;
-            for run in runs.iter().filter(|run| run.attention == attention) {
-                let x = f32::from(bounds.origin.x) + PAD_X + run.from as f32 * char_w;
-                let natural_width = (run.to - run.from) as f32 * char_w;
-                let width = if emphasized {
-                    natural_width.max(if run.attention == 2 { 8. } else { 6. })
-                } else {
-                    natural_width
-                }.min((f32::from(bounds.right()) - PAD_X - x).max(0.));
-                let height = if emphasized { LINE_H - 0.25 } else { LINE_H - 0.5 };
-                rects.push((
-                    Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
-                    if emphasized { Hsla { a: 1., ..run.color } } else { run.color },
-                ));
+        let y = origin_y + i as f32 * LINE_H;
+        // Runs are already ordered by attention (0, then 1, then 2): faint text first, then
+        // emphasized highlights, with red matches last so nearby enlarged highlights cannot cover them.
+        for run in runs.iter() {
+            let emphasized = run.attention > 0;
+            let x = origin_x + run.from as f32 * char_w;
+            let natural_width = (run.to - run.from) as f32 * char_w;
+            let width = if emphasized {
+                natural_width.max(if run.attention == 2 { 8. } else { 6. })
+            } else {
+                natural_width
             }
+            .min((right_limit - x).max(0.));
+            let height = if emphasized { LINE_H - 0.25 } else { LINE_H - 0.5 };
+            rects.push((
+                Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
+                if emphasized { Hsla { a: 1., ..run.color } } else { run.color },
+            ));
         }
     }
+    cells.clear();
+    cache.lines_buf = lines;
+    cache.cells_buf = cells;
+    cache.text_buf = text_buf;
+    cache.spans_buf = spans_buf;
+    cache.runs_buf = runs_buf;
     (geometry, rects, slider)
 }
 
-/// The colored runs of one line: Highlight Rules applied, plain text faint and colored text
-/// strong, so errors and warnings stand out in the strip.
+#[cfg(test)]
 fn line_runs(cells: &[(usize, char, Rgb)], palette: &TerminalPalette, highlighter: &Highlighter) -> Rc<[Run]> {
+    let cells: Vec<(u16, char, Rgb)> = cells.iter().map(|&(col, ch, fg)| (col as u16, ch, fg)).collect();
     let plain_alpha = if palette.dark { 0.3 } else { 0.25 };
-    let styles = if highlighter.rule_count() > 0 {
-        let text: String = cells.iter().map(|c| c.1).collect();
-        highlighter.styles(&text)
+    let mut plain_fg = rgb_to_hsla(palette.foreground);
+    plain_fg.a *= plain_alpha;
+    line_runs_into(&cells, palette, plain_alpha, plain_fg, highlighter, &mut String::new(), &mut Vec::new(), &mut Vec::new())
+}
+
+/// The colored runs of one line: Highlight Rules applied, plain text faint and colored text
+/// strong, so errors and warnings stand out in the strip. Sorted by `attention` so `finish`
+/// emits paint quads in one pass.
+#[allow(clippy::too_many_arguments)]
+fn line_runs_into(
+    cells: &[(u16, char, Rgb)],
+    palette: &TerminalPalette,
+    plain_alpha: f32,
+    plain_fg: Hsla,
+    highlighter: &Highlighter,
+    text: &mut String,
+    spans_buf: &mut Vec<highlight::StyledSpan>,
+    runs: &mut Vec<Run>,
+) -> Rc<[Run]> {
+    let has_spans = if highlighter.rule_count() > 0 {
+        text.clear();
+        text.reserve(cells.len());
+        for &(_, ch, _) in cells {
+            text.push(ch);
+        }
+        highlighter.spans_into(text, spans_buf)
     } else {
-        None
+        false
     };
-    let mut runs: Vec<Run> = Vec::new();
-    let mut run: Option<(usize, usize, Rgb, u8)> = None;
-    let flush = |run: &mut Option<(usize, usize, Rgb, u8)>, runs: &mut Vec<Run>| {
+    let spans = if has_spans { spans_buf.as_slice() } else { &[] };
+    runs.clear();
+    let mut run: Option<(u16, u16, Rgb, u8)> = None;
+    let mut last_hsla: Option<(Rgb, Hsla)> = None;
+    let mut max_attention = 0u8;
+    let flush = |run: &mut Option<(u16, u16, Rgb, u8)>,
+                 runs: &mut Vec<Run>,
+                 last_hsla: &mut Option<(Rgb, Hsla)>,
+                 max_attention: &mut u8| {
         if let Some((from, to, color, attention)) = run.take() {
-            let mut c = rgb_to_hsla(color);
-            // A theme's ordinary foreground can be tinted without being a highlight.
-            c.a *= if color == palette.foreground || c.s < 0.2 { plain_alpha } else { 0.95 };
-            runs.push(Run { from: from as u16, to: to as u16, color: c, attention });
+            let c = if color == palette.foreground {
+                plain_fg
+            } else if let Some((prev, hsla)) = *last_hsla
+                && prev == color
+            {
+                hsla
+            } else {
+                let mut hsla = rgb_to_hsla(color);
+                // A theme's ordinary foreground can be tinted without being a highlight.
+                hsla.a *= if hsla.s < 0.2 { plain_alpha } else { 0.95 };
+                *last_hsla = Some((color, hsla));
+                hsla
+            };
+            if attention > *max_attention {
+                *max_attention = attention;
+            }
+            runs.push(Run { from, to, color: c, attention });
         }
     };
-    let mut byte = 0;
+    let mut byte = 0usize;
+    let mut span_idx = 0usize;
     // The last rule color seen and what it became: `readable_on` searches for a color, and a
     // match is many characters of one color.
     let mut seen: Option<(highlight::Rgb8, Rgb, u8)> = None;
     for &(col, ch, fg) in cells {
-        let rule = styles.as_ref().and_then(|s| s[byte]);
-        byte += ch.len_utf8();
+        let rule = if !spans.is_empty() {
+            let start_byte = byte;
+            byte += ch.len_utf8();
+            while span_idx < spans.len() && (spans[span_idx].end as usize) <= start_byte {
+                span_idx += 1;
+            }
+            spans.get(span_idx).filter(|s| (s.start as usize) <= start_byte).map(|s| s.style)
+        } else {
+            None
+        };
         if ch.is_whitespace() {
-            flush(&mut run, &mut runs);
+            flush(&mut run, runs, &mut last_hsla, &mut max_attention);
             continue;
         }
         let (color, attention) = match rule.and_then(|r| r.fg) {
@@ -895,13 +1003,16 @@ fn line_runs(cells: &[(usize, char, Rgb)], palette: &TerminalPalette, highlighte
         match &mut run {
             Some((_, to, c, a)) if *c == color && *a == attention && *to == col => *to = col + 1,
             _ => {
-                flush(&mut run, &mut runs);
+                flush(&mut run, runs, &mut last_hsla, &mut max_attention);
                 run = Some((col, col + 1, color, attention));
             }
         }
     }
-    flush(&mut run, &mut runs);
-    runs.into()
+    flush(&mut run, runs, &mut last_hsla, &mut max_attention);
+    if max_attention > 0 {
+        runs.sort_by_key(|r| r.attention);
+    }
+    Rc::from(runs.as_slice())
 }
 
 /// `highlight::readable_on`, remembered: the rules have a handful of colors, and during a flood

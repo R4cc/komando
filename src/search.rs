@@ -164,6 +164,9 @@ impl Snapshot {
 
     fn push_rows<T>(&mut self, term: &Term<T>, from: Line, to: Line) {
         let grid = term.grid();
+        let count = (to.0 - from.0 + 1).max(0) as usize;
+        self.rows.reserve(count);
+        self.text.reserve(count.saturating_mul(grid.columns().min(64)));
         let mut line = from;
         while line <= to {
             let start = self.text.len();
@@ -249,8 +252,29 @@ impl Snapshot {
             return Some(0);
         }
         // Rows only drop off the top of a full Scrollback.
+        let least = self.history.saturating_sub(history);
         let most = if history >= max_history { self.history } else { 0 };
-        (0..=most).find(|&moved| self.history_matches(term, moved))
+        if least > most {
+            return None;
+        }
+        // Fast-reject wrong distances with a single cell check on the newest Scrollback row
+        // before running the multi-row sample check.
+        let newest_row = self.history - 1;
+        let first_char = self.row_text(newest_row).chars().next();
+        for moved in least..most {
+            if let Some(expected) = first_char {
+                let c0 = &grid[Line(newest_row as i32 - moved as i32 - history as i32)][Column(0)];
+                if !c0.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    && shown(c0) != expected
+                {
+                    continue;
+                }
+            }
+            if self.history_matches(term, moved) {
+                return Some(moved);
+            }
+        }
+        self.history_matches(term, most).then_some(most)
     }
 
     /// Whether the copy's Scrollback rows, moved up by `moved`, are in the grid's Scrollback.
@@ -296,7 +320,11 @@ impl Snapshot {
 
     /// The part of each row that `range` covers: (row, byte range within the row).
     pub fn spans(&self, range: Range<usize>) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
-        let first = self.position(range.start).0;
+        self.spans_from(self.position(range.start).0, range)
+    }
+
+    /// Like [`Self::spans`], starting at row `first` when the match's first row is already known.
+    pub fn spans_from(&self, first: usize, range: Range<usize>) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
         self.rows[first..].iter().enumerate().take_while(move |(_, r)| r.start < range.end).filter_map(move |(i, r)| {
             let start = range.start.max(r.start) - r.start;
             let end = range.end.min(r.end) - r.start;
@@ -329,32 +357,67 @@ fn shown(cell: &Cell) -> char {
 
 /// Append a row's text. Returns whether the row wraps into the next.
 fn push_row(row: &Row<Cell>, out: &mut String) -> bool {
-    for (_, cell) in text_cells(row) {
-        out.push(shown(cell));
-        out.extend(cell.zerowidth().into_iter().flatten());
-    }
-    wraps(row)
-}
-
-fn wraps(row: &Row<Cell>) -> bool {
     let len = row.line_length().0;
-    len > 0 && row[Column(len - 1)].flags.contains(Flags::WRAPLINE)
+    if len == 0 {
+        return false;
+    }
+    let cells = &row[..][..len];
+    out.reserve(len);
+    for cell in cells {
+        if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            continue;
+        }
+        out.push(shown(cell));
+        if cell.extra.is_some()
+            && let Some(zw) = cell.zerowidth()
+        {
+            out.extend(zw.iter().copied());
+        }
+    }
+    cells[len - 1].flags.contains(Flags::WRAPLINE)
 }
 
 /// Whether a row of the grid holds `text`, stopping at the first difference.
 pub fn row_equals(row: &Row<Cell>, text: &str) -> bool {
+    let cells = &row[..];
+    if text.is_empty() {
+        let len = row.line_length().0;
+        return cells[..len]
+            .iter()
+            .all(|cell| cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER));
+    }
     let mut rest = text.chars();
-    for (_, cell) in text_cells(row) {
-        if rest.next() != Some(shown(cell)) {
+    let mut col = 0;
+    let mut last_matched = 0;
+    while let Some(expected) = rest.next() {
+        while col < cells.len()
+            && cells[col].flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            col += 1;
+        }
+        let Some(cell) = cells.get(col) else { return false };
+        if shown(cell) != expected {
             return false;
         }
-        for c in cell.zerowidth().into_iter().flatten() {
-            if rest.next() != Some(*c) {
-                return false;
+        if cell.extra.is_some()
+            && let Some(zw) = cell.zerowidth()
+        {
+            for &c in zw {
+                if rest.next() != Some(c) {
+                    return false;
+                }
             }
         }
+        last_matched = col;
+        col += 1;
     }
-    rest.next().is_none()
+    // Check `line_length` only once every character of `text` matched, so wrong guesses in
+    // `Snapshot::shift` reject on column 0 without scanning trailing spaces from the right.
+    let len = row.line_length().0;
+    last_matched < len
+        && cells[col..len]
+            .iter()
+            .all(|cell| cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
 }
 
 /// The columns a byte range of a row's text covers.
@@ -579,5 +642,25 @@ mod tests {
         assert_eq!(matches.ranges.last().unwrap().start, snapshot.text.rfind('x').unwrap());
         assert_eq!(matches.starts.len(), MAX_MATCHES);
         assert_eq!(*matches.starts.last().unwrap(), snapshot.position(snapshot.text.rfind('x').unwrap()).0);
+    }
+
+    #[test]
+    fn row_equals_handles_empty_trailing_spaces_wide_chars_and_combining_marks() {
+        let (mut term, mut p) = term(12, 6, 100);
+        print(&mut term, &mut p, "hello\n\n漢字x\ncafe\u{0301}\nabcdefghijklXY");
+        let grid = term.grid();
+        assert!(row_equals(&grid[Line(0)], "hello"));
+        assert!(!row_equals(&grid[Line(0)], "hello "));
+        assert!(!row_equals(&grid[Line(0)], "hell"));
+        assert!(!row_equals(&grid[Line(0)], "world"));
+        assert!(row_equals(&grid[Line(1)], ""));
+        assert!(!row_equals(&grid[Line(1)], " "));
+        assert!(row_equals(&grid[Line(2)], "漢字x"));
+        assert!(!row_equals(&grid[Line(2)], "漢字"));
+        assert!(!row_equals(&grid[Line(2)], "漢字x "));
+        assert!(row_equals(&grid[Line(3)], "cafe\u{0301}"));
+        assert!(!row_equals(&grid[Line(3)], "cafe"));
+        assert!(row_equals(&grid[Line(4)], "abcdefghijkl"));
+        assert!(row_equals(&grid[Line(5)], "XY"));
     }
 }

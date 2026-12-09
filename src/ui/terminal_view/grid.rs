@@ -7,9 +7,11 @@ use super::*;
 /// One cell copied out of the grid, so text layout runs without holding the terminal lock
 /// (the parser keeps reading output meanwhile).
 pub(super) struct SnapCell {
-    /// Row in the view and column.
+    /// Row in the view (kept in tests to inspect which rows were laid out).
+    #[cfg(test)]
     pub(super) row: i32,
-    col: usize,
+    col: u16,
+    flags: Flags,
     c: char,
     /// Zero-width characters on this cell (combining accents, variation selectors, ZWJ): where
     /// they are in the `Snapshot`'s `extras`.
@@ -17,11 +19,10 @@ pub(super) struct SnapCell {
     fg: Rgb,
     bg: Rgb,
     underline: Option<Rgb>,
-    flags: Flags,
     selected: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct CursorSnap {
     row: i32,
     col: usize,
@@ -56,7 +57,7 @@ impl RowTextMetrics {
 struct RowContext<'a> {
     shaper: &'a dyn Shaper,
     /// Regular, bold, italic, bold italic.
-    fonts: [gpui::Font; 4],
+    fonts: &'a [gpui::Font; 4],
     font_size: Pixels,
     origin: gpui::Point<Pixels>,
     cell_w: Pixels,
@@ -82,24 +83,17 @@ struct RowContext<'a> {
 /// Buffers `layout_row` reuses from row to row, so a frame does not allocate per row.
 #[derive(Default)]
 struct RowScratch {
-    /// The row's text and where each cell starts in it, for highlight rules.
+    /// The row's text, for highlight rules.
     text: String,
-    starts: Vec<usize>,
-    /// The style highlight rules give each byte of `text`.
-    styles: Vec<Option<highlight::Style>>,
+    /// Spans produced by highlight rules on a cache miss, reused across rows.
+    spans: Vec<StyledSpan>,
     /// (first column, end column, color)
     backgrounds: Vec<(usize, usize, Rgb)>,
     selected: Vec<(usize, usize)>,
     prims: Vec<Prim>,
 }
 
-/// Bytes `start..end` of a row's text, colored by a highlight rule.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct StyledSpan {
-    start: u32,
-    end: u32,
-    style: highlight::Style,
-}
+pub(super) use crate::highlight::StyledSpan;
 
 /// Row texts a generation of the highlight cache grows to before it ages (see `Generations`):
 /// a few screens.
@@ -112,7 +106,8 @@ pub(super) const HIGHLIGHT_GENERATION: usize = 512;
 pub(super) struct HighlightCache {
     /// The rules and the background (dark or not) the entries were worked out for.
     key: Option<(ByAddress<highlight::Highlighter>, bool)>,
-    pub(super) rows: Generations<Box<str>, Box<[StyledSpan]>>,
+    /// `None` means no rule matched; `Some` holds the non-empty sorted spans.
+    pub(super) rows: Generations<Box<str>, Option<Rc<[StyledSpan]>>>,
     #[cfg(test)]
     pub(super) scans: usize,
 }
@@ -129,31 +124,39 @@ impl HighlightCache {
     }
 
     /// The colored spans of `text`, from `work_out` if it isn't cached.
+    #[cfg(test)]
     pub(super) fn spans(&mut self, text: &str, work_out: impl FnOnce() -> Box<[StyledSpan]>) -> &[StyledSpan] {
         let Generations { current, previous } = &mut self.rows;
         if !current.contains_key(text) {
             let spans = previous.remove(text).unwrap_or_else(|| {
-                #[cfg(test)]
-                { self.scans += 1; }
-                work_out()
+                self.scans += 1;
+                let spans = work_out();
+                (!spans.is_empty()).then(|| Rc::from(spans.as_ref()))
             });
             current.insert(text.into(), spans);
         }
-        &current[text]
+        current[text].as_deref().unwrap_or(&[])
     }
-}
 
-/// Per-byte styles (see `Highlighter::styles_for_background_into`) as spans.
-fn styled_spans(styles: &[Option<highlight::Style>]) -> Box<[StyledSpan]> {
-    let mut spans: Vec<StyledSpan> = Vec::new();
-    for (i, style) in styles.iter().enumerate() {
-        let Some(style) = *style else { continue };
-        match spans.last_mut() {
-            Some(span) if span.end as usize == i && span.style == style => span.end += 1,
-            _ => spans.push(StyledSpan { start: i as u32, end: i as u32 + 1, style }),
+    /// Single-lookup cached spans for `text`, running `work_out` into `buf` only on a miss.
+    fn spans_for(
+        &mut self,
+        text: &str,
+        buf: &mut Vec<StyledSpan>,
+        work_out: impl FnOnce(&mut Vec<StyledSpan>) -> bool,
+    ) -> Option<Rc<[StyledSpan]>> {
+        let Generations { current, previous } = &mut self.rows;
+        if let Some(spans) = current.get(text) {
+            return spans.clone();
         }
+        let spans = previous.remove(text).unwrap_or_else(|| {
+            #[cfg(test)]
+            { self.scans += 1; }
+            work_out(buf).then(|| Rc::from(buf.as_slice()))
+        });
+        current.insert(text.into(), spans.clone());
+        spans
     }
-    spans.into()
 }
 
 #[derive(Debug, PartialEq)]
@@ -270,41 +273,35 @@ fn layout_row(
     let cell_width = |cell: &SnapCell| if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
     let extra = |cell: &SnapCell| &extras[cell.extra.start as usize..cell.extra.end as usize];
 
-    let RowScratch { text, starts, styles, backgrounds, selected, prims } = scratch;
+    let RowScratch { text, spans: scratch_spans, backgrounds, selected, prims } = scratch;
     backgrounds.clear();
     selected.clear();
     // Highlight rules match on the row's text; build it only when there are rules. What the
     // user typed is left as the shell shows it.
-    let styles = ctx
+    let cached_spans = ctx
         .highlighter
         .filter(|_| input != Some(InputRow::All))
-        .is_some_and(|h| {
+        .and_then(|h| {
             text.clear();
-            starts.clear();
+            text.reserve(cells.len());
             for cell in cells {
-                starts.push(text.len());
                 text.push(cell.c);
-                text.extend(extra(cell).iter());
+                if !cell.extra.is_empty() {
+                    text.extend(extra(cell).iter());
+                }
             }
             // On a command line, rules see only the prompt, so the command can't color it.
             let end = match input {
                 Some(InputRow::AfterPrompt) => crate::marks::prompt_end(text).unwrap_or(text.len()),
                 _ => text.len(),
             };
-            let spans = highlights.spans(&text[..end], || {
-                if h.styles_for_background_into(&text[..end], ctx.dark, styles) { styled_spans(styles) } else { Box::default() }
-            });
-            if spans.is_empty() {
-                return false;
-            }
-            styles.clear();
-            styles.resize(text.len(), None);
-            for span in spans {
-                styles[span.start as usize..span.end as usize].fill(Some(span.style));
-            }
-            true
-        })
-        .then_some(&*styles);
+            highlights.spans_for(&text[..end], scratch_spans, |buf| {
+                h.spans_for_background_into(&text[..end], ctx.dark, buf)
+            })
+        });
+    let spans = cached_spans.as_deref().unwrap_or(&[]);
+    let mut span_idx = 0usize;
+    let mut byte = 0usize;
 
     let cursor_here = ctx.cursor.filter(|k| k.row == row);
     let block_cursor = ctx.focused && cursor_here.is_some_and(|k| k.shape == CursorShape::Block);
@@ -313,10 +310,26 @@ fn layout_row(
     // The last foreground converted: neighboring cells nearly always share it, and the
     // conversion to HSL is float work for every cell of every row laid out.
     let mut last_fg: Option<(Rgb, Hsla)> = None;
-    for (i, cell) in cells.iter().enumerate() {
+    for cell in cells {
+        let col = cell.col as usize;
+        let rule = if !spans.is_empty() {
+            let start_byte = byte;
+            byte += cell.c.len_utf8();
+            if !cell.extra.is_empty() {
+                for &ch in extra(cell) {
+                    byte += ch.len_utf8();
+                }
+            }
+            while span_idx < spans.len() && (spans[span_idx].end as usize) <= start_byte {
+                span_idx += 1;
+            }
+            spans.get(span_idx).filter(|s| (s.start as usize) <= start_byte).map(|s| s.style)
+        } else {
+            None
+        };
         let (mut fg, mut bg) = (cell.fg, cell.bg);
         let mut bold = cell.flags.contains(Flags::BOLD);
-        if let Some(rule) = styles.and_then(|s| s[starts[i]]) {
+        if let Some(rule) = rule {
             if let Some(c) = rule.fg {
                 fg = Rgb { r: c.r, g: c.g, b: c.b };
             }
@@ -326,24 +339,29 @@ fn layout_row(
             bold |= rule.bold;
         }
         if cell.selected { fg = ctx.selection_foreground; }
-        let in_current_match = current_match.is_some_and(|cols| cols.contains(&cell.col));
+        let in_current_match = current_match.is_some_and(|cols| cols.contains(&col));
         if in_current_match { fg = ctx.match_foreground; }
         let width = cell_width(cell);
-        if block_cursor && cursor_here.is_some_and(|k| k.col == cell.col) {
+        if block_cursor && cursor_here.is_some_and(|k| k.col == col) {
             fg = bg;
             bg = cursor_here.map_or(bg, |k| k.color);
         }
         if bg != ctx.default_bg {
             match backgrounds.last_mut() {
-                Some((_, end, color)) if *end == cell.col && *color == bg => *end += width,
-                _ => backgrounds.push((cell.col, cell.col + width, bg)),
+                Some((_, end, color)) if *end == col && *color == bg => *end += width,
+                _ => backgrounds.push((col, col + width, bg)),
             }
         }
         if cell.selected {
             match selected.last_mut() {
-                Some((_, end)) if *end == cell.col => *end += width,
-                _ => selected.push((cell.col, cell.col + width)),
+                Some((_, end)) if *end == col => *end += width,
+                _ => selected.push((col, col + width)),
             }
+        }
+
+        let has_deco = cell.flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
+        if cell.c == ' ' && cell.extra.is_empty() && !has_deco {
+            continue;
         }
 
         let mut color = match last_fg {
@@ -358,7 +376,7 @@ fn layout_row(
             color.a *= 0.66;
         }
 
-        let x = col_x(cell.col);
+        let x = col_x(col);
         let mut drawn = false;
         if matches!(cell.c, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0b3}') {
             let geometry = box_drawing::Cell {
@@ -384,25 +402,27 @@ fn layout_row(
             }
         }
 
-        let underline = if cell.flags.contains(Flags::UNDERCURL) {
-            Some(DecorationKind::Curly)
-        } else if cell.flags.contains(Flags::DOUBLE_UNDERLINE) {
-            Some(DecorationKind::Double)
-        } else if cell.flags.intersects(Flags::ALL_UNDERLINES) {
-            Some(DecorationKind::Underline)
-        } else {
-            None
-        };
-        let strike = cell.flags.contains(Flags::STRIKEOUT).then_some(DecorationKind::Strike);
-        for (kind, color) in [
-            (underline, cell.underline.map_or(color, rgb_to_hsla)),
-            (strike, color),
-        ] {
-            let Some(kind) = kind else { continue };
-            let (x0, x1) = (x, col_x(cell.col + width));
-            match frame.decorations.last_mut() {
-                Some(d) if d.kind == kind && d.color == color && d.y == y && d.x1 == x0 => d.x1 = x1,
-                _ => frame.decorations.push(Decoration { kind, x0, x1, y, color }),
+        if has_deco {
+            let underline = if cell.flags.contains(Flags::UNDERCURL) {
+                Some(DecorationKind::Curly)
+            } else if cell.flags.contains(Flags::DOUBLE_UNDERLINE) {
+                Some(DecorationKind::Double)
+            } else if cell.flags.intersects(Flags::ALL_UNDERLINES) {
+                Some(DecorationKind::Underline)
+            } else {
+                None
+            };
+            let strike = cell.flags.contains(Flags::STRIKEOUT).then_some(DecorationKind::Strike);
+            for (kind, color) in [
+                (underline, cell.underline.map_or(color, rgb_to_hsla)),
+                (strike, color),
+            ] {
+                let Some(kind) = kind else { continue };
+                let (x0, x1) = (x, col_x(col + width));
+                match frame.decorations.last_mut() {
+                    Some(d) if d.kind == kind && d.color == color && d.y == y && d.x1 == x0 => d.x1 = x1,
+                    _ => frame.decorations.push(Decoration { kind, x0, x1, y, color }),
+                }
             }
         }
     }
@@ -442,8 +462,8 @@ pub(super) struct Snapshot {
     pub(super) cells: Vec<SnapCell>,
     /// The zero-width characters of all cells (see `SnapCell::extra`).
     extras: Vec<char>,
-    /// The rows copied that are part of a command line, by row of the view.
-    input: Vec<(i32, InputRow)>,
+    /// Each copied row's view row, range in `cells`, and whether it is part of a command line.
+    rows: Vec<(i32, Range<usize>, Option<InputRow>)>,
 }
 
 /// How much of a row is a command the user typed, which highlight rules leave alone: the
@@ -464,46 +484,77 @@ impl Snapshot {
         term: &Term<T>,
         content: &alacritty_terminal::term::RenderableContent,
         palette: &crate::theme::TerminalPalette,
+        need_input: bool,
         rows: impl IntoIterator<Item = usize>,
     ) {
         let grid = term.grid();
         let colors = content.colors;
         let offset = view_offset(term) as i32;
         let selection = content.selection;
-        let typing = typing_start(term);
+        let typing = need_input.then(|| typing_start(term)).flatten();
+        let cols = grid.columns();
+        let mut last_fg = (
+            Color::Named(NamedColor::Foreground),
+            palette.resolve(Color::Named(NamedColor::Foreground), colors),
+        );
+        let mut last_bg = (
+            Color::Named(NamedColor::Background),
+            palette.resolve(Color::Named(NamedColor::Background), colors),
+        );
         for row in rows {
             let line = Line(row as i32 - offset);
-            if let Some(input) = input_row(term, line, typing) {
-                self.input.push((row as i32, input));
-            }
-            let cells = &grid[line];
-            for col in 0..grid.columns() {
-                let cell = &cells[Column(col)];
+            let input = need_input.then(|| input_row(term, line, typing)).flatten();
+            let row_selection = selection.filter(|s| line >= s.start.line && line <= s.end.line);
+            let start = self.cells.len();
+            let cells = &grid[line][..];
+            self.cells.reserve(cols);
+            for (col, cell) in cells.iter().enumerate() {
                 if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                     continue;
                 }
-                let mut fg = palette.resolve(cell.fg, colors);
-                let mut bg = palette.resolve(cell.bg, colors);
+                let mut fg = if cell.fg == last_fg.0 {
+                    last_fg.1
+                } else {
+                    let rgb = palette.resolve(cell.fg, colors);
+                    last_fg = (cell.fg, rgb);
+                    rgb
+                };
+                let mut bg = if cell.bg == last_bg.0 {
+                    last_bg.1
+                } else {
+                    let rgb = palette.resolve(cell.bg, colors);
+                    last_bg = (cell.bg, rgb);
+                    rgb
+                };
                 if cell.flags.contains(Flags::INVERSE) {
                     std::mem::swap(&mut fg, &mut bg);
                 }
                 let hidden = cell.flags.contains(Flags::HIDDEN);
                 let extra_start = self.extras.len() as u32;
-                if let Some(extra) = cell.zerowidth().filter(|_| !hidden) {
-                    self.extras.extend_from_slice(extra);
-                }
+                let underline = if cell.extra.is_some() {
+                    if !hidden
+                        && let Some(extra) = cell.zerowidth()
+                    {
+                        self.extras.extend_from_slice(extra);
+                    }
+                    cell.underline_color().map(|c| palette.resolve(c, colors))
+                } else {
+                    None
+                };
                 self.cells.push(SnapCell {
+                    #[cfg(test)]
                     row: row as i32,
-                    col,
+                    col: col as u16,
+                    flags: cell.flags,
                     c: if hidden || cell.c == '\t' { ' ' } else { cell.c },
                     extra: extra_start..self.extras.len() as u32,
                     fg,
                     bg,
-                    underline: cell.underline_color().map(|c| palette.resolve(c, colors)),
-                    flags: cell.flags,
-                    selected: selection.is_some_and(|s| s.contains(GridPoint::new(line, Column(col)))),
+                    underline,
+                    selected: row_selection.is_some_and(|s| s.contains(GridPoint::new(line, Column(col)))),
                 });
             }
+            self.rows.push((row as i32, start..self.cells.len(), input));
         }
     }
 
@@ -518,14 +569,16 @@ impl Snapshot {
         palette: &crate::theme::TerminalPalette,
         colors: &alacritty_terminal::term::color::Colors,
     ) {
+        let Some((_, range, _)) = self.rows.iter().find(|(r, _, _)| *r == row) else { return };
         let mut fg = palette.resolve(pen.fg, colors);
         let mut bg = palette.resolve(pen.bg, colors);
         if pen.flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
         let flags = (pen.flags & (Flags::BOLD | Flags::ITALIC)) | Flags::DIM;
-        for cell in self.cells.iter_mut().filter(|cell| cell.row == row) {
-            let Some(&(_, c)) = prediction.cells.iter().find(|(col, _)| *col == cell.col) else { continue };
+        for cell in &mut self.cells[range.clone()] {
+            let col = cell.col as usize;
+            let Some(&(_, c)) = prediction.cells.iter().find(|(c, _)| *c == col) else { continue };
             if cell.c == c {
                 continue;
             }
@@ -541,11 +594,7 @@ impl Snapshot {
     fn clear(&mut self) {
         self.cells.clear();
         self.extras.clear();
-        self.input.clear();
-    }
-
-    fn input(&self, row: i32) -> Option<InputRow> {
-        self.input.iter().find(|(r, _)| *r == row).map(|&(_, input)| input)
+        self.rows.clear();
     }
 }
 
@@ -555,11 +604,7 @@ fn typing_start<T>(term: &Term<T>) -> Option<Line> {
     let cursor = grid.cursor.point.line;
     (!term.mode().contains(TermMode::ALT_SCREEN) && cursor <= grid.bottommost_line())
         .then(|| crate::marks::logical_start(term, cursor))
-        .filter(|&start| {
-            let row = &grid[start];
-            let text: String = (0..grid.columns()).map(|col| row[Column(col)].c).collect();
-            crate::marks::prompt_end(&text).is_some()
-        })
+        .filter(|&start| crate::marks::row_has_prompt(&grid[start]))
 }
 
 /// Whether row `line` is part of a command line (see `InputRow`): the one being typed, which
@@ -613,35 +658,75 @@ pub(super) fn link_at<T>(term: &Term<T>, at: GridPoint) -> Option<TermLink> {
     while last < grid.bottommost_line() && last.0 - at.line.0 < LINK_ROWS && wraps(last) {
         last = Line(last.0 + 1);
     }
-    // The line's text, and where each cell's character starts in it.
-    let mut text = String::new();
-    let mut cells: Vec<(usize, Line, usize, usize)> = vec![];
+    // Every openable scheme contains "://": skip building strings and column maps when the
+    // wrapped line has no ":/" anywhere (99% of mouse moves over plain output and timestamps).
+    let mut prev_colon = false;
+    let mut has_scheme = false;
+    'scan: for line in first.0..=last.0 {
+        for cell in &grid[Line(line)][..] {
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let hidden = cell.flags.contains(Flags::HIDDEN);
+            let c = if hidden || cell.c == '\t' { ' ' } else { cell.c };
+            if prev_colon && c == '/' {
+                has_scheme = true;
+                break 'scan;
+            }
+            prev_colon = c == ':' && (hidden || cell.zerowidth().is_none_or(<[char]>::is_empty));
+        }
+    }
+    if !has_scheme {
+        return None;
+    }
+    // The line's text; only map back to cell spans if a link actually covers the pointer.
+    let mut text = String::with_capacity((last.0 - first.0 + 1) as usize * cols);
     let mut byte = None;
     for line in first.0..=last.0 {
         let line = Line(line);
-        for col in 0..cols {
-            let cell = &grid[line][Column(col)];
+        for (col, cell) in grid[line][..].iter().enumerate() {
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
             if line == at.line && col <= at.column.0 {
                 byte = Some(text.len());
             }
-            let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-            cells.push((text.len(), line, col, width));
             let hidden = cell.flags.contains(Flags::HIDDEN);
             text.push(if hidden || cell.c == '\t' { ' ' } else { cell.c });
-            if let Some(extra) = cell.zerowidth().filter(|_| !hidden) {
+            if !hidden
+                && let Some(extra) = cell.zerowidth()
+            {
                 text.extend(extra.iter());
             }
         }
     }
     let range = crate::links::link_at(&text, byte?)?;
     let mut spans: Vec<(Line, Range<usize>)> = vec![];
-    for &(_, line, col, width) in cells.iter().filter(|(b, ..)| range.contains(b)) {
-        match spans.last_mut() {
-            Some((l, cols)) if *l == line => cols.end = col + width,
-            _ => spans.push((line, col..col + width)),
+    let mut pos = 0usize;
+    'spans: for line in first.0..=last.0 {
+        let line = Line(line);
+        for (col, cell) in grid[line][..].iter().enumerate() {
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            if pos >= range.end {
+                break 'spans;
+            }
+            if pos >= range.start {
+                let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+                match spans.last_mut() {
+                    Some((l, cols)) if *l == line => cols.end = col + width,
+                    _ => spans.push((line, col..col + width)),
+                }
+            }
+            let hidden = cell.flags.contains(Flags::HIDDEN);
+            let c = if hidden || cell.c == '\t' { ' ' } else { cell.c };
+            pos += c.len_utf8();
+            if !hidden
+                && let Some(extra) = cell.zerowidth()
+            {
+                pos += extra.iter().map(|c| c.len_utf8()).sum::<usize>();
+            }
         }
     }
     Some(TermLink { url: text[range].to_string(), spans })
@@ -738,6 +823,10 @@ impl GridFont {
         Self::with_metrics(regular, weights[1], size, cell_w, line_h, metrics)
     }
 
+    pub(super) fn matches(&self, family: &SharedString, size: Pixels, weights: [FontWeight; 2]) -> bool {
+        self.family == *family && self.size == size && [self.fonts[0].weight, self.fonts[1].weight] == weights
+    }
+
     pub(super) fn with_metrics(regular: gpui::Font, bold_weight: FontWeight, size: Pixels, cell_w: Pixels, line_h: Pixels, metrics: RowTextMetrics) -> Self {
         let bold = |mut f: gpui::Font| {
             f.weight = bold_weight;
@@ -790,9 +879,9 @@ pub(super) struct GridCache {
     pub(super) rows: Vec<RowPaint>,
     /// What `rows` were laid out with, besides the cells (`None` until the first frame).
     looked: Option<LaidOutWith>,
-    /// The selection and the row of the cursor that `rows` show.
+    /// The selection and cursor (with focus) that `rows` show.
     selection: Option<SelectionRange>,
-    cursor_row: Option<usize>,
+    cursor: Option<(Option<CursorSnap>, bool)>,
     /// The current search match that `rows` show.
     current_match: Vec<(i32, Range<usize>)>,
     /// The typing ahead of the echo that `rows` show.
@@ -823,6 +912,37 @@ struct LaidOutWith {
     offset: usize,
 }
 
+impl LaidOutWith {
+    #[allow(clippy::too_many_arguments)]
+    fn matches(
+        &self,
+        font: &GridFont,
+        look: &GridLook,
+        highlight: Option<&Arc<highlight::Highlighter>>,
+        columns: usize,
+        lines: usize,
+        offset: usize,
+    ) -> bool {
+        self.family == font.family
+            && self.font_size == font.size
+            && self.weights == [font.fonts[0].weight, font.fonts[1].weight]
+            && self.cell_w == font.cell_w
+            && self.line_h == font.line_h
+            && self.origin == look.origin
+            && self.scale == look.scale
+            && self.palette == *look.palette
+            && self.match_foreground == look.match_foreground
+            && match (&self.highlighter, highlight) {
+                (Some(a), Some(b)) => Arc::ptr_eq(&a.0, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.columns == columns
+            && self.lines == lines
+            && self.offset == offset
+    }
+}
+
 /// An `Arc` compared by what it points to, not by value.
 struct ByAddress<T>(Arc<T>);
 
@@ -838,8 +958,19 @@ impl<T> PartialEq for ByAddress<T> {
 /// This is the only reader of the terminal's damage, and resets it: the rows of a `GridCache`
 /// are only right if nothing else does.
 pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLook, cache: &mut GridCache) {
-    let GridCache { glyphs, highlights, snapshot, scratch, rows, looked, selection, cursor_row, current_match, prediction, dirty } =
-        cache;
+    let GridCache {
+        glyphs,
+        highlights,
+        snapshot,
+        scratch,
+        rows,
+        looked,
+        selection,
+        cursor: last_cursor,
+        current_match,
+        prediction,
+        dirty,
+    } = cache;
     let font = look.font;
     snapshot.clear();
     let (cursor, highlight) = {
@@ -867,24 +998,24 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         // Highlight rules color plain output; full-screen programs (vim, htop) only when asked.
         let full_screen_ok = look.highlighter.full_screen || !content.mode.contains(TermMode::ALT_SCREEN);
         let highlight = (full_screen_ok && look.highlighter.rule_count() > 0)
-            .then(|| look.highlighter.clone());
-        let now = LaidOutWith {
-            family: font.family.clone(),
-            font_size: font.size,
-            weights: [font.fonts[0].weight, font.fonts[1].weight],
-            cell_w: font.cell_w,
-            line_h: font.line_h,
-            origin: look.origin,
-            scale: look.scale,
-            palette: look.palette.clone(),
-            match_foreground: look.match_foreground,
-            highlighter: highlight.clone().map(ByAddress),
-            columns: term.columns(),
-            lines,
-            offset,
-        };
-        if looked.as_ref() != Some(&now) {
-            *looked = Some(now);
+            .then_some(look.highlighter);
+        let columns = term.columns();
+        if !looked.as_ref().is_some_and(|l| l.matches(font, look, highlight, columns, lines, offset)) {
+            *looked = Some(LaidOutWith {
+                family: font.family.clone(),
+                font_size: font.size,
+                weights: [font.fonts[0].weight, font.fonts[1].weight],
+                cell_w: font.cell_w,
+                line_h: font.line_h,
+                origin: look.origin,
+                scale: look.scale,
+                palette: look.palette.clone(),
+                match_foreground: look.match_foreground,
+                highlighter: highlight.cloned().map(ByAddress),
+                columns,
+                lines,
+                offset,
+            });
             all = true;
         }
         // The row typing is predicted on, as a row of the view.
@@ -898,6 +1029,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         {
             *k = CursorSnap { row, col: p.cursor, wide: false, ..*k };
         }
+        let cursor_state = (cursor, look.focused);
         if all {
             dirty.fill(true);
         } else {
@@ -925,15 +1057,19 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
                     dirty[row as usize] = true;
                 }
             }
-            // Nor is the cursor's look (shape, color, focus): the row it was drawn on, and its row.
-            for row in [*cursor_row, cursor.map(|k| k.row as usize)].into_iter().flatten() {
-                if let Some(row) = dirty.get_mut(row) {
-                    *row = true;
+            // Nor is the cursor's look (shape, color, focus): only re-layout when it changed.
+            if *last_cursor != Some(cursor_state) {
+                let prev_row = last_cursor.and_then(|(k, _)| k.map(|k| k.row as usize));
+                let next_row = cursor.map(|k| k.row as usize);
+                for row in [prev_row, next_row].into_iter().flatten() {
+                    if let Some(row) = dirty.get_mut(row) {
+                        *row = true;
+                    }
                 }
             }
         }
         *selection = content.selection;
-        *cursor_row = cursor.map(|k| k.row as usize);
+        *last_cursor = Some(cursor_state);
         if current_match.as_slice() != look.current_match {
             *current_match = look.current_match.to_vec();
         }
@@ -941,19 +1077,24 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
             *prediction = look.prediction.cloned();
         }
         rows.resize_with(lines, RowPaint::default);
-        let changed = dirty.iter().enumerate().filter_map(|(row, dirty)| dirty.then_some(row));
-        snapshot.copy_rows(&term, &content, look.palette, changed);
-        if let Some(p) = look.prediction
-            && let Some(row) = predicted_row(p)
-            && dirty[row as usize]
-        {
-            snapshot.predict(row, p, &term.grid().cursor.template, look.palette, content.colors);
+        if all || dirty.iter().any(|&d| d) {
+            let changed = dirty.iter().enumerate().filter_map(|(row, dirty)| dirty.then_some(row));
+            snapshot.copy_rows(&term, &content, look.palette, highlight.is_some(), changed);
+            if let Some(p) = look.prediction
+                && let Some(row) = predicted_row(p)
+                && dirty[row as usize]
+            {
+                snapshot.predict(row, p, &term.grid().cursor.template, look.palette, content.colors);
+            }
         }
         (cursor, highlight)
     };
+    if snapshot.rows.is_empty() {
+        return;
+    }
     let ctx = RowContext {
         shaper,
-        fonts: font.fonts.clone(),
+        fonts: &font.fonts,
         font_size: font.size,
         origin: look.origin,
         cell_w: font.cell_w,
@@ -962,7 +1103,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         baseline: font.metrics.baseline,
         underline_y: font.metrics.underline_y,
         strike_y: font.metrics.strike_y,
-        highlighter: highlight.as_deref(),
+        highlighter: highlight.map(Arc::as_ref),
         dark: look.palette.dark,
         default_bg: look.palette.background,
         selection: look.palette.selection,
@@ -973,22 +1114,16 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         focused: look.focused,
     };
     glyphs.prepare(&font.family, font.size, [font.fonts[0].weight, font.fonts[1].weight]);
-    if let Some(highlighter) = &highlight {
+    if let Some(highlighter) = highlight {
         highlights.prepare(highlighter, look.palette.dark);
     }
-    let cells = &snapshot.cells;
-    let mut start = 0;
-    while start < cells.len() {
-        let row = cells[start].row;
-        let end = cells[start..].iter().position(|c| c.row != row).map_or(cells.len(), |n| start + n);
+    for &(row, ref range, input) in &snapshot.rows {
         let paint = &mut rows[row as usize];
         paint.clear();
-        let input = snapshot.input(row);
-        layout_row(&cells[start..end], &snapshot.extras, row, input, &ctx, glyphs, highlights, paint, scratch);
+        layout_row(&snapshot.cells[range.clone()], &snapshot.extras, row, input, &ctx, glyphs, highlights, paint, scratch);
         for d in &mut paint.decorations {
             d.y += if d.kind == DecorationKind::Strike { ctx.strike_y } else { ctx.underline_y };
         }
-        start = end;
     }
 }
 
@@ -1000,6 +1135,28 @@ pub(super) struct CachedGlyph {
     pub(super) x: Pixels,
     pub(super) y: Pixels,
     pub(super) emoji: bool,
+}
+
+/// Shaped glyphs of one cell: almost every cell shapes to a single glyph, kept inline so
+/// looking it up never chases a pointer or allocates.
+pub(super) enum CachedGlyphs {
+    One([CachedGlyph; 1]),
+    Many(Box<[CachedGlyph]>),
+}
+
+impl CachedGlyphs {
+    #[inline]
+    fn from_boxed(glyphs: Box<[CachedGlyph]>) -> Self {
+        if glyphs.len() == 1 { Self::One([glyphs[0]]) } else { Self::Many(glyphs) }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[CachedGlyph] {
+        match self {
+            Self::One(one) => one,
+            Self::Many(many) => many,
+        }
+    }
 }
 
 /// Clusters of up to this many characters (a base character and the zero-width ones on its cell)
@@ -1023,7 +1180,7 @@ struct ClusterKey {
 /// Aging drops the older generation and starts a new one, so whatever was used in the last
 /// frame is still there in the next, however many it was: a screen with more different
 /// characters than a generation holds is never shaped again frame after frame.
-pub(super) struct Generations<K, V = Box<[CachedGlyph]>> {
+pub(super) struct Generations<K, V = CachedGlyphs> {
     current: FxHashMap<K, V>,
     previous: FxHashMap<K, V>,
 }
@@ -1066,7 +1223,7 @@ pub(super) struct GlyphCache {
     /// The font family, size, and regular and bold weights the entries were shaped with.
     font: Option<(SharedString, Pixels, [FontWeight; 2])>,
     /// ASCII characters in each style, by style and code: most cells of most screens.
-    ascii: Box<[Option<Box<[CachedGlyph]>>]>,
+    ascii: Box<[Option<CachedGlyphs>; 4 * 128]>,
     clusters: Generations<ClusterKey>,
     /// Clusters longer than `INLINE_CLUSTER`, the style first (as a character).
     pub(super) long: Generations<Box<[char]>>,
@@ -1080,7 +1237,7 @@ impl Default for GlyphCache {
     fn default() -> Self {
         Self {
             font: None,
-            ascii: std::iter::repeat_with(|| None).take(4 * 128).collect(),
+            ascii: Box::new([const { None }; 4 * 128]),
             clusters: Generations::default(),
             long: Generations::default(),
             long_key: Vec::new(),
@@ -1115,10 +1272,12 @@ impl GlyphCache {
         extra: &[char],
         shape: impl FnOnce(&str) -> Box<[CachedGlyph]>,
     ) -> &[CachedGlyph] {
-        let text = || std::iter::once(c).chain(extra.iter().copied()).collect::<String>();
         if extra.is_empty() && c.is_ascii() {
-            return self.ascii[style * 128 + c as usize].get_or_insert_with(|| shape(c.encode_utf8(&mut [0; 4])));
+            return self.ascii[style * 128 + c as usize]
+                .get_or_insert_with(|| CachedGlyphs::from_boxed(shape(c.encode_utf8(&mut [0; 4]))))
+                .as_slice();
         }
+        let text = || std::iter::once(c).chain(extra.iter().copied()).collect::<String>();
         let len = 1 + extra.len();
         if len <= INLINE_CLUSTER {
             let mut chars = ['\0'; INLINE_CLUSTER];
@@ -1128,8 +1287,11 @@ impl GlyphCache {
             let Generations { current, previous } = &mut self.clusters;
             return match current.entry(key) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(previous.remove(&key).unwrap_or_else(|| shape(&text()))),
-            };
+                Entry::Vacant(entry) => entry.insert(
+                    previous.remove(&key).unwrap_or_else(|| CachedGlyphs::from_boxed(shape(&text()))),
+                ),
+            }
+            .as_slice();
         }
         self.long_key.clear();
         self.long_key.push(char::from(style as u8));
@@ -1137,10 +1299,10 @@ impl GlyphCache {
         self.long_key.extend_from_slice(extra);
         let Generations { current, previous } = &mut self.long;
         if !current.contains_key(self.long_key.as_slice()) {
-            let glyphs = previous.remove(self.long_key.as_slice()).unwrap_or_else(|| shape(&text()));
+            let glyphs = previous.remove(self.long_key.as_slice()).unwrap_or_else(|| CachedGlyphs::from_boxed(shape(&text())));
             current.insert(self.long_key.as_slice().into(), glyphs);
         }
-        &current[self.long_key.as_slice()]
+        current[self.long_key.as_slice()].as_slice()
     }
 
     #[cfg(test)]

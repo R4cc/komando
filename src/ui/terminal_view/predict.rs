@@ -175,15 +175,18 @@ impl Stats {
         self.samples.iter().filter(|s| s.is_some()).count() as f64 / self.samples.len().max(1) as f64
     }
 
-    fn echoes(&self) -> Vec<Duration> {
-        let mut echoes: Vec<Duration> = self.samples.iter().flatten().copied().collect();
-        echoes.sort_unstable();
-        echoes
-    }
-
     fn median(&self) -> Option<Duration> {
-        let echoes = self.echoes();
-        echoes.get(echoes.len() / 2).copied()
+        let mut echoes = [Duration::ZERO; SAMPLES];
+        let mut len = 0;
+        for &d in self.samples.iter().flatten() {
+            echoes[len] = d;
+            len += 1;
+        }
+        if len == 0 {
+            return None;
+        }
+        echoes[..len].sort_unstable();
+        Some(echoes[len / 2])
     }
 
     fn slowest(&self) -> Option<Duration> {
@@ -286,13 +289,20 @@ impl Default for Predictor {
 
 /// The characters of row `line`.
 fn row_text<T>(term: &Term<T>, line: Line) -> Vec<char> {
-    let row = &term.grid()[line];
-    (0..term.columns())
-        .map(|col| {
-            let cell = &row[Column(col)];
-            if cell.c == '\t' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c }
-        })
+    term.grid()[line][..]
+        .iter()
+        .map(|cell| if cell.c == '\t' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c })
         .collect()
+}
+
+/// Whether row `line` holds the exact characters in `expected`, without allocating.
+fn row_equals_chars<T>(term: &Term<T>, line: Line, expected: &[char]) -> bool {
+    let cells = &term.grid()[line][..];
+    cells.len() == expected.len()
+        && cells.iter().zip(expected).all(|(cell, &want)| {
+            let c = if cell.c == '\t' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
+            c == want
+        })
 }
 
 /// Whether typing on row `line`, starting at column `x`, can be guessed.
@@ -570,7 +580,7 @@ impl Predictor {
             let cursor = term.grid().cursor.point;
             let changed = cursor.line != blocked.line
                 || cursor.column.0 != blocked.col
-                || row_text(term, blocked.line) != blocked.text;
+                || !row_equals_chars(term, blocked.line, &blocked.text);
             if (changed && self.guesses.is_empty()) || now.duration_since(blocked.since) >= timeout {
                 self.blocked = None;
             }
@@ -584,9 +594,14 @@ impl Predictor {
         };
         let grid = term.grid();
         let cursor = grid.cursor.point;
-        let real = row_text(term, row.line);
         // The shell went on to another line (a command ran, the screen scrolled or cleared).
-        if cursor.line != row.line || grid.history_size() != self.history || real[..row.start] != row.prompt[..] {
+        if cursor.line != row.line || grid.history_size() != self.history {
+            self.drop_guesses();
+            self.update_showing();
+            return;
+        }
+        let real = row_text(term, row.line);
+        if real[..row.start] != row.prompt[..] {
             self.drop_guesses();
             self.update_showing();
             return;
@@ -672,10 +687,15 @@ impl Predictor {
         let row = self.row.as_ref()?;
         let shown = self.guesses.iter().take_while(|g| g.epoch <= self.confirmed).count();
         let last = self.guesses.get(shown.checked_sub(1)?)?;
-        let mut cols: Vec<usize> = self.guesses.iter().take(shown).flat_map(|g| g.changed.iter().copied()).collect();
-        cols.sort_unstable();
-        cols.dedup();
-        Some(Overlay { line: row.line, cells: cols.into_iter().map(|col| (col, last.text[col])).collect(), cursor: last.cursor })
+        let mut cells: Vec<(usize, char)> = self
+            .guesses
+            .iter()
+            .take(shown)
+            .flat_map(|g| g.changed.iter().map(|&col| (col, last.text[col])))
+            .collect();
+        cells.sort_unstable_by_key(|&(col, _)| col);
+        cells.dedup_by_key(|(col, _)| *col);
+        Some(Overlay { line: row.line, cells, cursor: last.cursor })
     }
 }
 

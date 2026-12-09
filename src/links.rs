@@ -12,35 +12,66 @@ const SCHEMES: [&str; 3] = ["https://", "http://", "ftp://"];
 
 /// Whether `url` is an address Komando opens: one of `SCHEMES` followed by something.
 pub fn is_openable(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    SCHEMES.iter().any(|scheme| lower.starts_with(scheme) && lower.len() > scheme.len())
+    let url = url.trim();
+    SCHEMES.iter().any(|scheme| {
+        url.len() > scheme.len() && url.as_bytes()[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
+    })
 }
 
 /// The link in `line` covering byte `at`, if any: its byte range in `line`.
 pub fn link_at(line: &str, at: usize) -> Option<Range<usize>> {
-    links(line).into_iter().find(|range| range.contains(&at))
+    let mut hit = None;
+    each_link(line, |range| {
+        if range.contains(&at) {
+            hit = Some(range);
+            return false;
+        }
+        range.start <= at
+    });
+    hit
 }
 
 /// Every link in `line`, as byte ranges, in order.
 pub fn links(line: &str) -> Vec<Range<usize>> {
-    let lower = line.to_ascii_lowercase();
-    let mut found = vec![];
+    let mut found = Vec::new();
+    each_link(line, |range| {
+        found.push(range);
+        true
+    });
+    found
+}
+
+/// Scan `line` for links without allocating a lowercase copy, stopping once `visit` returns false.
+fn each_link(line: &str, mut visit: impl FnMut(Range<usize>) -> bool) {
+    let bytes = line.as_bytes();
     let mut from = 0;
-    while from < line.len() {
-        let Some((start, scheme)) =
-            SCHEMES.iter().filter_map(|s| lower[from..].find(s).map(|i| (from + i, *s))).min_by_key(|(i, _)| *i)
-        else {
-            break;
+    let mut search = 0;
+    while search < line.len() {
+        let Some(rel) = line[search..].find("://") else { break };
+        let colon = search + rel;
+        let scheme_end = colon + 3;
+        let start = if colon >= from + 5 && bytes[colon - 5..colon].eq_ignore_ascii_case(b"https") {
+            Some(colon - 5)
+        } else if colon >= from + 4 && bytes[colon - 4..colon].eq_ignore_ascii_case(b"http") {
+            Some(colon - 4)
+        } else if colon >= from + 3 && bytes[colon - 3..colon].eq_ignore_ascii_case(b"ftp") {
+            Some(colon - 3)
+        } else {
+            None
+        };
+        let Some(start) = start else {
+            search = scheme_end;
+            continue;
         };
         // "xhttp://" is not a link; "(http://", "'http://" and "=http://" are.
         let glued = line[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
-        let end = start + scheme.len() + url_len(&line[start + scheme.len()..]);
-        if !glued && end > start + scheme.len() {
-            found.push(start..end);
+        let end = scheme_end + url_len(&line[scheme_end..]);
+        if !glued && end > scheme_end && !visit(start..end) {
+            return;
         }
-        from = end.max(start + scheme.len());
+        from = end.max(scheme_end);
+        search = from;
     }
-    found
 }
 
 /// How long the address after a scheme is: up to whitespace or a character that can't be in
@@ -51,25 +82,40 @@ fn url_len(rest: &str) -> usize {
         .char_indices()
         .find(|(_, c)| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '`' | '{' | '}' | '|' | '\\' | '^'))
         .map_or(rest.len(), |(i, _)| i);
-    // The brackets in what is kept so far, counted once and updated as the end moves back, so
-    // a long run of them takes linear time, not quadratic.
-    let count = |c: char| rest[..end].chars().filter(|&x| x == c).count();
-    let (mut round, mut square) = ((count('('), count(')')), (count('['), count(']')));
+    // Count brackets once in a single byte pass, and only if the tail actually ends with one,
+    // so a long run of closing brackets takes linear time and plain URLs skip counting entirely.
+    let mut brackets: Option<((usize, usize), (usize, usize))> = None;
     loop {
         let Some(last) = rest[..end].chars().next_back() else { return 0 };
         let trim = match last {
             '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' => true,
-            ')' => round.0 < round.1,
-            ']' => square.0 < square.1,
+            ')' | ']' => {
+                let (round, square) = brackets.get_or_insert_with(|| {
+                    let (mut lo, mut lc, mut so, mut sc) = (0usize, 0usize, 0usize, 0usize);
+                    for &b in &rest.as_bytes()[..end] {
+                        match b {
+                            b'(' => lo += 1,
+                            b')' => lc += 1,
+                            b'[' => so += 1,
+                            b']' => sc += 1,
+                            _ => {}
+                        }
+                    }
+                    ((lo, lc), (so, sc))
+                });
+                if last == ')' { round.0 < round.1 } else { square.0 < square.1 }
+            }
             _ => false,
         };
         if !trim {
             return end;
         }
-        match last {
-            ')' => round.1 -= 1,
-            ']' => square.1 -= 1,
-            _ => {}
+        if let Some((round, square)) = &mut brackets {
+            match last {
+                ')' => round.1 -= 1,
+                ']' => square.1 -= 1,
+                _ => {}
+            }
         }
         end -= last.len_utf8();
     }
@@ -116,6 +162,11 @@ mod tests {
         assert_eq!(link_at(line, 4).map(|r| &line[r]), Some("https://one.lan"));
         assert_eq!(link_at(line, 18), None);
         assert_eq!(link_at(line, line.len() - 1).map(|r| &line[r]), Some("http://two.lan"));
+        // Non-web schemes before a web link and glued prefixes must not hide later links.
+        let mixed = "foo://bar (https://a.lan) xhttp://bad Https://b.lan";
+        assert_eq!(all(mixed), ["https://a.lan", "Https://b.lan"]);
+        assert_eq!(link_at(mixed, 2), None);
+        assert_eq!(link_at(mixed, mixed.len() - 1).map(|r| &mixed[r]), Some("Https://b.lan"));
     }
 
     #[test]
