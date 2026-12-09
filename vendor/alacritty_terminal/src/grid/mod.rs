@@ -212,7 +212,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     /// Komando patch: drop the oldest hidden rows the Scrollback no longer has room for.
+    #[inline]
     fn trim_hidden(&mut self) {
+        if self.hidden.is_empty() {
+            return;
+        }
         let over = (self.history_size() + self.hidden.len()).saturating_sub(self.max_scroll_limit);
         if over != 0 {
             self.hidden.drain(..over.min(self.hidden.len()));
@@ -324,6 +328,23 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        // Fast path for the common single-line full-screen scroll (normal linefeed).
+        if positions == 1 && region.start == 0 && region.end.0 == self.lines as i32 {
+            if self.display_offset != 0 {
+                self.display_offset = min(self.display_offset + 1, self.max_scroll_limit);
+            }
+            self.increase_scroll_limit(1);
+            self.raw.rotate_up_one();
+            let bottom = Line(self.lines as i32 - 1);
+            // Komando patch: blank row in place of the recycled one, cleared ahead elsewhere.
+            let recycled_blank = self.raw.recycle(bottom, self.columns);
+            self.raw.prefetch_next_recycled();
+            if !recycled_blank || self.cursor.template.discriminant() != T::default().discriminant() {
+                self.raw[bottom].reset(&self.cursor.template);
+            }
+            return;
+        }
+
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
             for i in (region.start.0..region.end.0).map(Line::from) {

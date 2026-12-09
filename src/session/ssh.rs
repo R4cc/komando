@@ -1052,6 +1052,10 @@ async fn run(
             None => clock
                 .limit(CONNECT_TIMEOUT, async {
                     let (stream, handshake) = open_tcp_timed(&hop.address, hop.port).await?;
+                    // Buffer reads so russh's 4-byte packet-length probes and 32 KiB packet
+                    // bodies don't each pay a separate kernel socket read syscall; writes still
+                    // pass straight through to the TCP socket unbuffered.
+                    let stream = tokio::io::BufReader::with_capacity(64 * 1024, stream);
                     let window = if is_jump { MAX_WINDOW } else { WINDOW };
                     host_window = window;
                     let compression = compression_for(target.compression, handshake);

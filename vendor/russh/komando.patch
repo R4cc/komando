@@ -1,6 +1,8 @@
---- a/Cargo.toml	2026-12-02 21:23:12.677606054 +0000
-+++ b/Cargo.toml	2026-12-02 21:23:12.682278038 +0000
-@@ -297,7 +297,7 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index beb602e..c09d66b 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -297,7 +297,7 @@ features = ["ecdh"]
  version = "0.13"
  
  [dependencies.pkcs1]
@@ -9,7 +11,7 @@
  optional = true
  
  [dependencies.pkcs5]
-@@ -325,7 +325,7 @@
+@@ -325,7 +325,7 @@ version = "0.17.14"
  optional = true
  
  [dependencies.rsa]
@@ -18,7 +20,7 @@
  optional = true
  
  [dependencies.russh-cryptovec]
-@@ -367,7 +367,7 @@
+@@ -367,7 +367,7 @@ version = "0.3"
  features = ["bytes"]
  
  [dependencies.ssh-key]
@@ -27,10 +29,11 @@
  features = [
      "ed25519",
      "p256",
-diff -ruN a/src/channels/mod.rs b/src/channels/mod.rs
---- a/src/channels/mod.rs	2026-12-02 21:23:12.663103182 +0000
-+++ b/src/channels/mod.rs	2026-12-02 21:23:12.679287728 +0000
-@@ -159,6 +159,11 @@
+diff --git a/src/channels/mod.rs b/src/channels/mod.rs
+index 03e9ed2..2873de8 100644
+--- a/src/channels/mod.rs
++++ b/src/channels/mod.rs
+@@ -159,6 +159,11 @@ impl ChannelReadHalf {
          self.receiver.recv().await
      }
  
@@ -42,7 +45,7 @@ diff -ruN a/src/channels/mod.rs b/src/channels/mod.rs
      /// Make a reader for the [`Channel`] to receive [`ChannelMsg::Data`]
      /// through the `AsyncRead` trait.
      pub fn make_reader(&mut self) -> impl AsyncRead + '_ {
-@@ -658,6 +663,11 @@
+@@ -658,6 +663,11 @@ impl<S: From<(ChannelId, ChannelMsg)> + Send + Sync + 'static> Channel<S> {
          self.read_half.wait().await
      }
  
@@ -54,10 +57,41 @@ diff -ruN a/src/channels/mod.rs b/src/channels/mod.rs
      /// Consume the [`Channel`] to produce a bidirectionnal stream,
      /// sending and receiving [`ChannelMsg::Data`] as `AsyncRead` + `AsyncWrite`.
      pub fn into_stream(self) -> ChannelStream<S> {
-diff -ruN a/src/client/encrypted.rs b/src/client/encrypted.rs
---- a/src/client/encrypted.rs	2026-12-02 21:23:12.664022485 +0000
-+++ b/src/client/encrypted.rs	2026-12-02 21:23:12.679835689 +0000
-@@ -875,6 +875,7 @@
+diff --git a/src/cipher/mod.rs b/src/cipher/mod.rs
+index ec96ac3..39d64ef 100644
+--- a/src/cipher/mod.rs
++++ b/src/cipher/mod.rs
+@@ -298,16 +298,21 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
+     cipher: &mut (dyn OpeningKey + Send),
+ ) -> Result<usize, Error> {
+     if buffer.len == 0 {
+-        let mut len = vec![0; cipher.packet_length_to_read_for_block_length()];
++        // Komando patch: avoid a heap allocation per incoming SSH packet (probe is 4 or 16 bytes).
++        let probe_len = cipher.packet_length_to_read_for_block_length();
++        debug_assert!(probe_len <= 16);
++        let mut probe = [0u8; 16];
++        #[allow(clippy::indexing_slicing)]
++        let len = &mut probe[..probe_len];
+ 
+-        stream.read_exact(&mut len).await?;
++        stream.read_exact(len).await?;
+         trace!("reading, len = {len:?}");
+         {
+             let seqn = buffer.seqn.0;
+             buffer.buffer.clear();
+-            buffer.buffer.extend_from_slice(&len);
++            buffer.buffer.extend_from_slice(len);
+             trace!("reading, seqn = {seqn:?}");
+-            let len = cipher.decrypt_packet_length(seqn, &len);
++            let len = cipher.decrypt_packet_length(seqn, len);
+             let len = BigEndian::read_u32(&len) as usize;
+ 
+             if len > MAXIMUM_PACKET_LEN {
+diff --git a/src/client/encrypted.rs b/src/client/encrypted.rs
+index 5b7a676..c880800 100644
+--- a/src/client/encrypted.rs
++++ b/src/client/encrypted.rs
+@@ -875,6 +875,7 @@ impl Session {
                      pending_data: std::collections::VecDeque::new(),
                      pending_eof: false,
                      pending_close: false,
@@ -65,10 +99,11 @@ diff -ruN a/src/client/encrypted.rs b/src/client/encrypted.rs
                  };
  
                  let (channel, channel_ref) = Channel::new(
-diff -ruN a/src/client/mod.rs b/src/client/mod.rs
---- a/src/client/mod.rs	2026-12-02 21:23:12.665640696 +0000
-+++ b/src/client/mod.rs	2026-12-02 21:23:12.679943225 +0000
-@@ -179,6 +179,16 @@
+diff --git a/src/client/mod.rs b/src/client/mod.rs
+index 442f1c7..412e00d 100644
+--- a/src/client/mod.rs
++++ b/src/client/mod.rs
+@@ -179,6 +179,16 @@ pub enum Msg {
      ChannelOpenSession {
          channel_ref: ChannelRef,
      },
@@ -85,7 +120,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      ChannelOpenX11 {
          originator_address: String,
          originator_port: u32,
-@@ -855,6 +865,36 @@
+@@ -855,6 +865,36 @@ impl<H: Handler> Handle<H> {
              .await
      }
  
@@ -122,7 +157,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Request an X11 channel, on which the X11 protocol may be tunneled.
      pub async fn channel_open_x11<A: Into<String>>(
          &self,
-@@ -1648,6 +1688,16 @@
+@@ -1648,6 +1688,16 @@ impl Session {
                  let id = self.channel_open_session()?;
                  self.channels.insert(id, channel_ref);
              }
@@ -139,10 +174,11 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              Msg::ChannelOpenX11 {
                  originator_address,
                  originator_port,
-diff -ruN a/src/client/session.rs b/src/client/session.rs
---- a/src/client/session.rs	2026-12-02 21:23:12.666152063 +0000
-+++ b/src/client/session.rs	2026-12-02 21:23:12.680034595 +0000
-@@ -15,12 +15,28 @@
+diff --git a/src/client/session.rs b/src/client/session.rs
+index b18c052..9f59f9d 100644
+--- a/src/client/session.rs
++++ b/src/client/session.rs
+@@ -15,12 +15,28 @@ impl Session {
      where
          F: FnOnce(&mut Vec<u8>) -> Result<(), crate::Error>,
      {
@@ -173,7 +209,7 @@ diff -ruN a/src/client/session.rs b/src/client/session.rs
                      );
                      push_packet!(enc.write, {
                          msg::CHANNEL_OPEN.encode(&mut enc.write)?;
-@@ -30,11 +46,7 @@
+@@ -30,11 +46,7 @@ impl Session {
                          sender_channel.encode(&mut enc.write)?;
  
                          // window.
@@ -186,7 +222,7 @@ diff -ruN a/src/client/session.rs b/src/client/session.rs
  
                          // max packet size.
                          self.common
-@@ -59,6 +71,31 @@
+@@ -59,6 +71,31 @@ impl Session {
          self.channel_open_generic(b"session", |_| Ok(()))
      }
  
@@ -218,20 +254,22 @@ diff -ruN a/src/client/session.rs b/src/client/session.rs
      pub fn channel_open_x11(
          &mut self,
          originator_address: &str,
-diff -ruN a/src/keys/format/mod.rs b/src/keys/format/mod.rs
---- a/src/keys/format/mod.rs	2026-12-02 21:23:12.671370035 +0000
-+++ b/src/keys/format/mod.rs	2026-12-02 21:23:12.680805373 +0000
-@@ -134,5 +134,5 @@
+diff --git a/src/keys/format/mod.rs b/src/keys/format/mod.rs
+index 517b712..09f7316 100644
+--- a/src/keys/format/mod.rs
++++ b/src/keys/format/mod.rs
+@@ -134,5 +134,5 @@ fn decode_rsa_pkcs1_der(secret: &[u8]) -> Result<ssh_key::private::RsaKeypair, E
  
      use pkcs1::DecodeRsaPrivateKey;
  
 -    Ok(rsa::PrivateKey::from_pkcs1_der(secret)?.try_into()?)
 +    Ok(rsa::RsaPrivateKey::from_pkcs1_der(secret)?.try_into()?)
  }
-diff -ruN a/src/keys/format/pkcs8.rs b/src/keys/format/pkcs8.rs
---- a/src/keys/format/pkcs8.rs	2026-12-02 21:23:12.671641756 +0000
-+++ b/src/keys/format/pkcs8.rs	2026-12-02 21:23:12.680943078 +0000
-@@ -46,8 +46,8 @@
+diff --git a/src/keys/format/pkcs8.rs b/src/keys/format/pkcs8.rs
+index 83ec82d..4fbbaab 100644
+--- a/src/keys/format/pkcs8.rs
++++ b/src/keys/format/pkcs8.rs
+@@ -46,8 +46,8 @@ fn pkcs8_pki_into_keypair_data(pki: PrivateKeyInfoRef<'_>) -> Result<KeypairData
      // Temporary if {} due to multiple const_oid crate versions
      #[cfg(feature = "rsa")]
      if pki.algorithm.oid.as_bytes() == pkcs1::ALGORITHM_OID.as_bytes() {
@@ -242,7 +280,7 @@ diff -ruN a/src/keys/format/pkcs8.rs b/src/keys/format/pkcs8.rs
              rsa::BoxedUint::from_be_slice_vartime(sk.modulus.as_bytes()),
              rsa::BoxedUint::from_be_slice_vartime(sk.public_exponent.as_bytes()),
              rsa::BoxedUint::from_be_slice_vartime(sk.private_exponent.as_bytes()),
-@@ -244,7 +244,7 @@
+@@ -244,7 +244,7 @@ pub fn encode_pkcs8(key: &ssh_key::PrivateKey) -> Result<Vec<u8>, Error> {
          #[cfg(feature = "rsa")]
          ssh_key::private::KeypairData::Rsa(pair) => {
              use rsa::pkcs8::EncodePrivateKey;
@@ -251,10 +289,11 @@ diff -ruN a/src/keys/format/pkcs8.rs b/src/keys/format/pkcs8.rs
              sk.to_pkcs8_der()?.as_bytes().to_vec()
          }
          ssh_key::private::KeypairData::Ecdsa(pair) => match pair {
-diff -ruN a/src/keys/key.rs b/src/keys/key.rs
---- a/src/keys/key.rs	2026-12-02 21:23:12.671947874 +0000
-+++ b/src/keys/key.rs	2026-12-02 21:23:12.681027338 +0000
-@@ -186,10 +186,8 @@
+diff --git a/src/keys/key.rs b/src/keys/key.rs
+index 9f9f15b..20a805d 100644
+--- a/src/keys/key.rs
++++ b/src/keys/key.rs
+@@ -186,10 +186,8 @@ mod test {
  
      #[test]
      fn deeply_nested_certificate_is_rejected() {
@@ -267,10 +306,11 @@ diff -ruN a/src/keys/key.rs b/src/keys/key.rs
          // One packet's worth of nesting; without the guard this aborts on stack overflow.
          let deep = nested_cert(2848);
          assert!(super::parse_public_key(&deep).is_err());
-diff -ruN a/src/lib_inner.rs b/src/lib_inner.rs
---- a/src/lib_inner.rs	2026-12-02 21:23:12.672974075 +0000
-+++ b/src/lib_inner.rs	2026-12-02 21:23:12.682139135 +0000
-@@ -512,6 +512,9 @@
+diff --git a/src/lib_inner.rs b/src/lib_inner.rs
+index 5bb73a1..f8554d5 100644
+--- a/src/lib_inner.rs
++++ b/src/lib_inner.rs
+@@ -512,6 +512,9 @@ pub(crate) struct ChannelParams {
      pending_data: std::collections::VecDeque<(bytes::Bytes, Option<u32>, usize)>,
      pending_eof: bool,
      pending_close: bool,
@@ -280,10 +320,11 @@ diff -ruN a/src/lib_inner.rs b/src/lib_inner.rs
  }
  
  impl ChannelParams {
-diff -ruN a/src/server/encrypted.rs b/src/server/encrypted.rs
---- a/src/server/encrypted.rs	2026-12-02 21:23:12.674612775 +0000
-+++ b/src/server/encrypted.rs	2026-12-02 21:23:12.681880752 +0000
-@@ -2134,6 +2134,7 @@
+diff --git a/src/server/encrypted.rs b/src/server/encrypted.rs
+index 559771e..375dfa7 100644
+--- a/src/server/encrypted.rs
++++ b/src/server/encrypted.rs
+@@ -2134,6 +2134,7 @@ impl Session {
              pending_data: std::collections::VecDeque::new(),
              pending_eof: false,
              pending_close: false,
@@ -291,10 +332,11 @@ diff -ruN a/src/server/encrypted.rs b/src/server/encrypted.rs
          };
  
          let (channel, channel_ref) = Channel::new(
-diff -ruN a/src/session.rs b/src/session.rs
---- a/src/session.rs	2026-12-02 21:23:12.676494827 +0000
-+++ b/src/session.rs	2026-12-02 21:23:12.682203581 +0000
-@@ -334,7 +334,17 @@
+diff --git a/src/session.rs b/src/session.rs
+index 882bb36..9c6fc90 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -334,7 +334,17 @@ impl Encrypted {
              if data.len() as u32 <= channel.sender_window_size {
                  channel.sender_window_size -= data.len() as u32;
              }
@@ -313,7 +355,7 @@ diff -ruN a/src/session.rs b/src/session.rs
                  debug!(
                      "sender_window_size {:?}, target {:?}",
                      channel.sender_window_size, target
-@@ -782,6 +792,17 @@
+@@ -782,6 +792,17 @@ impl Encrypted {
          ChannelId(self.last_channel_id.0)
      }
      pub fn new_channel(&mut self, window_size: u32, maxpacket: u32) -> ChannelId {
@@ -331,7 +373,7 @@ diff -ruN a/src/session.rs b/src/session.rs
          loop {
              self.last_channel_id += Wrapping(1);
              if let std::collections::hash_map::Entry::Vacant(vacant_entry) =
-@@ -799,6 +820,7 @@
+@@ -799,6 +820,7 @@ impl Encrypted {
                      pending_data: std::collections::VecDeque::new(),
                      pending_eof: false,
                      pending_close: false,
@@ -339,7 +381,7 @@ diff -ruN a/src/session.rs b/src/session.rs
                  });
                  return ChannelId(self.last_channel_id.0);
              }
-@@ -928,6 +950,7 @@
+@@ -928,6 +950,7 @@ mod tests {
              pending_data: VecDeque::from([(Bytes::from_static(b"hello"), None, 0)]),
              pending_eof,
              pending_close,
@@ -347,7 +389,7 @@ diff -ruN a/src/session.rs b/src/session.rs
          }
      }
  
-@@ -982,6 +1005,7 @@
+@@ -982,6 +1005,7 @@ mod tests {
              pending_data: VecDeque::from([(Bytes::from_static(b"hello"), None, 0)]),
              pending_eof,
              pending_close,

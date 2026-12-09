@@ -51,7 +51,7 @@ code from 0.65.2 to 0.65.4 is kept.
 
 Once IronRDP depends on the `rsa` release, take russh's own `Cargo.toml` and `src/keys/` again.
 
-## The change: taking a message without waiting
+## The change: taking a message without waiting, and stack packet-length probes
 
 `Channel::try_wait` and `ChannelReadHalf::try_wait` return the next `ChannelMsg` if one has
 already arrived, and `None` otherwise, where `wait` would wait (`tokio`'s `try_recv` on the
@@ -59,6 +59,9 @@ same queue). Komando's shell loop uses it to parse all the output that is alread
 one go, under one lock of the terminal and with one Wakeup, instead of one message at a time
 (`src/session/ssh.rs`, `BATCH`). That made `throughput_colored_log_lines_over_ssh` about 7%
 faster (0.442 s to 0.410 s, Windows 11, Ryzen 7 9800X3D).
+
+`cipher::read` (`src/cipher/mod.rs`) reads the 4- or 16-byte packet-length probe into a 16-byte
+stack array instead of allocating a `Vec<u8>` on the heap for every incoming SSH packet.
 
 ## Why the receive window needs a patch
 

@@ -178,14 +178,28 @@ impl<T> Storage<T> {
         T: Default,
     {
         if self.len + additional_rows > self.inner.len() {
-            self.rezero();
+            let old_len = self.inner.len();
+            let added = max(additional_rows, MAX_CACHE_SIZE);
+            // Komando patch: on large rings where the tail (`old_len - zero`) is shorter than
+            // `zero` (normal scrollback growth), insert the new rows right before `self.zero`
+            // by rotating only `self.inner[self.zero..]` (`O(N)` total across growth instead
+            // of `O(N^2)` from rezeroing the whole ring every `MAX_CACHE_SIZE` lines).
+            let rotate_tail =
+                self.zero > 0 && old_len >= MAX_CACHE_SIZE && old_len - self.zero <= self.zero;
+            if !rotate_tail {
+                self.rezero();
+            }
 
-            let realloc_size = self.inner.len() + max(additional_rows, MAX_CACHE_SIZE);
+            let realloc_size = old_len + added;
             // Komando patch: rows from the row source first, as far as it has them ready.
             if self.row_source.is_some() {
                 self.take_rows(realloc_size, columns);
             }
             self.inner.resize_with(realloc_size, || Row::new(columns));
+            if rotate_tail {
+                self.inner[self.zero..].rotate_right(added);
+                self.zero += added;
+            }
         }
 
         self.len += additional_rows;
@@ -264,46 +278,65 @@ impl<T> Storage<T> {
         debug_assert!(count.unsigned_abs() <= self.inner.len());
 
         let len = self.inner.len();
-        self.zero = (self.zero as isize + count + len as isize) as usize % len;
+        let mut zero = self.zero as isize + count;
+        if zero < 0 {
+            zero += len as isize;
+        } else if zero as usize >= len {
+            zero -= len as isize;
+        }
+        self.zero = zero as usize;
+    }
+
+    /// Komando patch: rotate the grid up by one line without integer division.
+    #[inline]
+    pub(crate) fn rotate_up_one(&mut self) {
+        let len = self.inner.len();
+        self.zero = if self.zero == 0 { len - 1 } else { self.zero - 1 };
     }
 
     /// Komando patch: prefetch the row the next `rotate(-1)` brings to the bottom of the
     /// screen (see `Row::prefetch`). Not worth it while all rows fit in the CPU's caches
     /// (a small Scrollback): there it would only cost the instructions. While blank rows are
-    /// swapped in for recycled ones (`recycle`), the next blank row is loaded instead.
+    /// swapped in for recycled ones (`recycle`), the next blank row's leading cells are loaded
+    /// instead.
     #[inline]
     pub fn prefetch_next_recycled(&self) {
         let len = self.inner.len();
         if len >= RECYCLE_MIN_ROWS {
-            let next = self.recycled.fresh.last().unwrap_or(&self.inner[(self.zero + len - 1) % len]);
-            next.prefetch();
+            if let Some(fresh) = self.recycled.fresh.last() {
+                fresh.prefetch_write();
+            } else {
+                let prev = if self.zero == 0 { len - 1 } else { self.zero - 1 };
+                self.inner[prev].prefetch();
+            }
         }
     }
 
     /// Komando patch: swap the row at `line`, just recycled from the top of a full history and
     /// about to be cleared, for a blank one from the row source, which clears the recycled rows
-    /// on a thread of its own. The recycled row was last touched a whole history ago and is in
-    /// no CPU cache; clearing it here waited for main memory on every new line. With no blank
-    /// row to hand, the row stays and is cleared as before.
+    /// on a thread of its own. Returns `true` when a blank row was swapped in.
     #[inline]
-    pub(crate) fn recycle(&mut self, line: Line, columns: usize) {
+    pub(crate) fn recycle(&mut self, line: Line, columns: usize) -> bool {
         if self.inner.len() >= RECYCLE_MIN_ROWS && self.row_source.is_some() {
-            self.swap_recycled(line, columns);
+            self.swap_recycled(line, columns)
+        } else {
+            false
         }
     }
 
     /// Komando patch: the swap of `recycle`. Kept out of line, like `Row::prefetch`, so it
     /// doesn't weigh on the inlining of the scroll it's called from.
     #[inline(never)]
-    fn swap_recycled(&mut self, line: Line, columns: usize) {
+    fn swap_recycled(&mut self, line: Line, columns: usize) -> bool {
         // Blank rows from before a resize are of the old width: given back for new ones.
         if self.recycled.fresh.last().is_none_or(|row| row.len() != columns) {
             self.exchange(columns);
         }
-        let Some(mut row) = self.recycled.fresh.pop() else { return };
+        let Some(mut row) = self.recycled.fresh.pop() else { return false };
         let index = self.compute_index(line);
         mem::swap(&mut self.inner[index], &mut row);
         self.recycled.used.push(row);
+        true
     }
 
     /// Komando patch: hand the recycled rows to the row source for blank ones.

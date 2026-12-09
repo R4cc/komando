@@ -34,9 +34,10 @@ const BATCH: usize = 64;
 /// How long the worker keeps ready rows without a request before it gives them back.
 const IDLE: Duration = Duration::from_secs(1);
 /// Blank rows held ready to swap in for rows recycled from a full Scrollback, and the most
-/// handed over at a time: about 512 KB at 177 columns, enough to stay in the CPU's caches.
-const RECYCLE_ROWS: usize = 256;
-const RECYCLE_BATCH: usize = 64;
+/// handed over at a time: about 2 MB at 177 columns, enough to stay in L3 and keep the worker
+/// ahead of fast output floods.
+const RECYCLE_ROWS: usize = 512;
+const RECYCLE_BATCH: usize = 128;
 
 /// The most rows held ready for rows of `columns` cells.
 fn bound(columns: usize) -> usize {
@@ -231,8 +232,11 @@ fn work(shared: &Shared) {
             batch.retain(|row| row.len() == columns);
             let target = room.min(BATCH);
             batch.truncate(target);
-            for row in &mut batch {
-                row.reset(&template);
+            for i in 0..batch.len() {
+                if let Some(ahead) = batch.get(i + 2) {
+                    ahead.prefetch();
+                }
+                batch[i].reset(&template);
             }
             while batch.len() < target {
                 batch.push(Row::new(columns));
