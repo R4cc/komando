@@ -22,8 +22,13 @@ use super::{Attempt, Button, DesktopEvent, HANDSHAKE_TIMEOUT, Input, Link, Quali
 use crate::session::CLOSED_BY_USER;
 use crate::session::ssh::ConnectClock;
 
-/// How often Komando asks for what changed on screen. Servers answer when something has.
+/// How often Komando asks for what changed on screen once an update arrives (30 fps cap).
 const REFRESH: Duration = Duration::from_millis(33);
+/// Gentle fallback refresh while the screen is idle: RFB servers hold one incremental request
+/// until pixels change, so polling 30 times/sec while idle only wastes outbound packets.
+const IDLE_REFRESH: Duration = Duration::from_secs(5);
+/// Maximum queued UI input events drained and coalesced per batch.
+const INPUT_BATCH_MAX: usize = 64;
 
 /// The most text sent to the clipboard at once. vnc-rs drops the connection on more coming
 /// back, and servers may do the same.
@@ -277,12 +282,20 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
     let converter = Converter::new(&format);
     let mut scratch = Vec::new();
     let mut large_idle: u32 = 0;
-    // No full refresh here: vnc-rs already asked for the whole screen at the end of the
-    // handshake, and a second request could make the server send it twice.
+    // vnc-rs already asked for the initial whole screen at the end of the handshake. Ask for
+    // the next incremental update after a frame arrives, or gently while idle.
+    let mut pending_refresh = false;
+    let mut last_refresh = std::time::Instant::now();
     let reason = loop {
         tokio::select! {
             event = client.recv_event() => match event {
                 Ok(event) => {
+                    if matches!(
+                        event,
+                        VncEvent::RawImage(..) | VncEvent::Copy(..) | VncEvent::SetResolution(_) | VncEvent::DesktopUpdate(_)
+                    ) {
+                        pending_refresh = true;
+                    }
                     if let Some(reason) = show(event, link, &converter, &mut scratch, sharing)? {
                         break reason;
                     }
@@ -293,33 +306,57 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
                 Err(err) => break format!("The connection ended: {err}"),
             },
             input = link.input.recv() => {
-                let Some(input) = input else { break CLOSED_BY_USER.into() };
-                let input = match input {
-                    Input::Close => break CLOSED_BY_USER.into(),
-                    Input::ShareClipboard(on) => {
-                        sharing = on;
-                        continue;
-                    }
-                    Input::Clipboard(text) => {
-                        let text = super::with_lf(&text);
-                        if !sharing || text.len() > MAX_CLIPBOARD {
-                            continue;
+                let Some(first) = input else { break CLOSED_BY_USER.into() };
+                let mut batch = Vec::with_capacity(8);
+                let closed = matches!(first, Input::Close);
+                batch.push(first);
+                if !closed {
+                    while batch.len() < INPUT_BATCH_MAX {
+                        match link.input.try_recv() {
+                            Ok(next) => {
+                                let stop = matches!(next, Input::Close);
+                                batch.push(next);
+                                if stop {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
                         }
-                        if let Err(err) = client.input(X11Event::CopyText(text)).await {
-                            break format!("The connection ended: {err}");
-                        }
-                        continue;
-                    }
-                    input => input,
-                };
-                let mut failed = None;
-                for event in pointer.events(input) {
-                    if let Err(err) = client.input(event).await {
-                        failed = Some(format!("The connection ended: {err}"));
-                        break;
                     }
                 }
-                if let Some(reason) = failed {
+                coalesce_inputs(&mut batch);
+                let mut stop_reason = None;
+                for input in batch {
+                    match input {
+                        Input::Close => {
+                            stop_reason = Some(CLOSED_BY_USER.into());
+                            break;
+                        }
+                        Input::ShareClipboard(on) => sharing = on,
+                        Input::Clipboard(text) => {
+                            let text = super::with_lf(&text);
+                            if !sharing || text.len() > MAX_CLIPBOARD {
+                                continue;
+                            }
+                            if let Err(err) = client.input(X11Event::CopyText(text)).await {
+                                stop_reason = Some(format!("The connection ended: {err}"));
+                                break;
+                            }
+                        }
+                        input => {
+                            for event in pointer.events(input) {
+                                if let Err(err) = client.input(event).await {
+                                    stop_reason = Some(format!("The connection ended: {err}"));
+                                    break;
+                                }
+                            }
+                            if stop_reason.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(reason) = stop_reason {
                     break reason;
                 }
             }
@@ -331,14 +368,37 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
                         large_idle = 0;
                     }
                 }
-                if client.input(X11Event::Refresh).await.is_err() {
-                    break "The connection ended.".into();
+                if pending_refresh || last_refresh.elapsed() >= IDLE_REFRESH {
+                    pending_refresh = false;
+                    last_refresh = std::time::Instant::now();
+                    if client.input(X11Event::Refresh).await.is_err() {
+                        break "The connection ended.".into();
+                    }
                 }
             }
         }
     };
     let _ = client.close().await;
     Ok(reason)
+}
+
+/// Coalesce queued UI inputs before sending: consecutive pointer moves keep only the latest
+/// coordinates, and consecutive clipboard offers keep only the latest text.
+fn coalesce_inputs(events: &mut Vec<Input>) {
+    let mut out: Vec<Input> = Vec::with_capacity(events.len());
+    for event in events.drain(..) {
+        match (out.last_mut(), event) {
+            (Some(Input::Pointer { x, y }), Input::Pointer { x: nx, y: ny }) => {
+                *x = nx;
+                *y = ny;
+            }
+            (Some(Input::Clipboard(prev)), Input::Clipboard(next)) => {
+                *prev = next;
+            }
+            (_, event) => out.push(event),
+        }
+    }
+    *events = out;
 }
 
 /// Draw what the server sent. `Some` ends the session, with why.
@@ -374,6 +434,7 @@ fn show(event: VncEvent, link: &Link, converter: &Converter, scratch: &mut Vec<u
 struct Pointer {
     x: u16,
     y: u16,
+    moved: bool,
     buttons: u8,
     held: HashSet<u32>,
     /// Wheel movement short of a notch (120), down and across: a touchpad sends many small
@@ -403,6 +464,10 @@ impl Pointer {
                 smallvec::smallvec![key(code.keysym, down)]
             }
             Input::Pointer { x, y } => {
+                if self.moved && (self.x, self.y) == (x, y) {
+                    return smallvec::SmallVec::new();
+                }
+                self.moved = true;
                 (self.x, self.y) = (x, y);
                 smallvec::smallvec![self.message(self.buttons)]
             }
@@ -663,5 +728,26 @@ mod tests {
         large.resize(SCRATCH_RETAIN + 4096, 1);
         assert!(compact_scratch(&mut large));
         assert_eq!(large.capacity(), 0);
+    }
+
+    #[test]
+    fn pointer_deduplicates_unchanged_coordinates_and_coalesces_moves() {
+        let mut pointer = Pointer::default();
+        assert_eq!(pointer.events(Input::Pointer { x: 10, y: 20 }).len(), 1);
+        assert!(pointer.events(Input::Pointer { x: 10, y: 20 }).is_empty());
+        assert_eq!(pointer.events(Input::Pointer { x: 11, y: 20 }).len(), 1);
+
+        let mut batch = vec![
+            Input::Pointer { x: 1, y: 2 },
+            Input::Pointer { x: 3, y: 4 },
+            Input::Button { button: Button::Left, down: true },
+            Input::Clipboard("a".into()),
+            Input::Clipboard("b".into()),
+        ];
+        coalesce_inputs(&mut batch);
+        assert_eq!(batch.len(), 3);
+        assert!(matches!(batch[0], Input::Pointer { x: 3, y: 4 }));
+        assert!(matches!(batch[1], Input::Button { button: Button::Left, down: true }));
+        assert!(matches!(&batch[2], Input::Clipboard(t) if t == "b"));
     }
 }

@@ -37,6 +37,18 @@ All notable changes to Komando are listed here. The format follows
     connection log, cancel prefetching and trim cached folder listings while hidden or
     disconnected, and drop extra idle FTP control connections in the background.
   - Telnet sessions use a smaller read buffer and compact temporary buffers after bursts.
+- **Leaner, faster data sent to remote hosts.**
+  - Remote desktop views (RDP and VNC) deduplicate repeated pointer coordinates on scaled and
+    HiDPI screens and skip redundant pointer messages on clicks.
+  - RDP batches queued keyboard, mouse and wheel inputs into fewer FastPath PDUs and combines
+    contiguous outbound response frames into single writes.
+  - VNC coalesces queued pointer and clipboard updates and requests incremental framebuffer
+    updates on demand instead of polling 30 times per second while idle.
+  - Telnet coalesces queued keystrokes and rapid window resizes, and sends plain input without
+    extra escaping allocations.
+  - SFTP and FTP uploads overlap local folder scanning with remote target checks; SFTP also warms
+    up its transfer channel in parallel and avoids a redundant permission round trip when
+    replacing a file, and FTP creates uploaded folder levels in parallel.
 
 ## [0.11.0] - 2026-12-09
 

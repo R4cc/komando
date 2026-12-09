@@ -948,37 +948,49 @@ impl Ftp {
         let target = join(remote_dir, name);
         let _claim = self.claim_upload(&target, name, remote_dir)?;
         let walk = local.to_path_buf();
-        let (plan, unread) = tokio::task::spawn_blocking(move || plan_local_checked(&walk))
-            .await
-            .map_err(|err| OpError::new(ErrorKind::Other, format!("Stopped unexpectedly: {err}")))??;
+        let walk_fut = async move {
+            tokio::task::spawn_blocking(move || plan_local_checked(&walk))
+                .await
+                .map_err(|err| OpError::new(ErrorKind::Other, format!("Stopped unexpectedly: {err}")))?
+        };
+        let stat_fut = async {
+            let mut c = self.conn().await?;
+            self.stat_on(&mut c, &target).await
+        };
+        let (walk_res, stat_res) = tokio::join!(walk_fut, stat_fut);
+        let (plan, unread) = walk_res?;
         progress.total.store(plan.iter().map(|(_, size)| size.unwrap_or(0)).sum(), Ordering::Relaxed);
+        let existing = stat_res?;
+        if existing.is_some() && !replace {
+            return Err(OpError::new(ErrorKind::Exists, format!("\"{name}\" already exists in {remote_dir}")));
+        }
+        if let (Some(_), Some(unread)) = (&existing, &unread) {
+            return Err(unread_error(name, unread));
+        }
         // Its own partial: another window's or tab's upload of the same name (which this
         // connection's claim doesn't see) writes to another.
         let partial = copy_partial_path(&target, &crate::model::new_id());
-        let existing = {
-            let mut c = self.conn().await?;
-            let existing = self.stat_on(&mut c, &target).await?;
-            if existing.is_some() && !replace {
-                return Err(OpError::new(ErrorKind::Exists, format!("\"{name}\" already exists in {remote_dir}")));
-            }
-            if let (Some(_), Some(unread)) = (&existing, &unread) {
-                return Err(unread_error(name, unread));
-            }
-            existing
-        };
         let remote_of = |rel: &str| if rel.is_empty() { partial.clone() } else { join(&partial, rel) };
         let result = async {
-            // Folders first, parents before what is in them, then the files.
+            // Folders first, a level at a time (each needs its parent), in parallel across the
+            // connection pool, then the files.
             let mut folders: Vec<&str> = plan.iter().filter(|(_, size)| size.is_none()).map(|(rel, _)| rel.as_str()).collect();
             folders.sort_by_key(|rel| depth(rel));
-            if !folders.is_empty() {
-                let mut c = self.conn().await?;
-                for rel in folders {
-                    progress.check()?;
-                    let remote = remote_of(rel);
-                    let result = timed(c.mkdir(remote.as_str())).await;
-                    c.settle(result).map_err(|err| ftp_error(err).at(&remote))?;
-                }
+            for level in folders.chunk_by(|a, b| depth(a) == depth(b)) {
+                progress.check()?;
+                let jobs: Vec<_> = level
+                    .iter()
+                    .map(|rel| {
+                        let remote = remote_of(rel);
+                        async move {
+                            progress.check()?;
+                            let mut c = self.conn().await?;
+                            let result = timed(c.mkdir(remote.as_str())).await;
+                            c.settle(result).map_err(|err| ftp_error(err).at(&remote))
+                        }
+                    })
+                    .collect();
+                all(jobs, MAX_CONNECTIONS).await?;
             }
             let jobs: Vec<_> = plan
                 .iter()

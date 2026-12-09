@@ -323,43 +323,80 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
                 outputs.extend(on_clipboard(&mut stage, |c| clipboard.drain(c, |text| link.send(DesktopEvent::Clipboard(text)))));
                 outputs
             }
-            event = link.input.recv() => match event {
-                None => return Ok(CLOSED_BY_USER.into()),
-                Some(Input::Close) if closing => vec![],
-                Some(Input::Close) => {
-                    // Let the server end it; if it doesn't answer soon, end it here.
-                    closing = true;
-                    deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
-                    stage.graceful_shutdown().map_err(|e| anyhow!("{e}"))?
-                }
-                Some(Input::Clipboard(text)) => on_clipboard(&mut stage, |c| clipboard.offer(c, text)),
-                Some(Input::ShareClipboard(on)) => on_clipboard(&mut stage, |c| clipboard.share(c, on)),
-                Some(Input::ReleaseAll) => {
-                    let events = input.release_all();
-                    stage.process_fastpath_input(&mut image, &events).map_err(|e| anyhow!("{e}"))?
-                }
-                Some(Input::Resize { width, height, scale_percent }) => {
-                    let (width, height) = MonitorLayoutEntry::adjust_display_size(width, height);
-                    match stage.encode_resize(width, height, Some(scale_percent), None) {
-                        Some(frame) => vec![ActiveStageOutput::ResponseFrame(frame.map_err(|e| anyhow!("{e}"))?)],
-                        // The server can't change size while connected: keep scaling.
-                        None => vec![],
+            event = link.input.recv() => {
+                let Some(first) = event else { return Ok(CLOSED_BY_USER.into()) };
+                let mut batch = Vec::with_capacity(8);
+                let closed = matches!(first, Input::Close);
+                batch.push(first);
+                if !closed {
+                    while batch.len() < INPUT_BATCH_MAX {
+                        match link.input.try_recv() {
+                            Ok(next) => {
+                                let stop = matches!(next, Input::Close);
+                                batch.push(next);
+                                if stop {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
                     }
                 }
-                Some(event) => {
-                    let events = input.apply(operations(event));
-                    stage.process_fastpath_input(&mut image, &events).map_err(|e| anyhow!("{e}"))?
+                coalesce_inputs(&mut batch);
+                let mut outputs = Vec::new();
+                let mut fastpath = Vec::new();
+                for event in batch {
+                    let is_fastpath = matches!(
+                        event,
+                        Input::Key { .. } | Input::Pointer { .. } | Input::Button { .. } | Input::Wheel { .. } | Input::ReleaseAll
+                    );
+                    if !is_fastpath && !fastpath.is_empty() {
+                        outputs.extend(stage.process_fastpath_input(&mut image, &fastpath).map_err(|e| anyhow!("{e}"))?);
+                        fastpath.clear();
+                    }
+                    match event {
+                        Input::Close if closing => {}
+                        Input::Close => {
+                            // Let the server end it; if it doesn't answer soon, end it here.
+                            closing = true;
+                            deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2));
+                            outputs.extend(stage.graceful_shutdown().map_err(|e| anyhow!("{e}"))?);
+                        }
+                        Input::Clipboard(text) => outputs.extend(on_clipboard(&mut stage, |c| clipboard.offer(c, text))),
+                        Input::ShareClipboard(on) => outputs.extend(on_clipboard(&mut stage, |c| clipboard.share(c, on))),
+                        Input::ReleaseAll => fastpath.extend(input.release_all()),
+                        Input::Resize { width, height, scale_percent } => {
+                            let (width, height) = MonitorLayoutEntry::adjust_display_size(width, height);
+                            if let Some(frame) = stage.encode_resize(width, height, Some(scale_percent), None) {
+                                outputs.push(ActiveStageOutput::ResponseFrame(frame.map_err(|e| anyhow!("{e}"))?));
+                            }
+                        }
+                        event => fastpath.extend(input.apply(operations(event))),
+                    }
                 }
+                if !fastpath.is_empty() {
+                    outputs.extend(stage.process_fastpath_input(&mut image, &fastpath).map_err(|e| anyhow!("{e}"))?);
+                }
+                outputs
             },
         };
 
+        let mut pending_frame: Option<Vec<u8>> = None;
         for output in outputs {
-            match output {
-                ActiveStageOutput::ResponseFrame(frame) => {
-                    if let Err(err) = writer.write_all(&frame).await {
-                        return Ok(if closing { CLOSED_BY_USER.into() } else { format!("The connection ended: {err}") });
-                    }
+            if let ActiveStageOutput::ResponseFrame(frame) = output {
+                match &mut pending_frame {
+                    Some(buf) => buf.extend_from_slice(&frame),
+                    None => pending_frame = Some(frame),
                 }
+                continue;
+            }
+            if let Some(frame) = pending_frame.take()
+                && let Err(err) = writer.write_all(&frame).await
+            {
+                return Ok(if closing { CLOSED_BY_USER.into() } else { format!("The connection ended: {err}") });
+            }
+            match output {
+                ActiveStageOutput::ResponseFrame(_) => unreachable!(),
                 ActiveStageOutput::GraphicsUpdate(rect) => link.draw(|p| copy_rect(p, &image, &rect))?,
                 ActiveStageOutput::DeactivateAll => {
                     // The server changes the desktop (a new size): run the activation again.
@@ -408,7 +445,54 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
                 _ => {}
             }
         }
+        if let Some(frame) = pending_frame
+            && let Err(err) = writer.write_all(&frame).await
+        {
+            return Ok(if closing { CLOSED_BY_USER.into() } else { format!("The connection ended: {err}") });
+        }
     }
+}
+
+/// Maximum queued UI input events drained into one RDP FastPath Input PDU batch.
+const INPUT_BATCH_MAX: usize = 64;
+
+/// Coalesce queued input events before encoding: consecutive pointer moves keep only the latest
+/// coordinates, consecutive wheel steps on the same axis combine their deltas, and consecutive
+/// resizes or clipboard offers keep only the latest value.
+fn coalesce_inputs(events: &mut Vec<Input>) {
+    let mut out: Vec<Input> = Vec::with_capacity(events.len());
+    for event in events.drain(..) {
+        match (out.last_mut(), event) {
+            (Some(Input::Pointer { x, y }), Input::Pointer { x: nx, y: ny }) => {
+                *x = nx;
+                *y = ny;
+            }
+            (Some(Input::Wheel { vertical: v1, amount: a1 }), Input::Wheel { vertical: v2, amount: a2 }) if *v1 == v2 => {
+                if let Some(sum) = a1.checked_add(a2) {
+                    if sum == 0 {
+                        out.pop();
+                    } else {
+                        *a1 = sum;
+                    }
+                } else {
+                    out.push(Input::Wheel { vertical: v2, amount: a2 });
+                }
+            }
+            (
+                Some(Input::Resize { width, height, scale_percent }),
+                Input::Resize { width: nw, height: nh, scale_percent: ns },
+            ) => {
+                *width = nw;
+                *height = nh;
+                *scale_percent = ns;
+            }
+            (Some(Input::Clipboard(prev)), Input::Clipboard(next)) => {
+                *prev = next;
+            }
+            (_, event) => out.push(event),
+        }
+    }
+    *events = out;
 }
 
 /// Run a step on the connection's clipboard channel, and what it sends as a frame to write.
@@ -554,5 +638,31 @@ mod tests {
             let err = handshake(OTHER_KEY, version).await.expect_err("an impostor's handshake must fail");
             assert!(format!("{err:#}").contains("TLS with the server failed"), "{version:?}: {err:#}");
         }
+    }
+
+    #[test]
+    fn coalesce_inputs_collapses_moves_wheels_resizes_and_clipboard() {
+        use super::super::{Button, Input};
+        let mut batch = vec![
+            Input::Pointer { x: 10, y: 10 },
+            Input::Pointer { x: 20, y: 30 },
+            Input::Pointer { x: 40, y: 50 },
+            Input::Button { button: Button::Left, down: true },
+            Input::Wheel { vertical: true, amount: 40 },
+            Input::Wheel { vertical: true, amount: 80 },
+            Input::Wheel { vertical: false, amount: 15 },
+            Input::Wheel { vertical: false, amount: -15 },
+            Input::Resize { width: 800, height: 600, scale_percent: 100 },
+            Input::Resize { width: 1280, height: 720, scale_percent: 150 },
+            Input::Clipboard("old".into()),
+            Input::Clipboard("new".into()),
+        ];
+        super::coalesce_inputs(&mut batch);
+        assert_eq!(batch.len(), 5);
+        assert!(matches!(batch[0], Input::Pointer { x: 40, y: 50 }));
+        assert!(matches!(batch[1], Input::Button { button: Button::Left, down: true }));
+        assert!(matches!(batch[2], Input::Wheel { vertical: true, amount: 120 }));
+        assert!(matches!(batch[3], Input::Resize { width: 1280, height: 720, scale_percent: 150 }));
+        assert!(matches!(&batch[4], Input::Clipboard(text) if text == "new"));
     }
 }

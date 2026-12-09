@@ -131,6 +131,9 @@ pub struct DesktopView {
     modifiers: Modifiers,
     /// Mouse buttons pressed on the picture and not yet let go.
     pressed: HashSet<MouseButton>,
+    /// The remote pointer position last sent to the engine, so HiDPI / scaled moves that map to
+    /// the same remote pixel and clicks at the current position don't resend redundant packets.
+    last_pointer: Option<(u16, u16)>,
     /// The Komando window the pane is shown in. Its prompts and pictures belong to that
     /// window (see `bind`).
     window: Option<AnyWindowHandle>,
@@ -222,6 +225,7 @@ impl DesktopView {
             resize: None,
             held: HashSet::new(),
             pressed: HashSet::new(),
+            last_pointer: None,
             modifiers: Modifiers::default(),
             window: None,
             pending_prompt: None,
@@ -289,6 +293,7 @@ impl DesktopView {
         for image in self.image.clone().into_iter().chain(self.blurred.clone()).chain(self.stale.drain(..)) {
             let _ = window.drop_image(image);
         }
+        self.last_pointer = None;
         self.release_all();
     }
 
@@ -441,6 +446,7 @@ impl DesktopView {
         self.resize = None;
         self.held.clear();
         self.pressed.clear();
+        self.last_pointer = None;
         self.modifiers = Modifiers::default();
     }
 
@@ -580,9 +586,17 @@ impl DesktopView {
         }
     }
 
+    fn send_pointer(&mut self, x: u16, y: u16) {
+        if self.last_pointer != Some((x, y)) {
+            self.last_pointer = Some((x, y));
+            self.send(DesktopInput::Pointer { x, y });
+        }
+    }
+
     fn release_all(&mut self) {
         self.held.clear();
         self.pressed.clear();
+        self.last_pointer = None;
         self.modifiers = Modifiers::default();
         // A mouse drag can be held even when no key is down.
         self.send(DesktopInput::ReleaseAll);
@@ -899,7 +913,7 @@ impl DesktopView {
         }
         if let (Some((x, y)), Some(button)) = (self.remote_point(event.position), button_of(event.button)) {
             self.pressed.insert(event.button);
-            self.send(DesktopInput::Pointer { x, y });
+            self.send_pointer(x, y);
             self.send(DesktopInput::Button { button, down: true });
         }
     }
@@ -911,7 +925,7 @@ impl DesktopView {
             return;
         }
         if let (Some((x, y)), Some(button)) = (self.remote_point(event.position), button_of(event.button)) {
-            self.send(DesktopInput::Pointer { x, y });
+            self.send_pointer(x, y);
             self.send(DesktopInput::Button { button, down: false });
         }
     }
@@ -922,7 +936,7 @@ impl DesktopView {
             && (event.pressed_button.is_some() || self.over_picture(event.position))
             && let Some((x, y)) = self.remote_point(event.position)
         {
-            self.send(DesktopInput::Pointer { x, y });
+            self.send_pointer(x, y);
         }
     }
 
@@ -984,7 +998,10 @@ impl DesktopView {
                 (picture.width, picture.height, frame)
             }
         };
-        self.remote_size = (width, height);
+        if self.remote_size != (width, height) {
+            self.remote_size = (width, height);
+            self.last_pointer = None;
+        }
         let Some(buffer) = image::RgbaImage::from_raw(width, height, frame) else {
             // Not drawn: the next frame must not start from the one kept.
             self.drawn_version = 0;

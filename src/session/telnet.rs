@@ -8,13 +8,14 @@
 //! 1073), and takes 8-bit data when the server offers it (RFC 856). Everything else is
 //! refused. Nothing is encrypted, and the device's own login prompt is how it signs in.
 
-use std::time::Duration;
+use std::borrow::Cow;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
-use super::ssh::{ConnectLog, LogKind, Output};
+use super::ssh::{ConnectLog, INPUT_COALESCE_MAX, LogKind, Output, ResizeCoalescer};
 use super::{CLOSED_BY_USER, EventProxy, GridSize, InputSink, SessionEvent, SharedTerm, Status};
 
 /// What the Session's task is asked to do.
@@ -301,9 +302,16 @@ impl Nvt {
     }
 
     /// What is typed, as Telnet sends it: IAC doubled, and Enter (CR) as Telnet's end of
-    /// line, CR LF, unless Komando sends 8-bit data, where a CR stands for itself.
-    pub(crate) fn send(&self, input: &[u8]) -> Vec<u8> {
+    /// line, CR LF, unless Komando sends 8-bit data, where a CR stands for itself. Borrows
+    /// `input` without allocating when no byte needs escaping.
+    pub(crate) fn send<'a>(&self, input: &'a [u8]) -> Cow<'a, [u8]> {
         let binary = self.ours[BINARY as usize].on;
+        let needs_escape = input.iter().enumerate().any(|(index, &byte)| {
+            byte == IAC || (!binary && byte == b'\r' && input.get(index + 1) != Some(&b'\n'))
+        });
+        if !needs_escape {
+            return Cow::Borrowed(input);
+        }
         let mut out = Vec::with_capacity(input.len() + 2);
         for (index, &byte) in input.iter().enumerate() {
             out.push(byte);
@@ -313,7 +321,7 @@ impl Nvt {
                 _ => {}
             }
         }
-        out
+        Cow::Owned(out)
     }
 }
 
@@ -395,8 +403,10 @@ async fn run(
     let (mut data, mut reply) = (Vec::new(), Vec::new());
     // Asked for while a write was held up: handled next, in order.
     let mut queued = std::collections::VecDeque::new();
+    let mut resizer = ResizeCoalescer::new(size);
     let reason = loop {
         let sync_deadline = output.sync_deadline();
+        let resize_deadline = resizer.deadline();
         tokio::select! {
             read = reader.read(&mut buf) => match read {
                 Ok(0) => break CLOSED_BY_HOST.to_string(),
@@ -422,22 +432,34 @@ async fn run(
                 Err(err) => return Err(dropped(err)),
             },
             command = async { match queued.pop_front() { Some(command) => Some(command), None => commands.recv().await } } => match command {
-                Some(Command::Input(bytes)) => {
+                Some(Command::Input(mut bytes)) => {
+                    // Flush any coalesced resize first so the host sees the latest size before typing.
+                    if let Some(apply) = resizer.flush(Instant::now()) {
+                        let naws = nvt.resize(apply.cols, apply.rows);
+                        if !naws.is_empty() {
+                            writer.write_all(&naws).await.map_err(dropped)?;
+                        }
+                    }
+                    drain_queued_input(&mut bytes, &mut queued, &mut commands);
                     if nvt.local_echo() {
                         output.feed(term, proxy, &crate::serial::SerialConfig::echo(&bytes));
                     }
                     // A server that stops reading mustn't keep a closed tab's connection open.
                     let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
-                    match super::unless_ended(writer.write_all(&nvt.send(&bytes)), &mut commands, &mut queued, ends).await {
+                    let wire = nvt.send(&bytes);
+                    match super::unless_ended(writer.write_all(&wire), &mut commands, &mut queued, ends).await {
                         Ok(written) => written.map_err(dropped)?,
                         Err(Some(Command::Replace)) => break REPLACED.to_string(),
                         Err(_) => break CLOSED_BY_USER.to_string(),
                     }
                 }
-                Some(Command::Resize(size)) => {
-                    let bytes = nvt.resize(size.cols, size.rows);
-                    if !bytes.is_empty() {
-                        writer.write_all(&bytes).await.map_err(dropped)?;
+                Some(Command::Resize(mut new_size)) => {
+                    drain_queued_resizes(&mut new_size, &mut queued, &mut commands);
+                    if let Some(apply) = resizer.request(new_size, Instant::now()) {
+                        let bytes = nvt.resize(apply.cols, apply.rows);
+                        if !bytes.is_empty() {
+                            writer.write_all(&bytes).await.map_err(dropped)?;
+                        }
                     }
                 }
                 Some(Command::Break) => {
@@ -448,12 +470,76 @@ async fn run(
                 Some(Command::Close) | None => break CLOSED_BY_USER.to_string(),
             },
             _ = sleep_until(sync_deadline), if sync_deadline.is_some() => output.flush(term, proxy),
+            _ = sleep_until(resize_deadline), if resize_deadline.is_some() => {
+                if let Some(apply) = resizer.take_due(Instant::now()) {
+                    let bytes = nvt.resize(apply.cols, apply.rows);
+                    if !bytes.is_empty() {
+                        writer.write_all(&bytes).await.map_err(dropped)?;
+                    }
+                }
+            }
         }
     };
     // Said goodbye properly where the server still listens; a server that stopped answering
     // doesn't hold the tab.
     let _ = tokio::time::timeout(Duration::from_secs(2), writer.shutdown()).await;
     Ok(reason)
+}
+
+/// Merge any consecutive `Command::Input` already waiting in `queued` or `commands` into
+/// `bytes`, preserving the exact order of all other commands and adding zero delay.
+fn drain_queued_input(
+    bytes: &mut Vec<u8>,
+    queued: &mut std::collections::VecDeque<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) {
+    while bytes.len() < INPUT_COALESCE_MAX {
+        if let Some(front) = queued.front() {
+            let Command::Input(more) = front else { break };
+            if bytes.len() + more.len() > INPUT_COALESCE_MAX {
+                break;
+            }
+            if let Some(Command::Input(more)) = queued.pop_front() {
+                bytes.extend_from_slice(&more);
+            }
+            continue;
+        }
+        match commands.try_recv() {
+            Ok(Command::Input(more)) if bytes.len() + more.len() <= INPUT_COALESCE_MAX => {
+                bytes.extend_from_slice(&more);
+            }
+            Ok(other) => {
+                queued.push_back(other);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// Collapse any consecutive `Command::Resize` already waiting in `queued` or `commands` into
+/// the latest size, preserving all other commands in order.
+fn drain_queued_resizes(
+    latest: &mut GridSize,
+    queued: &mut std::collections::VecDeque<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) {
+    loop {
+        if let Some(front) = queued.front() {
+            let Command::Resize(next) = front else { break };
+            *latest = *next;
+            queued.pop_front();
+            continue;
+        }
+        match commands.try_recv() {
+            Ok(Command::Resize(next)) => *latest = next,
+            Ok(other) => {
+                queued.push_back(other);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
 }
 
 /// Wait for the Session to be closed or replaced, ignoring what is typed meanwhile.
@@ -579,12 +665,14 @@ mod tests {
     #[test]
     fn enter_is_sent_as_crlf_and_iac_doubled() {
         let mut nvt = Nvt::new(80, 24);
-        assert_eq!(nvt.send(b"show run\r"), b"show run\r\n");
-        assert_eq!(nvt.send(b"a\r\nb"), b"a\r\nb");
-        assert_eq!(nvt.send(&[b'x', IAC]), [b'x', IAC, IAC]);
+        assert_eq!(nvt.send(b"show run\r").as_ref(), b"show run\r\n");
+        assert_eq!(nvt.send(b"a\r\nb").as_ref(), b"a\r\nb");
+        assert!(matches!(nvt.send(b"a\r\nb"), Cow::Borrowed(_)));
+        assert_eq!(nvt.send(&[b'x', IAC]).as_ref(), [b'x', IAC, IAC]);
         // Sending 8-bit data, a CR is just a CR.
         receive(&mut nvt, &[IAC, DO, BINARY]);
-        assert_eq!(nvt.send(b"ls\r"), b"ls\r");
+        assert_eq!(nvt.send(b"ls\r").as_ref(), b"ls\r");
+        assert!(matches!(nvt.send(b"ls\r"), Cow::Borrowed(_)));
     }
 
     #[test]
@@ -700,5 +788,33 @@ mod tests {
         }
         assert_eq!(bulk_data, single_data);
         assert_eq!(bulk_reply, single_reply);
+    }
+
+    #[test]
+    fn queued_input_and_resizes_coalesce_in_order() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut queued = std::collections::VecDeque::new();
+        tx.send(Command::Input(b"bc".to_vec())).unwrap();
+        tx.send(Command::Input(b"de".to_vec())).unwrap();
+        tx.send(Command::Break).unwrap();
+        tx.send(Command::Input(b"after".to_vec())).unwrap();
+
+        let mut bytes = b"a".to_vec();
+        drain_queued_input(&mut bytes, &mut queued, &mut rx);
+        assert_eq!(bytes, b"abcde");
+        assert!(matches!(queued.pop_front(), Some(Command::Break)));
+
+        let s1 = GridSize { cols: 80, rows: 24, cell_width: 8, cell_height: 16 };
+        let s2 = GridSize { cols: 100, rows: 30, cell_width: 8, cell_height: 16 };
+        let s3 = GridSize { cols: 120, rows: 40, cell_width: 8, cell_height: 16 };
+        tx.send(Command::Resize(s2)).unwrap();
+        tx.send(Command::Resize(s3)).unwrap();
+        tx.send(Command::Close).unwrap();
+        // Pop the remaining Input("after") first so the resizes are at the front.
+        assert!(matches!(rx.try_recv(), Ok(Command::Input(_))));
+        let mut latest = s1;
+        drain_queued_resizes(&mut latest, &mut queued, &mut rx);
+        assert_eq!(latest, s3);
+        assert!(matches!(queued.pop_front(), Some(Command::Close)));
     }
 }

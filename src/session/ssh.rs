@@ -1840,7 +1840,7 @@ const TERMINAL_MODES: &[(Pty, u32)] = &[
 
 /// How much queued keystroke input is merged into one SSH packet when multiple chunks are
 /// already waiting (e.g., key repeat or typing during a momentary link stall).
-const INPUT_COALESCE_MAX: usize = 32 * 1024;
+pub(super) const INPUT_COALESCE_MAX: usize = 32 * 1024;
 
 /// A resize after this much quiet goes to the server immediately (0 ms delay for maximize or
 /// toggling the sidebar). Resizes arriving faster than this (dragging a window edge or split
@@ -1849,19 +1849,19 @@ const RESIZE_COOLDOWN: Duration = Duration::from_millis(120);
 const RESIZE_SETTLE: Duration = Duration::from_millis(80);
 
 /// Throttles rapid terminal resize storms while keeping isolated resizes immediate.
-struct ResizeCoalescer {
+pub(super) struct ResizeCoalescer {
     sent: GridSize,
     last_sent: Option<Instant>,
     pending: Option<(GridSize, Instant)>,
 }
 
 impl ResizeCoalescer {
-    fn new(initial: GridSize) -> Self {
+    pub(super) fn new(initial: GridSize) -> Self {
         Self { sent: initial, last_sent: None, pending: None }
     }
 
     /// Record a new size. Returns `Some(size)` when it should be sent to the server right away.
-    fn request(&mut self, new_size: GridSize, now: Instant) -> Option<GridSize> {
+    pub(super) fn request(&mut self, new_size: GridSize, now: Instant) -> Option<GridSize> {
         if new_size == self.sent {
             self.pending = None;
             return None;
@@ -1875,11 +1875,11 @@ impl ResizeCoalescer {
         None
     }
 
-    fn deadline(&self) -> Option<Instant> {
+    pub(super) fn deadline(&self) -> Option<Instant> {
         self.pending.map(|(_, at)| at)
     }
 
-    fn take_due(&mut self, now: Instant) -> Option<GridSize> {
+    pub(super) fn take_due(&mut self, now: Instant) -> Option<GridSize> {
         if self.pending.is_some_and(|(_, at)| now >= at) {
             self.flush(now)
         } else {
@@ -1887,7 +1887,7 @@ impl ResizeCoalescer {
         }
     }
 
-    fn flush(&mut self, now: Instant) -> Option<GridSize> {
+    pub(super) fn flush(&mut self, now: Instant) -> Option<GridSize> {
         let (new_size, _) = self.pending.take()?;
         if new_size == self.sent {
             return None;
