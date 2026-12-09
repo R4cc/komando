@@ -27,6 +27,24 @@ All notable changes to Komando are listed here. The format follows
   and keeps every saved password and key. Other open Komando windows ask for the new password
   before they save to the vault again.
 
+### Changed
+
+- **Faster terminal output and rendering.**
+  - Printing 1,000,000 colored log lines is up to **1.5× faster** end to end over SSH (~0.32 s →
+    0.21–0.24 s) and **2.2× faster** in the parser on a full scrollback (~325 → 722 MB/s).
+  - Terminal grid frame layout while scrolling is **41–43% faster** (1.7×), the minimap during
+    heavy output is **29–38% faster**, and scrolling long logs is **28% faster**.
+  - Idle SSH sessions use **256–512 KiB less memory** each, and port forwards and tunnels split
+    packets **4× less** often.
+- **Faster file transfers, remote desktops, and browsing.**
+  - FTP/FTPS downloads coalesce disk writes (**up to 32× fewer** blocking writes on FTPS), and
+    directory timestamp parsing is **7.6× faster**.
+  - Low-color VNC decoding is **3.5× faster** for 16-bit (RGB565) and **8.7× faster** for 8-bit
+    (BGR233), and full-screen/resize desktop updates skip cloning the previous frame.
+  - Opening cached folders no longer copies the full listing, the Transfers drawer checks local
+    files off the UI thread, and filtering Quick Connect, command history, and themes allocates
+    far less.
+
 ### Fixed
 
 - Easier to read in the default light and dark themes. Hovering over rows, tabs and buttons is
