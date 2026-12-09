@@ -541,9 +541,59 @@ impl Workspace {
         for &id in &unbound {
             self.bind_session(id, window, cx);
         }
+        self.park_hidden_sessions(window, cx);
         if !claimed.is_empty() || !unbound.is_empty() {
             // The window that drew it last shows its placeholder.
             cx.notify();
+        }
+    }
+
+    /// Release off-screen render caches, GPU desktop textures, and excess File Browser caches
+    /// for Sessions that are no longer displayed in any window.
+    fn park_hidden_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.sessions.take_hidden();
+        if hidden.is_empty() {
+            return;
+        }
+        let here = self.w.id;
+        let mut freed = false;
+        for (id, old_window) in hidden {
+            if self.sessions.is_displayed_anywhere(id) {
+                continue;
+            }
+            let Some(entry) = self.sessions.get(id) else { continue };
+            let (view, browser) = (entry.ui.view.clone(), entry.ui.browser.clone());
+            match view {
+                SessionView::Terminal(terminal) => {
+                    terminal.update(cx, |v, _| v.release_render_caches());
+                    freed = true;
+                }
+                SessionView::Desktop(desktop) => {
+                    if old_window == here {
+                        freed |= desktop.update(cx, |v, _| v.release_hidden(Some(window)));
+                    } else if let Some(handle) = self.handle_of(old_window) {
+                        let workspace = cx.entity().downgrade();
+                        cx.defer(move |cx| {
+                            if workspace.read_with(cx, |ws, _| ws.sessions.is_displayed_anywhere(id)).unwrap_or(true) {
+                                return;
+                            }
+                            let _ = handle.update(cx, |_, window, cx| {
+                                if desktop.update(cx, |v, _| v.release_hidden(Some(window))) {
+                                    crate::memory::release_soon();
+                                }
+                            });
+                        });
+                    } else {
+                        freed |= desktop.update(cx, |v, _| v.release_hidden(None));
+                    }
+                }
+            }
+            if let Some(browser) = browser {
+                freed |= browser.update(cx, |b, _| b.release_hidden());
+            }
+        }
+        if freed {
+            crate::memory::release_soon();
         }
     }
 

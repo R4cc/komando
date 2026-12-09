@@ -39,6 +39,9 @@ pub(super) struct Sessions<P> {
     /// for a split's divider, which moves on every frame of a drag. Its place is written with
     /// the next change, and when a window closes or Komando quits.
     revision: u64,
+    /// Sessions that just stopped being drawn by a window: `(session_id, old_window)`.
+    /// Drained by `take_hidden` so the workspace can release their off-screen render caches.
+    newly_hidden: Vec<(usize, WindowId)>,
 }
 
 /// What one window shows of the Sessions.
@@ -373,6 +376,7 @@ impl<P> Default for Sessions<P> {
             loose: View::default(),
             current: None,
             revision: 0,
+            newly_hidden: Vec::new(),
         }
     }
 }
@@ -496,6 +500,7 @@ impl<P> Sessions<P> {
         self.views.retain(|(w, _)| *w != window);
         for entry in self.entries.iter_mut().filter(|s| s.shown_in == Some(window)) {
             entry.shown_in = None;
+            self.newly_hidden.push((entry.id, window));
         }
         if self.current == Some(window) {
             self.current = None;
@@ -547,18 +552,33 @@ impl<P> Sessions<P> {
         claimed
     }
 
+    /// Whether any open window currently displays Session `id` (active or in a shown split),
+    /// even if that window hasn't claimed it on its next render yet.
+    pub fn is_displayed_anywhere(&self, id: usize) -> bool {
+        self.all_views().any(|(_, view)| view.displays(id))
+    }
+
+    /// Take the Sessions that recently stopped being drawn by a window so the workspace can
+    /// release their off-screen render caches if no other window displays them.
+    pub fn take_hidden(&mut self) -> Vec<(usize, WindowId)> {
+        std::mem::take(&mut self.newly_hidden)
+    }
+
     /// A window that no longer displays a Session it drew lets go of it, so another window
     /// that has it selected can draw it.
     fn release_undisplayed(&mut self) {
-        let released: Vec<usize> = self
+        let released: Vec<(usize, WindowId)> = self
             .entries
             .iter()
-            .filter(|s| s.shown_in.is_some_and(|window| !self.view_of(window).is_some_and(|view| view.displays(s.id))))
-            .map(|s| s.id)
+            .filter_map(|s| {
+                let window = s.shown_in?;
+                (!self.view_of(window).is_some_and(|view| view.displays(s.id))).then_some((s.id, window))
+            })
             .collect();
-        for id in released {
+        for (id, window) in released {
             if let Some(entry) = self.get_mut(id) {
                 entry.shown_in = None;
+                self.newly_hidden.push((id, window));
             }
         }
     }
@@ -2289,5 +2309,31 @@ mod tests {
         assert!(changed(&sessions), "split closed");
         sessions.set_split_ratio(0.4);
         assert!(!changed(&sessions), "the divider is written with the next change");
+    }
+
+    #[test]
+    fn hidden_sessions_track_window_transitions_across_windows() {
+        let (mut sessions, a, b, web, db) = two_windows();
+        let _ = sessions.take_hidden();
+
+        // Switching window A from web to db hides web (no other window displays it).
+        sessions.set_current(a);
+        sessions.activate(db);
+        assert_eq!(sessions.take_hidden(), vec![(web, a)]);
+        assert!(!sessions.is_displayed_anywhere(web));
+        assert!(sessions.is_displayed_anywhere(db));
+
+        // Window B displays db too: switching A back to web releases db from A, but B still displays it.
+        sessions.set_current(b);
+        sessions.activate(db);
+        sessions.set_current(a);
+        sessions.activate(web);
+        let _ = sessions.take_hidden();
+        assert!(sessions.is_displayed_anywhere(db));
+
+        // Closing window B releases db, and now no window displays it.
+        sessions.remove_window(b);
+        assert_eq!(sessions.take_hidden(), vec![(db, b)]);
+        assert!(!sessions.is_displayed_anywhere(db));
     }
 }

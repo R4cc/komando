@@ -588,6 +588,17 @@ impl FileBrowser {
         self.listing.as_deref().map_or(&[], |l| l.entries.as_slice())
     }
 
+    /// Trim background folder caches, cancel speculative prefetching, and drop extra idle FTP
+    /// control connections while this File Browser is not displayed in any window.
+    pub fn release_hidden(&mut self) -> bool {
+        let mut freed = self.prefetch.take().is_some();
+        freed |= self.listings.trim(16, 5_000, self.cwd.as_deref());
+        if let Some(remote) = self.remote() {
+            freed |= remote.trim_idle();
+        }
+        freed
+    }
+
     /// The Session's connection ended.
     pub fn disconnected(&mut self, cx: &mut Context<Self>) {
         // Its question (replace, delete) was about this connection's files.
@@ -596,6 +607,7 @@ impl FileBrowser {
         self.conn = Conn::Waiting("The session is disconnected. Reconnect it to browse files.".into());
         self.borrowed = false;
         self.prefetch = None;
+        self.listings.trim(1, 5_000, self.cwd.as_deref());
         self.loading = false;
         self.busy = None;
         self.indicator.clear();

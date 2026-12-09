@@ -860,6 +860,13 @@ pub(super) struct GridLook<'a> {
     pub(super) prediction: Option<&'a super::predict::Overlay>,
 }
 
+thread_local! {
+    /// Glyph cache shared by every `TerminalView` on the UI thread: all views draw with the
+    /// same global terminal font (`Appearance`), so keeping one cache avoids duplicating up to
+    /// several megabytes of shaped glyphs per open session.
+    static SHARED_GLYPHS: Rc<RefCell<GlyphCache>> = Rc::new(RefCell::new(GlyphCache::default()));
+}
+
 /// What the grid keeps from one frame to the next: the rows laid out, and buffers reused.
 ///
 /// A row is laid out again only when something it shows has changed: its cells (the terminal's
@@ -869,9 +876,8 @@ pub(super) struct GridLook<'a> {
 ///
 /// The view paints its rows from here, so each view draws one grid per frame (as its `origin`
 /// and `cell` already assume).
-#[derive(Default)]
 pub(super) struct GridCache {
-    glyphs: GlyphCache,
+    pub(super) glyphs: Rc<RefCell<GlyphCache>>,
     pub(super) highlights: HighlightCache,
     pub(super) snapshot: Snapshot,
     scratch: RowScratch,
@@ -888,6 +894,51 @@ pub(super) struct GridCache {
     prediction: Option<super::predict::Overlay>,
     /// The rows to lay out this frame.
     dirty: Vec<bool>,
+}
+
+impl Default for GridCache {
+    fn default() -> Self {
+        Self::with_glyphs(Rc::new(RefCell::new(GlyphCache::default())))
+    }
+}
+
+impl GridCache {
+    fn with_glyphs(glyphs: Rc<RefCell<GlyphCache>>) -> Self {
+        Self {
+            glyphs,
+            highlights: HighlightCache::default(),
+            snapshot: Snapshot::default(),
+            scratch: RowScratch::default(),
+            rows: Vec::new(),
+            looked: None,
+            selection: None,
+            cursor: None,
+            current_match: Vec::new(),
+            prediction: None,
+            dirty: Vec::new(),
+        }
+    }
+
+    /// A grid cache backed by the UI thread's shared glyph cache.
+    pub(super) fn with_shared_glyphs() -> Self {
+        Self::with_glyphs(SHARED_GLYPHS.with(Rc::clone))
+    }
+
+    /// Drop the laid-out rows, snapshot, scratch, and highlight cache while the terminal is not
+    /// displayed in any window. The shared glyph cache stays warm; the next frame lays out
+    /// every visible row from the terminal grid.
+    pub(super) fn release_buffers(&mut self) {
+        self.highlights = HighlightCache::default();
+        self.snapshot = Snapshot::default();
+        self.scratch = RowScratch::default();
+        self.rows = Vec::new();
+        self.looked = None;
+        self.selection = None;
+        self.cursor = None;
+        self.current_match = Vec::new();
+        self.prediction = None;
+        self.dirty = Vec::new();
+    }
 }
 
 /// What every row's layout depends on besides its cells, the selection and the cursor.
@@ -1113,6 +1164,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         cursor,
         focused: look.focused,
     };
+    let mut glyphs = glyphs.borrow_mut();
     glyphs.prepare(&font.family, font.size, [font.fonts[0].weight, font.fonts[1].weight]);
     if let Some(highlighter) = highlight {
         highlights.prepare(highlighter, look.palette.dark);
@@ -1120,7 +1172,17 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
     for &(row, ref range, input) in &snapshot.rows {
         let paint = &mut rows[row as usize];
         paint.clear();
-        layout_row(&snapshot.cells[range.clone()], &snapshot.extras, row, input, &ctx, glyphs, highlights, paint, scratch);
+        layout_row(
+            &snapshot.cells[range.clone()],
+            &snapshot.extras,
+            row,
+            input,
+            &ctx,
+            &mut glyphs,
+            highlights,
+            paint,
+            scratch,
+        );
         for d in &mut paint.decorations {
             d.y += if d.kind == DecorationKind::Strike { ctx.strike_y } else { ctx.underline_y };
         }

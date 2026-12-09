@@ -870,3 +870,23 @@ fn scrolling_to_the_top_stops_above_what_a_clear_hid() {
     assert_eq!(text.trim_end(), "$ row 10", "the oldest row shown is the first after the clear");
     assert_eq!(grid.hidden_history(), 10, "what the clear hid stays hidden until restored");
 }
+
+#[test]
+fn shared_glyph_cache_reuses_shaped_glyphs_across_views() {
+    let mut a = Grid::new(20, 3);
+    let mut b = Grid::new(20, 3);
+    a.cache = GridCache::with_shared_glyphs();
+    b.cache = GridCache::with_shared_glyphs();
+    assert!(std::rc::Rc::ptr_eq(&a.cache.glyphs, &b.cache.glyphs));
+    a.feed("hello");
+    assert_eq!(a.frame("first view"), 3);
+    let cached = a.cache.glyphs.borrow().len();
+    assert!(cached > 0);
+    // Releasing buffers on a hidden view keeps the shared glyph cache warm for other views.
+    a.cache.release_buffers();
+    assert!(a.cache.rows.is_empty() && a.cache.rows.capacity() == 0);
+    assert_eq!(b.cache.glyphs.borrow().len(), cached);
+    // Next paint on the released view lays out every row again cleanly.
+    assert_eq!(a.frame("shown again"), 3);
+    assert_eq!(a.cache.rows.len(), 3);
+}

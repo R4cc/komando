@@ -391,7 +391,7 @@ async fn run(
     let dropped = |err: std::io::Error| anyhow::Error::new(super::Lost(format!("The connection dropped: {err}")));
     writer.write_all(&nvt.start()).await.map_err(dropped)?;
     let mut output = Output::default();
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; 16 * 1024];
     let (mut data, mut reply) = (Vec::new(), Vec::new());
     // Asked for while a write was held up: handled next, in order.
     let mut queued = std::collections::VecDeque::new();
@@ -409,6 +409,14 @@ async fn run(
                     }
                     if !data.is_empty() {
                         output.feed(term, proxy, &data);
+                    }
+                    if data.capacity() > 16 * 1024 {
+                        data.clear();
+                        data.shrink_to(4 * 1024);
+                    }
+                    if reply.capacity() > 4 * 1024 {
+                        reply.clear();
+                        reply.shrink_to(1024);
                     }
                 }
                 Err(err) => return Err(dropped(err)),

@@ -407,6 +407,13 @@ impl MinimapState {
         self.drag.set(None);
     }
 
+    /// Drop cached strip geometry, highlight runs, and scratch buffers while the terminal is
+    /// hidden. Rebuilt lazily on the next paint.
+    pub fn release_caches(&self) {
+        self.strip.borrow_mut().take();
+        *self.cache.borrow_mut() = LineCache::default();
+    }
+
     pub fn set_terminal(&self, bounds: Bounds<Pixels>) {
         self.terminal.set(Some(bounds));
     }

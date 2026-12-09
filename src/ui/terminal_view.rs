@@ -624,7 +624,7 @@ impl TerminalView {
             clipboard_ask: None,
             in_split: false,
             minimap_state: Rc::new(Default::default()),
-            grid_cache: Rc::new(RefCell::new(GridCache::default())),
+            grid_cache: Rc::new(RefCell::new(GridCache::with_shared_glyphs())),
             grid_font: Rc::new(RefCell::new(None)),
             marks: Marks::default(),
             menu_point: None,
@@ -647,6 +647,14 @@ impl TerminalView {
         };
         this.bind(window, cx);
         this
+    }
+
+    /// Drop per-view render caches (laid-out grid rows, snapshot, highlight cache, minimap
+    /// strip and line cache) while the session is not displayed in any window. Rebuilt on the
+    /// next paint without losing terminal scrollback or state.
+    pub fn release_render_caches(&mut self) {
+        self.grid_cache.borrow_mut().release_buffers();
+        self.minimap_state.release_caches();
     }
 
     /// Show the terminal in `window` from now on: when it is created, and when its Session

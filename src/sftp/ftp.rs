@@ -365,6 +365,27 @@ impl Ftp {
         super::Endpoint { route: format!("{at}{}", if self.server.tls.is_some() { " (FTPS)" } else { " (FTP)" }), at }
     }
 
+    /// Drop extra idle control connections when the browser is hidden, keeping at most one
+    /// warm connection so returning is instant while freeing extra TLS and socket buffers.
+    pub fn trim_idle(&self) -> bool {
+        let extras = {
+            let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+            if idle.len() <= 1 {
+                return false;
+            }
+            let keep = idle.pop();
+            let extras = std::mem::take(&mut *idle);
+            if let Some(conn) = keep {
+                idle.push(conn);
+            }
+            extras
+        };
+        let dropped = extras.len();
+        drop(extras);
+        self.open.fetch_sub(dropped, Ordering::Relaxed);
+        true
+    }
+
     /// A connection: an idle one that still answers, or a new one.
     async fn conn(&self) -> Result<Conn<'_>, OpError> {
         loop {

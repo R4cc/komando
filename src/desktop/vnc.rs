@@ -256,11 +256,27 @@ fn to_bgra<'a>(data: &'a [u8], format: &PixelFormat, scratch: &'a mut Vec<u8>) -
     Converter::new(format).convert(data, scratch).0
 }
 
+/// Scratch capacity kept after a burst of full-screen pixel conversion (512 KiB). Larger
+/// buffers (up to 33 MiB on a 4K Low/Medium frame) are released once updates settle.
+const SCRATCH_RETAIN: usize = 512 * 1024;
+/// Idle refresh ticks (~3 s at 33 ms) before releasing an oversized conversion buffer.
+const SCRATCH_IDLE_TICKS: u32 = 90;
+
+fn compact_scratch(scratch: &mut Vec<u8>) -> bool {
+    if scratch.capacity() > SCRATCH_RETAIN {
+        *scratch = Vec::new();
+        true
+    } else {
+        false
+    }
+}
+
 async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sharing: bool) -> Result<String> {
     let mut refresh = tokio::time::interval(REFRESH);
     let mut pointer = Pointer::default();
     let converter = Converter::new(&format);
     let mut scratch = Vec::new();
+    let mut large_idle: u32 = 0;
     // No full refresh here: vnc-rs already asked for the whole screen at the end of the
     // handshake, and a second request could make the server send it twice.
     let reason = loop {
@@ -269,6 +285,9 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
                 Ok(event) => {
                     if let Some(reason) = show(event, link, &converter, &mut scratch, sharing)? {
                         break reason;
+                    }
+                    if scratch.len() > SCRATCH_RETAIN {
+                        large_idle = 0;
                     }
                 }
                 Err(err) => break format!("The connection ended: {err}"),
@@ -305,6 +324,13 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
                 }
             }
             _ = refresh.tick() => {
+                if scratch.capacity() > SCRATCH_RETAIN {
+                    large_idle = large_idle.saturating_add(1);
+                    if large_idle >= SCRATCH_IDLE_TICKS {
+                        compact_scratch(&mut scratch);
+                        large_idle = 0;
+                    }
+                }
                 if client.input(X11Event::Refresh).await.is_err() {
                     break "The connection ended.".into();
                 }
@@ -625,5 +651,17 @@ mod tests {
         assert_eq!(keys, [keys::CONTROL.keysym, 'a' as u32].into_iter().collect());
         assert!(released.iter().any(|e| matches!(e, X11Event::PointerEvent(e) if e.bottons == 0)));
         assert!(pointer.events(Input::ReleaseAll).is_empty());
+    }
+
+    #[test]
+    fn compact_scratch_releases_oversized_buffers_only() {
+        let mut small = Vec::with_capacity(64 * 1024);
+        assert!(!compact_scratch(&mut small));
+        assert_eq!(small.capacity(), 64 * 1024);
+
+        let mut large = Vec::with_capacity(SCRATCH_RETAIN + 4096);
+        large.resize(SCRATCH_RETAIN + 4096, 1);
+        assert!(compact_scratch(&mut large));
+        assert_eq!(large.capacity(), 0);
     }
 }

@@ -749,6 +749,14 @@ impl Remote {
         matches!(self.backend, Backend::Sftp(_))
     }
 
+    /// Release extra idle connections kept by the backend while the browser is hidden.
+    pub fn trim_idle(&self) -> bool {
+        match &self.backend {
+            Backend::Sftp(_) => false,
+            Backend::Ftp(ftp) => ftp.trim_idle(),
+        }
+    }
+
     pub(crate) fn transport_connected(&self) -> bool {
         match &self.backend {
             Backend::Sftp(sftp) => !sftp.handle.is_closed(),

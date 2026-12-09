@@ -25,6 +25,18 @@ All notable changes to Komando are listed here. The format follows
   - After a brief outage, the latency indicator recovers without letting the outage length skew
     the displayed round trip and probes again right away. Predictive echo caps its timeout after
     a stall and scales its redraw grace period on high-latency links.
+- **Lower memory use with many open sessions.**
+  - Terminal views now share one shaped-glyph cache instead of keeping a copy per session, and
+    release their laid-out grid rows, snapshot, highlight and minimap caches while hidden in the
+    background.
+  - Hidden remote desktop sessions (RDP and VNC) drop their rendered GPU textures and duplicate
+    frame copies until shown again; disconnected desktops drop the full-resolution frame once the
+    blurred snapshot is ready, and VNC releases oversized pixel-conversion buffers after updates
+    settle.
+  - Files (SFTP) and FTP sessions cap scrollback and skip minimap and command-rail state on their
+    connection log, cancel prefetching and trim cached folder listings while hidden or
+    disconnected, and drop extra idle FTP control connections in the background.
+  - Telnet sessions use a smaller read buffer and compact temporary buffers after bursts.
 
 ## [0.11.0] - 2026-12-09
 
