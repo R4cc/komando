@@ -220,14 +220,31 @@ impl SerialConfig {
         if !self.implicit_cr || !bytes.contains(&b'\n') {
             return bytes.into();
         }
-        let mut out = Vec::with_capacity(bytes.len() + 8);
-        for &byte in bytes {
-            if byte == b'\n' {
-                out.push(b'\r');
-            }
-            out.push(byte);
-        }
+        let mut out = Vec::new();
+        Self::expand_implicit_cr(bytes, &mut out);
         out.into()
+    }
+
+    /// Like [`Self::translate_output`], reusing `scratch` across reads so high-speed consoles
+    /// with `implicit_cr` enabled do not allocate per read.
+    pub fn translate_output_into<'a>(&self, bytes: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
+        if !self.implicit_cr || !bytes.contains(&b'\n') {
+            return bytes;
+        }
+        scratch.clear();
+        Self::expand_implicit_cr(bytes, scratch);
+        scratch
+    }
+
+    fn expand_implicit_cr(bytes: &[u8], out: &mut Vec<u8>) {
+        out.reserve(bytes.len() + 8);
+        let mut rest = bytes;
+        while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
+            out.extend_from_slice(&rest[..pos]);
+            out.extend_from_slice(b"\r\n");
+            rest = &rest[pos + 1..];
+        }
+        out.extend_from_slice(rest);
     }
 
     /// What local echo shows for typed bytes: a new line for Enter, erasing for Backspace.
@@ -708,6 +725,13 @@ mod tests {
         let config = SerialConfig { implicit_cr: true, ..Default::default() };
         assert_eq!(&*config.translate_output(b"a\nb"), b"a\r\nb");
         assert_eq!(&*SerialConfig::default().translate_output(b"a\nb"), b"a\nb");
+        let mut scratch = Vec::new();
+        assert_eq!(config.translate_output_into(b"no newline", &mut scratch), b"no newline");
+        assert_eq!(scratch.capacity(), 0, "no allocation when there is no LF");
+        assert_eq!(config.translate_output_into(b"\na\nb\n", &mut scratch), b"\r\na\r\nb\r\n");
+        let cap = scratch.capacity();
+        assert_eq!(config.translate_output_into(b"x\ny", &mut scratch), b"x\r\ny");
+        assert_eq!(scratch.capacity(), cap, "reuses scratch without reallocating");
     }
 
     #[test]

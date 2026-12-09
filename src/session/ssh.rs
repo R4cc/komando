@@ -926,17 +926,18 @@ fn known_hosts_files(own: &std::path::Path) -> Vec<PathBuf> {
     files
 }
 
-/// The `@cert-authority` lines of Komando's known_hosts and then the user's OpenSSH one,
-/// without any authority that is also `@revoked`.
-fn known_authorities(own: &std::path::Path, revoked: &[PublicKey]) -> Vec<super::host_cert::Authority> {
-    let mut authorities: Vec<_> = known_hosts_files(own).iter().flat_map(|path| super::host_cert::read(path)).collect();
-    authorities.retain(|authority| !super::host_cert::is_revoked(revoked, authority.key.key_data()));
-    authorities
-}
-
-/// The `@revoked` keys of Komando's known_hosts and the user's OpenSSH one.
-fn known_revoked(own: &std::path::Path) -> Vec<PublicKey> {
-    known_hosts_files(own).iter().flat_map(|path| super::host_cert::read_revoked(path)).collect()
+/// The `@cert-authority` lines (without any that are also `@revoked`) and `@revoked` keys of
+/// Komando's known_hosts and the user's OpenSSH one, reading each file once.
+fn known_authorities_and_revoked(own: &std::path::Path) -> (Vec<super::host_cert::Authority>, Vec<PublicKey>) {
+    let mut authorities = Vec::new();
+    let mut revoked = Vec::new();
+    for path in known_hosts_files(own) {
+        let (file_authorities, file_revoked) = super::host_cert::read_both(&path);
+        authorities.extend(file_authorities);
+        revoked.extend(file_revoked);
+    }
+    authorities.retain(|authority| !super::host_cert::is_revoked(&revoked, authority.key.key_data()));
+    (authorities, revoked)
 }
 
 /// An error when `key` is revoked: the connection stops without asking, as OpenSSH does.
@@ -1001,8 +1002,8 @@ async fn run(
 ) -> Result<String> {
     // Every hop's connection stays open: the next one runs through it.
     let mut handles: Vec<Handle<Client>> = Vec::with_capacity(target.hops.len());
-    let revoked = Arc::new(known_revoked(&target.known_hosts));
-    let authorities = known_authorities(&target.known_hosts, &revoked);
+    let (authorities, revoked) = known_authorities_and_revoked(&target.known_hosts);
+    let revoked = Arc::new(revoked);
     // The last hop's user and the password it signed in with, offered at sudo prompts.
     let mut sudo = None;
     // The Host's connection window: the most its shell's paced window grows to.
@@ -1245,36 +1246,40 @@ async fn shell(
     proxy.send(SessionEvent::Status(Status::Connected));
 
     let mut output = Output::default();
-    // Output that arrived in several messages, parsed in one go (see `BATCH`), and the message
-    // that ended it, handled next.
-    let mut batch = Vec::new();
+    // Output that arrived in several messages, parsed in one go (see `BATCH`) without copying
+    // every message into a flat buffer, and the message that ended it, handled next.
+    let mut msgs = Vec::new();
     let mut held: Option<ChannelMsg> = None;
     // Commands asked for while typing was held up: handled next, in order.
     let mut queued = std::collections::VecDeque::new();
     // Until the server prints something: blank lines before it are dropped.
     let mut at_start = true;
     let mut exit_status = None;
-    // The answer to the ping on its way, if any.
-    let mut ping = (paced && pace.started(Instant::now())).then(|| send_ping(handle));
+    // Reusable task for pacing pings so floods don't spawn a task and oneshot per ping.
+    let mut pinger = paced.then(|| Pinger::new(handle));
+    if let Some(pinger) = &mut pinger
+        && pace.started(Instant::now())
+        && !pinger.send()
+    {
+        pace.answered(false, Instant::now());
+    }
     let reason = loop {
         let sync_deadline = output.sync_deadline();
+        let waiting_ping = pinger.as_ref().is_some_and(Pinger::is_in_flight);
         tokio::select! {
             msg = async { match held.take() { Some(msg) => Some(msg), None => channel.wait().await } } => match msg {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    // Output that is already waiting is parsed with this message, under one lock
-                    // and with one Wakeup: a server sends output in packets of a few KiB, and
-                    // each paid for those on its own.
+                    // Output that is already waiting is parsed with this message, under shared
+                    // lock stretches and with one Wakeup, without copying into a flat buffer.
                     // Signed in with a password too: the sudo prompt is looked for at the end
                     // of what was shown, which a batch ends with as well.
-                    let mut bytes: &[u8] = &data;
-                    batch.clear();
-                    while batch.len().max(bytes.len()) < BATCH {
+                    msgs.clear();
+                    let mut total = data.len();
+                    while total < BATCH {
                         match channel.try_wait() {
                             Some(ChannelMsg::Data { data: more }) | Some(ChannelMsg::ExtendedData { data: more, .. }) => {
-                                if batch.is_empty() {
-                                    batch.extend_from_slice(bytes);
-                                }
-                                batch.extend_from_slice(&more);
+                                total += more.len();
+                                msgs.push(more);
                             }
                             other => {
                                 held = other;
@@ -1282,16 +1287,39 @@ async fn shell(
                             }
                         }
                     }
-                    if !batch.is_empty() {
-                        bytes = &batch;
+                    if let Some(pinger) = &mut pinger {
+                        let now = Instant::now();
+                        if pace.output(total, now) && !pinger.send() {
+                            pace.answered(false, now);
+                        }
                     }
-                    if paced && pace.output(bytes.len(), Instant::now()) {
-                        ping = Some(send_ping(handle));
-                    }
-                    let bytes = skip_leading_blank_lines(&mut at_start, bytes);
-                    match &mut sudo {
-                        Some(sudo) => show_watching_sudo(&mut output, term, proxy, sudo, bytes),
-                        None => output.feed(term, proxy, bytes),
+                    if msgs.is_empty() {
+                        let bytes = skip_leading_blank_lines(&mut at_start, &data);
+                        match &mut sudo {
+                            Some(sudo) => show_watching_sudo(&mut output, term, proxy, sudo, bytes),
+                            None => output.feed(term, proxy, bytes),
+                        }
+                    } else {
+                        let mut slices: smallvec::SmallVec<[&[u8]; 16]> = smallvec::SmallVec::with_capacity(msgs.len() + 1);
+                        let first = skip_leading_blank_lines(&mut at_start, &data);
+                        if !first.is_empty() {
+                            slices.push(first);
+                        }
+                        for more in &msgs {
+                            let bytes = skip_leading_blank_lines(&mut at_start, more);
+                            if !bytes.is_empty() {
+                                slices.push(bytes);
+                            }
+                        }
+                        match &mut sudo {
+                            Some(sudo) => show_watching_sudo_slices(&mut output, term, proxy, sudo, &slices),
+                            None => output.feed_slices(term, proxy, &slices),
+                        }
+                        drop(slices);
+                        msgs.clear();
+                        if msgs.capacity() > 64 {
+                            msgs.shrink_to(16);
+                        }
                     }
                 }
                 // The shell is the only request that asks for a reply: refused, nothing runs.
@@ -1338,8 +1366,11 @@ async fn shell(
                         Err(_) => break super::CLOSED_BY_USER.to_string(),
                     }
                     // After the key, so the ping doesn't hold it up.
-                    if paced && pace.typed(Instant::now()) {
-                        ping = Some(send_ping(handle));
+                    if let Some(pinger) = &mut pinger {
+                        let now = Instant::now();
+                        if pace.typed(now) && !pinger.send() {
+                            pace.answered(false, now);
+                        }
                     }
                 }
                 Some(Command::Resize(new_size)) => {
@@ -1368,9 +1399,8 @@ async fn shell(
             // A program began a synchronized update (DECSET 2026) and did not finish it in
             // time: show what it drew so far rather than freezing the screen.
             _ = sleep_until(sync_deadline), if sync_deadline.is_some() => output.flush(term, proxy),
-            answer = async { ping.as_mut().expect("a ping").await }, if ping.is_some() => {
-                ping = None;
-                pace.answered(answer.is_ok(), Instant::now());
+            answer = async { pinger.as_mut().expect("a pinger").recv().await }, if waiting_ping => {
+                pace.answered(answer, Instant::now());
                 if let Some(window) = &window {
                     window.send_if_modified(|current| std::mem::replace(current, pace.window()) != pace.window());
                 }
@@ -1472,7 +1502,8 @@ async fn open_tunnel(handle: &Arc<Handle<Client>>, port: u16) -> Result<crate::d
     let (near, mut far) = tokio::io::duplex(256 * 1024);
     tokio::spawn(async move {
         let mut channel = channel.into_stream();
-        let _ = tokio::io::copy_bidirectional(&mut channel, &mut far).await;
+        // Match two full SSH packets (32 KiB each) instead of tokio's 8 KiB default.
+        let _ = tokio::io::copy_bidirectional_with_sizes(&mut channel, &mut far, 64 * 1024, 64 * 1024).await;
     });
     Ok(Box::new(near))
 }
@@ -1494,16 +1525,50 @@ fn set_window(handle: &Arc<Handle<Client>>, id: russh::ChannelId, window: u32) -
     sender
 }
 
-/// Ping the server; the answer comes once it has arrived, after all output sent before it.
-fn send_ping(handle: &Arc<Handle<Client>>) -> oneshot::Receiver<()> {
-    let (answered, answer) = oneshot::channel();
-    let handle = handle.clone();
-    tokio::spawn(async move {
-        if handle.send_ping().await.is_ok() {
-            let _ = answered.send(());
+/// Sends pacing pings on a single task for the lifetime of a shell: the shell loop never waits
+/// for the connection (which may be waiting on the shell loop to drain output), and floods
+/// avoid spawning a new task and oneshot channel on every ping.
+struct Pinger {
+    trigger: mpsc::Sender<()>,
+    answered: mpsc::Receiver<bool>,
+    in_flight: bool,
+}
+
+impl Pinger {
+    fn new(handle: &Arc<Handle<Client>>) -> Self {
+        let (trigger, mut requests) = mpsc::channel::<()>(1);
+        let (reply, answered) = mpsc::channel::<bool>(1);
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            while requests.recv().await.is_some() {
+                let ok = handle.send_ping().await.is_ok();
+                if reply.send(ok).await.is_err() || !ok {
+                    return;
+                }
+            }
+        });
+        Self { trigger, answered, in_flight: false }
+    }
+
+    /// Ask the task to send one ping. Returns `false` if the task already ended.
+    fn send(&mut self) -> bool {
+        if self.trigger.try_send(()).is_ok() {
+            self.in_flight = true;
+            true
+        } else {
+            false
         }
-    });
-    answer
+    }
+
+    fn is_in_flight(&self) -> bool {
+        self.in_flight
+    }
+
+    async fn recv(&mut self) -> bool {
+        let ok = self.answered.recv().await.unwrap_or(false);
+        self.in_flight = false;
+        ok
+    }
 }
 
 /// Shows output, and offers the sign-in password after a sudo prompt for the signed-in user:
@@ -1515,17 +1580,31 @@ fn show_watching_sudo(output: &mut Output, term: &SharedTerm, proxy: &EventProxy
     }
     output.feed(term, proxy, data);
     if sudo.output_shown(data) {
-        let room = {
-            let term = term.lock();
-            if term.mode().contains(TermMode::ALT_SCREEN) {
-                0
-            } else {
-                term.columns().saturating_sub(term.grid().cursor.point.column.0 + 1)
-            }
-        };
-        if let Some(hint) = sudo.offer(room) {
-            output.feed(term, proxy, hint.as_bytes());
+        offer_sudo_hint(output, term, proxy, sudo);
+    }
+}
+
+fn show_watching_sudo_slices(output: &mut Output, term: &SharedTerm, proxy: &EventProxy, sudo: &mut SudoPassword, slices: &[&[u8]]) {
+    if sudo.output_arrives() {
+        output.feed(term, proxy, super::sudo::CLEAR);
+    }
+    output.feed_slices(term, proxy, slices);
+    if sudo.output_shown_slices(slices) {
+        offer_sudo_hint(output, term, proxy, sudo);
+    }
+}
+
+fn offer_sudo_hint(output: &mut Output, term: &SharedTerm, proxy: &EventProxy, sudo: &mut SudoPassword) {
+    let room = {
+        let term = term.lock();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            0
+        } else {
+            term.columns().saturating_sub(term.grid().cursor.point.column.0 + 1)
         }
+    };
+    if let Some(hint) = sudo.offer(room) {
+        output.feed(term, proxy, hint.as_bytes());
     }
 }
 
@@ -1598,14 +1677,44 @@ pub struct Output {
 
 impl Output {
     pub fn feed(&mut self, term: &SharedTerm, proxy: &EventProxy, bytes: &[u8]) {
-        for chunk in bytes.chunks(PARSE_CHUNK) {
-            self.parser.advance(&mut *term.lock(), chunk);
-            if self.parser.sync_bytes_count() < chunk.len() {
-                proxy.send_event(Event::Wakeup);
+        self.feed_slices(term, proxy, &[bytes]);
+    }
+
+    /// Parse `slices` into the grid in order, releasing `term` after every `PARSE_CHUNK` bytes
+    /// so the UI never waits long, and waking the UI at most once for the whole batch.
+    pub(crate) fn feed_slices(&mut self, term: &SharedTerm, proxy: &EventProxy, slices: &[&[u8]]) {
+        let mut wakeup = false;
+        let mut guard = None;
+        let mut locked = 0usize;
+        for &slice in slices {
+            let mut rest = slice;
+            while !rest.is_empty() {
+                let take = rest.len().min(PARSE_CHUNK - locked);
+                let (chunk, tail) = rest.split_at(take);
+                let term_guard = guard.get_or_insert_with(|| term.lock());
+                let sync_before = self.parser.sync_bytes_count();
+                self.parser.advance(&mut **term_guard, chunk);
+                if self.parser.sync_bytes_count() < sync_before + chunk.len() {
+                    wakeup = true;
+                }
+                locked += take;
+                if locked >= PARSE_CHUNK {
+                    guard = None;
+                    locked = 0;
+                }
+                rest = tail;
             }
         }
+        drop(guard);
+        if wakeup {
+            proxy.send_event(Event::Wakeup);
+        }
         // After the grid has it, so whatever is typed next lands after this output.
-        proxy.watch_output(bytes);
+        if proxy.is_waiting() {
+            for &slice in slices {
+                proxy.watch_output(slice);
+            }
+        }
     }
 
     /// When a pending synchronized update must be shown even if it never ends.
@@ -2433,5 +2542,46 @@ mod tests {
         let line = log_line(LogKind::Step, "Connecting to \x1b[2Jevil\x07");
         assert!(line.contains("Connecting to  [2Jevil "));
         assert_eq!(line.matches('\x1b').count(), 6, "only the log's own color codes: {line:?}");
+    }
+
+    #[test]
+    fn batched_slices_match_single_buffer_and_coalesce_wakeup() {
+        let (tx_a, mut rx_a) = futures::channel::mpsc::unbounded();
+        let (tx_b, _rx_b) = futures::channel::mpsc::unbounded();
+        let proxy_a = EventProxy::new(tx_a);
+        let proxy_b = EventProxy::new(tx_b);
+        let size = GridSize { cols: 80, rows: 24, cell_width: 9, cell_height: 18 };
+        let term_a = new_term(size, 500, proxy_a.clone());
+        let term_b = new_term(size, 500, proxy_b.clone());
+
+        let mut full = Vec::new();
+        for i in 0..1200 {
+            full.extend_from_slice(format!("\x1b[3{}mline {i:04} café 日本\x1b[0m\r\n", i % 8).as_bytes());
+        }
+        // Split across uneven packet sizes (tiny, medium, and > PARSE_CHUNK).
+        let mut slices = Vec::new();
+        let mut pos = 0;
+        let sizes = [17, 512, 4096, 40_000, 3, 1024, 33_000];
+        let mut idx = 0;
+        while pos < full.len() {
+            let take = sizes[idx % sizes.len()].min(full.len() - pos);
+            slices.push(&full[pos..pos + take]);
+            pos += take;
+            idx += 1;
+        }
+        let mut out_a = Output::default();
+        let mut out_b = Output::default();
+        out_a.feed_slices(&term_a, &proxy_a, &slices);
+        out_b.feed(&term_b, &proxy_b, &full);
+        assert_eq!(scrollback_text(&*term_a.lock()), scrollback_text(&*term_b.lock()));
+        assert_eq!(term_a.lock().grid().cursor.point, term_b.lock().grid().cursor.point);
+        // Whole multi-chunk batch produces a single Wakeup event.
+        let mut wakeups = 0;
+        while let Ok(ev) = rx_a.try_recv() {
+            if matches!(ev, crate::session::SessionEvent::Wakeup) {
+                wakeups += 1;
+            }
+        }
+        assert_eq!(wakeups, 1);
     }
 }

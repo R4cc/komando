@@ -70,6 +70,14 @@ pub fn read_revoked(path: &Path) -> Vec<PublicKey> {
     std::fs::read_to_string(path).map(|text| parse_revoked(&text)).unwrap_or_default()
 }
 
+/// Both `@cert-authority` and `@revoked` entries from `path` in one file read.
+pub fn read_both(path: &Path) -> (Vec<Authority>, Vec<PublicKey>) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => (parse(&text), parse_revoked(&text)),
+        Err(_) => (Vec::new(), Vec::new()),
+    }
+}
+
 /// Whether `key` is among `revoked` (the key itself, whatever comment either has).
 pub fn is_revoked(revoked: &[PublicKey], key: &KeyData) -> bool {
     revoked.iter().any(|r| r.key_data() == key)
@@ -245,5 +253,19 @@ mod tests {
         bytes[at] ^= 1;
         let forged = Certificate::from_bytes(&bytes).unwrap();
         assert_eq!(check(&forged, "db", &[ca.public_key()], now), Err("its signature doesn't verify".into()));
+    }
+
+    #[test]
+    fn read_both_matches_separate_reads() {
+        let ca = key(1).public_key().to_openssh().unwrap();
+        let gone = key(2).public_key().to_openssh().unwrap();
+        let dir = std::env::temp_dir().join(format!("komando-host-cert-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("known_hosts");
+        std::fs::write(&path, format!("@cert-authority *.example.com {ca}\n@revoked * {gone}\n")).unwrap();
+        let (authorities, revoked) = super::read_both(&path);
+        assert_eq!(authorities.len(), super::read(&path).len());
+        assert_eq!(revoked, super::read_revoked(&path));
+        std::fs::remove_dir_all(dir).ok();
     }
 }

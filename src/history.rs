@@ -90,35 +90,41 @@ fn file(data_dir: &Path, host_id: &str) -> PathBuf {
 
 /// A Host's history, oldest first. Lines that can't be read (a crash mid-write) are skipped.
 pub fn load(data_dir: &Path, host_id: &str) -> Vec<Entry> {
-    newest(read(&file(data_dir, host_id)).unwrap_or_default())
-}
-
-/// The newest `MAX_ENTRIES` of `entries`.
-fn newest(mut entries: Vec<Entry>) -> Vec<Entry> {
-    if entries.len() > MAX_ENTRIES {
-        entries.drain(..entries.len() - MAX_ENTRIES);
-    }
-    entries
+    read_newest(&file(data_dir, host_id), MAX_ENTRIES).unwrap_or_default()
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Makes `read` fail on this thread, so tests can check what a failed read leaves.
+    /// Makes `read_bytes` fail on this thread, so tests can check what a failed read leaves.
     static FAIL_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Every entry in a history file, oldest first. Read as bytes and line by line, so a line cut
-/// in the middle of a character costs only that line, not the whole history.
-fn read(path: &Path) -> std::io::Result<Vec<Entry>> {
+fn read_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     #[cfg(test)]
     if FAIL_READS.with(std::cell::Cell::get) {
         return Err(std::io::Error::other("reading failed for a test"));
     }
-    let bytes = fs::read(path)?;
-    let entries = bytes
-        .split(|&b| b == b'\n')
-        .filter_map(|line| serde_json::from_slice(line.strip_suffix(b"\r").unwrap_or(line)).ok())
-        .collect();
+    fs::read(path)
+}
+
+/// The newest `limit` valid entries in a history file, oldest first. Scanned from the end so
+/// older lines past `limit` are never parsed, and a line cut mid-character costs only that line.
+fn read_newest(path: &Path, limit: usize) -> std::io::Result<Vec<Entry>> {
+    let bytes = read_bytes(path)?;
+    let mut entries = Vec::with_capacity((bytes.len() / 128).min(limit));
+    for raw in bytes.rsplit(|&b| b == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(entry) = serde_json::from_slice::<Entry>(line) {
+            entries.push(entry);
+            if entries.len() == limit {
+                break;
+            }
+        }
+    }
+    entries.reverse();
     Ok(entries)
 }
 
@@ -126,26 +132,70 @@ fn read(path: &Path) -> std::io::Result<Vec<Entry>> {
 pub fn append(data_dir: &Path, host_id: &str, entry: &Entry) -> Result<()> {
     let path = file(data_dir, host_id);
     crate::model::create_private_dir(&dir(data_dir))?;
-    let mut line = serde_json::to_string(entry)?;
-    line.push('\n');
+    let mut line = Vec::with_capacity(entry.line.len() + entry.on.len() + 64);
     // A write cut short (a crash) leaves a line without its end: start on a line of our own.
     if !ends_with_newline(&path) {
-        line.insert(0, '\n');
+        line.push(b'\n');
     }
+    serde_json::to_writer(&mut line, entry)?;
+    line.push(b'\n');
     let mut out = crate::model::open_private_append(&path).with_context(|| format!("opening {}", path.display()))?;
-    out.write_all(line.as_bytes()).with_context(|| format!("writing {}", path.display()))?;
+    out.write_all(&line).with_context(|| format!("writing {}", path.display()))?;
+    let len = out.metadata().map(|m| m.len()).unwrap_or(0);
     drop(out);
-    if fs::metadata(&path).is_ok_and(|m| m.len() > TRIM_AT_BYTES) {
+    if len > TRIM_AT_BYTES {
         // Trimmed only from what was read: a file that can't be read now is left as it is,
         // never replaced by an empty one.
-        let Ok(entries) = read(&path) else { return Ok(()) };
-        crate::model::write_atomic(&path, trimmed(&entries)?.as_bytes())?;
+        let Ok(bytes) = read_bytes(&path) else { return Ok(()) };
+        crate::model::write_atomic(&path, &trim_bytes(&bytes))?;
     }
     Ok(())
 }
 
+/// Used by [`trim_bytes`] to validate JSON lines without allocating `String`s for unescaped
+/// fields.
+#[derive(Deserialize)]
+struct BorrowedEntry<'a> {
+    #[serde(with = "rfc3339", rename = "at")]
+    _at: DateTime<FixedOffset>,
+    #[serde(borrow, rename = "on")]
+    _on: std::borrow::Cow<'a, str>,
+    #[serde(borrow, rename = "line")]
+    _line: std::borrow::Cow<'a, str>,
+}
+
+/// Trim raw JSON-lines bytes to the newest valid entries: at most `MAX_ENTRIES` and at most
+/// `KEEP_BYTES` (the newest valid entry is kept whatever its size). Valid lines are copied
+/// directly without re-serializing or parsing older lines past the cut.
+fn trim_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut lines: Vec<&[u8]> = Vec::new();
+    let mut size = 0usize;
+    for raw in bytes.rsplit(|&b| b == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() || serde_json::from_slice::<BorrowedEntry<'_>>(line).is_err() {
+            continue;
+        }
+        let next = size + line.len() + 1;
+        if next > KEEP_BYTES && !lines.is_empty() {
+            break;
+        }
+        size = next;
+        lines.push(line);
+        if lines.len() == MAX_ENTRIES {
+            break;
+        }
+    }
+    let mut out = Vec::with_capacity(size);
+    for line in lines.iter().rev() {
+        out.extend_from_slice(line);
+        out.push(b'\n');
+    }
+    out
+}
+
 /// The file's text after a trim: the newest entries, at most `MAX_ENTRIES` of them and at most
 /// `KEEP_BYTES`. The newest one is kept whatever its size.
+#[cfg(test)]
 fn trimmed(entries: &[Entry]) -> Result<String> {
     let mut lines = vec![];
     let mut size = 0;
@@ -207,7 +257,7 @@ pub enum Row {
 pub fn rows(entries: &[Entry], current: &str, filter: &str) -> Vec<Row> {
     let needle = filter.trim().to_lowercase();
     let mixed = entries.iter().any(|e| e.on != current);
-    let mut rows = vec![];
+    let mut rows = if needle.is_empty() { Vec::with_capacity(entries.len()) } else { Vec::new() };
     let mut last_on: Option<&str> = None;
     for (i, entry) in entries.iter().enumerate().rev() {
         if !matches(entry, &needle) {
@@ -226,14 +276,18 @@ pub fn rows(entries: &[Entry], current: &str, filter: &str) -> Vec<Row> {
 /// with its date and time, and a note wherever the address it was entered on changes. With a
 /// `filter`, only the commands that match it, as the panel shows them.
 pub fn export_text(host_name: &str, current: &str, entries: &[Entry], filter: &str) -> String {
-    let mut text = format!(
-        "# Command history of {host_name} ({current}), kept by Komando on this PC\n# Exported {}. Oldest first.\n",
+    use std::fmt::Write as _;
+    let trimmed_filter = filter.trim();
+    let needle = trimmed_filter.to_lowercase();
+    let mut text = String::with_capacity(if needle.is_empty() { entries.len() * 64 + 128 } else { 256 });
+    let _ = writeln!(
+        text,
+        "# Command history of {host_name} ({current}), kept by Komando on this PC\n# Exported {}. Oldest first.",
         Local::now().format("%Y-%m-%d %H:%M:%S %:z")
     );
-    if !filter.trim().is_empty() {
-        text.push_str(&format!("# Only commands containing \"{}\".\n", filter.trim()));
+    if !trimmed_filter.is_empty() {
+        let _ = writeln!(text, "# Only commands containing \"{trimmed_filter}\".");
     }
-    let needle = filter.trim().to_lowercase();
     let mixed = entries.iter().any(|e| e.on != current);
     let mut last_on: Option<&str> = None;
     if !mixed {
@@ -242,30 +296,63 @@ pub fn export_text(host_name: &str, current: &str, entries: &[Entry], filter: &s
     for entry in entries.iter().filter(|e| matches(e, &needle)) {
         if mixed && last_on != Some(entry.on.as_str()) {
             let note = if entry.on == current { "" } else { " (an earlier address of this host)" };
-            text.push_str(&format!("\n# On {}{note}\n", entry.on));
+            let _ = writeln!(text, "\n# On {}{note}", entry.on);
             last_on = Some(&entry.on);
         }
-        text.push_str(&format!("{}  {}\n", entry.at.format("%Y-%m-%d %H:%M:%S"), entry.line));
+        let _ = writeln!(text, "{}  {}", entry.at.format("%Y-%m-%d %H:%M:%S"), entry.line);
     }
     text
 }
 
-/// Whether an entry's line contains `needle`, which is lowercase (empty matches all).
+/// Whether an entry's line contains `needle`, which is lowercase (empty matches all). Pure
+/// ASCII lines (nearly all terminal commands) match in place without allocating a lowercased
+/// copy; non-ASCII lines fall back to full Unicode case folding.
 fn matches(entry: &Entry, needle: &str) -> bool {
-    needle.is_empty() || entry.line.to_lowercase().contains(needle)
+    if needle.is_empty() {
+        return true;
+    }
+    let line = entry.line.as_str();
+    if line.is_ascii() && needle.is_ascii() {
+        let hay = line.as_bytes();
+        let pat = needle.as_bytes();
+        if pat.len() > hay.len() {
+            return false;
+        }
+        let first = pat[0];
+        let rest = &pat[1..];
+        let last_start = hay.len() - pat.len();
+        for i in 0..=last_start {
+            if hay[i].to_ascii_lowercase() == first && hay[i + 1..i + pat.len()].eq_ignore_ascii_case(rest) {
+                return true;
+            }
+        }
+        return false;
+    }
+    line.to_lowercase().contains(needle)
 }
 
 mod rfc3339 {
     use chrono::{DateTime, FixedOffset};
-    use serde::{Deserialize as _, Deserializer, Serializer};
+    use serde::{Deserializer, Serializer, de};
 
     pub fn serialize<S: Serializer>(at: &DateTime<FixedOffset>, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&at.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<FixedOffset>, D::Error> {
-        let text = String::deserialize(d)?;
-        DateTime::parse_from_rfc3339(&text).map_err(serde::de::Error::custom)
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = DateTime<FixedOffset>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an RFC 3339 timestamp")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                DateTime::parse_from_rfc3339(text).map_err(E::custom)
+            }
+        }
+        d.deserialize_str(Visitor)
     }
 }
 
@@ -493,5 +580,34 @@ mod tests {
     fn address_labels_leave_out_the_usual_port() {
         assert_eq!(address_label("10.0.0.5", 22), "10.0.0.5");
         assert_eq!(address_label("db.lan", 2222), "db.lan:2222");
+    }
+
+    #[test]
+    fn case_insensitive_matching_handles_ascii_and_unicode() {
+        let entries = [
+            entry(1, "a", "$ systemctl restart NGINX"),
+            entry(2, "a", "$ echo Überprüfung"),
+            entry(3, "a", "$ echo İstanbul"),
+            entry(4, "a", "$ echo Привет"),
+        ];
+        assert_eq!(rows(&entries, "a", "nginx"), [Row::Entry(0)]);
+        assert_eq!(rows(&entries, "a", "R"), [Row::Entry(1), Row::Entry(0)]);
+        assert_eq!(rows(&entries, "a", "über"), [Row::Entry(1)]);
+        assert_eq!(rows(&entries, "a", "i\u{307}stanbul"), [Row::Entry(2)]);
+        assert_eq!(rows(&entries, "a", "привет"), [Row::Entry(3)]);
+        assert!(rows(&entries, "a", "a_very_long_needle_exceeding_every_line_length").is_empty());
+    }
+
+    #[test]
+    fn trim_bytes_handles_escaped_json_and_crlf() {
+        let e1 = entry(1, "10.0.0.1", "$ echo \"quoted\" && printf 'a\\nb'");
+        let e2 = entry(2, "10.0.0.1", "$ echo café");
+        let mut raw = serde_json::to_vec(&e1).unwrap();
+        raw.extend_from_slice(b"\r\n{broken\r\n");
+        raw.extend_from_slice(&serde_json::to_vec(&e2).unwrap());
+        raw.extend_from_slice(b"\r\n");
+        let kept = trim_bytes(&raw);
+        let parsed: Vec<Entry> = kept.split(|&b| b == b'\n').filter(|l| !l.is_empty()).map(|l| serde_json::from_slice(l).unwrap()).collect();
+        assert_eq!(parsed, [e1, e2]);
     }
 }

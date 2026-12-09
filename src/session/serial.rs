@@ -225,7 +225,8 @@ fn read_port(
     proxy: EventProxy,
     tx: Sender<Command>,
 ) {
-    let mut buf = vec![0u8; 4096];
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut scratch = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         match reader.read(&mut buf) {
             Ok(0) => {
@@ -238,8 +239,8 @@ fn read_port(
             }
             Ok(n) => {
                 let config = SerialConfig { implicit_cr: implicit_cr.load(Ordering::Relaxed), ..Default::default() };
-                let bytes = config.translate_output(&buf[..n]);
-                output.lock().unwrap().feed(&term, &proxy, &bytes);
+                let bytes = config.translate_output_into(&buf[..n], &mut scratch);
+                output.lock().unwrap().feed(&term, &proxy, bytes);
             }
             Err(err) if matches!(err.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => {
                 output.lock().unwrap().flush(&term, &proxy);
