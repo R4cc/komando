@@ -27,7 +27,9 @@ impl Popup {
         let previous = window.focused(cx);
         let menu = PopupMenu::build(window, cx, build);
         menu.focus_handle(cx).focus(window, cx);
-        let subscription = cx.subscribe_in(&menu, window, move |this: &mut V, menu, _: &DismissEvent, window, cx| {
+        // In the window it opened in, whichever window drew the view last (see
+        // `subscribe_in_window`).
+        let subscription = super::subscribe_in_window(cx, &menu, window, move |this: &mut V, menu, _: &DismissEvent, window, cx| {
             // Unless the chosen entry moved it on, to a field or dialog it opened.
             if menu.focus_handle(cx).contains_focused(window, cx)
                 && let Some(previous) = &previous

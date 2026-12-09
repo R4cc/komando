@@ -93,11 +93,14 @@ impl Workspace {
             self.show_session(id, window, cx);
             return;
         }
-        // Clicked again while it waits for the Vault: it opens once, not twice.
-        let waiting = self.pending.iter().any(|(_, job)| {
+        // Clicked again while it waits for the Vault: it opens once, not twice, and in the window
+        // it was clicked in last.
+        let here = self.w.id;
+        let waiting = self.pending.iter_mut().find(|(_, job)| {
             matches!(job, Pending::Open { project_id: p, host_id: h, protocol: waits, .. } if p == project_id && h == host_id && *waits == protocol)
         });
-        if !another && waiting {
+        if !another && let Some((asked_in, _)) = waiting {
+            *asked_in = here;
             self.show_unlock("", window, cx);
             return;
         }
@@ -842,8 +845,12 @@ impl Workspace {
     }
 
     pub(super) fn finish_sidebar_resize(&mut self, cx: &mut Context<Self>) {
-        if self.w.sidebar_resizing {
-            self.w.sidebar_resizing = false;
+        // Any window's: the drag's release runs with no window.
+        let resizing = self.states().any(|state| state.sidebar_resizing);
+        if resizing {
+            for state in self.states_mut() {
+                state.sidebar_resizing = false;
+            }
             self.save_settings(cx);
             cx.notify();
         }

@@ -102,6 +102,9 @@ pub(super) struct WindowState {
     /// Where the window is, and whether it is maximized or full screen, as of its last move
     /// or resize: Restore tabs on start reopens it there.
     pub window_bounds: WindowBounds,
+    /// It was the last window, and it closed: its state stays (Restore tabs on start keeps
+    /// it) until another window opens and takes its place.
+    pub closed: bool,
     pub _subscriptions: Vec<Subscription>,
 }
 
@@ -143,6 +146,7 @@ impl WindowState {
             split_resizing: false,
             bounds: window.bounds(),
             window_bounds: window.window_bounds(),
+            closed: false,
             _subscriptions: vec![],
         }
     }
@@ -188,18 +192,29 @@ impl EnterWindow for Context<'_, Workspace> {
     where
         T: gpui::EventEmitter<Evt>,
     {
-        self.subscribe_in(emitter, window, move |this, emitter, event, window, cx| {
+        // Pinned to `window`: gpui's `subscribe_in` would run it in whichever window drew the
+        // Workspace last.
+        crate::ui::subscribe_in_window(self, emitter, window, move |this, emitter, event, window, cx| {
             this.enter(window, cx);
             f(this, emitter, event, window, cx)
         })
     }
 
     fn defer_entered(&mut self, window: &Window, f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
-        self.defer_in(window, move |this, window, cx| {
-            this.enter(window, cx);
-            f(this, window, cx)
-        })
+        // Pinned to `window`, as `subscribe_entered` is: gpui's `defer_in` runs in whichever
+        // window drew the Workspace last.
+        let handle = window.window_handle();
+        let ws = self.weak_entity();
+        self.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = ws.update(cx, |this, cx| {
+                    this.enter(window, cx);
+                    f(this, window, cx)
+                });
+            });
+        });
     }
+
 }
 
 /// `update_in` on the Workspace from a task spawned in a window, entering that window first.
@@ -348,7 +363,14 @@ impl Workspace {
         let id = window.window_handle().window_id();
         let mut state = WindowState::new(window, !self.settings.sidebar_auto_hide, cx);
         state._subscriptions = self.window_subscriptions(window, cx);
-        self.parked.push(state);
+        if self.w.closed {
+            // The last window closed while Komando stayed open (in the notification area):
+            // the new one takes its place, and what that window drew is free to draw.
+            self.sessions.remove_window(self.w.id);
+            self.w = state;
+        } else {
+            self.parked.push(state);
+        }
         self.sessions.add_window(id);
         let dark = self.app_dark(window);
         self.style_window(window, dark);
@@ -360,7 +382,10 @@ impl Workspace {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             this.enter(window, cx);
             if window.is_window_active() {
-                this.last_active = Some(window.window_handle().window_id());
+                let id = window.window_handle().window_id();
+                this.last_active = Some(id);
+                this.activation_order.retain(|&window| window != id);
+                this.activation_order.push(id);
                 this.follow_active_window(window, cx);
             }
         });
@@ -407,7 +432,13 @@ impl Workspace {
             let next = self
                 .last_active
                 .and_then(|recent| self.parked.iter().position(|state| state.id == recent))
-                .or_else(|| (!self.parked.is_empty()).then_some(0))?;
+                .or_else(|| (!self.parked.is_empty()).then_some(0));
+            let Some(next) = next else {
+                // The last one: its state and view stay for the saved tabs (see `closed`).
+                self.w.closed = true;
+                self.activation_order.clear();
+                return None;
+            };
             let state = self.parked.swap_remove(next);
             self.w = state;
         } else {
@@ -415,6 +446,18 @@ impl Workspace {
         }
         self.sessions.remove_window(id);
         self.sessions.set_current(self.w.id);
+        self.activation_order.retain(|&window| window != id);
+        // What it waited for the Vault for: a Host to open or a form to save there go with it
+        // (run in another window, they would open there unasked, or save that window's form);
+        // the rest (a desktop to connect, a password to save) is still wanted, by this window.
+        let here = self.w.id;
+        self.pending.retain_mut(|(asked_in, job)| {
+            if *asked_in != id {
+                return true;
+            }
+            *asked_in = here;
+            !matches!(job, Pending::Open { .. } | Pending::Form)
+        });
         if self.last_active == Some(id) {
             self.last_active = Some(self.w.id);
         }
@@ -560,7 +603,11 @@ impl Workspace {
     /// Where a window opened from `window` goes: at its size, with its top left at `origin`
     /// or else a little below and to the right of `window`'s, kept on its display.
     fn next_window_bounds(&self, window: &Window, origin: Option<Point<Pixels>>, cx: &App) -> Bounds<Pixels> {
-        next_to(window.bounds(), origin, window.display(cx).map(|display| display.bounds()))
+        // Let go on another display: kept on that one, not pulled back onto this window's.
+        let under = origin.and_then(|origin| {
+            cx.displays().into_iter().map(|display| display.bounds()).find(|bounds| bounds.contains(&origin))
+        });
+        next_to(window.bounds(), origin, under.or_else(|| window.display(cx).map(|display| display.bounds())))
     }
 
     /// Open a Komando window at `bounds`, showing Session `show` if given (nothing otherwise).
@@ -578,21 +625,25 @@ impl Workspace {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        let show_id = show;
         let show = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(id) = show {
                 this.activate(id, window, cx);
             }
         };
-        self.open_window_with(bounds, show, then, cx);
+        self.open_window_with(bounds, show, then, show_id, cx);
     }
 
     /// Open a Komando window at `bounds`: `show` sets up what it shows before it is first
-    /// drawn, and `then` runs once it is open and in front.
+    /// drawn, and `then` runs once it is open and in front. Should it fail to open, Session
+    /// `moving` (one on its way there from another window) is shown where it came from again,
+    /// rather than left in no window.
     pub(super) fn open_window_with(
         &mut self,
         bounds: WindowBounds,
         show: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        moving: Option<usize>,
         cx: &mut Context<Self>,
     ) {
         let ws = cx.entity();
@@ -618,7 +669,13 @@ impl Workspace {
                 }
                 Err(err) => {
                     log::error!("open a window: {err:#}");
-                    ws.update(cx, |this, cx| this.show_toast(format!("Couldn't open a new window: {err:#}"), cx));
+                    ws.update(cx, |this, cx| {
+                        this.show_toast(format!("Couldn't open a new window: {err:#}"), cx);
+                        if let Some(id) = moving {
+                            let back = this.last_active.unwrap_or(this.w.id);
+                            this.defer_in_window(back, cx, move |this, window, cx| this.activate(id, window, cx));
+                        }
+                    });
                 }
             }
         });
@@ -721,16 +778,13 @@ impl Workspace {
         }
         let Some(tear_off) = self.w.tear_off.take() else { return };
         let here = self.w.id;
-        // The window under the pointer; of several, the one last in front.
-        let mut under: Vec<WindowId> =
+        // The window under the pointer; of several, the one most recently brought to the front,
+        // which is on top of the others where they overlap.
+        let under: Vec<WindowId> =
             self.states().filter(|s| s.id != here && s.bounds.contains(&tear_off.screen)).map(|s| s.id).collect();
-        if let Some(recent) = self.last_active
-            && let Some(index) = under.iter().position(|&id| id == recent)
-        {
-            under.swap(0, index);
-        }
-        match under.first() {
-            Some(&to) => self.move_to_window(tear_off.session, to, window, cx),
+        let on_top = under.iter().copied().max_by_key(|id| self.activation_order.iter().position(|w| w == id));
+        match on_top {
+            Some(to) => self.move_to_window(tear_off.session, to, window, cx),
             None => {
                 // Its title bar under the pointer, as if the window had been carried out.
                 let origin = tear_off.screen - point(px(140.), px(TITLE_BAR_HEIGHT / 2.));

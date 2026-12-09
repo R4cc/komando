@@ -673,6 +673,8 @@ impl TerminalView {
                 cx.notify();
             }),
         ];
+        // Whether it has the keyboard in its new window, for a program that asked to know.
+        self.report_focus(window.is_window_active() && self.focus.is_focused(window));
         cx.notify();
     }
 

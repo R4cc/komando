@@ -176,7 +176,7 @@ impl Workspace {
                     this.wait_here(first, wait, window, cx);
                 }
             };
-            self.open_window_with(bounds, show, |_, _, _| {}, cx);
+            self.open_window_with(bounds, show, |_, _, _| {}, None, cx);
         }
         if saved.windows.len() > 1 {
             // Each opens in front: this one, the window Komando was started in, goes back
@@ -200,8 +200,14 @@ impl Workspace {
         {
             self.sessions.restore_split(left, right, split.ratio);
         }
-        if let Some(id) = saved.active.and_then(session) {
-            self.activate(id, window, cx);
+        match saved.active.and_then(session) {
+            Some(id) => self.activate(id, window, cx),
+            // Not the tab opened last, which may be another window's (it would show as shown
+            // there).
+            None => {
+                self.sessions.show_nothing();
+                self.sync_split_views(cx);
+            }
         }
     }
 

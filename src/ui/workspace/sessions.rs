@@ -793,6 +793,15 @@ impl<P> Sessions<P> {
         self.revision += 1;
     }
 
+    /// Restore tabs on start: the current window shows nothing, its saved tab not reopened.
+    pub fn show_nothing(&mut self) {
+        let view = self.view_mut();
+        view.active = None;
+        view.split = None;
+        self.release_undisplayed();
+        self.revision += 1;
+    }
+
     /// Forget the split once one of its Sessions leaves it. Returns the one left.
     fn leave_split(&mut self, id: usize) -> Option<usize> {
         let partner = self.split()?.other(id)?;
@@ -929,7 +938,11 @@ impl<P> Sessions<P> {
     /// nothing is shown here: the result is what to show instead (see `next_to_show`).
     pub fn leave_window(&mut self, id: usize) -> Option<usize> {
         let item = self.get(id)?.item.clone();
-        let split_partner = if self.view().displays(id) { self.leave_split(id) } else { None };
+        // A split it is in goes even while hidden: shown again, it would show the placeholder of
+        // the Session that left.
+        let displayed = self.view().displays(id);
+        let partner = self.leave_split(id);
+        let split_partner = if displayed { partner } else { None };
         if self.view().last_shown.get(&item) == Some(&id) {
             self.view_mut().last_shown.remove(&item);
         }
@@ -1439,6 +1452,23 @@ mod tests {
         assert_eq!(sessions.active(), Some(terminal));
         assert_eq!(sessions.last_shown(&item), Some(terminal));
         assert_eq!(sessions.get(desktop).unwrap().shown_in(), Some(b));
+    }
+
+    #[test]
+    fn a_session_moved_out_of_a_hidden_split_leaves_it() {
+        let (a, b) = (window(1), window(2));
+        let mut sessions = Sessions::default();
+        sessions.set_current(a);
+        let web = open(&mut sessions, &host("web01"), ssh("web01"));
+        let db = open(&mut sessions, &host("db01"), ssh("db01"));
+        let other = open(&mut sessions, &host("lb01"), ssh("lb01"));
+        split(&mut sessions, web, db);
+        sessions.activate(other);
+        assert_eq!(sessions.move_to_window(web, b), None);
+        // Showing db01 again doesn't bring back a split with the Session now in window b.
+        sessions.activate(db);
+        assert_eq!(sessions.split(), None);
+        assert_eq!(sessions.shown_split(), None);
     }
 
     #[test]

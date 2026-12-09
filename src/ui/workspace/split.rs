@@ -91,7 +91,7 @@ impl Workspace {
             let ws = ws.clone();
             cx.new(|cx| {
                 cx.on_release(move |_, cx| cx.defer(move |cx| {
-                    let _ = ws.update(cx, |this, cx| this.set_drop_target(None, cx));
+                    let _ = ws.update(cx, |this, cx| this.clear_drop_targets(cx));
                 })).detach();
                 DragPreview { native: false, label: dragged.label.clone(), icon: dragged.icon.clone(), color: dragged.color, offset }
             })
@@ -260,8 +260,11 @@ impl Workspace {
                 cx.new(|cx| {
                     // Release covers cancellation and letting go outside the window too.
                     cx.on_release(move |_, cx| {
+                        // Every window's: this runs with no window, and a drag is in one only.
                         let _ = workspace.update(cx, |this, cx| {
-                            this.w.split_resizing = false;
+                            for state in this.states_mut() {
+                                state.split_resizing = false;
+                            }
                             cx.notify();
                         });
                     })
@@ -305,6 +308,14 @@ impl Workspace {
         if (self.sessions.split_ratio() - before).abs() * room >= 1. {
             cx.notify();
         }
+    }
+
+    /// A drag ended, run with no window: no window shows where it would land any more.
+    fn clear_drop_targets(&mut self, cx: &mut Context<Self>) {
+        for state in self.states_mut() {
+            state.drop_target = None;
+        }
+        cx.notify();
     }
 
     fn set_drop_target(&mut self, target: Option<DropTarget>, cx: &mut Context<Self>) {

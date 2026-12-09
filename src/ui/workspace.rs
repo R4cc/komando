@@ -608,6 +608,8 @@ pub struct Workspace {
     /// The window last brought to the front, which later launches, tray clicks and
     /// notification clicks bring forward.
     last_active: Option<gpui::WindowId>,
+    /// The windows in the order they were last brought to the front, the frontmost last.
+    activation_order: Vec<gpui::WindowId>,
     /// Komando is quitting: the windows it closes on the way out stay in the saved tabs.
     quitting: bool,
     /// This Komando was started for an administrator shell (Windows): no tray icon nor
@@ -842,6 +844,7 @@ impl Workspace {
             w: windows::WindowState::new(window, sidebar_visible, cx),
             parked: vec![],
             last_active: Some(window.window_handle().window_id()),
+            activation_order: vec![window.window_handle().window_id()],
             quitting: false,
             #[cfg(windows)]
             auxiliary,
