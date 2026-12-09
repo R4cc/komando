@@ -1532,10 +1532,23 @@ impl Sftp {
 
     /// List a folder. Symlinks are followed to show what they point at.
     pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
-        let path = self.canonicalize(path).await?;
-        // Both requests use the resolved path. Let READDIR finish even if STAT fails so
-        // the library can close its directory handle, then keep STAT's error precedence.
-        let (attrs, read) = tokio::join!(self.sftp.metadata(path.as_str()), self.sftp.read_dir(path.as_str()));
+        // For normalized absolute paths (every folder click, breadcrumb, Favorite and prefetch),
+        // pipeline REALPATH, STAT and OPENDIR together to save a full round trip on slow links.
+        // STAT and OPENDIR follow symlinks, and REALPATH supplies the canonical path for the
+        // listing and its entries. Let READDIR finish even if STAT fails so the library closes
+        // its directory handle cleanly, then keep REALPATH -> STAT -> READDIR error precedence.
+        let (path, attrs, read) = if is_clean_absolute(path) {
+            let (canon, attrs, read) = tokio::join!(
+                self.sftp.canonicalize(path),
+                self.sftp.metadata(path),
+                self.sftp.read_dir(path),
+            );
+            (canon.map_err(|e| OpError::from(e).at(path))?, attrs, read)
+        } else {
+            let path = self.canonicalize(path).await?;
+            let (attrs, read) = tokio::join!(self.sftp.metadata(path.as_str()), self.sftp.read_dir(path.as_str()));
+            (path, attrs, read)
+        };
         let attrs = attrs.map_err(|e| OpError::from(e).at(&path))?;
         if !is_dir_mode(attrs.permissions) && attrs.permissions.is_some() {
             return Err(OpError::new(ErrorKind::Other, format!("Not a folder: {path}")));
@@ -2155,6 +2168,15 @@ impl Sftp {
         }
         result
     }
+}
+
+/// Whether `path` is already a normalized absolute path (no `.`, `..`, or repeated `/`), so
+/// `list` can pipeline `REALPATH`, `STAT` and `OPENDIR` in a single round trip.
+fn is_clean_absolute(path: &str) -> bool {
+    path == "/"
+        || (path.starts_with('/')
+            && !path.ends_with('/')
+            && path.split('/').skip(1).all(|seg| !matches!(seg, "" | "." | "..")))
 }
 
 /// Whether remote path `path` is `dir` or inside it.
@@ -3172,5 +3194,15 @@ mod tests {
             let id = Identity::parse_id(&text);
             let _ = id.group_name(0);
         });
+    }
+
+    #[test]
+    fn clean_absolute_paths_can_pipeline_realpath_stat_and_readdir() {
+        for path in ["/", "/srv", "/home/alice/projects", "/var/log/.hidden", "/a/..b/c."] {
+            assert!(is_clean_absolute(path), "{path}");
+        }
+        for path in ["", ".", "..", "relative/path", "~", "/srv/", "/srv//app", "/srv/./app", "/srv/../etc"] {
+            assert!(!is_clean_absolute(path), "{path}");
+        }
     }
 }

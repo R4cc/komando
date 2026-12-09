@@ -51,11 +51,15 @@ const MIN_SAMPLES: usize = 6;
 /// …and shows nothing while fewer than this share of guesses were right.
 const MIN_ACCURACY: f64 = 0.3;
 /// Guesses the shell hasn't echoed after this long, or half again the slowest echo seen if
-/// that is longer, are dropped.
+/// that is longer (capped at [`MAX_TIMEOUT`] so a single blip doesn't freeze predictions),
+/// are dropped.
 const MIN_TIMEOUT: Duration = Duration::from_millis(500);
+const MAX_TIMEOUT: Duration = Duration::from_secs(3);
 /// A row that matches no guess may be in the middle of a redraw that arrives in two parts.
-/// Guesses are hidden meanwhile, and dropped as wrong if it still matches none after this.
+/// Guesses are hidden meanwhile, and dropped as wrong if it still matches none after this
+/// (scaled up to [`MAX_MISMATCH_GRACE`] on high-RTT links).
 const MISMATCH_GRACE: Duration = Duration::from_millis(150);
+const MAX_MISMATCH_GRACE: Duration = Duration::from_millis(500);
 /// Programs that take typing in a way of their own, recognized by their title (VS Code's list).
 const EXCLUDED_PROGRAMS: [&str; 4] = ["vim", "vi", "nano", "tmux"];
 
@@ -381,7 +385,11 @@ impl Predictor {
     }
 
     fn timeout(&self) -> Duration {
-        self.stats.slowest().map_or(MIN_TIMEOUT, |slowest| (slowest * 3 / 2).max(MIN_TIMEOUT))
+        self.stats.slowest().map_or(MIN_TIMEOUT, |slowest| (slowest * 3 / 2).clamp(MIN_TIMEOUT, MAX_TIMEOUT))
+    }
+
+    fn mismatch_grace(&self) -> Duration {
+        self.stats.median().map_or(MISMATCH_GRACE, |median| median.clamp(MISMATCH_GRACE, MAX_MISMATCH_GRACE))
     }
 
     /// Keys typed: guess what they do, before `bytes` are sent.
@@ -637,7 +645,7 @@ impl Predictor {
             }
             None => {
                 let since = *self.mismatch.get_or_insert(now);
-                if now.duration_since(since) >= MISMATCH_GRACE {
+                if now.duration_since(since) >= self.mismatch_grace() {
                     if !self.overtaken {
                         self.stats.push(None);
                     }
@@ -669,10 +677,11 @@ impl Predictor {
     /// a mismatch has lasted its grace.
     pub(super) fn deadline(&self) -> Option<Instant> {
         let timeout = self.timeout();
+        let grace = self.mismatch_grace();
         [
             self.guesses.front().map(|g| g.at + timeout),
             self.blocked.as_ref().map(|b| b.since + timeout),
-            self.mismatch.map(|since| since + MISMATCH_GRACE),
+            self.mismatch.map(|since| since + grace),
         ]
         .into_iter()
         .flatten()
@@ -996,5 +1005,41 @@ mod tests {
         s.typed("d");
         assert!(s.p.guesses.is_empty());
         assert!(s.p.overlay().is_none());
+    }
+
+    #[test]
+    fn a_network_blip_caps_the_prediction_timeout() {
+        let mut s = Shell::new(PredictiveEcho::Always);
+        // Simulate a 10 s spotty-link blip whose echo arrived before the timeout check ran.
+        s.typed("a");
+        s.now += Duration::from_secs(10);
+        s.output("a");
+        assert_eq!(s.p.timeout(), MAX_TIMEOUT);
+        // An unpredicted key that leaves the screen unchanged (e.g. Tab with no match) unblocks
+        // at MAX_TIMEOUT instead of staying wedged for 15 s.
+        s.typed("\t");
+        assert!(s.p.blocked.is_some());
+        s.later(MAX_TIMEOUT.as_millis() as u64);
+        assert!(s.p.blocked.is_none());
+    }
+
+    #[test]
+    fn high_rtt_split_redraws_are_not_counted_as_wrong_guesses() {
+        let mut s = Shell::new(PredictiveEcho::Always);
+        s.warm_up("cat ab", 300);
+        s.typed("\x1b[D");
+        s.later(300);
+        s.output("\x08");
+        // Insert 'X' before 'b': bash redraws in two packets 220 ms apart on a 300 ms link.
+        s.typed("X");
+        assert_eq!(s.shown(), "$ cat aX|b");
+        s.later(100);
+        s.output("Xb"); // First half: cursor hasn't moved back yet -> mismatch.
+        assert_eq!(s.shown(), "$ cat aXb|", "hidden during the split redraw");
+        s.later(220); // Longer than the old 150 ms grace, within the 300 ms scaled grace.
+        s.output("\x08");
+        assert!(s.p.guesses.is_empty());
+        assert!(s.p.stats.samples.iter().all(Option::is_some), "split redraw must not count as wrong");
+        assert_eq!(s.shown(), "$ cat aX|b");
     }
 }

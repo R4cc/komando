@@ -6,6 +6,26 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster, steadier SSH over slow and spotty connections.**
+  - Connecting races IPv6 and IPv4 addresses (Happy Eyeballs) instead of waiting out the full
+    timeout on an unreachable address before trying the next one.
+  - A connection that stalls while sending data (for example during an upload, paste or port
+    forward on a dropped link) now gives up within the keepalive limit and reconnects instead of
+    hanging until the operating system times out.
+  - Rapid window and split-divider resizes are coalesced before notifying the remote shell, and
+    queued keystroke bursts are sent together, avoiding redraw floods and extra packets on slow
+    links.
+  - Opening and pre-listing folders over SFTP now pipelines path resolution, attributes and
+    directory reads together, saving a full round trip per folder.
+  - SFTP transfer pacing now filters isolated jitter spikes and ignores tiny probes when tracking
+    link delay, and both shell and SFTP pacing expire stale baseline delays after idle gaps or
+    network handovers.
+  - After a brief outage, the latency indicator recovers without letting the outage length skew
+    the displayed round trip and probes again right away. Predictive echo caps its timeout after
+    a stall and scales its redraw grace period on high-latency links.
+
 ## [0.11.0] - 2026-12-09
 
 ### Added
