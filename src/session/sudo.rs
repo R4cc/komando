@@ -100,16 +100,57 @@ impl SudoPassword {
     /// Output was shown. Returns whether it ended in a sudo prompt for the signed-in user
     /// that the password should be offered for.
     pub(crate) fn output_shown(&mut self, data: &[u8]) -> bool {
-        match data.iter().rposition(|&b| b == b'\n') {
-            Some(newline) => {
-                self.tail.clear();
-                self.tail.extend_from_slice(&data[newline + 1..]);
+        self.append_tail(data);
+        self.matches_tail()
+    }
+
+    /// Output was shown as a batch of slices. Only the trailing bytes of the current line (at
+    /// most [`TAIL_LIMIT`]) are inspected, so large floods cost O(1) work and bounded memory.
+    pub(crate) fn output_shown_slices(&mut self, slices: &[&[u8]]) -> bool {
+        let mut remaining = TAIL_LIMIT;
+        let mut first = slices.len();
+        for (i, slice) in slices.iter().enumerate().rev() {
+            if slice.is_empty() {
+                continue;
             }
-            None => self.tail.extend_from_slice(data),
+            first = i;
+            let window = &slice[slice.len().saturating_sub(remaining)..];
+            if window.contains(&b'\n') || slice.len() >= remaining {
+                break;
+            }
+            remaining -= slice.len();
         }
-        if self.tail.len() > TAIL_LIMIT {
-            self.tail.drain(..self.tail.len() - TAIL_LIMIT);
+        for slice in &slices[first..] {
+            self.append_tail(slice);
         }
+        self.matches_tail()
+    }
+
+    /// Keep at most the last `TAIL_LIMIT` bytes of the current line from `data`, without
+    /// scanning further back or letting `self.tail` grow past `TAIL_LIMIT`.
+    fn append_tail(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let window = &data[data.len().saturating_sub(TAIL_LIMIT)..];
+        if let Some(newline) = window.iter().rposition(|&b| b == b'\n') {
+            self.tail.clear();
+            self.tail.extend_from_slice(&window[newline + 1..]);
+            return;
+        }
+        if data.len() >= TAIL_LIMIT {
+            self.tail.clear();
+            self.tail.extend_from_slice(window);
+            return;
+        }
+        let keep = TAIL_LIMIT - data.len();
+        if self.tail.len() > keep {
+            self.tail.drain(..self.tail.len() - keep);
+        }
+        self.tail.extend_from_slice(data);
+    }
+
+    fn matches_tail(&self) -> bool {
         if self.just_used || !self.tail.windows(5).any(|w| w == b"[sudo") {
             return false;
         }
@@ -243,6 +284,28 @@ mod tests {
         for (hint, width) in HINTS {
             assert_eq!(escapes().replace_all(hint, "").chars().count(), width, "{hint:?}");
         }
+    }
+
+    #[test]
+    fn large_flood_keeps_tail_bounded_and_slices_match_contiguous() {
+        let mut s = sudo();
+        // A 256 KiB line with no newlines must not grow `tail` past TAIL_LIMIT.
+        let flood = vec![b'a'; 256 * 1024];
+        assert!(!s.output_shown(&flood));
+        assert!(s.tail.len() <= TAIL_LIMIT);
+        assert!(s.tail.capacity() <= TAIL_LIMIT * 2, "tail retained {} bytes", s.tail.capacity());
+
+        // Multi-slice batch ending in a split prompt after a flood.
+        let mut s_slices = sudo();
+        let mut s_flat = sudo();
+        let parts: [&[u8]; 4] = [&flood[..64 * 1024], b"noise\r\n[sudo] pass", b"word ", b"for ana: "];
+        let mut flat = Vec::new();
+        for p in parts {
+            flat.extend_from_slice(p);
+        }
+        assert_eq!(s_slices.output_shown_slices(&parts), s_flat.output_shown(&flat));
+        assert!(s_slices.output_shown_slices(&parts));
+        assert!(s_slices.tail.capacity() <= TAIL_LIMIT * 2);
     }
 
     #[test]

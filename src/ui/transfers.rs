@@ -29,6 +29,19 @@ pub enum Job {
     /// or move, where it goes. With `replace`, what is there already is replaced. Its progress
     /// counts items, not bytes; a retry picks up at the item that failed.
     OnServer { op: ServerOp, items: Vec<(String, Option<String>)>, replace: bool },
+    /// A file or folder `path` on another server (the Transfer's `copied_from`) copied into
+    /// `remote_dir` as `name`, through this computer. With `replace`, what is there already is
+    /// replaced.
+    CopyFrom { path: String, remote_dir: String, name: String, replace: bool },
+}
+
+/// The browser a copy between servers came from, and where its connection signed in: a retry
+/// copies from a connection to the same place only.
+#[derive(Clone)]
+pub struct CopiedFrom {
+    pub browser: WeakEntity<FileBrowser>,
+    pub host: SharedString,
+    pub endpoint: sftp::Endpoint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,8 +126,11 @@ pub struct Transfer {
     pub name: String,
     pub host: SharedString,
     pub is_dir: bool,
-    /// The browser it was started from; asked again for its connection on retry.
+    /// The browser it was started from; asked again for its connection on retry. For a copy
+    /// between servers, the one it was dropped on.
     source: WeakEntity<FileBrowser>,
+    /// For a copy between servers, the browser it was dragged from.
+    copied_from: Option<CopiedFrom>,
     /// Where that connection signed in: a retry runs only on a connection to the same place,
     /// not on one to a Host edited since.
     destination: sftp::Endpoint,
@@ -131,6 +147,9 @@ pub struct Transfer {
     in_burst: bool,
     /// How fast it is going while it runs.
     rate: Rate,
+    /// Cached existence of a finished download's local file; checked off the UI thread when the
+    /// panel opens instead of calling `path.exists()` on every render tick.
+    local_exists: Option<bool>,
 }
 
 /// A running transfer's speed, smoothed so the speed and time left shown don't jump about.
@@ -226,7 +245,9 @@ impl Transfer {
     fn remote_path(&self) -> String {
         match &self.job {
             Job::Download { remote_path, .. } => remote_path.clone(),
-            Job::Upload { remote_dir, name, .. } => sftp::join(remote_dir, name),
+            Job::Upload { remote_dir, name, .. } | Job::CopyFrom { remote_dir, name, .. } => {
+                sftp::join(remote_dir, name)
+            }
             Job::OnServer { items, .. } => {
                 items.first().map(|(from, to)| to.clone().unwrap_or_else(|| from.clone())).unwrap_or_default()
             }
@@ -237,7 +258,7 @@ impl Transfer {
     fn changed_dirs(&self) -> Vec<String> {
         let mut dirs = vec![];
         match &self.job {
-            Job::Upload { remote_dir, .. } => dirs.push(remote_dir.clone()),
+            Job::Upload { remote_dir, .. } | Job::CopyFrom { remote_dir, .. } => dirs.push(remote_dir.clone()),
             Job::OnServer { items, .. } => {
                 for (from, to) in items {
                     dirs.extend(sftp::parent(from));
@@ -249,6 +270,14 @@ impl Transfer {
         dirs.sort();
         dirs.dedup();
         dirs
+    }
+
+    /// Where it happens, to show: the Host, or for a copy between servers "web01 → db02".
+    fn place(&self) -> SharedString {
+        match &self.copied_from {
+            Some(from) => format!("{} → {}", from.host, self.host).into(),
+            None => self.host.clone(),
+        }
     }
 }
 
@@ -316,6 +345,7 @@ fn runs_when_opened(path: &std::path::Path) -> bool {
 
 /// Bytes done over bytes to transfer, as (done, total) per transfer. Transfers whose size
 /// isn't known yet are left out; `None` if no size is known at all.
+#[cfg(test)]
 fn combined_progress(parts: impl Iterator<Item = (u64, u64)>) -> Option<f32> {
     let (done, total) =
         parts.filter(|(_, total)| *total > 0).fold((0u128, 0u128), |(d, t), (done, total)| (d + u128::from(done.min(total)), t + u128::from(total)));
@@ -413,24 +443,43 @@ impl Transfers {
 
     /// How far the current burst of transfers is, for the ring on the Transfers entry.
     pub fn activity(&self) -> Activity {
-        if !self.has_active() {
+        let mut active = false;
+        let (mut byte_done, mut byte_total) = (0u128, 0u128);
+        let (mut op_done, mut op_total) = (0u128, 0u128);
+        for t in &self.items {
+            if matches!(t.state, State::Active) {
+                active = true;
+            }
+            if !t.in_burst {
+                continue;
+            }
+            let total = t.progress.total.load(Ordering::Relaxed);
+            if total == 0 {
+                continue;
+            }
+            let done = match t.state {
+                State::Active => t.progress.completed().min(total),
+                // Ended (even failed): no longer moving, so it counts as complete.
+                _ => total,
+            };
+            if t.on_server().is_some() {
+                op_done += u128::from(done);
+                op_total += u128::from(total);
+            } else {
+                byte_done += u128::from(done);
+                byte_total += u128::from(total);
+            }
+        }
+        if !active {
             return Activity::Idle;
         }
-        let parts = |on_server: bool| {
-            self.items.iter().filter(move |t| t.in_burst && t.on_server().is_some() == on_server).map(|t| {
-                let total = t.progress.total.load(Ordering::Relaxed);
-                let done = match t.state {
-                    State::Active => t.progress.completed(),
-                    // Ended (even failed): no longer moving, so it counts as complete.
-                    _ => total,
-                };
-                (done, total)
-            })
-        };
         // Bytes when anything moves bytes; items counted on the server don't add up with them.
-        match combined_progress(parts(false)).or_else(|| combined_progress(parts(true))) {
-            Some(fraction) => Activity::Progress(fraction),
-            None => Activity::Unknown,
+        if byte_total > 0 {
+            Activity::Progress(byte_done as f32 / byte_total as f32)
+        } else if op_total > 0 {
+            Activity::Progress(op_done as f32 / op_total as f32)
+        } else {
+            Activity::Unknown
         }
     }
 
@@ -448,10 +497,49 @@ impl Transfers {
         }
         self.open = true;
         self.mark_seen();
+        self.refresh_local_exists(cx);
         self.return_focus = window.focused(cx);
         window.focus(&self.focus, cx);
         cx.emit(TransfersChanged);
         cx.notify();
+    }
+
+    /// Re-check on a background thread whether finished downloads are still on disk, so opening
+    /// the panel reflects moved/deleted files without doing synchronous `stat` calls per render.
+    fn refresh_local_exists(&self, cx: &mut Context<Self>) {
+        let paths: Vec<(usize, PathBuf)> = self
+            .items
+            .iter()
+            .filter_map(|t| match &t.state {
+                State::Done { local: Some(path), .. } => Some((t.id, path.clone())),
+                _ => None,
+            })
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let check = cx.background_executor().spawn(async move {
+            paths.into_iter().map(|(id, path)| (id, path.exists())).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = check.await;
+            let _ = this.update(cx, |this, cx| {
+                let mut changed = false;
+                for (id, exists) in results {
+                    if let Some(ix) = this.transfer_index(id)
+                        && matches!(this.items[ix].state, State::Done { local: Some(_), .. })
+                        && this.items[ix].local_exists != Some(exists)
+                    {
+                        this.items[ix].local_exists = Some(exists);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Escape is the panel's: it is open, has the keyboard, and no menu of its own is open.
@@ -500,6 +588,41 @@ impl Transfers {
         remote: Arc<Remote>,
         cx: &mut Context<Self>,
     ) {
+        self.start_with(job, name, is_dir, host, source, None, remote, cx);
+    }
+
+    /// Copy `path` from the server of the browser `from` into `remote_dir` of the one dropped
+    /// on (`source`, connected through `remote`), named `name`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_copy_from(
+        &mut self,
+        from: CopiedFrom,
+        path: String,
+        remote_dir: String,
+        name: String,
+        replace: bool,
+        is_dir: bool,
+        host: SharedString,
+        source: WeakEntity<FileBrowser>,
+        remote: Arc<Remote>,
+        cx: &mut Context<Self>,
+    ) {
+        let job = Job::CopyFrom { path, remote_dir, name: name.clone(), replace };
+        self.start_with(job, name, is_dir, host, source, Some(from), remote, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_with(
+        &mut self,
+        job: Job,
+        name: String,
+        is_dir: bool,
+        host: SharedString,
+        source: WeakEntity<FileBrowser>,
+        copied_from: Option<CopiedFrom>,
+        remote: Arc<Remote>,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_id;
         self.next_id += 1;
         // Newest first.
@@ -512,6 +635,7 @@ impl Transfers {
                 host,
                 is_dir,
                 source,
+                copied_from,
                 destination: remote.endpoint.clone(),
                 download_retry: Arc::default(),
                 progress: Arc::default(),
@@ -521,6 +645,7 @@ impl Transfers {
                 seen: false,
                 in_burst: false,
                 rate: Rate::default(),
+                local_exists: None,
             },
         );
         self.run(id, remote, cx);
@@ -561,6 +686,7 @@ impl Transfers {
                 host: host.clone(),
                 is_dir,
                 source: source.clone(),
+                copied_from: None,
                 destination: remote.endpoint.clone(),
                 progress,
                 state: State::Active,
@@ -570,6 +696,7 @@ impl Transfers {
                 download_retry,
                 attempt: 1,
                 retry: None,
+                local_exists: None,
             });
         }
         let ids = first..self.next_id;
@@ -619,16 +746,29 @@ impl Transfers {
                 t.in_burst = false;
             }
         }
-        let Some(t) = self.items.iter_mut().find(|t| t.id == id) else { return };
+        let Some(ix) = self.transfer_index(id) else { return };
+        let t = &mut self.items[ix];
         t.in_burst = true;
         let progress = Arc::new(Progress::default());
         t.progress = progress.clone();
         t.rate = Rate::default();
+        t.local_exists = None;
         t.state = State::Active;
         t.retry = None;
         t.seen = false;
         let job = t.job.clone();
         let download_retry = t.download_retry.clone();
+        // A copy between servers needs the other one's connection too.
+        let from = match &t.copied_from {
+            Some(from) => match copy_source(from, cx) {
+                Ok(remote) => Some(remote),
+                Err(error) => {
+                    self.finish(id, Err(error), cx);
+                    return;
+                }
+            },
+            None => None,
+        };
         let task = sftp::spawn(async move {
             match job {
                 Job::Download { remote_path, dir, open_after } => {
@@ -646,6 +786,10 @@ impl Transfers {
                     run_on_server(&remote, op, &items, replace, &progress).await?;
                     // A copy or move shows where its first item went.
                     Ok((None, items.first().and_then(|(_, to)| to.clone())))
+                }
+                Job::CopyFrom { path, remote_dir, name, replace } => {
+                    let Some(from) = from else { return Err(OpError::new(ErrorKind::Other, "Nothing to copy from.")) };
+                    from.copy_to(&path, &remote, &remote_dir, &name, replace, &progress).await.map(|p| (None, Some(p)))
                 }
             }
         });
@@ -688,6 +832,7 @@ impl Transfers {
                 }
                 // New, unless the panel shows it finishing or it opened right away.
                 t.seen = self.open || opened;
+                t.local_exists = local.as_ref().map(|_| true);
                 t.state = State::Done { at, local, remote };
             }
             Err(error) => {
@@ -770,7 +915,8 @@ impl Transfers {
     }
 
     pub fn cancel(&mut self, id: usize, cx: &mut Context<Self>) {
-        if let Some(t) = self.items.iter().find(|t| t.id == id) {
+        if let Some(ix) = self.transfer_index(id) {
+            let t = &self.items[ix];
             t.progress.cancel();
             if t.retry.is_some() {
                 self.finish(id, Err(OpError::canceled()), cx);
@@ -781,7 +927,8 @@ impl Transfers {
     }
 
     pub fn retry(&mut self, id: usize, cx: &mut Context<Self>) {
-        let Some(t) = self.items.iter_mut().find(|t| t.id == id) else { return };
+        let Some(ix) = self.transfer_index(id) else { return };
+        let t = &mut self.items[ix];
         let retry = t.retry.take();
         if retry.is_none() && !matches!(t.state, State::Failed { .. }) {
             return;
@@ -873,8 +1020,14 @@ impl Transfers {
     }
 
     fn counts(&self) -> (usize, usize, usize) {
-        let ok = self.items.iter().filter(|t| matches!(t.state, State::Done { .. })).count();
-        let failed = self.items.iter().filter(|t| matches!(t.state, State::Failed { .. })).count();
+        let (mut ok, mut failed) = (0, 0);
+        for t in &self.items {
+            match t.state {
+                State::Done { .. } => ok += 1,
+                State::Failed { .. } => failed += 1,
+                State::Active => {}
+            }
+        }
         (self.items.len(), ok, failed)
     }
 
@@ -887,7 +1040,8 @@ impl Transfers {
     }
 
     fn show_on_server(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.items.iter().find(|t| t.id == id) else { return };
+        let Some(ix) = self.transfer_index(id) else { return };
+        let t = &self.items[ix];
         let path = match &t.state {
             State::Done { remote: Some(remote), .. } => remote.clone(),
             _ => t.remote_path(),
@@ -897,6 +1051,23 @@ impl Transfers {
         }
         self.close_in(window, cx);
     }
+}
+
+/// The connection a copy between servers copies from: the browser it was dragged from, still
+/// connected to where it was then.
+fn copy_source(from: &CopiedFrom, cx: &gpui::App) -> Result<Arc<Remote>, OpError> {
+    let remote = from.browser.upgrade().and_then(|b| b.read(cx).remote()).filter(|r| r.is_connected());
+    let Some(remote) = remote else {
+        return Err(OpError::new(ErrorKind::Connection, format!("Not connected. Reconnect to {} to retry.", from.host)));
+    };
+    if remote.endpoint.route != from.endpoint.route {
+        let message = format!(
+            "{} now connects to {}, not {} where this started. Start it again there to retry.",
+            from.host, remote.endpoint.route, from.endpoint.route
+        );
+        return Err(OpError::new(ErrorKind::Connection, message));
+    }
+    Ok(remote)
 }
 
 /// "2m ago", "3h ago", or the date for older ones.
@@ -925,19 +1096,18 @@ impl Transfers {
         let server_op = t.on_server();
         let verb = match server_op {
             Some(op) => op.verbs().1,
+            None if matches!(t.job, Job::CopyFrom { .. }) => "Copied",
             None if t.is_upload() => "Uploaded",
             None => "Downloaded",
         };
         let (icon, color) = match &t.state {
+            State::Active if matches!(t.job, Job::CopyFrom { .. }) => ("copy", p.brand),
             State::Active => (server_op.map_or(if t.is_upload() { "upload" } else { "download" }, ServerOp::icon), p.brand),
             State::Done { .. } => ("circle-check", p.success),
             State::Failed { error, .. } if error.kind == ErrorKind::Canceled => ("circle-x", p.text_faint),
             State::Failed { .. } => ("circle-alert", p.danger),
         };
-        let local_exists = match &t.state {
-            State::Done { local: Some(path), .. } => Some(path.exists()),
-            _ => None,
-        };
+        let local_exists = t.local_exists;
         let waiting = done == 0 && t.progress.waiting.load(Ordering::Relaxed) > 0;
         let now = Instant::now();
         // While it runs: how fast, and how long until it's done once the size is known.
@@ -966,15 +1136,15 @@ impl Transfers {
                 }
                 Retry::Reconnecting { .. } => format!("Reconnecting to {}…", t.host).into(),
             },
-            State::Active if waiting => format!("Waiting for other transfers · {}", t.host).into(),
+            State::Active if waiting => format!("Waiting for other transfers · {}", t.place()).into(),
             State::Active if total > 0 => {
-                format!("{} of {}{pace} · {}", format_size(done), format_size(total), t.host).into()
+                format!("{} of {}{pace} · {}", format_size(done), format_size(total), t.place()).into()
             }
-            State::Active => format!("{}{pace} · {}", format_size(done), t.host).into(),
+            State::Active => format!("{}{pace} · {}", format_size(done), t.place()).into(),
             State::Done { at, .. } if local_exists == Some(false) => {
                 format!("Moved or deleted · {verb} {}", ago(*at)).into()
             }
-            State::Done { at, .. } => format!("{} · {verb} {} · {}", format_size(total), ago(*at), t.host).into(),
+            State::Done { at, .. } => format!("{} · {verb} {} · {}", format_size(total), ago(*at), t.place()).into(),
             State::Failed { error, .. } => error.message.clone().into(),
             },
         };
@@ -1037,7 +1207,7 @@ impl Transfers {
             move |this, event: &ClickEvent, window, cx| {
                 let (view, local, remote_path, host, error) =
                     (view.clone(), local.clone(), remote_path.clone(), host.clone(), error.clone());
-                this.popup = Popup::open(event.position(), |this: &mut Self| &mut this.popup, window, cx, move |mut menu, _, _| {
+                this.popup = Popup::open(event.position(), |this: &mut Self, _| &mut this.popup, window, cx, move |mut menu, _, _| {
                     if let Some(local) = local {
                         let text = local.display().to_string();
                         menu = menu.item(popup::item("Copy path", None, &view, move |this, _, cx| {
@@ -1106,7 +1276,7 @@ impl Transfers {
                             .map(|el| if active { el.whitespace_nowrap().truncate() } else { el.whitespace_normal() })
                             .text_size(px(12.))
                             .line_height(px(17.))
-                            .text_color(if failed && color == p.danger { p.danger.opacity(0.9) } else { p.text_faint })
+                            .text_color(if failed && color == p.danger { p.danger } else { p.text_faint })
                             .child(detail),
                     )
                     .when(active, |el| {
@@ -1118,6 +1288,7 @@ impl Transfers {
                                 .role(gpui::Role::ProgressIndicator)
                                 .aria_label(match server_op {
                                     Some(_) => "Progress",
+                                    None if matches!(t.job, Job::CopyFrom { .. }) => "Copy progress",
                                     None if t.is_upload() => "Upload progress",
                                     None => "Download progress",
                                 })
@@ -1125,7 +1296,7 @@ impl Transfers {
                                 .aria_max_numeric_value(100.)
                                 .when_some(shown, |el, f| el.aria_numeric_value((f64::from(f) * 100.).round()))
                                 .mt(px(3.))
-                                .child(progress_bar(("transfer-bar", id), shown, 3., p.hover, p.brand, reduce_motion)),
+                                .child(progress_bar(("transfer-bar", id), shown, 3., p.border, p.brand, reduce_motion)),
                         )
                     })
                     // The bar's room stays once it is done, so the row (and the panel's top,
@@ -1163,14 +1334,14 @@ impl Render for Transfers {
                 .cursor_pointer()
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
-                .when(selected, |el| el.bg(p.brand_soft).border_color(p.brand.opacity(0.6)).text_color(p.brand))
+                .when(selected, |el| el.bg(p.brand_soft).border_color(p.brand.opacity(0.6)).text_color(p.active_text))
                 .when(!selected, |el| el.border_color(p.border).text_color(p.text_muted).hover(|s| s.bg(p.hover)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.filter = filter;
                     cx.notify();
                 }))
                 .child(label.to_string())
-                .child(div().text_color(if selected { p.brand } else { p.text_faint }).child(count.to_string()))
+                .child(div().text_color(if selected { p.active_text } else { p.text_faint }).child(count.to_string()))
         };
         let shown: Vec<AnyElement> = self
             .items

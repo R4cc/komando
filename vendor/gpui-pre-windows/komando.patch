@@ -52,6 +52,366 @@ diff -ruN a/src/direct_write.rs b/src/direct_write.rs
              result.context("Failed to get system font collection")?
          };
          let custom_font_set = unsafe { components.builder.CreateFontSet()? };
+diff -ruN a/src/directx_atlas.rs b/src/directx_atlas.rs
+--- a/src/directx_atlas.rs
++++ b/src/directx_atlas.rs
+@@ -16,8 +16,7 @@
+ pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
+ 
+ struct DirectXAtlasTextures {
+-    device: ID3D11Device,
+-    device_context: ID3D11DeviceContext,
++    devices: Option<(ID3D11Device, ID3D11DeviceContext)>,
+     monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
+     polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
+     subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
+@@ -25,24 +24,71 @@
+ 
+ struct DirectXAtlasTexture {
+     id: AtlasTextureId,
++    size: Size<DevicePixels>,
+     bytes_per_pixel: u32,
+     allocator: BucketedAtlasAllocator,
+-    texture: ID3D11Texture2D,
+-    view: [Option<ID3D11ShaderResourceView>; 1],
++    gpu: Option<(ID3D11Texture2D, [Option<ID3D11ShaderResourceView>; 1])>,
++    /// Komando: tiles rasterized before the Direct3D device finishes initializing, uploaded when
++    /// `DirectXAtlas::attach_devices` runs on the first draw.
++    pending_uploads: Vec<(Bounds<DevicePixels>, Vec<u8>)>,
+     live_atlas_keys: u32,
+ }
+ 
+ impl DirectXAtlas {
+     pub(crate) fn new(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Self {
+         DirectXAtlas(Mutex::new(AtlasState::new(DirectXAtlasTextures {
+-            device: device.clone(),
+-            device_context: device_context.clone(),
++            devices: Some((device.clone(), device_context.clone())),
+             monochrome_textures: Default::default(),
+             polychrome_textures: Default::default(),
+             subpixel_textures: Default::default(),
+         })))
+     }
+ 
++    /// Komando: creates an atlas that allocates tile rects and stages pixel bytes in RAM until
++    /// `attach_devices` binds the Direct3D 11 device on the first draw.
++    pub(crate) fn new_pending() -> Self {
++        DirectXAtlas(Mutex::new(AtlasState::new(DirectXAtlasTextures {
++            devices: None,
++            monochrome_textures: Default::default(),
++            polychrome_textures: Default::default(),
++            subpixel_textures: Default::default(),
++        })))
++    }
++
++    pub(crate) fn attach_devices(
++        &self,
++        device: &ID3D11Device,
++        device_context: &ID3D11DeviceContext,
++    ) -> anyhow::Result<()> {
++        let mut lock = self.0.lock();
++        let backend = &mut lock.backend;
++        if backend.devices.is_some() {
++            return Ok(());
++        }
++        backend.devices = Some((device.clone(), device_context.clone()));
++        for textures in [
++            &mut backend.monochrome_textures,
++            &mut backend.polychrome_textures,
++            &mut backend.subpixel_textures,
++        ] {
++            for slot in &mut textures.textures {
++                let Some(texture) = slot.as_mut() else {
++                    continue;
++                };
++                if texture.gpu.is_none() {
++                    let (gpu_texture, view) =
++                        create_atlas_gpu_texture(device, texture.size, texture.id.kind)
++                            .ok_or_else(|| anyhow::anyhow!("failed to create DirectX atlas texture"))?;
++                    texture.gpu = Some((gpu_texture, view));
++                    for (bounds, bytes) in std::mem::take(&mut texture.pending_uploads) {
++                        texture.upload(device_context, bounds, &bytes);
++                    }
++                }
++            }
++        }
++        Ok(())
++    }
++
+     /// Returns the view backing `id`, or `None` once every tile in it has been
+     /// removed. A scene can still reference such a texture when a cached view
+     /// replays a paint from before the image was dropped, so callers must skip
+@@ -53,7 +99,7 @@
+     ) -> Option<[Option<ID3D11ShaderResourceView>; 1]> {
+         let lock = self.0.lock();
+         let texture = lock.backend.texture(id)?;
+-        Some(texture.view.clone())
++        Some(texture.gpu.as_ref()?.1.clone())
+     }
+ 
+     pub(crate) fn handle_device_lost(
+@@ -63,8 +109,7 @@
+     ) {
+         let mut lock = self.0.lock();
+         lock.clear(|textures| {
+-            textures.device = device.clone();
+-            textures.device_context = device_context.clone();
++            textures.devices = Some((device.clone(), device_context.clone()));
+             textures.monochrome_textures = AtlasTextureList::default();
+             textures.polychrome_textures = AtlasTextureList::default();
+             textures.subpixel_textures = AtlasTextureList::default();
+@@ -98,10 +143,17 @@
+         let tile = self
+             .allocate(size, kind)
+             .ok_or_else(|| anyhow::anyhow!("failed to allocate"))?;
+-        let texture = self
+-            .texture(tile.texture_id)
+-            .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
+-        texture.upload(&self.device_context, tile.bounds, bytes);
++        if let Some((_, device_context)) = self.devices.clone() {
++            let texture = self
++                .texture(tile.texture_id)
++                .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
++            texture.upload(&device_context, tile.bounds, bytes);
++        } else {
++            let texture = self
++                .texture_mut(tile.texture_id)
++                .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
++            texture.pending_uploads.push((tile.bounds, bytes.to_vec()));
++        }
+         Ok(tile)
+     }
+ 
+@@ -172,50 +224,14 @@
+             height: DevicePixels(16384),
+         };
+         let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
+-        let pixel_format;
+-        let bind_flag;
+-        let bytes_per_pixel;
+-        match kind {
+-            AtlasTextureKind::Monochrome => {
+-                pixel_format = DXGI_FORMAT_R8_UNORM;
+-                bind_flag = D3D11_BIND_SHADER_RESOURCE;
+-                bytes_per_pixel = 1;
+-            }
+-            AtlasTextureKind::Polychrome => {
+-                pixel_format = DXGI_FORMAT_B8G8R8A8_UNORM;
+-                bind_flag = D3D11_BIND_SHADER_RESOURCE;
+-                bytes_per_pixel = 4;
+-            }
+-            AtlasTextureKind::Subpixel => {
+-                pixel_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+-                bind_flag = D3D11_BIND_SHADER_RESOURCE;
+-                bytes_per_pixel = 4;
+-            }
+-        }
+-        let texture_desc = D3D11_TEXTURE2D_DESC {
+-            Width: size.width.0 as u32,
+-            Height: size.height.0 as u32,
+-            MipLevels: 1,
+-            ArraySize: 1,
+-            Format: pixel_format,
+-            SampleDesc: DXGI_SAMPLE_DESC {
+-                Count: 1,
+-                Quality: 0,
+-            },
+-            Usage: D3D11_USAGE_DEFAULT,
+-            BindFlags: bind_flag.0 as u32,
+-            CPUAccessFlags: 0,
+-            MiscFlags: 0,
++        let bytes_per_pixel = match kind {
++            AtlasTextureKind::Monochrome => 1,
++            AtlasTextureKind::Polychrome | AtlasTextureKind::Subpixel => 4,
++        };
++        let gpu = match &self.devices {
++            Some((device, _)) => Some(create_atlas_gpu_texture(device, size, kind)?),
++            None => None,
+         };
+-        let mut texture: Option<ID3D11Texture2D> = None;
+-        unsafe {
+-            // This only returns None if the device is lost, which we will recreate later.
+-            // So it's ok to return None here.
+-            self.device
+-                .CreateTexture2D(&texture_desc, None, Some(&mut texture))
+-                .ok()?;
+-        }
+-        let texture = texture.unwrap();
+ 
+         let texture_list = match kind {
+             AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
+@@ -223,22 +239,16 @@
+             AtlasTextureKind::Subpixel => &mut self.subpixel_textures,
+         };
+         let index = texture_list.free_list.pop();
+-        let view = unsafe {
+-            let mut view = None;
+-            self.device
+-                .CreateShaderResourceView(&texture, None, Some(&mut view))
+-                .ok()?;
+-            [view]
+-        };
+         let atlas_texture = DirectXAtlasTexture {
+             id: AtlasTextureId {
+                 index: index.unwrap_or(texture_list.textures.len()) as u32,
+                 kind,
+             },
++            size,
+             bytes_per_pixel,
+             allocator: etagere::BucketedAtlasAllocator::new(device_size_to_etagere(size)),
+-            texture,
+-            view,
++            gpu,
++            pending_uploads: Vec::new(),
+             live_atlas_keys: 0,
+         };
+         if let Some(ix) = index {
+@@ -258,6 +268,59 @@
+         };
+         textures.textures.get(id.index as usize)?.as_ref()
+     }
++
++    fn texture_mut(&mut self, id: AtlasTextureId) -> Option<&mut DirectXAtlasTexture> {
++        let textures = match id.kind {
++            AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
++            AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
++            AtlasTextureKind::Subpixel => &mut self.subpixel_textures,
++        };
++        textures.textures.get_mut(id.index as usize)?.as_mut()
++    }
++}
++
++fn create_atlas_gpu_texture(
++    device: &ID3D11Device,
++    size: Size<DevicePixels>,
++    kind: AtlasTextureKind,
++) -> Option<(ID3D11Texture2D, [Option<ID3D11ShaderResourceView>; 1])> {
++    let pixel_format = match kind {
++        AtlasTextureKind::Monochrome => DXGI_FORMAT_R8_UNORM,
++        AtlasTextureKind::Polychrome => DXGI_FORMAT_B8G8R8A8_UNORM,
++        AtlasTextureKind::Subpixel => DXGI_FORMAT_R8G8B8A8_UNORM,
++    };
++    let texture_desc = D3D11_TEXTURE2D_DESC {
++        Width: size.width.0 as u32,
++        Height: size.height.0 as u32,
++        MipLevels: 1,
++        ArraySize: 1,
++        Format: pixel_format,
++        SampleDesc: DXGI_SAMPLE_DESC {
++            Count: 1,
++            Quality: 0,
++        },
++        Usage: D3D11_USAGE_DEFAULT,
++        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
++        CPUAccessFlags: 0,
++        MiscFlags: 0,
++    };
++    let mut texture: Option<ID3D11Texture2D> = None;
++    unsafe {
++        // This only returns None if the device is lost, which we will recreate later.
++        // So it's ok to return None here.
++        device
++            .CreateTexture2D(&texture_desc, None, Some(&mut texture))
++            .ok()?;
++    }
++    let texture = texture.unwrap();
++    let view = unsafe {
++        let mut view = None;
++        device
++            .CreateShaderResourceView(&texture, None, Some(&mut view))
++            .ok()?;
++        [view]
++    };
++    Some((texture, view))
+ }
+ 
+ impl DirectXAtlasTexture {
+@@ -300,9 +363,12 @@
+             );
+             return;
+         }
++        let Some((texture, _)) = self.gpu.as_ref() else {
++            return;
++        };
+         unsafe {
+             device_context.UpdateSubresource(
+-                &self.texture,
++                texture,
+                 0,
+                 Some(&D3D11_BOX {
+                     left: bounds.left().0 as u32,
+diff -ruN a/src/directx_devices.rs b/src/directx_devices.rs
+--- a/src/directx_devices.rs
++++ b/src/directx_devices.rs
+@@ -10,6 +10,7 @@
+         },
+         Direct3D11::{
+             D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG,
++            D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
+             D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS, D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS,
+             D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
+         },
+@@ -48,19 +49,22 @@
+         let debug_layer_available = check_debug_layer_available();
+         let dxgi_factory =
+             get_dxgi_factory(debug_layer_available).context("Creating DXGI factory")?;
++        // Komando: the adapter description and feature level are only read when they're logged.
+         let (adapter, device, device_context, feature_level) =
+             get_adapter(&dxgi_factory, debug_layer_available).context("Getting DXGI adapter")?;
+-        match feature_level {
+-            D3D_FEATURE_LEVEL_11_1 => {
+-                log::info!("Created device with Direct3D 11.1 feature level.")
++        if log::log_enabled!(log::Level::Info) {
++            match feature_level {
++                D3D_FEATURE_LEVEL_11_1 => {
++                    log::info!("Created device with Direct3D 11.1 feature level.")
++                }
++                D3D_FEATURE_LEVEL_11_0 => {
++                    log::info!("Created device with Direct3D 11.0 feature level.")
++                }
++                D3D_FEATURE_LEVEL_10_1 => {
++                    log::info!("Created device with Direct3D 10.1 feature level.")
++                }
++                _ => unreachable!(),
+             }
+-            D3D_FEATURE_LEVEL_11_0 => {
+-                log::info!("Created device with Direct3D 11.0 feature level.")
+-            }
+-            D3D_FEATURE_LEVEL_10_1 => {
+-                log::info!("Created device with Direct3D 10.1 feature level.")
+-            }
+-            _ => unreachable!(),
+         }
+ 
+         Ok(Self {
+@@ -114,7 +118,9 @@
+ )> {
+     for adapter_index in 0.. {
+         let adapter: IDXGIAdapter1 = unsafe { dxgi_factory.EnumAdapters(adapter_index)?.cast()? };
+-        if let Ok(desc) = unsafe { adapter.GetDesc1() } {
++        if log::log_enabled!(log::Level::Info)
++            && let Ok(desc) = unsafe { adapter.GetDesc1() }
++        {
+             let gpu_name = String::from_utf16_lossy(&desc.Description)
+                 .trim_matches(char::from(0))
+                 .to_string();
+@@ -147,10 +153,14 @@
+     debug_layer_available: bool,
+ ) -> Result<ID3D11Device> {
+     let mut device: Option<ID3D11Device> = None;
++    // Komando: GPUI submits only a handful of 2D UI draw calls on the immediate context, so
++    // skip the driver's background multi-threaded command-list worker pool.
++    let base_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT
++        | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+     let device_flags = if debug_layer_available {
+-        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_DEBUG
++        base_flags | D3D11_CREATE_DEVICE_DEBUG
+     } else {
+-        D3D11_CREATE_DEVICE_BGRA_SUPPORT
++        base_flags
+     };
+     unsafe {
+         D3D11CreateDevice(
 diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
 --- a/src/directx_renderer.rs
 +++ b/src/directx_renderer.rs
@@ -70,7 +430,72 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
  
      // Cached viewport
      viewport: D3D11_VIEWPORT,
-@@ -516,6 +514,12 @@
+@@ -151,21 +149,29 @@
+ }
+ 
+ impl DirectXRenderer {
+-    pub(crate) fn new(
++    pub(crate) fn new_with_atlas(
+         hwnd: HWND,
+         directx_devices: &DirectXDevices,
+         disable_direct_composition: bool,
++        initial_width: u32,
++        initial_height: u32,
++        atlas: Arc<DirectXAtlas>,
+     ) -> Result<Self> {
+         if disable_direct_composition {
+             log::info!("Direct Composition is disabled.");
+         }
+ 
++        let width = initial_width.max(1);
++        let height = initial_height.max(1);
+         let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
+             .context("Creating DirectX devices")?;
+-        let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
+-
+-        let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
+-            .context("Creating DirectX resources")?;
++        atlas
++            .attach_devices(&devices.device, &devices.device_context)
++            .context("Attaching DirectX devices to atlas")?;
++
++        let resources =
++            DirectXResources::new(&devices, width, height, hwnd, disable_direct_composition)
++                .context("Creating DirectX resources")?;
+         let globals = DirectXGlobalElements::new(&devices.device)
+             .context("Creating DirectX global elements")?;
+         let pipelines = DirectXRenderPipelines::new(&devices.device)
+@@ -182,6 +188,8 @@
+             Some(composition)
+         };
+ 
++        let font_info = Self::get_font_info();
++
+         Ok(DirectXRenderer {
+             hwnd,
+             atlas,
+@@ -190,17 +198,13 @@
+             globals,
+             pipelines,
+             direct_composition,
+-            font_info: Self::get_font_info(),
+-            width: 1,
+-            height: 1,
++            font_info,
++            width,
++            height,
+             skip_draws: false,
+         })
+     }
+ 
+-    pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+-        self.atlas.clone()
+-    }
+-
+     fn pre_draw(&self, clear_color: &[f32; 4]) -> Result<()> {
+         let resources = self.resources.as_ref().expect("resources missing");
+         let device_context = &self
+@@ -516,6 +520,12 @@
          }
  
          resources.recreate_resources(devices, width, height)?;
@@ -83,7 +508,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
  
          unsafe {
              devices
-@@ -618,16 +622,23 @@
+@@ -618,16 +628,23 @@
          }
  
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -110,7 +535,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
                  None,
              );
          }
-@@ -660,9 +671,9 @@
+@@ -660,9 +677,9 @@
          // Resolve MSAA to non-MSAA intermediate texture
          unsafe {
              devices.device_context.ResolveSubresource(
@@ -122,7 +547,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
                  0,
                  RENDER_TARGET_FORMAT,
              );
-@@ -704,6 +715,7 @@
+@@ -704,6 +721,7 @@
  
          let devices = self.devices.as_ref().context("devices missing")?;
          let resources = self.resources.as_ref().context("resources missing")?;
@@ -130,7 +555,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
          self.pipelines.path_sprite_pipeline.update_buffer(
              &devices.device,
              &devices.device_context,
-@@ -713,7 +725,7 @@
+@@ -713,7 +731,7 @@
          // Draw the sprites with the path texture
          self.pipelines.path_sprite_pipeline.draw_with_texture(
              &devices.device_context,
@@ -139,7 +564,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              slice::from_ref(&self.globals.sampler),
              sprites.len() as u32,
          )
-@@ -889,25 +901,15 @@
+@@ -889,25 +907,15 @@
              )?
          };
  
@@ -168,7 +593,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              viewport,
          })
      }
-@@ -919,21 +921,10 @@
+@@ -919,21 +927,10 @@
          width: u32,
          height: u32,
      ) -> Result<()> {
@@ -192,7 +617,57 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
          self.viewport = viewport;
          Ok(())
      }
-@@ -1358,21 +1349,9 @@
+@@ -941,19 +938,21 @@
+ 
+ impl DirectXRenderPipelines {
+     pub fn new(device: &ID3D11Device) -> Result<Self> {
++        // Komando: the pipelines with the default blending share one blend state.
++        let default_blend = create_blend_state(device)?;
+         let shadow_pipeline = PipelineState::new(
+             device,
+             "shadow_pipeline",
+             ShaderModule::Shadow,
+             4,
+-            create_blend_state(device)?,
++            default_blend.clone(),
+         )?;
+         let quad_pipeline = PipelineState::new(
+             device,
+             "quad_pipeline",
+             ShaderModule::Quad,
+             64,
+-            create_blend_state(device)?,
++            default_blend.clone(),
+         )?;
+         let path_rasterization_pipeline = PipelineState::new(
+             device,
+@@ -974,14 +973,14 @@
+             "underline_pipeline",
+             ShaderModule::Underline,
+             4,
+-            create_blend_state(device)?,
++            default_blend.clone(),
+         )?;
+         let mono_sprites = PipelineState::new(
+             device,
+             "monochrome_sprite_pipeline",
+             ShaderModule::MonochromeSprite,
+             512,
+-            create_blend_state(device)?,
++            default_blend.clone(),
+         )?;
+         let subpixel_sprites = PipelineState::new(
+             device,
+@@ -995,7 +994,7 @@
+             "polychrome_sprite_pipeline",
+             ShaderModule::PolychromeSprite,
+             16,
+-            create_blend_state(device)?,
++            default_blend,
+         )?;
+ 
+         Ok(Self {
+@@ -1358,21 +1357,9 @@
      swap_chain: &IDXGISwapChain1,
      width: u32,
      height: u32,
@@ -215,7 +690,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
      let viewport = D3D11_VIEWPORT {
          TopLeftX: 0.0,
          TopLeftY: 0.0,
-@@ -1381,15 +1360,48 @@
+@@ -1381,15 +1368,48 @@
          MinDepth: 0.0,
          MaxDepth: 1.0,
      };
@@ -285,6 +760,24 @@ diff -ruN a/src/events.rs b/src/events.rs
  
  /// Coordinates window draws on the UI thread. Owned by the platform and
  /// shared with every window (like `WindowsPlatformState::cursor_visible`),
+@@ -52,7 +54,7 @@
+         }
+     }
+ 
+-    fn try_begin_draw(&self) -> Option<DrawWindowGuard<'_>> {
++    pub(crate) fn try_begin_draw(&self) -> Option<DrawWindowGuard<'_>> {
+         // This only covers the `draw_window` span (which extends past the GPUI
+         // draw, through presentation and IME updates). Requests that arrive
+         // re-entrantly during GPUI-initiated draws (e.g. key dispatch or
+@@ -67,7 +69,7 @@
+     }
+ }
+ 
+-struct DrawWindowGuard<'a> {
++pub(crate) struct DrawWindowGuard<'a> {
+     coordinator: &'a DrawCoordinator,
+ }
+ 
 @@ -96,10 +98,21 @@
              WM_ACTIVATE => self.handle_activate_msg(wparam),
              WM_CREATE => self.handle_create_msg(handle),
@@ -368,7 +861,17 @@ diff -ruN a/src/events.rs b/src/events.rs
          Some(0)
      }
  
-@@ -301,8 +343,15 @@
+@@ -261,7 +303,8 @@
+ 
+         self.state.logical_size.set(new_logical_size);
+         if should_resize_renderer
+-            && let Err(e) = self.state.renderer.borrow_mut().resize(device_size)
++            && let Some(renderer) = self.state.renderer.borrow_mut().as_mut()
++            && let Err(e) = renderer.resize(device_size)
+         {
+             log::error!("Failed to resize renderer, invalidating devices: {}", e);
+             self.state
+@@ -301,8 +344,15 @@
  
      fn handle_timer_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
          if wparam.0 == SIZE_MOVE_LOOP_TIMER_ID {
@@ -385,7 +888,77 @@ diff -ruN a/src/events.rs b/src/events.rs
                  WindowsDispatcher::execute_runnable(runnable);
              }
              self.handle_paint_msg(handle)
-@@ -1351,6 +1400,15 @@
+@@ -803,7 +853,10 @@
+             .a11y
+             .try_borrow_mut()
+             .ok()
+-            .and_then(|mut a11y| a11y.as_mut()?.adapter.update_window_focus_state(activated));
++            .and_then(|mut a11y| match a11y.as_mut()? {
++                A11yState::Ready { adapter, .. } => adapter.update_window_focus_state(activated),
++                A11yState::Pending { .. } => None,
++            });
+         if let Some(events) = events {
+             events.raise();
+         }
+@@ -845,13 +898,17 @@
+     }
+ 
+     fn handle_wm_getobject(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
++        let objid = lparam.0 as i32;
++        if objid < 0 && objid != -25 && objid != -4 {
++            return None;
++        }
+         let result = {
+             let mut a11y = self.state.a11y.borrow_mut();
+-            let a11y = a11y.as_mut()?;
+-            a11y.adapter.handle_wm_getobject(
++            let (adapter, activation_handler) = a11y.as_mut()?.ensure_ready();
++            adapter.handle_wm_getobject(
+                 accesskit_windows::WPARAM(wparam.0),
+                 accesskit_windows::LPARAM(lparam.0),
+-                &mut a11y.activation_handler,
++                activation_handler,
+             )?
+         };
+         // The borrow above must be dropped before calling `.into()`, because
+@@ -883,9 +940,9 @@
+         self.state.scale_factor.set(new_scale_factor);
+         self.state.border_offset.update(handle).log_err();
+ 
+-        self.state
+-            .direct_manipulation
+-            .set_scale_factor(new_scale_factor);
++        if let Some(dm) = self.state.direct_manipulation.borrow().as_ref() {
++            dm.set_scale_factor(new_scale_factor);
++        }
+ 
+         if is_maximized {
+             // Get the monitor and its work area at the new DPI
+@@ -1328,11 +1385,8 @@
+         }
+         let devices = lparam.0 as *const DirectXDevices;
+         let devices = unsafe { &*devices };
+-        if let Err(err) = self
+-            .state
+-            .renderer
+-            .borrow_mut()
+-            .handle_device_lost(&devices)
++        if let Some(renderer) = self.state.renderer.borrow_mut().as_mut()
++            && let Err(err) = renderer.handle_device_lost(&devices)
+         {
+             panic!("Device lost: {err}");
+         }
+@@ -1345,12 +1399,24 @@
+     }
+ 
+     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
+-        self.state.direct_manipulation.on_pointer_hit_test(wparam);
++        self.state.ensure_direct_manipulation();
++        if let Some(dm) = self.state.direct_manipulation.borrow().as_ref() {
++            dm.on_pointer_hit_test(wparam);
++        }
+         None
+     }
  
      #[inline]
      fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
@@ -393,7 +966,7 @@ diff -ruN a/src/events.rs b/src/events.rs
 +    }
 +
 +    /// Komando: draws and presents even when GPUI's frame pacing would skip this frame.
-+    fn draw_window_presenting(&self, handle: HWND) -> Option<isize> {
++    pub(crate) fn draw_window_presenting(&self, handle: HWND) -> Option<isize> {
 +        self.draw_window_with(handle, false, true)
 +    }
 +
@@ -401,7 +974,33 @@ diff -ruN a/src/events.rs b/src/events.rs
          let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
              log::debug!("deferring re-entrant draw of window {handle:?}");
              if force_render {
-@@ -1390,7 +1448,7 @@
+@@ -1367,9 +1433,12 @@
+         };
+         let mut request_frame = self.state.callbacks.request_frame.take()?;
+ 
+-        self.state.direct_manipulation.update();
+-
+-        let events = self.state.direct_manipulation.drain_events();
++        let events = if let Some(dm) = self.state.direct_manipulation.borrow().as_ref() {
++            dm.update();
++            dm.drain_events()
++        } else {
++            Vec::new()
++        };
+         if !events.is_empty() {
+             if let Some(mut func) = self.state.callbacks.input.take() {
+                 for event in events {
+@@ -1383,14 +1452,16 @@
+         if force_render {
+             // Re-enable drawing after a device loss recovery. The forced render
+             // will rebuild the scene with fresh atlas textures.
+-            self.state.renderer.borrow_mut().mark_drawable();
++            if let Some(renderer) = self.state.renderer.borrow_mut().as_mut() {
++                renderer.mark_drawable();
++            }
+         }
+         let (signal_at, signal_source) = self.state.frame_signal.take().map_or(
+             (None, FrameRequestSource::NativeCallback),
              |(at, source)| (Some(at), source),
          );
          request_frame(RequestFrameOptions {
@@ -413,20 +1012,47 @@ diff -ruN a/src/events.rs b/src/events.rs
 diff -ruN a/src/platform.rs b/src/platform.rs
 --- a/src/platform.rs
 +++ b/src/platform.rs
-@@ -75,6 +75,12 @@
+@@ -55,8 +55,6 @@
+     raw_window_handles: Arc<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     /// The windowing mode to start in, applied when `run` starts. Windowed when unset.
+     initial_windowing: RefCell<Option<WindowingRequest>>,
+-    /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
+-    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
+     // The below members will never change throughout the entire lifecycle of the app.
+     /// Created with `headless()`: never windowed, and without a real text system.
+     headless: bool,
+@@ -64,7 +62,9 @@
+     background_executor: BackgroundExecutor,
+     foreground_executor: ForegroundExecutor,
+     text_system: Arc<dyn PlatformTextSystem>,
+-    drop_target_helper: Option<IDropTargetHelper>,
++    /// Komando: created on demand on the first file drag, avoiding `CoCreateInstance` and Shell
++    /// DLL loader-lock contention during startup.
++    drop_target_helper: Rc<RefCell<Option<IDropTargetHelper>>>,
+     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
+     /// as resizing them has failed, causing us to have lost at least the render target.
+     invalidate_devices: Arc<AtomicBool>,
+@@ -75,6 +75,19 @@
      has_package_identity: bool,
      app_identity: RefCell<Option<(String, String)>>,
      system_notifications: RefCell<SystemNotificationState>,
-+    /// Komando: the DirectX devices, being created on their own thread since `new`. Creating
-+    /// them loads the GPU driver, the longest step of starting up.
++    /// Komando: shared GPU attachment and vsync lifecycle, allowing the first window to attach
++    /// `DirectXDevices` right before its first draw rather than blocking `open_window`.
++    pending_gpu: Rc<PendingGpu>,
++}
++
++pub(crate) struct PendingGpu {
++    inner: Rc<WindowsPlatformInner>,
++    raw_window_handles: Arc<RwLock<SmallVec<[TrackedWindow; 4]>>>,
++    invalidate_devices: Arc<AtomicBool>,
++    handle: HWND,
++    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
 +    early_devices: RefCell<Option<std::thread::JoinHandle<Result<DirectXDevices>>>>,
-+    /// Komando: windowed, with the DirectX devices still to be attached when the first window
-+    /// opens (`attach_pending_gpu`).
 +    attach_on_first_window: Cell<bool>,
  }
  
  struct WindowsPlatformInner {
-@@ -182,6 +188,17 @@
+@@ -182,6 +195,17 @@
  
  impl WindowsPlatform {
      pub fn new(headless: bool) -> Result<Self> {
@@ -444,29 +1070,87 @@ diff -ruN a/src/platform.rs b/src/platform.rs
          unsafe {
              OleInitialize(None).context("unable to initialize Windows OLE")?;
          }
-@@ -286,6 +303,8 @@
-             invalidate_devices: Arc::new(AtomicBool::new(false)),
-             app_identity: RefCell::new(None),
-             system_notifications: RefCell::new(SystemNotificationState::new()),
+@@ -253,26 +277,29 @@
+         let background_executor = BackgroundExecutor::new(dispatcher.clone());
+         let foreground_executor = ForegroundExecutor::new(dispatcher);
+ 
+-        let drop_target_helper: Option<IDropTargetHelper> = if !headless {
+-            Some(unsafe {
+-                CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)
+-                    .context("Error creating drop target helper.")?
+-            })
+-        } else {
+-            None
+-        };
++        let drop_target_helper = Rc::new(RefCell::new(None));
+         let icon = if !headless {
+             load_icon().unwrap_or_default()
+         } else {
+             HICON::default()
+         };
+ 
++        let invalidate_devices = Arc::new(AtomicBool::new(false));
++        let pending_gpu = Rc::new(PendingGpu {
++            inner: inner.clone(),
++            raw_window_handles: raw_window_handles.clone(),
++            invalidate_devices: invalidate_devices.clone(),
++            handle,
++            vsync_stop: RefCell::new(None),
 +            early_devices: RefCell::new(early_devices),
 +            attach_on_first_window: Cell::new(false),
++        });
++
+         Ok(Self {
+             inner,
+             handle,
+             raw_window_handles,
+             initial_windowing: RefCell::new(None),
+-            vsync_stop: RefCell::new(None),
+             headless,
+             icon,
+             background_executor,
+@@ -283,9 +310,10 @@
+             disable_direct_composition,
+             has_package_identity: has_package_identity(),
+             drop_target_helper,
+-            invalidate_devices: Arc::new(AtomicBool::new(false)),
++            invalidate_devices,
+             app_identity: RefCell::new(None),
+             system_notifications: RefCell::new(SystemNotificationState::new()),
++            pending_gpu,
          })
      }
  
-@@ -382,15 +401,16 @@
+@@ -309,12 +337,13 @@
+             executor: self.foreground_executor.clone(),
+             current_cursor: self.inner.state.current_cursor.get(),
+             cursor_visible: self.inner.state.cursor_visible.clone(),
+-            drop_target_helper: self.drop_target_helper.clone().unwrap(),
++            drop_target_helper: self.drop_target_helper.clone(),
+             validation_number: self.inner.validation_number,
+             main_receiver: self.inner.main_receiver.clone(),
+             platform_window_handle: self.handle,
+             disable_direct_composition: self.disable_direct_composition,
+-            directx_devices: self.inner.state.directx_devices.borrow().clone().unwrap(),
++            directx_devices: self.inner.state.directx_devices.borrow().clone(),
++            pending_gpu: self.pending_gpu.clone(),
+             invalidate_devices: self.invalidate_devices.clone(),
+             draw_coordinator: self.inner.state.draw_coordinator.clone(),
+         }
+@@ -382,15 +411,16 @@
      }
  
      fn is_windowed(&self) -> bool {
 -        self.inner.state.directx_devices.borrow().is_some()
-+        self.attach_on_first_window.get() || self.inner.state.directx_devices.borrow().is_some()
++        self.pending_gpu.is_windowed()
      }
  
      /// Connects in the initial windowing mode, before the app finishes launching.
      ///
 -    /// # Panics
-+    /// Komando: when windowed, the DirectX devices are attached when the first window opens
-+    /// (`attach_pending_gpu`), not here, so the app finishes launching while `early_devices`
-+    /// creates them.
++    /// Komando: when windowed, the DirectX devices are attached when the first window draws
++    /// (`PendingGpu::ensure_attached`), not here, so the app builds its UI, layout and initial
++    /// glyph atlas while `early_devices` creates them.
      ///
 -    /// Panics if DirectX can't be initialized, since the app can't start. Starts headless if this
 -    /// process can't show windows, for example when started over SSH.
@@ -474,33 +1158,46 @@ diff -ruN a/src/platform.rs b/src/platform.rs
      fn connect_initially(&self) {
          let request = self
              .initial_windowing
-@@ -398,19 +418,40 @@
+@@ -398,19 +428,53 @@
              .take()
              .unwrap_or_else(|| WindowingRequest::Windowed(GraphicalEnvironment::detect()));
          let WindowingRequest::Windowed(environment) = request else {
-+            self.early_devices.borrow_mut().take();
++            self.pending_gpu.early_devices.borrow_mut().take();
              return;
          };
          if let Err(error) = check_can_show_windows(&environment) {
              log::info!("starting headless: {error:#}");
-+            self.early_devices.borrow_mut().take();
++            self.pending_gpu.early_devices.borrow_mut().take();
              return;
          }
 -        self.attach_gpu()
 -            .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
-+        self.attach_on_first_window.set(true);
++        self.pending_gpu.attach_on_first_window.set(true);
++    }
++}
++
++impl PendingGpu {
++    fn is_windowed(&self) -> bool {
++        self.attach_on_first_window.get() || self.inner.state.directx_devices.borrow().is_some()
 +    }
 +
-+    /// Komando: attaches the DirectX devices that `connect_initially` left for the first window.
++    /// Komando: attaches the DirectX devices that `connect_initially` left for the first draw,
++    /// returning a clone of the attached devices.
 +    ///
 +    /// # Panics
 +    ///
 +    /// Panics if DirectX can't be initialized, since the app can't show its window.
-+    fn attach_pending_gpu(&self) {
++    pub(crate) fn ensure_attached(&self) -> DirectXDevices {
 +        if self.attach_on_first_window.replace(false) {
 +            self.attach_gpu()
 +                .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
 +        }
++        self.inner
++            .state
++            .directx_devices
++            .borrow()
++            .clone()
++            .expect("DirectX devices not attached")
      }
  
      /// Creates the DirectX devices that windows draw with, and starts vsync.
@@ -518,7 +1215,7 @@ diff -ruN a/src/platform.rs b/src/platform.rs
          *self.inner.state.directx_devices.borrow_mut() = Some(devices);
          self.begin_vsync_thread();
          Ok(())
-@@ -465,15 +506,20 @@
+@@ -465,15 +529,20 @@
                      };
                      for hwnd in all_windows.read().iter() {
                          unsafe {
@@ -547,24 +1244,49 @@ diff -ruN a/src/platform.rs b/src/platform.rs
                              }
                              RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
                                  .ok()
-@@ -616,6 +662,9 @@
+@@ -616,12 +685,15 @@
          Task::ready(match request {
              WindowingRequest::Headless if !windowed => Err(anyhow!("already headless")),
              WindowingRequest::Headless => {
+-                self.detach_gpu();
 +                // Komando: devices still waiting for the first window are no longer needed.
-+                self.attach_on_first_window.set(false);
-+                self.early_devices.borrow_mut().take();
-                 self.detach_gpu();
++                self.pending_gpu.attach_on_first_window.set(false);
++                self.pending_gpu.early_devices.borrow_mut().take();
++                self.pending_gpu.detach_gpu();
                  Ok(())
              }
-@@ -747,6 +796,7 @@
-         if !self.is_windowed() {
-             return Err(anyhow!("cannot open windows while headless"));
+             WindowingRequest::Windowed(_) if windowed => Err(anyhow!("already windowed")),
+             WindowingRequest::Windowed(environment) => {
+-                check_can_show_windows(&environment).and_then(|()| self.attach_gpu())
++                check_can_show_windows(&environment).and_then(|()| self.pending_gpu.attach_gpu())
+             }
+         })
+     }
+@@ -1453,7 +1525,7 @@
+ 
+ impl Drop for WindowsPlatform {
+     fn drop(&mut self) {
+-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
++        if let Some(stop) = self.pending_gpu.vsync_stop.borrow_mut().take() {
+             stop.store(true, Ordering::Release);
          }
-+        self.attach_pending_gpu();
-         let window = WindowsWindow::new(handle, options, self.generate_creation_info())?;
-         let handle = window.get_raw_handle();
-         self.raw_window_handles.write().push(TrackedWindow {
+         unsafe {
+@@ -1477,12 +1549,13 @@
+     pub(crate) executor: ForegroundExecutor,
+     pub(crate) current_cursor: Option<HCURSOR>,
+     pub(crate) cursor_visible: Arc<AtomicBool>,
+-    pub(crate) drop_target_helper: IDropTargetHelper,
++    pub(crate) drop_target_helper: Rc<RefCell<Option<IDropTargetHelper>>>,
+     pub(crate) validation_number: usize,
+     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
+     pub(crate) platform_window_handle: HWND,
+     pub(crate) disable_direct_composition: bool,
+-    pub(crate) directx_devices: DirectXDevices,
++    pub(crate) directx_devices: Option<DirectXDevices>,
++    pub(crate) pending_gpu: Rc<PendingGpu>,
+     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
+     /// as resizing them has failed, causing us to have lost at least the render target.
+     pub(crate) invalidate_devices: Arc<AtomicBool>,
 diff -ruN a/src/shaders.hlsl b/src/shaders.hlsl
 --- a/src/shaders.hlsl
 +++ b/src/shaders.hlsl
@@ -580,6 +1302,63 @@ diff -ruN a/src/shaders.hlsl b/src/shaders.hlsl
  }
  
  /*
+diff -ruN a/src/util.rs b/src/util.rs
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -158,6 +158,21 @@
+ // https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/apply-windows-themes
+ #[inline]
+ pub(crate) fn system_appearance() -> Result<WindowAppearance> {
++    // Komando: read AppsUseLightTheme from the registry when High Contrast is off, avoiding
++    // WinRT `UISettings` activation (~1 ms + WinRT DLL loads) on startup. Fall back to
++    // `UISettings` when High Contrast is on or the value is absent.
++    if !is_high_contrast() {
++        if let Ok(key) = windows_registry::CURRENT_USER
++            .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
++            && let Ok(light) = key.get_u32("AppsUseLightTheme")
++        {
++            return Ok(if light == 0 {
++                WindowAppearance::Dark
++            } else {
++                WindowAppearance::Light
++            });
++        }
++    }
+     let ui_settings = UISettings::new()?;
+     let foreground_color = ui_settings.GetColorValue(UIColorType::Foreground)?;
+     // If the foreground is light, then is_color_light will evaluate to true,
+@@ -169,6 +184,31 @@
+     }
+ }
+ 
++fn is_high_contrast() -> bool {
++    #[repr(C)]
++    struct HighContrast {
++        cb_size: u32,
++        dw_flags: u32,
++        lpsz_default_scheme: *mut u16,
++    }
++    const HCF_HIGHCONTRASTON: u32 = 0x0000_0001;
++    let mut hc = HighContrast {
++        cb_size: std::mem::size_of::<HighContrast>() as u32,
++        dw_flags: 0,
++        lpsz_default_scheme: std::ptr::null_mut(),
++    };
++    unsafe {
++        SystemParametersInfoW(
++            SPI_GETHIGHCONTRAST,
++            hc.cb_size,
++            Some(&mut hc as *mut _ as _),
++            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
++        )
++        .is_ok()
++            && (hc.dw_flags & HCF_HIGHCONTRASTON) != 0
++    }
++}
++
+ #[inline(always)]
+ fn is_color_light(color: &Color) -> bool {
+     ((5 * color.G as u32) + (2 * color.R as u32) + color.B as u32) > (8 * 128)
 diff -ruN a/src/window.rs b/src/window.rs
 --- a/src/window.rs
 +++ b/src/window.rs
@@ -596,7 +1375,94 @@ diff -ruN a/src/window.rs b/src/window.rs
  
      pub callbacks: Callbacks,
      pub frame_signal: Arc<PlatformFrameSignal>,
-@@ -168,6 +174,8 @@
+@@ -62,9 +68,18 @@
+     pub last_reported_capslock: Cell<Option<Capslock>>,
+     pub hovered: Cell<bool>,
+     pub last_visibility: Cell<Option<WindowVisibility>>,
+-    pub direct_manipulation: DirectManipulationHandler,
+-
+-    pub renderer: RefCell<DirectXRenderer>,
++    /// Komando: initialized in a deferred task after the window opens (or on the first
++    /// `DM_POINTERHITTEST`), avoiding COM activation on the critical path to the first frame.
++    pub direct_manipulation: RefCell<Option<DirectManipulationHandler>>,
++
++    /// Komando: created up front (in staging mode while `DirectXDevices` is still loading on its
++    /// background thread) so the first frame can rasterize glyphs and SVGs before GPU attach.
++    pub atlas: Arc<DirectXAtlas>,
++    pub renderer: RefCell<Option<DirectXRenderer>>,
++    /// Komando: set when the window's initial reveal is deferred until the first frame is
++    /// presented, letting `Window::new`, view construction, layout and glyph rasterization
++    /// overlap with `D3D11CreateDevice` and avoiding an undrawn flash.
++    pending_show: Cell<Option<PendingShow>>,
+     /// Set when the next `draw_window` call must be treated as a forced
+     /// render. Used after a GPU device-lost recovery, where the next frame
+     /// must both re-enable drawing (via `mark_drawable`) and bypass the GPUI
+@@ -96,7 +111,11 @@
+ pub(crate) struct WindowsWindowInner {
+     hwnd: HWND,
+     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
+-    drop_target_helper: IDropTargetHelper,
++    drop_target_helper: Rc<RefCell<Option<IDropTargetHelper>>>,
++    drag_drop_registered: Cell<bool>,
++    closing: Cell<bool>,
++    disable_direct_composition: bool,
++    pending_gpu: Rc<PendingGpu>,
+     pub(crate) state: WindowsWindowState,
+     system_settings: WindowsSystemSettings,
+     pub(crate) handle: AnyWindowHandle,
+@@ -114,7 +133,7 @@
+ impl WindowsWindowState {
+     fn new(
+         hwnd: HWND,
+-        directx_devices: &DirectXDevices,
++        directx_devices: Option<&DirectXDevices>,
+         window_params: &CREATESTRUCTW,
+         current_cursor: Option<HCURSOR>,
+         cursor_visible: Arc<AtomicBool>,
+@@ -122,6 +141,7 @@
+         min_size: Option<Size<Pixels>>,
+         appearance: WindowAppearance,
+         disable_direct_composition: bool,
++        initial_size: (u32, u32),
+         invalidate_devices: Arc<AtomicBool>,
+         draw_coordinator: Rc<DrawCoordinator>,
+     ) -> Result<Self> {
+@@ -143,8 +163,22 @@
+         };
+         let border_offset = WindowBorderOffset::default();
+         let restore_from_minimized = None;
+-        let renderer = DirectXRenderer::new(hwnd, directx_devices, disable_direct_composition)
+-            .context("Creating DirectX renderer")?;
++        let (atlas, renderer) = match directx_devices {
++            Some(devices) => {
++                let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
++                let renderer = DirectXRenderer::new_with_atlas(
++                    hwnd,
++                    devices,
++                    disable_direct_composition,
++                    initial_size.0,
++                    initial_size.1,
++                    atlas.clone(),
++                )
++                .context("Creating DirectX renderer")?;
++                (atlas, Some(renderer))
++            }
++            None => (Arc::new(DirectXAtlas::new_pending()), None),
++        };
+         let callbacks = Callbacks::default();
+         let input_handler = None;
+         let pending_surrogate = None;
+@@ -156,9 +190,6 @@
+         let fullscreen = None;
+         let initial_placement = None;
+ 
+-        let direct_manipulation = DirectManipulationHandler::new(hwnd, scale_factor)
+-            .context("initializing Direct Manipulation")?;
+-
+         Ok(Self {
+             origin: Cell::new(origin),
+             logical_size: Cell::new(logical_size),
+@@ -168,6 +199,8 @@
              background_appearance: Cell::new(WindowBackgroundAppearance::Opaque),
              scale_factor: Cell::new(scale_factor),
              restore_from_minimized: Cell::new(restore_from_minimized),
@@ -605,3 +1471,569 @@ diff -ruN a/src/window.rs b/src/window.rs
              min_size,
              callbacks,
              frame_signal: Arc::new(PlatformFrameSignal::new()),
+@@ -178,7 +211,9 @@
+             last_reported_capslock: Cell::new(last_reported_capslock),
+             hovered: Cell::new(hovered),
+             last_visibility: Cell::new(None),
++            atlas,
+             renderer: RefCell::new(renderer),
++            pending_show: Cell::new(None),
+             force_render_pending: Cell::new(false),
+             click_state,
+             current_cursor: Cell::new(current_cursor),
+@@ -190,12 +225,21 @@
+             hwnd,
+             invalidate_devices,
+             draw_coordinator,
+-            direct_manipulation,
++            direct_manipulation: RefCell::new(None),
+             a11y: RefCell::new(None),
+             mouse_position: Cell::new(Point::default()),
+         })
+     }
+ 
++    pub(crate) fn ensure_direct_manipulation(&self) {
++        let mut dm = self.direct_manipulation.borrow_mut();
++        if dm.is_none() {
++            *dm = DirectManipulationHandler::new(self.hwnd, self.scale_factor.get())
++                .context("initializing Direct Manipulation")
++                .log_err();
++        }
++    }
++
+     #[inline]
+     pub(crate) fn is_fullscreen(&self) -> bool {
+         self.fullscreen.get().is_some()
+@@ -260,6 +304,9 @@
+     /// has no notification for a window fully covered by other windows, so
+     /// that case reports `Visible`.
+     pub(crate) fn visibility(&self) -> WindowVisibility {
++        if self.state.pending_show.get().is_some() {
++            return WindowVisibility::Visible;
++        }
+         let is_visible =
+             unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() };
+         if is_visible {
+@@ -272,7 +319,7 @@
+     fn new(context: &mut WindowCreateContext, hwnd: HWND, cs: &CREATESTRUCTW) -> Result<Rc<Self>> {
+         let state = WindowsWindowState::new(
+             hwnd,
+-            &context.directx_devices,
++            context.directx_devices.as_ref(),
+             cs,
+             context.current_cursor,
+             context.cursor_visible.clone(),
+@@ -280,6 +327,7 @@
+             context.min_size,
+             context.appearance,
+             context.disable_direct_composition,
++            context.initial_size,
+             context.invalidate_devices.clone(),
+             context.draw_coordinator.clone(),
+         )?;
+@@ -288,6 +336,10 @@
+             hwnd,
+             dialog_owner: crate::dialog::DialogOwner::new(hwnd),
+             drop_target_helper: context.drop_target_helper.clone(),
++            drag_drop_registered: Cell::new(false),
++            closing: Cell::new(false),
++            disable_direct_composition: context.disable_direct_composition,
++            pending_gpu: context.pending_gpu.clone(),
+             state,
+             handle: context.handle,
+             hide_title_bar: context.hide_title_bar,
+@@ -394,6 +446,54 @@
+     pub(crate) fn system_settings(&self) -> &WindowsSystemSettings {
+         &self.system_settings
+     }
++
++    fn drop_target_helper(&self) -> Option<IDropTargetHelper> {
++        let mut slot = self.drop_target_helper.borrow_mut();
++        if slot.is_none() {
++            *slot = unsafe {
++                CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)
++                    .context("Error creating drop target helper.")
++                    .log_err()
++            };
++        }
++        slot.clone()
++    }
++
++    /// Komando: finishes attaching `DirectXDevices` and creates `DirectXRenderer` (uploading
++    /// any atlas tiles staged during the first frame's paint) if the window opened before the
++    /// background GPU thread finished.
++    fn ensure_renderer(&self) {
++        if self.state.renderer.borrow().is_some() {
++            return;
++        }
++        let devices = self.pending_gpu.ensure_attached();
++        let (width, height) = unsafe {
++            let mut rect = RECT::default();
++            if GetClientRect(self.hwnd, &mut rect).is_ok()
++                && rect.right > rect.left
++                && rect.bottom > rect.top
++            {
++                ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32)
++            } else {
++                let sz = self
++                    .state
++                    .logical_size
++                    .get()
++                    .to_device_pixels(self.state.scale_factor.get());
++                (sz.width.0.max(1) as u32, sz.height.0.max(1) as u32)
++            }
++        };
++        let renderer = DirectXRenderer::new_with_atlas(
++            self.hwnd,
++            &devices,
++            self.disable_direct_composition,
++            width,
++            height,
++            self.state.atlas.clone(),
++        )
++        .unwrap_or_else(|error| panic!("failed to initialize DirectX renderer: {error:#}"));
++        *self.state.renderer.borrow_mut() = Some(renderer);
++    }
+ }
+ 
+ #[derive(Default)]
+@@ -424,13 +524,15 @@
+     executor: ForegroundExecutor,
+     current_cursor: Option<HCURSOR>,
+     cursor_visible: Arc<AtomicBool>,
+-    drop_target_helper: IDropTargetHelper,
++    drop_target_helper: Rc<RefCell<Option<IDropTargetHelper>>>,
+     validation_number: usize,
+     main_receiver: PriorityQueueReceiver<RunnableVariant>,
+     platform_window_handle: HWND,
+     appearance: WindowAppearance,
+     disable_direct_composition: bool,
+-    directx_devices: DirectXDevices,
++    initial_size: (u32, u32),
++    directx_devices: Option<DirectXDevices>,
++    pending_gpu: Rc<PendingGpu>,
+     invalidate_devices: Arc<AtomicBool>,
+     draw_coordinator: Rc<DrawCoordinator>,
+     parent_hwnd: Option<HWND>,
+@@ -459,6 +561,7 @@
+             platform_window_handle,
+             disable_direct_composition,
+             directx_devices,
++            pending_gpu,
+             invalidate_devices,
+             draw_coordinator,
+         } = creation_info;
+@@ -525,6 +628,19 @@
+         .or_else(WindowsDisplay::primary_monitor)
+         .context("failed to find any monitor")?;
+         let appearance = system_appearance().unwrap_or_default();
++        // Komando: resolve the initial physical client size before creating the window so the
++        // swap chain is created at its real size instead of 1x1 (skipping a throwaway swap chain
++        // and immediate `ResizeBuffers` inside `SetWindowPlacement`).
++        let resolved_bounds = if display.check_given_bounds(params.bounds) {
++            params.bounds
++        } else {
++            display.default_bounds()
++        };
++        let initial_physical = resolved_bounds.to_device_pixels(display.scale_factor());
++        let initial_size = (
++            initial_physical.size.width.0.max(1) as u32,
++            initial_physical.size.height.0.max(1) as u32,
++        );
+         let mut context = WindowCreateContext {
+             inner: None,
+             handle,
+@@ -543,7 +659,9 @@
+             platform_window_handle,
+             appearance,
+             disable_direct_composition,
++            initial_size,
+             directx_devices,
++            pending_gpu,
+             invalidate_devices,
+             draw_coordinator,
+             parent_hwnd,
+@@ -571,18 +689,28 @@
+         let hwnd = creation_result?;
+         let this = this.unwrap();
+ 
+-        register_drag_drop(&this)?;
+         set_non_rude_hwnd(hwnd, true);
+         configure_dwm_dark_mode(hwnd, appearance);
+         this.state.border_offset.update(hwnd)?;
+         let placement =
+-            retrieve_window_placement(hwnd, display, params.bounds, &this.state.border_offset)?;
+-        if params.show {
++            retrieve_window_placement(hwnd, initial_physical, &this.state.border_offset)?;
++        let renderer_ready = this.state.renderer.borrow().is_some();
++        if params.show && renderer_ready {
+             let mut placement = placement;
+             if !params.focus {
+                 placement.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+             }
+             unsafe { SetWindowPlacement(hwnd, &placement)? };
++        } else if params.show {
++            // Komando: position and size the window while still hidden (`SW_HIDE`) so its
++            // client rect, DPI and `logical_size` are exact for the first layout, then show
++            // it right after the first frame is presented (`WindowsWindow::draw`).
++            let mut hidden = placement;
++            hidden.showCmd = SW_HIDE.0 as u32;
++            unsafe { SetWindowPlacement(hwnd, &hidden)? };
++            this.state
++                .pending_show
++                .set(Some(PendingShow::Windowed { focus: params.focus }));
+         } else {
+             this.state.initial_placement.set(Some(WindowOpenStatus {
+                 placement,
+@@ -590,6 +718,34 @@
+             }));
+         }
+ 
++        // Komando: when the renderer is deferred while `early_devices` finishes creating the GPU
++        // device, finish attaching the GPU and present the already-built first frame as soon as
++        // `open_window` returns, then register OLE drag-drop and Direct Manipulation afterwards
++        // so neither delays the first frame.
++        let deferred = this.clone();
++        this.executor
++            .spawn(async move {
++                if deferred.closing.get() {
++                    return;
++                }
++                if deferred.state.renderer.borrow().is_none() {
++                    deferred.ensure_renderer();
++                    if deferred.state.pending_show.get().is_some() {
++                        deferred.draw_window_presenting(deferred.hwnd);
++                    }
++                }
++                if deferred.closing.get() {
++                    return;
++                }
++                if !deferred.drag_drop_registered.get()
++                    && register_drag_drop(&deferred).log_err().is_some()
++                {
++                    deferred.drag_drop_registered.set(true);
++                }
++                deferred.state.ensure_direct_manipulation();
++            })
++            .detach();
++
+         Ok(Self(this))
+     }
+ }
+@@ -612,6 +768,7 @@
+ 
+ impl Drop for WindowsWindow {
+     fn drop(&mut self) {
++        self.0.closing.set(true);
+         self.0.dialog_owner.close();
+         unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
+         // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
+@@ -625,7 +782,9 @@
+                 this.dialog_owner.when_idle().await;
+                 let handle = this.hwnd;
+                 unsafe {
+-                    RevokeDragDrop(handle).log_err();
++                    if this.drag_drop_registered.replace(false) {
++                        RevokeDragDrop(handle).log_err();
++                    }
+                     DestroyWindow(handle).log_err();
+                 }
+             })
+@@ -948,7 +1107,9 @@
+ 
+     fn zoom(&self) {
+         unsafe {
+-            if IsWindowVisible(self.0.hwnd).as_bool() {
++            if self.state.pending_show.get().is_some() {
++                self.state.pending_show.set(Some(PendingShow::Maximized));
++            } else if IsWindowVisible(self.0.hwnd).as_bool() {
+                 ShowWindowAsync(self.0.hwnd, SW_MAXIMIZE).ok().log_err();
+             } else if let Some(mut status) = self.state.initial_placement.take() {
+                 status.state = WindowOpenState::Maximized;
+@@ -958,7 +1119,9 @@
+     }
+ 
+     fn toggle_fullscreen(&self) {
+-        if unsafe { IsWindowVisible(self.0.hwnd).as_bool() } {
++        if self.state.pending_show.get().is_some() {
++            self.state.pending_show.set(Some(PendingShow::Fullscreen));
++        } else if unsafe { IsWindowVisible(self.0.hwnd).as_bool() } {
+             self.0.toggle_fullscreen();
+         } else if let Some(mut status) = self.state.initial_placement.take() {
+             status.state = WindowOpenState::Fullscreen;
+@@ -1036,23 +1199,48 @@
+     }
+ 
+     fn draw(&self, scene: &Scene) {
+-        self.state
+-            .renderer
+-            .borrow_mut()
+-            .draw(scene, self.state.background_appearance.get())
+-            .log_err();
++        self.0.ensure_renderer();
++        if let Some(renderer) = self.state.renderer.borrow_mut().as_mut() {
++            renderer
++                .draw(scene, self.state.background_appearance.get())
++                .log_err();
++        }
++        if let Some(show) = self.state.pending_show.take() {
++            // Komando: the first frame is already presented to DirectComposition; reveal the
++            // window now. Hold the draw guard across `ShowWindow` so the synchronous
++            // `WM_SHOWWINDOW` does not re-enter `draw_window` mid-`open_window`.
++            let _guard = self.state.draw_coordinator.try_begin_draw();
++            match show {
++                PendingShow::Windowed { focus } => unsafe {
++                    let cmd = if focus { SW_SHOWNORMAL } else { SW_SHOWNOACTIVATE };
++                    let _ = ShowWindow(self.0.hwnd, cmd);
++                },
++                PendingShow::Maximized => unsafe {
++                    let _ = ShowWindow(self.0.hwnd, SW_SHOWMAXIMIZED);
++                },
++                PendingShow::Fullscreen => {
++                    unsafe {
++                        let _ = ShowWindow(self.0.hwnd, SW_SHOWNORMAL);
++                    }
++                    self.0.toggle_fullscreen();
++                }
++            }
++        }
+     }
+ 
+     #[cfg(feature = "test-support")]
+     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
++        self.0.ensure_renderer();
+         self.state
+             .renderer
+             .borrow_mut()
++            .as_mut()
++            .expect("renderer initialized")
+             .render_to_image(scene, self.state.background_appearance.get())
+     }
+ 
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+-        self.state.renderer.borrow().sprite_atlas()
++        self.state.atlas.clone()
+     }
+ 
+     fn get_raw_handle(&self) -> HWND {
+@@ -1060,7 +1248,13 @@
+     }
+ 
+     fn gpu_specs(&self) -> Option<GpuSpecs> {
+-        self.state.renderer.borrow().gpu_specs().log_err()
++        self.0.ensure_renderer();
++        self.state
++            .renderer
++            .borrow()
++            .as_ref()?
++            .gpu_specs()
++            .log_err()
+     }
+ 
+     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+@@ -1080,30 +1274,22 @@
+     }
+ 
+     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+-        let action_handler = A11yActionHandler(callbacks.action);
+-        let is_focused = unsafe { GetForegroundWindow() } == self.0.hwnd;
+-
+-        let adapter = accesskit_windows::Adapter::new(
+-            accesskit_windows::HWND(self.0.hwnd.0),
+-            is_focused,
+-            action_handler,
+-        );
+-
+-        let activation_handler = A11yActivationHandler {
+-            callback: callbacks.activation,
+-        };
+-
+-        *self.state.a11y.borrow_mut() = Some(A11yState {
+-            adapter,
+-            activation_handler,
++        // Komando: defer `accesskit_windows::Adapter::new` until the first client `WM_GETOBJECT`
++        // arrives, avoiding loading `uiautomationcore.dll` and COM UIA setup at startup when no
++        // screen reader or assistive tool is querying the window.
++        *self.state.a11y.borrow_mut() = Some(A11yState::Pending {
++            hwnd: self.0.hwnd,
++            callbacks,
+         });
+     }
+ 
+     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+         let events = {
+             let mut a11y = self.state.a11y.borrow_mut();
+-            a11y.as_mut()
+-                .and_then(|a11y| a11y.adapter.update_if_active(|| tree_update))
++            match a11y.as_mut() {
++                Some(A11yState::Ready { adapter, .. }) => adapter.update_if_active(|| tree_update),
++                _ => None,
++            }
+         };
+         // The borrow must be dropped before raising events, because
+         // `events.raise()` calls `UiaRaiseAutomationPropertyChangedEvent`
+@@ -1120,9 +1306,59 @@
+     }
+ }
+ 
+-pub(crate) struct A11yState {
+-    pub(crate) adapter: accesskit_windows::Adapter,
+-    pub(crate) activation_handler: A11yActivationHandler,
++pub(crate) enum A11yState {
++    Pending {
++        hwnd: HWND,
++        callbacks: gpui::A11yCallbacks,
++    },
++    Ready {
++        adapter: accesskit_windows::Adapter,
++        activation_handler: A11yActivationHandler,
++    },
++}
++
++impl A11yState {
++    pub(crate) fn ensure_ready(
++        &mut self,
++    ) -> (&mut accesskit_windows::Adapter, &mut A11yActivationHandler) {
++        if matches!(self, Self::Pending { .. }) {
++            let placeholder = std::mem::replace(
++                self,
++                Self::Pending {
++                    hwnd: HWND::default(),
++                    callbacks: gpui::A11yCallbacks {
++                        activation: Box::new(|| None),
++                        action: Box::new(|_| {}),
++                        deactivation: Box::new(|| {}),
++                    },
++                },
++            );
++            let Self::Pending { hwnd, callbacks } = placeholder else {
++                unreachable!()
++            };
++            let action_handler = A11yActionHandler(callbacks.action);
++            let is_focused = unsafe { GetForegroundWindow() } == hwnd;
++            let adapter = accesskit_windows::Adapter::new(
++                accesskit_windows::HWND(hwnd.0),
++                is_focused,
++                action_handler,
++            );
++            let activation_handler = A11yActivationHandler {
++                callback: callbacks.activation,
++            };
++            *self = Self::Ready {
++                adapter,
++                activation_handler,
++            };
++        }
++        match self {
++            Self::Ready {
++                adapter,
++                activation_handler,
++            } => (adapter, activation_handler),
++            Self::Pending { .. } => unreachable!(),
++        }
++    }
+ }
+ 
+ pub(crate) struct A11yActivationHandler {
+@@ -1207,10 +1443,11 @@
+             } else {
+                 *pdweffect = DROPEFFECT_NONE;
+             }
+-            self.0
+-                .drop_target_helper
+-                .DragEnter(self.0.hwnd, idata_obj, &cursor_position, *pdweffect)
+-                .log_err();
++            if let Some(helper) = self.0.drop_target_helper() {
++                helper
++                    .DragEnter(self.0.hwnd, idata_obj, &cursor_position, *pdweffect)
++                    .log_err();
++            }
+         }
+         Ok(())
+     }
+@@ -1224,10 +1461,9 @@
+         let mut cursor_position = POINT { x: pt.x, y: pt.y };
+         unsafe {
+             *pdweffect = DROPEFFECT_COPY;
+-            self.0
+-                .drop_target_helper
+-                .DragOver(&cursor_position, *pdweffect)
+-                .log_err();
++            if let Some(helper) = self.0.drop_target_helper() {
++                helper.DragOver(&cursor_position, *pdweffect).log_err();
++            }
+             ScreenToClient(self.0.hwnd, &mut cursor_position)
+                 .ok()
+                 .log_err();
+@@ -1247,7 +1483,9 @@
+ 
+     fn DragLeave(&self) -> windows::core::Result<()> {
+         unsafe {
+-            self.0.drop_target_helper.DragLeave().log_err();
++            if let Some(helper) = self.0.drop_target_helper() {
++                helper.DragLeave().log_err();
++            }
+         }
+         let input = PlatformInput::FileDrop(FileDropEvent::Exited);
+         self.handle_drag_drop(input);
+@@ -1266,10 +1504,11 @@
+         let mut cursor_position = POINT { x: pt.x, y: pt.y };
+         unsafe {
+             *pdweffect = DROPEFFECT_COPY;
+-            self.0
+-                .drop_target_helper
+-                .Drop(idata_obj, &cursor_position, *pdweffect)
+-                .log_err();
++            if let Some(helper) = self.0.drop_target_helper() {
++                helper
++                    .Drop(idata_obj, &cursor_position, *pdweffect)
++                    .log_err();
++            }
+             ScreenToClient(self.0.hwnd, &mut cursor_position)
+                 .ok()
+                 .log_err();
+@@ -1423,6 +1662,13 @@
+     Windowed,
+ }
+ 
++#[derive(Clone, Copy)]
++enum PendingShow {
++    Windowed { focus: bool },
++    Maximized,
++    Fullscreen,
++}
++
+ const WINDOW_CLASS_NAME: PCWSTR = w!("Zed::Window");
+ 
+ fn register_window_class(icon_handle: HICON) {
+@@ -1576,8 +1822,7 @@
+ 
+ fn retrieve_window_placement(
+     hwnd: HWND,
+-    display: WindowsDisplay,
+-    initial_bounds: Bounds<Pixels>,
++    bounds: Bounds<DevicePixels>,
+     border_offset: &WindowBorderOffset,
+ ) -> Result<WINDOWPLACEMENT> {
+     let mut placement = WINDOWPLACEMENT {
+@@ -1585,20 +1830,6 @@
+         ..Default::default()
+     };
+     unsafe { GetWindowPlacement(hwnd, &mut placement)? };
+-    // the bounds may be not inside the display
+-    let bounds = if display.check_given_bounds(initial_bounds) {
+-        initial_bounds
+-    } else {
+-        display.default_bounds()
+-    };
+-    // `bounds` is expressed in logical pixels for `display`, so it must be converted
+-    // to device pixels using that display's own scale factor. The window's current
+-    // scale factor can't be used here: `CreateWindowExW` was called with
+-    // `CW_USEDEFAULT`, so at this point the window may still be sitting on whichever
+-    // monitor Windows picked by default, which can have a different DPI than `display`
+-    // and would otherwise throw off the physical position (e.g. leaving the window
+-    // partially off-screen when moved to a monitor with a different scale factor).
+-    let bounds = bounds.to_device_pixels(display.scale_factor());
+     placement.rcNormalPosition = calculate_window_rect(bounds, border_offset);
+     Ok(placement)
+ }

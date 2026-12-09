@@ -330,6 +330,7 @@ pub struct TerminalView {
     pub in_split: bool,
     minimap_state: Rc<crate::ui::minimap::MinimapState>,
     grid_cache: Rc<RefCell<GridCache>>,
+    grid_font: Rc<RefCell<Option<Rc<GridFont>>>>,
     marks: Marks,
     /// Where the last right-click landed, for the menu it opens.
     menu_point: Option<GridPoint>,
@@ -353,7 +354,11 @@ pub struct TerminalView {
     /// The search bar, while open (Ctrl+Shift+F), and what it last searched for.
     search: Option<search::SearchBar>,
     last_search: crate::search::Query,
+    /// The window it is shown in (see `bind`), where its session's events are handled.
+    window: Option<gpui::AnyWindowHandle>,
     _subscriptions: Vec<Subscription>,
+    /// What is bound to that window: the keyboard's and the window's activation.
+    _window_subscriptions: Vec<Subscription>,
 }
 
 /// How long the width must stay the same before the rows are compacted, so dragging a window
@@ -562,29 +567,10 @@ impl TerminalView {
             proxy.set_palette(&appearance.term);
         }
         let term = new_term(initial, scrollback, proxy.clone());
-        Self::listen(rx, window, cx);
+        Self::listen(rx, cx);
         let focus = cx.focus_handle();
-        let subscriptions = vec![
-            cx.on_focus_in(&focus, window, |this, window, cx| {
-                this.reset_cursor();
-                this.report_focus(window.is_window_active());
-                cx.notify();
-            }),
-            cx.on_focus_out(&focus, window, |this, _, _, cx| {
-                this.reset_cursor();
-                this.report_focus(false);
-                cx.notify();
-            }),
-            cx.observe_window_activation(window, |this, window, cx| {
-                this.proxy.set_window_active(window.is_window_active());
-                let focused = window.is_window_active() && this.focus.is_focused(window);
-                this.reset_cursor();
-                this.report_focus(focused);
-                cx.notify();
-            }),
-        ];
         let title = title.into();
-        Self {
+        let mut this = Self {
             base_title: title.clone(),
             title,
             status: Status::Connecting,
@@ -639,6 +625,7 @@ impl TerminalView {
             in_split: false,
             minimap_state: Rc::new(Default::default()),
             grid_cache: Rc::new(RefCell::new(GridCache::default())),
+            grid_font: Rc::new(RefCell::new(None)),
             marks: Marks::default(),
             menu_point: None,
             minimap_right_press: false,
@@ -654,15 +641,69 @@ impl TerminalView {
             scrollback,
             search: None,
             last_search: Default::default(),
-            _subscriptions: subscriptions,
-        }
+            window: None,
+            _subscriptions: vec![],
+            _window_subscriptions: vec![],
+        };
+        this.bind(window, cx);
+        this
     }
 
-    fn listen(mut rx: mpsc::UnboundedReceiver<SessionEvent>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+    /// Show the terminal in `window` from now on: when it is created, and when its Session
+    /// moves to another Komando window. What follows the keyboard and the window's
+    /// activation is moved there, and the session's events are handled in it.
+    pub fn bind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window = Some(window.window_handle());
+        self.grid_font.borrow_mut().take();
+        self.proxy.set_window_active(window.is_window_active());
+        let focus = self.focus.clone();
+        self._window_subscriptions = vec![
+            cx.on_focus_in(&focus, window, |this, window, cx| {
+                this.reset_cursor();
+                this.report_focus(window.is_window_active());
+                cx.notify();
+            }),
+            cx.on_focus_out(&focus, window, |this, _, _, cx| {
+                this.reset_cursor();
+                this.report_focus(false);
+                cx.notify();
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.proxy.set_window_active(window.is_window_active());
+                let focused = window.is_window_active() && this.focus.is_focused(window);
+                this.reset_cursor();
+                this.report_focus(focused);
+                cx.notify();
+            }),
+        ];
+        // Whether it has the keyboard in its new window, for a program that asked to know.
+        self.report_focus(window.is_window_active() && self.focus.is_focused(window));
+        cx.notify();
+    }
+
+    /// Handle the session's events for as long as the terminal exists: in the window it is
+    /// bound to, or another one should that have closed, so no window closing ends the
+    /// Session with it.
+    fn listen(mut rx: mpsc::UnboundedReceiver<SessionEvent>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
-                let alive = this.update_in(cx, |this, window, cx| this.on_session_event(event, window, cx));
-                if alive.is_err() {
+                let alive = cx.update(|cx| {
+                    let Some(view) = this.upgrade() else { return false };
+                    let mut event = Some(event);
+                    let bound = view.read(cx).window;
+                    for handle in bound.into_iter().chain(cx.windows()) {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            if let Some(event) = event.take() {
+                                view.update(cx, |this, cx| this.on_session_event(event, window, cx));
+                            }
+                        });
+                        if event.is_none() {
+                            break;
+                        }
+                    }
+                    true
+                });
+                if !alive {
                     break;
                 }
             }
@@ -958,6 +999,7 @@ impl Render for TerminalView {
         let cell_cell = self.cell.clone();
         let grid_cache = self.grid_cache.clone();
         let paint_cache = self.grid_cache.clone();
+        let grid_font = self.grid_font.clone();
         let marked = self.marked.clone();
         let prediction = self.predictor.overlay();
         let input_view = cx.entity();
@@ -971,7 +1013,9 @@ impl Render for TerminalView {
         let pad_right = if beside { 0. } else { PADDING_X };
         let app = cx.global::<Appearance>().app;
         let caps_lock = window.capslock().on;
-        let password_prompt = focused && self.status == Status::Connected && {
+        // Only lock and read the cursor line when Caps Lock is actually on: toggling Caps Lock
+        // triggers a refresh below so the badge still appears immediately on password prompts.
+        let password_prompt = caps_lock && focused && self.status == Status::Connected && {
             let term = self.term.lock();
             !term.mode().contains(TermMode::ALT_SCREEN) && {
                 let row = &term.grid()[term.grid().cursor.point.line];
@@ -1017,7 +1061,14 @@ impl Render for TerminalView {
         let surface = canvas(
             move |bounds, window, cx| crate::perf::time("terminal grid prepaint", || {
                 let text_system = window.text_system().clone();
-                let font = GridFont::new(&text_system, family.clone(), font_size, weights);
+                let font = {
+                    let mut cached = grid_font.borrow_mut();
+                    let reuse = cached.as_ref().is_some_and(|f| f.matches(&family, font_size, weights));
+                    if !reuse {
+                        *cached = Some(Rc::new(GridFont::new(&text_system, family.clone(), font_size, weights)));
+                    }
+                    cached.as_ref().expect("grid font").clone()
+                };
                 let (cell_w, line_h) = (font.cell_w, font.line_h);
                 let cw = f32::from(cell_w);
                 let lh = f32::from(line_h);
@@ -1268,8 +1319,8 @@ impl Render for TerminalView {
         div()
             .id("terminal")
             .on_modifiers_changed(move |event, window, _| {
-                // Ctrl turns the pointer into a hand over a link.
-                if (password_prompt && event.capslock.on != caps_lock) || watch_ctrl {
+                // Ctrl turns the pointer into a hand over a link; Caps Lock toggles the password badge.
+                if event.capslock.on != caps_lock || watch_ctrl {
                     window.refresh();
                 }
             })

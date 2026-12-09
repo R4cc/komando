@@ -1965,15 +1965,64 @@ pub enum SavedTab {
     },
 }
 
-/// The tabs open in the main window, kept up to date while Restore tabs on start is on, so a
-/// crash or a closed window leaves the last set.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The open tabs, shared by every window, and the windows that showed them, kept up to date
+/// while Restore tabs on start is on, so a crash or a closed window leaves the last set.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpenTabs {
     pub tabs: Vec<SavedTab>,
-    /// Index into `tabs` of the tab that was shown.
+    /// Index into `tabs` of the tab the first window showed. Komando read only this before it
+    /// had several windows, and still writes it for those versions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<usize>,
+    /// The windows that were open, in the order they were opened. Empty in a file from before
+    /// Komando had several windows: its one window then shows `active`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SavedWindow>,
+}
+
+/// A window remembered for Restore tabs on start: where it was, and what it showed. Its place
+/// is in logical pixels on the whole desktop, as gpui's `WindowBounds` has it: for a
+/// maximized or full screen window, the place it goes back to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindow {
+    /// Index into `tabs` of the tab it showed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<usize>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(skip_serializing_if = "SavedWindowState::is_windowed")]
+    pub state: SavedWindowState,
+    /// Two tabs side by side, shown while either is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<SavedSplit>,
+}
+
+/// How a remembered window was shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SavedWindowState {
+    #[default]
+    Windowed,
+    Maximized,
+    FullScreen,
+}
+
+impl SavedWindowState {
+    fn is_windowed(&self) -> bool {
+        *self == Self::Windowed
+    }
+}
+
+/// A remembered window's split: indices into `tabs`, and the left pane's share of the width.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedSplit {
+    pub left: usize,
+    pub right: usize,
+    pub ratio: f32,
 }
 
 impl OpenTabs {
@@ -1981,6 +2030,10 @@ impl OpenTabs {
     /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
     /// 2: Files tabs (`kind = "files"`), which an older Komando can't read.
     /// 3: Telnet and FTP tabs (`kind = "telnet"`, `kind = "ftp"`).
+    /// Still 3 with `windows`: an older Komando ignores them and reopens the tabs in one
+    /// window showing `active`, the first window's tab, as before. It leaves the windows out
+    /// when it saves, which only loses where they were; raising the version would instead
+    /// stop it remembering the tabs at all.
     pub const VERSION: DataVersion = 3;
 
     /// The tabs last saved; none when the file is missing. A file that can't be read is kept
@@ -2567,6 +2620,7 @@ mod tests {
                 SavedTab::Shell { project: Some("prod".into()), shell: "bash".into() },
             ],
             active: Some(1),
+            ..OpenTabs::default()
         };
         tabs.save(&dir).unwrap();
         assert_eq!(OpenTabs::load(&dir), (tabs, None));
@@ -2574,6 +2628,81 @@ mod tests {
         OpenTabs::clear(&dir).unwrap();
         assert_eq!(OpenTabs::load(&dir), (OpenTabs::default(), None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two windows: the first maximized with a split, the second at a place of its own.
+    fn two_saved_windows() -> OpenTabs {
+        OpenTabs {
+            tabs: vec![
+                SavedTab::Host { project: "prod".into(), host: "web01".into() },
+                SavedTab::Shell { project: None, shell: "bash".into() },
+                SavedTab::Files { project: "prod".into(), host: "db01".into() },
+            ],
+            active: Some(1),
+            windows: vec![
+                SavedWindow {
+                    active: Some(1),
+                    x: 0.,
+                    y: 0.,
+                    width: 1280.,
+                    height: 800.,
+                    state: SavedWindowState::Maximized,
+                    split: Some(SavedSplit { left: 0, right: 1, ratio: 0.375 }),
+                },
+                SavedWindow { active: Some(2), x: -1600.5, y: 120., width: 900., height: 600., ..SavedWindow::default() },
+            ],
+        }
+    }
+
+    #[test]
+    fn open_windows_survive_a_relaunch() {
+        let dir = std::env::temp_dir().join(format!("komando-open-windows-{}", uuid::Uuid::new_v4()));
+        let tabs = two_saved_windows();
+        tabs.save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(OpenTabs::FILE)).unwrap();
+        assert!(text.starts_with(&format!("version = {}\n", OpenTabs::VERSION)), "{text}");
+        assert!(text.contains("state = \"maximized\""), "{text}");
+        assert_eq!(text.matches("state =").count(), 1, "windowed is left out: {text}");
+        assert_eq!(OpenTabs::load(&dir), (tabs, None));
+        let full_screen = OpenTabs {
+            windows: vec![SavedWindow {
+                state: SavedWindowState::FullScreen,
+                width: 1024.,
+                height: 768.,
+                ..SavedWindow::default()
+            }],
+            ..OpenTabs::default()
+        };
+        full_screen.save(&dir).unwrap();
+        assert_eq!(OpenTabs::load(&dir), (full_screen, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tabs_saved_before_windows_were_remembered_still_open() {
+        let text = "version = 3\nactive = 1\n\n[[tabs]]\nkind = \"host\"\nproject = \"prod\"\nhost = \"web01\"\n\n\
+                    [[tabs]]\nkind = \"telnet\"\nproject = \"prod\"\nhost = \"sw01\"\n";
+        let Versioned::Known(tabs) = parse_toml::<OpenTabs>(text, OpenTabs::VERSION).unwrap() else {
+            panic!("not this version's")
+        };
+        assert_eq!(tabs.tabs.len(), 2);
+        assert_eq!(tabs.active, Some(1));
+        assert!(tabs.windows.is_empty());
+    }
+
+    #[test]
+    fn an_older_komando_reopens_the_first_windows_tabs() {
+        // `OpenTabs` as Komando had it before it remembered windows, read with its TOML parser.
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        #[serde(default)]
+        struct Before {
+            tabs: Vec<SavedTab>,
+            active: Option<usize>,
+        }
+        let tabs = two_saved_windows();
+        let text = format!("version = {}\n\n{}", OpenTabs::VERSION, toml::to_string_pretty(&tabs).unwrap());
+        let before: Before = toml_0_8::from_str(&text).unwrap();
+        assert_eq!(before, Before { tabs: tabs.tabs.clone(), active: Some(1) });
     }
 
     #[test]
@@ -2588,8 +2717,8 @@ mod tests {
 
     #[test]
     fn files_from_before_versions_read_as_version_1() {
-        assert_eq!(parse_toml::<OpenTabs>("active = 2", 1).unwrap(), Versioned::Known(OpenTabs { tabs: vec![], active: Some(2) }));
-        assert_eq!(parse_toml::<OpenTabs>("version = 1\nactive = 2", 1).unwrap(), Versioned::Known(OpenTabs { tabs: vec![], active: Some(2) }));
+        assert_eq!(parse_toml::<OpenTabs>("active = 2", 1).unwrap(), Versioned::Known(OpenTabs { active: Some(2), ..OpenTabs::default() }));
+        assert_eq!(parse_toml::<OpenTabs>("version = 1\nactive = 2", 1).unwrap(), Versioned::Known(OpenTabs { active: Some(2), ..OpenTabs::default() }));
         for bad in ["version = 0", "version = -1", "version = \"2\"", "version = 1.5"] {
             assert!(parse_toml::<OpenTabs>(bad, 1).is_err(), "{bad}");
         }
@@ -2936,6 +3065,7 @@ mod tests {
         let tabs = OpenTabs {
             tabs: vec![SavedTab::Telnet { project: "p1".into(), host: "h1".into() }],
             active: Some(0),
+            ..OpenTabs::default()
         };
         let text = toml::to_string(&tabs).unwrap();
         assert!(text.contains("kind = \"telnet\""), "{text}");
@@ -2966,7 +3096,7 @@ mod tests {
 
     #[test]
     fn ftp_tabs_are_remembered() {
-        let tabs = OpenTabs { tabs: vec![SavedTab::Ftp { project: "p1".into(), host: "h1".into() }], active: Some(0) };
+        let tabs = OpenTabs { tabs: vec![SavedTab::Ftp { project: "p1".into(), host: "h1".into() }], active: Some(0), ..OpenTabs::default() };
         let text = toml::to_string(&tabs).unwrap();
         assert!(text.contains("kind = \"ftp\""), "{text}");
         assert_eq!(toml::from_str::<OpenTabs>(&text).unwrap(), tabs);
@@ -3427,7 +3557,7 @@ mod tests {
         let settings = Settings { font_family: "Cascadia \"Code\"".into(), ..Settings::default() };
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml_0_8::from_str::<Settings>(&text).unwrap(), settings, "{text}");
-        let tabs = OpenTabs { tabs: vec![SavedTab::Shell { project: None, shell: "pwsh".into() }], active: Some(0) };
+        let tabs = OpenTabs { tabs: vec![SavedTab::Shell { project: None, shell: "pwsh".into() }], active: Some(0), ..OpenTabs::default() };
         assert_eq!(toml_0_8::from_str::<OpenTabs>(&toml::to_string_pretty(&tabs).unwrap()).unwrap(), tabs);
     }
 

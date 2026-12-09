@@ -109,9 +109,12 @@ impl AppPalette {
 
     pub fn from_theme(t: &ThemeSpec) -> Self {
         let c = t.colors;
-        let hover = hex(c.background).blend(hex(c.accent).opacity(0.35));
+        let hover = hover_fill(hex(c.background), c.accent, c.foreground);
         let text_muted = hex(readable(readable(c.muted_foreground, c.background, 4.5), packed(hover), 4.5));
         let (active, active_text) = active_colors(c);
+        // Errors are written in it as often as it fills a button: readable as text on the window
+        // and on a hovered row, as `text_muted` is.
+        let danger = hex(readable(readable(c.destructive, c.background, 4.5), packed(hover), 4.5));
         Self {
             dark: t.dark,
             font_family: SANS_FONT, mono_family: MONO_FONT,
@@ -127,8 +130,8 @@ impl AppPalette {
             brand: hex(c.primary), on_brand: hex(readable(c.primary_foreground, c.primary, 4.5)),
             brand_soft: active, secondary: hex(c.secondary),
             on_secondary: hex(readable(c.secondary_foreground, c.secondary, 4.5)),
-            danger: hex(c.destructive), on_danger: hex(readable(c.destructive_foreground, c.destructive, 4.5)),
-            success: hex(if t.dark { 0x86b98b } else { 0x1b9247 }),
+            danger, on_danger: hex(readable(c.destructive_foreground, packed(danger), 4.5)),
+            success: hex(if t.dark { 0x86b98b } else { 0x137a3c }),
             warning: hex(if t.dark { 0xd9bc7b } else { 0x865a12 }), navigation: c,
         }
     }
@@ -138,7 +141,7 @@ impl AppPalette {
         let c = self.navigation;
         self.background = self.sidebar;
         self.text = hex(readable(c.sidebar_foreground, c.sidebar, 4.5));
-        self.hover = self.sidebar.blend(hex(c.sidebar_accent).opacity(0.35));
+        self.hover = hover_fill(self.sidebar, c.sidebar_accent, c.sidebar_foreground);
         self.hover_text = self.text;
         self.text_muted = hex(readable(readable(c.muted_foreground, c.sidebar, 4.5), packed(self.hover), 4.5));
         self.text_faint = self.text_muted;
@@ -166,7 +169,7 @@ impl AppPalette {
         let c = self.navigation;
         self.background = self.surface;
         self.text = self.surface_text;
-        self.hover = self.surface.blend(hex(c.accent).opacity(0.35));
+        self.hover = hover_fill(self.surface, c.accent, c.card_foreground);
         self.hover_text = hex(readable(c.card_foreground, packed(self.hover), 4.5));
         self.text_muted = hex(readable(readable(c.muted_foreground, c.card, 4.5), packed(self.hover), 4.5));
         self.text_faint = self.text_muted;
@@ -202,6 +205,13 @@ impl AppPalette {
             background.blend(hex(target ^ 0xffffff).opacity(amount))
         } else { candidate };
         hex(readable(packed(candidate), packed(foreground), 4.5))
+    }
+
+    /// The fill of a small button whose menu is open, or under the pointer where its surface is
+    /// the hover color already: a step past the hover, in the same gray. Not the selection's
+    /// color, which is a light theme's green and would swallow the button's gray icon.
+    pub fn open_fill(self) -> Hsla {
+        self.interactive_surface(self.hover, self.text_muted, true)
     }
 
     /// Let `backdrop` show through by `t` (0–1).
@@ -284,7 +294,52 @@ pub(crate) fn menu_hover(c: ThemeColors) -> (Hsla, Hsla) {
 }
 
 /// How far a selected sidebar row's fill stands from the sidebar in a light theme.
-const MIN_SELECTED_CONTRAST: f32 = 1.2;
+const MIN_SELECTED_CONTRAST: f32 = 1.3;
+
+/// How far a hovered row or button stands from what it sits on: enough to see where the
+/// pointer is, still well short of a selected row.
+const MIN_HOVER_CONTRAST: f32 = 1.1;
+
+/// The fill under the pointer on `base`: a little of the theme's accent, as in the themes these
+/// come from. A light theme's accent is often a step or two off its surfaces (about 1.03:1 on
+/// the default's sidebar), too close to see; then it moves on toward the text until it shows.
+fn hover_fill(base: Hsla, accent: u32, foreground: u32) -> Hsla {
+    let tinted = base.blend(hex(accent).opacity(0.35));
+    let mut fill = tinted;
+    let mut step = 0.;
+    while contrast(packed(fill), packed(base)) < MIN_HOVER_CONTRAST && step < 0.3 {
+        step += 0.01;
+        fill = tinted.blend(hex(foreground).opacity(step));
+    }
+    fill
+}
+
+/// `fg` where it reads at `minimum` against `bg`; otherwise the nearest color, of its hue, that
+/// does. For a color chosen elsewhere (a project's, a status) drawn on a fill it wasn't picked for.
+pub fn legible(fg: Hsla, bg: Hsla, minimum: f32) -> Hsla {
+    hex(readable(packed(fg), packed(bg), minimum))
+}
+
+/// `fg` taken toward `bg` as far as it can go and still read at `minimum`: quieter text that
+/// stays readable, where an opacity would fade it past that.
+pub fn faded(fg: Hsla, bg: Hsla, minimum: f32) -> Hsla {
+    let (fg, bg) = (packed(fg), packed(bg));
+    if contrast(fg, bg) <= minimum { return hex(fg); }
+    let mix = |amount: f32| {
+        let ch = |shift: u32| {
+            let a = ((fg >> shift) & 255) as f32;
+            let b = ((bg >> shift) & 255) as f32;
+            (a + (b - a) * amount).round() as u32
+        };
+        (ch(16) << 16) | (ch(8) << 8) | ch(0)
+    };
+    let (mut low, mut high) = (0., 1.);
+    for _ in 0..16 {
+        let mid = (low + high) / 2.;
+        if contrast(mix(mid), bg) >= minimum { low = mid; } else { high = mid; }
+    }
+    hex(mix(low))
+}
 
 /// `0xrrggbb` of a color, ignoring its alpha.
 pub fn packed(color: Hsla) -> u32 {
@@ -328,6 +383,9 @@ pub fn contrast(a: u32, b: u32) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
+
+/// How far a Match theme terminal's selection stands from its background.
+const MIN_TERMINAL_SELECTION: f32 = 1.5;
 
 #[derive(Clone, PartialEq)]
 pub struct TerminalPalette {
@@ -401,12 +459,20 @@ impl TerminalPalette {
             ansi[7] = white;
             ansi[15] = white;
         }
+        // Selected text: the theme's accent, taken toward the text until the selection is easy to
+        // find (the default light theme's accent is 1.2:1 on its background).
+        let mut selection = c.accent;
+        let mut step = 0.;
+        while contrast(selection, c.background) < MIN_TERMINAL_SELECTION && step < 0.5 {
+            step += 0.02;
+            selection = packed(hex(c.accent).blend(hex(c.foreground).opacity(step)));
+        }
         Self {
             dark: dark_surface,
             background: rgb8(c.background), background_alpha: 1.,
             foreground: rgb8(readable(c.foreground, c.background, 4.5)),
             cursor: rgb8(readable(c.primary, c.background, 3.)),
-            selection: hex(c.accent), selection_foreground: rgb8(readable(c.accent_foreground, c.accent, 4.5)), ansi,
+            selection: hex(selection), selection_foreground: rgb8(readable(c.accent_foreground, selection, 4.5)), ansi,
         }
     }
 
@@ -623,6 +689,43 @@ mod tests {
             assert!(fill >= MIN_SELECTED_CONTRAST, "{}: selected fill {fill:.2}:1", theme.name);
             assert!(contrast(packed(p.active_text), packed(p.active)) >= 4.5, "{}: selected text", theme.name);
         }
+    }
+
+    #[test]
+    fn hover_fills_show_and_status_colors_read_as_text_in_every_theme() {
+        for t in themes(false).iter().chain(themes(true)) {
+            let name = format!("{} ({})", t.name, if t.dark { "dark" } else { "light" });
+            let p = AppPalette::from_theme(t);
+            for (context, base) in [(p, p.background), (p.panel(), p.surface), (p.navigation(), p.sidebar)] {
+                let step = contrast(packed(context.hover), packed(base));
+                assert!(step >= MIN_HOVER_CONTRAST - 0.005, "{name}: hover {step:.2}:1 on its surface");
+                assert!(contrast(packed(context.hover_text), packed(context.hover)) >= 4.48, "{name}: hovered text");
+            }
+            for bg in [p.background, p.surface, p.hover] {
+                assert!(contrast(packed(p.danger), packed(bg)) >= 4.48, "{name}: danger text on {bg:?}");
+            }
+            for bg in [p.background, p.surface] {
+                assert!(contrast(packed(p.success), packed(bg)) >= 4.48, "{name}: success text");
+                assert!(contrast(packed(p.warning), packed(bg)) >= 4.48, "{name}: warning text");
+            }
+            let open = p.open_fill();
+            assert_ne!(packed(open), packed(p.hover), "{name}: an open menu button stands out from a hovered one");
+            assert!(contrast(packed(p.text_muted), packed(open)) >= 4.48, "{name}: icon on an open menu button");
+            let term = TerminalPalette::from_theme(t);
+            let selection = contrast(packed(term.selection), t.colors.background);
+            assert!(selection >= MIN_TERMINAL_SELECTION, "{name}: terminal selection {selection:.2}:1");
+        }
+    }
+
+    #[test]
+    fn legible_and_faded_keep_text_at_the_ratio_asked_for() {
+        let (green, white, gray) = (hex(0x007a55), hex(0xffffff), hex(0x525252));
+        assert_eq!(packed(legible(white, green, 4.5)), 0xffffff, "a readable color is kept");
+        assert!(contrast(packed(legible(hex(0x1b9247), green, 3.)), 0x007a55) >= 3.);
+        let quiet = faded(gray, hex(0xfafafa), 4.5);
+        let ratio = contrast(packed(quiet), 0xfafafa);
+        assert!((4.5..4.8).contains(&ratio), "faded only as far as still reads: {ratio:.2}:1");
+        assert_eq!(packed(faded(hex(0xaaaaaa), white, 4.5)), 0xaaaaaa, "already under the ratio: unchanged");
     }
 
     #[test]

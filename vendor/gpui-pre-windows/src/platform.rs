@@ -55,8 +55,6 @@ pub struct WindowsPlatform {
     raw_window_handles: Arc<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     /// The windowing mode to start in, applied when `run` starts. Windowed when unset.
     initial_windowing: RefCell<Option<WindowingRequest>>,
-    /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
-    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
     // The below members will never change throughout the entire lifecycle of the app.
     /// Created with `headless()`: never windowed, and without a real text system.
     headless: bool,
@@ -64,7 +62,9 @@ pub struct WindowsPlatform {
     background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
-    drop_target_helper: Option<IDropTargetHelper>,
+    /// Komando: created on demand on the first file drag, avoiding `CoCreateInstance` and Shell
+    /// DLL loader-lock contention during startup.
+    drop_target_helper: Rc<RefCell<Option<IDropTargetHelper>>>,
     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
     /// as resizing them has failed, causing us to have lost at least the render target.
     invalidate_devices: Arc<AtomicBool>,
@@ -75,11 +75,18 @@ pub struct WindowsPlatform {
     has_package_identity: bool,
     app_identity: RefCell<Option<(String, String)>>,
     system_notifications: RefCell<SystemNotificationState>,
-    /// Komando: the DirectX devices, being created on their own thread since `new`. Creating
-    /// them loads the GPU driver, the longest step of starting up.
+    /// Komando: shared GPU attachment and vsync lifecycle, allowing the first window to attach
+    /// `DirectXDevices` right before its first draw rather than blocking `open_window`.
+    pending_gpu: Rc<PendingGpu>,
+}
+
+pub(crate) struct PendingGpu {
+    inner: Rc<WindowsPlatformInner>,
+    raw_window_handles: Arc<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+    invalidate_devices: Arc<AtomicBool>,
+    handle: HWND,
+    vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
     early_devices: RefCell<Option<std::thread::JoinHandle<Result<DirectXDevices>>>>,
-    /// Komando: windowed, with the DirectX devices still to be attached when the first window
-    /// opens (`attach_pending_gpu`).
     attach_on_first_window: Cell<bool>,
 }
 
@@ -270,26 +277,29 @@ impl WindowsPlatform {
         let background_executor = BackgroundExecutor::new(dispatcher.clone());
         let foreground_executor = ForegroundExecutor::new(dispatcher);
 
-        let drop_target_helper: Option<IDropTargetHelper> = if !headless {
-            Some(unsafe {
-                CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)
-                    .context("Error creating drop target helper.")?
-            })
-        } else {
-            None
-        };
+        let drop_target_helper = Rc::new(RefCell::new(None));
         let icon = if !headless {
             load_icon().unwrap_or_default()
         } else {
             HICON::default()
         };
 
+        let invalidate_devices = Arc::new(AtomicBool::new(false));
+        let pending_gpu = Rc::new(PendingGpu {
+            inner: inner.clone(),
+            raw_window_handles: raw_window_handles.clone(),
+            invalidate_devices: invalidate_devices.clone(),
+            handle,
+            vsync_stop: RefCell::new(None),
+            early_devices: RefCell::new(early_devices),
+            attach_on_first_window: Cell::new(false),
+        });
+
         Ok(Self {
             inner,
             handle,
             raw_window_handles,
             initial_windowing: RefCell::new(None),
-            vsync_stop: RefCell::new(None),
             headless,
             icon,
             background_executor,
@@ -300,11 +310,10 @@ impl WindowsPlatform {
             disable_direct_composition,
             has_package_identity: has_package_identity(),
             drop_target_helper,
-            invalidate_devices: Arc::new(AtomicBool::new(false)),
+            invalidate_devices,
             app_identity: RefCell::new(None),
             system_notifications: RefCell::new(SystemNotificationState::new()),
-            early_devices: RefCell::new(early_devices),
-            attach_on_first_window: Cell::new(false),
+            pending_gpu,
         })
     }
 
@@ -328,12 +337,13 @@ impl WindowsPlatform {
             executor: self.foreground_executor.clone(),
             current_cursor: self.inner.state.current_cursor.get(),
             cursor_visible: self.inner.state.cursor_visible.clone(),
-            drop_target_helper: self.drop_target_helper.clone().unwrap(),
+            drop_target_helper: self.drop_target_helper.clone(),
             validation_number: self.inner.validation_number,
             main_receiver: self.inner.main_receiver.clone(),
             platform_window_handle: self.handle,
             disable_direct_composition: self.disable_direct_composition,
-            directx_devices: self.inner.state.directx_devices.borrow().clone().unwrap(),
+            directx_devices: self.inner.state.directx_devices.borrow().clone(),
+            pending_gpu: self.pending_gpu.clone(),
             invalidate_devices: self.invalidate_devices.clone(),
             draw_coordinator: self.inner.state.draw_coordinator.clone(),
         }
@@ -401,14 +411,14 @@ impl WindowsPlatform {
     }
 
     fn is_windowed(&self) -> bool {
-        self.attach_on_first_window.get() || self.inner.state.directx_devices.borrow().is_some()
+        self.pending_gpu.is_windowed()
     }
 
     /// Connects in the initial windowing mode, before the app finishes launching.
     ///
-    /// Komando: when windowed, the DirectX devices are attached when the first window opens
-    /// (`attach_pending_gpu`), not here, so the app finishes launching while `early_devices`
-    /// creates them.
+    /// Komando: when windowed, the DirectX devices are attached when the first window draws
+    /// (`PendingGpu::ensure_attached`), not here, so the app builds its UI, layout and initial
+    /// glyph atlas while `early_devices` creates them.
     ///
     /// Starts headless if this process can't show windows, for example when started over SSH.
     fn connect_initially(&self) {
@@ -418,27 +428,40 @@ impl WindowsPlatform {
             .take()
             .unwrap_or_else(|| WindowingRequest::Windowed(GraphicalEnvironment::detect()));
         let WindowingRequest::Windowed(environment) = request else {
-            self.early_devices.borrow_mut().take();
+            self.pending_gpu.early_devices.borrow_mut().take();
             return;
         };
         if let Err(error) = check_can_show_windows(&environment) {
             log::info!("starting headless: {error:#}");
-            self.early_devices.borrow_mut().take();
+            self.pending_gpu.early_devices.borrow_mut().take();
             return;
         }
-        self.attach_on_first_window.set(true);
+        self.pending_gpu.attach_on_first_window.set(true);
+    }
+}
+
+impl PendingGpu {
+    fn is_windowed(&self) -> bool {
+        self.attach_on_first_window.get() || self.inner.state.directx_devices.borrow().is_some()
     }
 
-    /// Komando: attaches the DirectX devices that `connect_initially` left for the first window.
+    /// Komando: attaches the DirectX devices that `connect_initially` left for the first draw,
+    /// returning a clone of the attached devices.
     ///
     /// # Panics
     ///
     /// Panics if DirectX can't be initialized, since the app can't show its window.
-    fn attach_pending_gpu(&self) {
+    pub(crate) fn ensure_attached(&self) -> DirectXDevices {
         if self.attach_on_first_window.replace(false) {
             self.attach_gpu()
                 .unwrap_or_else(|error| panic!("failed to initialize DirectX: {error:#}"));
         }
+        self.inner
+            .state
+            .directx_devices
+            .borrow()
+            .clone()
+            .expect("DirectX devices not attached")
     }
 
     /// Creates the DirectX devices that windows draw with, and starts vsync.
@@ -663,14 +686,14 @@ impl Platform for WindowsPlatform {
             WindowingRequest::Headless if !windowed => Err(anyhow!("already headless")),
             WindowingRequest::Headless => {
                 // Komando: devices still waiting for the first window are no longer needed.
-                self.attach_on_first_window.set(false);
-                self.early_devices.borrow_mut().take();
-                self.detach_gpu();
+                self.pending_gpu.attach_on_first_window.set(false);
+                self.pending_gpu.early_devices.borrow_mut().take();
+                self.pending_gpu.detach_gpu();
                 Ok(())
             }
             WindowingRequest::Windowed(_) if windowed => Err(anyhow!("already windowed")),
             WindowingRequest::Windowed(environment) => {
-                check_can_show_windows(&environment).and_then(|()| self.attach_gpu())
+                check_can_show_windows(&environment).and_then(|()| self.pending_gpu.attach_gpu())
             }
         })
     }
@@ -796,7 +819,6 @@ impl Platform for WindowsPlatform {
         if !self.is_windowed() {
             return Err(anyhow!("cannot open windows while headless"));
         }
-        self.attach_pending_gpu();
         let window = WindowsWindow::new(handle, options, self.generate_creation_info())?;
         let handle = window.get_raw_handle();
         self.raw_window_handles.write().push(TrackedWindow {
@@ -1503,7 +1525,7 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
 
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
-        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
+        if let Some(stop) = self.pending_gpu.vsync_stop.borrow_mut().take() {
             stop.store(true, Ordering::Release);
         }
         unsafe {
@@ -1527,12 +1549,13 @@ pub(crate) struct WindowCreationInfo {
     pub(crate) executor: ForegroundExecutor,
     pub(crate) current_cursor: Option<HCURSOR>,
     pub(crate) cursor_visible: Arc<AtomicBool>,
-    pub(crate) drop_target_helper: IDropTargetHelper,
+    pub(crate) drop_target_helper: Rc<RefCell<Option<IDropTargetHelper>>>,
     pub(crate) validation_number: usize,
     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
     pub(crate) platform_window_handle: HWND,
     pub(crate) disable_direct_composition: bool,
-    pub(crate) directx_devices: DirectXDevices,
+    pub(crate) directx_devices: Option<DirectXDevices>,
+    pub(crate) pending_gpu: Rc<PendingGpu>,
     /// Flag to instruct the `VSyncProvider` thread to invalidate the directx devices
     /// as resizing them has failed, causing us to have lost at least the render target.
     pub(crate) invalidate_devices: Arc<AtomicBool>,

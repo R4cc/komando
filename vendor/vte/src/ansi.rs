@@ -1545,6 +1545,14 @@ where
         }
     }
 
+    /// Komando patch: fast path for single-parameter SGR (`CSI Ps m`).
+    #[inline(always)]
+    fn csi_sgr_single(&mut self, param: u16) {
+        if let Some(attr) = attr_from_single_sgr(param) {
+            self.handler.terminal_attribute(attr);
+        }
+    }
+
     #[allow(clippy::cognitive_complexity)]
     #[inline]
     fn csi_dispatch(
@@ -1845,6 +1853,68 @@ where
     #[inline]
     fn terminated(&self) -> bool {
         self.terminated
+    }
+}
+
+/// Komando patch: map a single SGR parameter (`CSI Ps m`) directly to an
+/// [`Attr`] without building a `Params` buffer or `ParamsIter`.
+#[inline(always)]
+fn attr_from_single_sgr(param: u16) -> Option<Attr> {
+    match param {
+        0 => Some(Attr::Reset),
+        1 => Some(Attr::Bold),
+        2 => Some(Attr::Dim),
+        3 => Some(Attr::Italic),
+        4 => Some(Attr::Underline),
+        5 => Some(Attr::BlinkSlow),
+        6 => Some(Attr::BlinkFast),
+        7 => Some(Attr::Reverse),
+        8 => Some(Attr::Hidden),
+        9 => Some(Attr::Strike),
+        21 => Some(Attr::CancelBold),
+        22 => Some(Attr::CancelBoldDim),
+        23 => Some(Attr::CancelItalic),
+        24 => Some(Attr::CancelUnderline),
+        25 => Some(Attr::CancelBlink),
+        27 => Some(Attr::CancelReverse),
+        28 => Some(Attr::CancelHidden),
+        29 => Some(Attr::CancelStrike),
+        30 => Some(Attr::Foreground(Color::Named(NamedColor::Black))),
+        31 => Some(Attr::Foreground(Color::Named(NamedColor::Red))),
+        32 => Some(Attr::Foreground(Color::Named(NamedColor::Green))),
+        33 => Some(Attr::Foreground(Color::Named(NamedColor::Yellow))),
+        34 => Some(Attr::Foreground(Color::Named(NamedColor::Blue))),
+        35 => Some(Attr::Foreground(Color::Named(NamedColor::Magenta))),
+        36 => Some(Attr::Foreground(Color::Named(NamedColor::Cyan))),
+        37 => Some(Attr::Foreground(Color::Named(NamedColor::White))),
+        39 => Some(Attr::Foreground(Color::Named(NamedColor::Foreground))),
+        40 => Some(Attr::Background(Color::Named(NamedColor::Black))),
+        41 => Some(Attr::Background(Color::Named(NamedColor::Red))),
+        42 => Some(Attr::Background(Color::Named(NamedColor::Green))),
+        43 => Some(Attr::Background(Color::Named(NamedColor::Yellow))),
+        44 => Some(Attr::Background(Color::Named(NamedColor::Blue))),
+        45 => Some(Attr::Background(Color::Named(NamedColor::Magenta))),
+        46 => Some(Attr::Background(Color::Named(NamedColor::Cyan))),
+        47 => Some(Attr::Background(Color::Named(NamedColor::White))),
+        49 => Some(Attr::Background(Color::Named(NamedColor::Background))),
+        59 => Some(Attr::UnderlineColor(None)),
+        90 => Some(Attr::Foreground(Color::Named(NamedColor::BrightBlack))),
+        91 => Some(Attr::Foreground(Color::Named(NamedColor::BrightRed))),
+        92 => Some(Attr::Foreground(Color::Named(NamedColor::BrightGreen))),
+        93 => Some(Attr::Foreground(Color::Named(NamedColor::BrightYellow))),
+        94 => Some(Attr::Foreground(Color::Named(NamedColor::BrightBlue))),
+        95 => Some(Attr::Foreground(Color::Named(NamedColor::BrightMagenta))),
+        96 => Some(Attr::Foreground(Color::Named(NamedColor::BrightCyan))),
+        97 => Some(Attr::Foreground(Color::Named(NamedColor::BrightWhite))),
+        100 => Some(Attr::Background(Color::Named(NamedColor::BrightBlack))),
+        101 => Some(Attr::Background(Color::Named(NamedColor::BrightRed))),
+        102 => Some(Attr::Background(Color::Named(NamedColor::BrightGreen))),
+        103 => Some(Attr::Background(Color::Named(NamedColor::BrightYellow))),
+        104 => Some(Attr::Background(Color::Named(NamedColor::BrightBlue))),
+        105 => Some(Attr::Background(Color::Named(NamedColor::BrightMagenta))),
+        106 => Some(Attr::Background(Color::Named(NamedColor::BrightCyan))),
+        107 => Some(Attr::Background(Color::Named(NamedColor::BrightWhite))),
+        _ => None,
     }
 }
 
@@ -2522,5 +2592,18 @@ mod tests {
         let rgb1 = Rgb { r: 0x12, g: 0x34, b: 0x56 };
         let rgb2 = Rgb { r: 0xFE, g: 0xDC, b: 0xBA };
         assert!((rgb1.contrast(rgb2) - 9.786_558_997_257_74).abs() < f64::EPSILON);
+    }
+
+    /// Komando patch: `attr_from_single_sgr` matches `attrs_from_sgr_parameters`
+    /// for every single-parameter SGR code.
+    #[test]
+    fn single_sgr_matches_general_sgr() {
+        for param in (0u16..=255).chain(core::iter::once(u16::MAX)) {
+            let mut params = Params::default();
+            params.push(param);
+            let mut general = MockHandler::default();
+            attrs_from_sgr_parameters(&mut general, &mut params.iter());
+            assert_eq!(attr_from_single_sgr(param), general.attr, "param={param}");
+        }
     }
 }

@@ -84,11 +84,17 @@ refuses blank rows of another width (from before a resize) and gives them back. 
 hands over a row with content and no occupied cells would break this, so the trait asks for
 rows as `Row::reset` leaves them; Komando's `RowPool` clears them with `Row::reset`.
 
-The change touches `src/grid/mod.rs` (`RowSource::exchange`, with a default that hands over
-nothing, and a loop in `scroll_up`) and `src/grid/storage.rs` (`Recycled`, `recycle`,
-`swap_recycled`, `exchange`, and the prefetch choosing the next blank row). Only the check
-whether to swap is inlined into `scroll_up`; with the swap inlined too, output without
-Scrollback was about 13% slower in a build without LTO, although it never swaps.
+The change touches `src/grid/mod.rs` (`RowSource::exchange`, single-line full-screen `scroll_up`
+fast path skipping `Row::reset` when `recycle` swapped in a default-blank row and the cursor
+template has the default background), `src/grid/storage.rs` (`Recycled`, `recycle`, `swap_recycled`,
+`exchange`, division-free `rotate`/`rotate_up_one`/`prefetch_next_recycled`, and tail-rotating
+`initialize` on large rings so growing scrollback is O(N) instead of O(N²)), `src/grid/row.rs`
+(`Row::prefetch_write`), `src/term/cell.rs` (inline `set_underline_color` and branch-guarded
+`Cell::reset`), and `src/term/mod.rs` (`input_ascii` fast path for untouched cells at `>= row.occ`
+without `CellExtra` drop glue, `Attr::Reset` extra guard, and `damage_line` short-circuit when
+`full` is already set). Only the check whether to swap is inlined into `scroll_up`; with the swap
+inlined too, output without Scrollback was about 13% slower in a build without LTO, although it
+never swaps.
 
 Measured with `throughput_parser_only` on Linux (4 cores, x86-64), release profile, medians of
 3 runs alternating with the build without it, MB/s:

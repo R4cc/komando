@@ -75,7 +75,7 @@ impl Workspace {
                         .child(
                             button("open-data", "Open folder", ButtonKind::Secondary, p)
                                 .flex_shrink_0()
-                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_with_system(&data_dir))),
+                                .on_click(cx.listener_in(move |_, _: &ClickEvent, _, cx| cx.open_with_system(&data_dir))),
                         )
                         .into_any_element(),
                     setting_row(
@@ -83,7 +83,7 @@ impl Workspace {
                         "Welcome tour",
                         "",
                         button("replay-tour", "Show again", ButtonKind::Secondary, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_tour(window, cx)))
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.start_tour(window, cx)))
                             .into_any_element(),
                     ),
                 ],

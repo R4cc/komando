@@ -54,7 +54,7 @@ impl DrawCoordinator {
         }
     }
 
-    fn try_begin_draw(&self) -> Option<DrawWindowGuard<'_>> {
+    pub(crate) fn try_begin_draw(&self) -> Option<DrawWindowGuard<'_>> {
         // This only covers the `draw_window` span (which extends past the GPUI
         // draw, through presentation and IME updates). Requests that arrive
         // re-entrantly during GPUI-initiated draws (e.g. key dispatch or
@@ -69,7 +69,7 @@ impl DrawCoordinator {
     }
 }
 
-struct DrawWindowGuard<'a> {
+pub(crate) struct DrawWindowGuard<'a> {
     coordinator: &'a DrawCoordinator,
 }
 
@@ -303,7 +303,8 @@ impl WindowsWindowInner {
 
         self.state.logical_size.set(new_logical_size);
         if should_resize_renderer
-            && let Err(e) = self.state.renderer.borrow_mut().resize(device_size)
+            && let Some(renderer) = self.state.renderer.borrow_mut().as_mut()
+            && let Err(e) = renderer.resize(device_size)
         {
             log::error!("Failed to resize renderer, invalidating devices: {}", e);
             self.state
@@ -852,7 +853,10 @@ impl WindowsWindowInner {
             .a11y
             .try_borrow_mut()
             .ok()
-            .and_then(|mut a11y| a11y.as_mut()?.adapter.update_window_focus_state(activated));
+            .and_then(|mut a11y| match a11y.as_mut()? {
+                A11yState::Ready { adapter, .. } => adapter.update_window_focus_state(activated),
+                A11yState::Pending { .. } => None,
+            });
         if let Some(events) = events {
             events.raise();
         }
@@ -894,13 +898,17 @@ impl WindowsWindowInner {
     }
 
     fn handle_wm_getobject(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        let objid = lparam.0 as i32;
+        if objid < 0 && objid != -25 && objid != -4 {
+            return None;
+        }
         let result = {
             let mut a11y = self.state.a11y.borrow_mut();
-            let a11y = a11y.as_mut()?;
-            a11y.adapter.handle_wm_getobject(
+            let (adapter, activation_handler) = a11y.as_mut()?.ensure_ready();
+            adapter.handle_wm_getobject(
                 accesskit_windows::WPARAM(wparam.0),
                 accesskit_windows::LPARAM(lparam.0),
-                &mut a11y.activation_handler,
+                activation_handler,
             )?
         };
         // The borrow above must be dropped before calling `.into()`, because
@@ -932,9 +940,9 @@ impl WindowsWindowInner {
         self.state.scale_factor.set(new_scale_factor);
         self.state.border_offset.update(handle).log_err();
 
-        self.state
-            .direct_manipulation
-            .set_scale_factor(new_scale_factor);
+        if let Some(dm) = self.state.direct_manipulation.borrow().as_ref() {
+            dm.set_scale_factor(new_scale_factor);
+        }
 
         if is_maximized {
             // Get the monitor and its work area at the new DPI
@@ -1377,11 +1385,8 @@ impl WindowsWindowInner {
         }
         let devices = lparam.0 as *const DirectXDevices;
         let devices = unsafe { &*devices };
-        if let Err(err) = self
-            .state
-            .renderer
-            .borrow_mut()
-            .handle_device_lost(&devices)
+        if let Some(renderer) = self.state.renderer.borrow_mut().as_mut()
+            && let Err(err) = renderer.handle_device_lost(&devices)
         {
             panic!("Device lost: {err}");
         }
@@ -1394,7 +1399,10 @@ impl WindowsWindowInner {
     }
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
-        self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        self.state.ensure_direct_manipulation();
+        if let Some(dm) = self.state.direct_manipulation.borrow().as_ref() {
+            dm.on_pointer_hit_test(wparam);
+        }
         None
     }
 
@@ -1404,7 +1412,7 @@ impl WindowsWindowInner {
     }
 
     /// Komando: draws and presents even when GPUI's frame pacing would skip this frame.
-    fn draw_window_presenting(&self, handle: HWND) -> Option<isize> {
+    pub(crate) fn draw_window_presenting(&self, handle: HWND) -> Option<isize> {
         self.draw_window_with(handle, false, true)
     }
 
@@ -1425,9 +1433,12 @@ impl WindowsWindowInner {
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
-        self.state.direct_manipulation.update();
-
-        let events = self.state.direct_manipulation.drain_events();
+        let events = if let Some(dm) = self.state.direct_manipulation.borrow().as_ref() {
+            dm.update();
+            dm.drain_events()
+        } else {
+            Vec::new()
+        };
         if !events.is_empty() {
             if let Some(mut func) = self.state.callbacks.input.take() {
                 for event in events {
@@ -1441,7 +1452,9 @@ impl WindowsWindowInner {
         if force_render {
             // Re-enable drawing after a device loss recovery. The forced render
             // will rebuild the scene with fresh atlas textures.
-            self.state.renderer.borrow_mut().mark_drawable();
+            if let Some(renderer) = self.state.renderer.borrow_mut().as_mut() {
+                renderer.mark_drawable();
+            }
         }
         let (signal_at, signal_source) = self.state.frame_signal.take().map_or(
             (None, FrameRequestSource::NativeCallback),

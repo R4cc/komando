@@ -32,7 +32,7 @@ impl TerminalView {
                 // shell is quiet again too.
                 let ready = !self.startup.next_waits() || self.startup.watching.is_none();
                 if self.startup.waiting() && ready && !self.is_disconnected() && self.status == Status::Connected {
-                    self.schedule_startup(STARTUP_QUIET, window, cx);
+                    self.schedule_startup(STARTUP_QUIET, cx);
                 }
                 self.search_output(cx);
                 self.check_predictions(cx);
@@ -87,7 +87,7 @@ impl TerminalView {
                             self.stop_reconnecting(cx);
                             if let Some(route) = self.route.as_mut() {
                                 route.finish();
-                                cx.spawn_in(window, async move |this, cx| {
+                                cx.spawn(async move |this, cx| {
                                     cx.background_executor().timer(connect_route::FADE).await;
                                     let _ = this.update(cx, |this, cx| {
                                         if this.route.as_ref().is_some_and(|r| r.is_finished()) {
@@ -101,7 +101,7 @@ impl TerminalView {
                             if self.startup.next_waits() {
                                 self.limit_wait(cx);
                             } else if self.startup.waiting() {
-                                self.schedule_startup(STARTUP_FIRST, window, cx);
+                                self.schedule_startup(STARTUP_FIRST, cx);
                             }
                         }
                         Status::Connecting => {}
@@ -243,10 +243,11 @@ impl TerminalView {
 
     /// Type the next Startup Command after `delay`, unless output arrives in the meantime
     /// (which starts a new wait).
-    fn schedule_startup(&mut self, delay: Duration, window: &mut Window, cx: &mut Context<Self>) {
+    fn schedule_startup(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.startup.generation += 1;
         let generation = self.startup.generation;
-        cx.spawn_in(window, async move |this, cx| {
+        // Not tied to the window: one closing in the wait mustn't stop the commands.
+        cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |this, cx| {
                 if this.startup.generation == generation {

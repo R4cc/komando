@@ -260,7 +260,9 @@ impl TermDamageState {
     /// Expand `line`'s damage to span at least `left` to `right` column.
     #[inline]
     fn damage_line(&mut self, line: usize, left: usize, right: usize) {
-        self.lines[line].expand(left, right);
+        if !self.full {
+            self.lines[line].expand(left, right);
+        }
     }
 
     /// Reset information about terminal damage.
@@ -1033,6 +1035,106 @@ impl<T> Term<T> {
         self.damage.damage_point(point);
     }
 
+    /// Komando patch: slow fallback for [`Handler::input_ascii`] when wrapping,
+    /// in insert mode, using a non-ASCII charset, overwriting occupied cells or
+    /// carrying `CellExtra`.
+    #[cold]
+    #[inline(never)]
+    fn input_ascii_slow(&mut self, text: &str)
+    where
+        T: EventListener,
+    {
+        if self.mode.contains(TermMode::INSERT)
+            || self.grid.cursor.charsets[self.active_charset] != StandardCharset::Ascii
+        {
+            for c in text.chars() {
+                self.input(c);
+            }
+            return;
+        }
+
+        let columns = self.columns();
+        let mut bytes = text.as_bytes();
+        while let Some(&last) = bytes.last() {
+            // Move cursor to next line.
+            if self.grid.cursor.input_needs_wrap {
+                self.wrapline();
+
+                // Line wrapping is off: every character left lands on the last column, so
+                // only the last of them is still there afterwards.
+                if self.grid.cursor.input_needs_wrap {
+                    self.write_at_cursor(last as char);
+                    return;
+                }
+            }
+
+            let point = self.grid.cursor.point;
+            let start = point.column.0;
+            let count = bytes.len().min(columns - start);
+
+            let template = &self.grid.cursor.template;
+            let (fg, bg, flags) = (template.fg, template.bg, template.flags);
+            let extra = template.extra.clone();
+
+            // Write cells until one holds part of a wide character: overwriting that takes
+            // clearing up its other half, which `input` does.
+            let mut written = 0;
+            let row = &mut self.grid[point.line];
+            let old_occ = row.occ;
+            let cells = &mut row[point.column..Column(start + count)];
+            if extra.is_none() && start >= old_occ {
+                for (cell, &byte) in cells.iter_mut().zip(&bytes[..count]) {
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
+                }
+                written = count;
+            } else if extra.is_none() {
+                for (cell, &byte) in cells.iter_mut().zip(&bytes[..count]) {
+                    if cell.flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER) {
+                        break;
+                    }
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
+                    if cell.extra.is_some() {
+                        cell.extra = None;
+                    }
+                    written += 1;
+                }
+            } else {
+                for (cell, &byte) in cells.iter_mut().zip(&bytes[..count]) {
+                    if cell.flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER) {
+                        break;
+                    }
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
+                    cell.extra = extra.clone();
+                    written += 1;
+                }
+            }
+
+            if written < count {
+                self.grid.cursor.point.column = Column(start + written);
+                self.input(bytes[written] as char);
+                bytes = &bytes[written + 1..];
+                continue;
+            }
+
+            if start + count < columns {
+                self.grid.cursor.point.column = Column(start + count);
+            } else {
+                self.grid.cursor.point.column = Column(columns - 1);
+                self.grid.cursor.input_needs_wrap = true;
+            }
+            bytes = &bytes[count..];
+        }
+    }
+
     #[inline]
     fn set_keyboard_mode(&mut self, mode: TermMode, apply: KeyboardModesApplyBehavior) {
         let active_mode = self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL;
@@ -1157,69 +1259,32 @@ impl<T: EventListener> Handler for Term<T> {
     fn input_ascii(&mut self, text: &str) {
         debug_assert!(text.bytes().all(|b| (0x20..=0x7e).contains(&b)));
 
-        if self.mode.contains(TermMode::INSERT)
-            || self.grid.cursor.charsets[self.active_charset] != StandardCharset::Ascii
+        let bytes = text.as_bytes();
+        let point = self.grid.cursor.point;
+        let start = point.column.0;
+        let end = start + bytes.len();
+        let template = &self.grid.cursor.template;
+        if !self.mode.contains(TermMode::INSERT)
+            && self.grid.cursor.charsets[self.active_charset] == StandardCharset::Ascii
+            && !self.grid.cursor.input_needs_wrap
+            && end < self.columns()
+            && template.extra.is_none()
         {
-            for c in text.chars() {
-                self.input(c);
-            }
-            return;
-        }
-
-        let columns = self.columns();
-        let mut bytes = text.as_bytes();
-        while let Some(&last) = bytes.last() {
-            // Move cursor to next line.
-            if self.grid.cursor.input_needs_wrap {
-                self.wrapline();
-
-                // Line wrapping is off: every character left lands on the last column, so
-                // only the last of them is still there afterwards.
-                if self.grid.cursor.input_needs_wrap {
-                    self.write_at_cursor(last as char);
-                    return;
-                }
-            }
-
-            let point = self.grid.cursor.point;
-            let start = point.column.0;
-            let count = bytes.len().min(columns - start);
-
-            let template = &self.grid.cursor.template;
             let (fg, bg, flags) = (template.fg, template.bg, template.flags);
-            let extra = template.extra.clone();
-
-            // Write cells until one holds part of a wide character: overwriting that takes
-            // clearing up its other half, which `input` does.
-            let mut written = 0;
-            let cells = &mut self.grid[point.line][point.column..Column(start + count)];
-            for (cell, &byte) in cells.iter_mut().zip(&bytes[..count]) {
-                if cell.flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER) {
-                    break;
+            let row = &mut self.grid[point.line];
+            if start >= row.occ {
+                let cells = &mut row[point.column..Column(end)];
+                for (cell, &byte) in cells.iter_mut().zip(bytes) {
+                    cell.c = byte as char;
+                    cell.fg = fg;
+                    cell.bg = bg;
+                    cell.flags = flags;
                 }
-                cell.c = byte as char;
-                cell.fg = fg;
-                cell.bg = bg;
-                cell.flags = flags;
-                cell.extra = extra.clone();
-                written += 1;
+                self.grid.cursor.point.column = Column(end);
+                return;
             }
-
-            if written < count {
-                self.grid.cursor.point.column = Column(start + written);
-                self.input(bytes[written] as char);
-                bytes = &bytes[written + 1..];
-                continue;
-            }
-
-            if start + count < columns {
-                self.grid.cursor.point.column = Column(start + count);
-            } else {
-                self.grid.cursor.point.column = Column(columns - 1);
-                self.grid.cursor.input_needs_wrap = true;
-            }
-            bytes = &bytes[count..];
         }
+        self.input_ascii_slow(text);
     }
 
     #[inline]
@@ -1980,7 +2045,9 @@ impl<T: EventListener> Handler for Term<T> {
                 cursor.template.fg = Color::Named(NamedColor::Foreground);
                 cursor.template.bg = Color::Named(NamedColor::Background);
                 cursor.template.flags = Flags::empty();
-                cursor.template.set_underline_color(None);
+                if cursor.template.extra.is_some() {
+                    cursor.template.set_underline_color(None);
+                }
             },
             Attr::Reverse => cursor.template.flags.insert(Flags::INVERSE),
             Attr::CancelReverse => cursor.template.flags.remove(Flags::INVERSE),

@@ -16,8 +16,7 @@ use gpui::{
 pub(crate) struct DirectXAtlas(Mutex<AtlasState<DirectXAtlasTextures>>);
 
 struct DirectXAtlasTextures {
-    device: ID3D11Device,
-    device_context: ID3D11DeviceContext,
+    devices: Option<(ID3D11Device, ID3D11DeviceContext)>,
     monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
     polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
     subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
@@ -25,22 +24,69 @@ struct DirectXAtlasTextures {
 
 struct DirectXAtlasTexture {
     id: AtlasTextureId,
+    size: Size<DevicePixels>,
     bytes_per_pixel: u32,
     allocator: BucketedAtlasAllocator,
-    texture: ID3D11Texture2D,
-    view: [Option<ID3D11ShaderResourceView>; 1],
+    gpu: Option<(ID3D11Texture2D, [Option<ID3D11ShaderResourceView>; 1])>,
+    /// Komando: tiles rasterized before the Direct3D device finishes initializing, uploaded when
+    /// `DirectXAtlas::attach_devices` runs on the first draw.
+    pending_uploads: Vec<(Bounds<DevicePixels>, Vec<u8>)>,
     live_atlas_keys: u32,
 }
 
 impl DirectXAtlas {
     pub(crate) fn new(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Self {
         DirectXAtlas(Mutex::new(AtlasState::new(DirectXAtlasTextures {
-            device: device.clone(),
-            device_context: device_context.clone(),
+            devices: Some((device.clone(), device_context.clone())),
             monochrome_textures: Default::default(),
             polychrome_textures: Default::default(),
             subpixel_textures: Default::default(),
         })))
+    }
+
+    /// Komando: creates an atlas that allocates tile rects and stages pixel bytes in RAM until
+    /// `attach_devices` binds the Direct3D 11 device on the first draw.
+    pub(crate) fn new_pending() -> Self {
+        DirectXAtlas(Mutex::new(AtlasState::new(DirectXAtlasTextures {
+            devices: None,
+            monochrome_textures: Default::default(),
+            polychrome_textures: Default::default(),
+            subpixel_textures: Default::default(),
+        })))
+    }
+
+    pub(crate) fn attach_devices(
+        &self,
+        device: &ID3D11Device,
+        device_context: &ID3D11DeviceContext,
+    ) -> anyhow::Result<()> {
+        let mut lock = self.0.lock();
+        let backend = &mut lock.backend;
+        if backend.devices.is_some() {
+            return Ok(());
+        }
+        backend.devices = Some((device.clone(), device_context.clone()));
+        for textures in [
+            &mut backend.monochrome_textures,
+            &mut backend.polychrome_textures,
+            &mut backend.subpixel_textures,
+        ] {
+            for slot in &mut textures.textures {
+                let Some(texture) = slot.as_mut() else {
+                    continue;
+                };
+                if texture.gpu.is_none() {
+                    let (gpu_texture, view) =
+                        create_atlas_gpu_texture(device, texture.size, texture.id.kind)
+                            .ok_or_else(|| anyhow::anyhow!("failed to create DirectX atlas texture"))?;
+                    texture.gpu = Some((gpu_texture, view));
+                    for (bounds, bytes) in std::mem::take(&mut texture.pending_uploads) {
+                        texture.upload(device_context, bounds, &bytes);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns the view backing `id`, or `None` once every tile in it has been
@@ -53,7 +99,7 @@ impl DirectXAtlas {
     ) -> Option<[Option<ID3D11ShaderResourceView>; 1]> {
         let lock = self.0.lock();
         let texture = lock.backend.texture(id)?;
-        Some(texture.view.clone())
+        Some(texture.gpu.as_ref()?.1.clone())
     }
 
     pub(crate) fn handle_device_lost(
@@ -63,8 +109,7 @@ impl DirectXAtlas {
     ) {
         let mut lock = self.0.lock();
         lock.clear(|textures| {
-            textures.device = device.clone();
-            textures.device_context = device_context.clone();
+            textures.devices = Some((device.clone(), device_context.clone()));
             textures.monochrome_textures = AtlasTextureList::default();
             textures.polychrome_textures = AtlasTextureList::default();
             textures.subpixel_textures = AtlasTextureList::default();
@@ -98,10 +143,17 @@ impl AtlasBackend for DirectXAtlasTextures {
         let tile = self
             .allocate(size, kind)
             .ok_or_else(|| anyhow::anyhow!("failed to allocate"))?;
-        let texture = self
-            .texture(tile.texture_id)
-            .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
-        texture.upload(&self.device_context, tile.bounds, bytes);
+        if let Some((_, device_context)) = self.devices.clone() {
+            let texture = self
+                .texture(tile.texture_id)
+                .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
+            texture.upload(&device_context, tile.bounds, bytes);
+        } else {
+            let texture = self
+                .texture_mut(tile.texture_id)
+                .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
+            texture.pending_uploads.push((tile.bounds, bytes.to_vec()));
+        }
         Ok(tile)
     }
 
@@ -172,50 +224,14 @@ impl DirectXAtlasTextures {
             height: DevicePixels(16384),
         };
         let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
-        let pixel_format;
-        let bind_flag;
-        let bytes_per_pixel;
-        match kind {
-            AtlasTextureKind::Monochrome => {
-                pixel_format = DXGI_FORMAT_R8_UNORM;
-                bind_flag = D3D11_BIND_SHADER_RESOURCE;
-                bytes_per_pixel = 1;
-            }
-            AtlasTextureKind::Polychrome => {
-                pixel_format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                bind_flag = D3D11_BIND_SHADER_RESOURCE;
-                bytes_per_pixel = 4;
-            }
-            AtlasTextureKind::Subpixel => {
-                pixel_format = DXGI_FORMAT_R8G8B8A8_UNORM;
-                bind_flag = D3D11_BIND_SHADER_RESOURCE;
-                bytes_per_pixel = 4;
-            }
-        }
-        let texture_desc = D3D11_TEXTURE2D_DESC {
-            Width: size.width.0 as u32,
-            Height: size.height.0 as u32,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: pixel_format,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: bind_flag.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
+        let bytes_per_pixel = match kind {
+            AtlasTextureKind::Monochrome => 1,
+            AtlasTextureKind::Polychrome | AtlasTextureKind::Subpixel => 4,
         };
-        let mut texture: Option<ID3D11Texture2D> = None;
-        unsafe {
-            // This only returns None if the device is lost, which we will recreate later.
-            // So it's ok to return None here.
-            self.device
-                .CreateTexture2D(&texture_desc, None, Some(&mut texture))
-                .ok()?;
-        }
-        let texture = texture.unwrap();
+        let gpu = match &self.devices {
+            Some((device, _)) => Some(create_atlas_gpu_texture(device, size, kind)?),
+            None => None,
+        };
 
         let texture_list = match kind {
             AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
@@ -223,22 +239,16 @@ impl DirectXAtlasTextures {
             AtlasTextureKind::Subpixel => &mut self.subpixel_textures,
         };
         let index = texture_list.free_list.pop();
-        let view = unsafe {
-            let mut view = None;
-            self.device
-                .CreateShaderResourceView(&texture, None, Some(&mut view))
-                .ok()?;
-            [view]
-        };
         let atlas_texture = DirectXAtlasTexture {
             id: AtlasTextureId {
                 index: index.unwrap_or(texture_list.textures.len()) as u32,
                 kind,
             },
+            size,
             bytes_per_pixel,
             allocator: etagere::BucketedAtlasAllocator::new(device_size_to_etagere(size)),
-            texture,
-            view,
+            gpu,
+            pending_uploads: Vec::new(),
             live_atlas_keys: 0,
         };
         if let Some(ix) = index {
@@ -258,6 +268,59 @@ impl DirectXAtlasTextures {
         };
         textures.textures.get(id.index as usize)?.as_ref()
     }
+
+    fn texture_mut(&mut self, id: AtlasTextureId) -> Option<&mut DirectXAtlasTexture> {
+        let textures = match id.kind {
+            AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
+            AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
+            AtlasTextureKind::Subpixel => &mut self.subpixel_textures,
+        };
+        textures.textures.get_mut(id.index as usize)?.as_mut()
+    }
+}
+
+fn create_atlas_gpu_texture(
+    device: &ID3D11Device,
+    size: Size<DevicePixels>,
+    kind: AtlasTextureKind,
+) -> Option<(ID3D11Texture2D, [Option<ID3D11ShaderResourceView>; 1])> {
+    let pixel_format = match kind {
+        AtlasTextureKind::Monochrome => DXGI_FORMAT_R8_UNORM,
+        AtlasTextureKind::Polychrome => DXGI_FORMAT_B8G8R8A8_UNORM,
+        AtlasTextureKind::Subpixel => DXGI_FORMAT_R8G8B8A8_UNORM,
+    };
+    let texture_desc = D3D11_TEXTURE2D_DESC {
+        Width: size.width.0 as u32,
+        Height: size.height.0 as u32,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: pixel_format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut texture: Option<ID3D11Texture2D> = None;
+    unsafe {
+        // This only returns None if the device is lost, which we will recreate later.
+        // So it's ok to return None here.
+        device
+            .CreateTexture2D(&texture_desc, None, Some(&mut texture))
+            .ok()?;
+    }
+    let texture = texture.unwrap();
+    let view = unsafe {
+        let mut view = None;
+        device
+            .CreateShaderResourceView(&texture, None, Some(&mut view))
+            .ok()?;
+        [view]
+    };
+    Some((texture, view))
 }
 
 impl DirectXAtlasTexture {
@@ -300,9 +363,12 @@ impl DirectXAtlasTexture {
             );
             return;
         }
+        let Some((texture, _)) = self.gpu.as_ref() else {
+            return;
+        };
         unsafe {
             device_context.UpdateSubresource(
-                &self.texture,
+                texture,
                 0,
                 Some(&D3D11_BOX {
                     left: bounds.left().0 as u32,

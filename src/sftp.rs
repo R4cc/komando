@@ -55,6 +55,15 @@ pub const PARTIAL_SUFFIX: &str = ".komando-part";
 /// points to, with the user's permissions.
 const NEW_REMOTE_FILE: OpenFlags = OpenFlags::CREATE.union(OpenFlags::EXCLUDE).union(OpenFlags::WRITE);
 const CHUNK: usize = 256 * 1024;
+/// Write buffer for local download files: coalesces smaller network chunks (such as 16 KiB TLS
+/// records or slow-start SFTP reads) into larger disk writes.
+pub(super) const WRITE_BUF: usize = 512 * 1024;
+
+/// Buffer size for a file transfer: large enough for throughput without allocating hundreds of KiB
+/// per file when transferring many small files.
+pub(super) fn transfer_buf_len(size: Option<u64>, max: usize) -> usize {
+    size.map_or(max, |s| s.clamp(4096, max as u64) as usize)
+}
 
 /// Read and write requests one file keeps in flight, of up to [`REQUEST_KIB`] each.
 /// Throughput is what is in flight per round trip, so a distant server needs many; but on a
@@ -923,6 +932,63 @@ impl Remote {
             Backend::Ftp(ftp) => ftp.upload(local, remote_dir, name, replace, progress).await,
         }
     }
+
+    /// Copy the file or folder `path` on this server into `remote_dir` on another server
+    /// (`to`) as `name`, replacing what is there with `replace`. It goes through a private
+    /// folder on this computer, removed afterwards: downloaded there, then uploaded, so it
+    /// takes the same care as either (partial files, permissions, any mix of SFTP and FTP).
+    /// `progress` counts both halves as one: half the bytes downloaded plus half uploaded.
+    pub async fn copy_to(
+        &self, path: &str, to: &Remote, remote_dir: &str, name: &str, replace: bool, progress: &Progress,
+    ) -> Result<String, OpError> {
+        let dir = std::env::temp_dir().join(format!("komando-copy-{}", crate::model::new_id()));
+        // Only for this user: the files may be private.
+        #[cfg(unix)]
+        let created = tokio::fs::DirBuilder::new().mode(0o700).create(&dir).await;
+        #[cfg(not(unix))]
+        let created = tokio::fs::create_dir(&dir).await;
+        created.map_err(|e| OpError::local(&e, &dir))?;
+        let result = async {
+            let down = Progress::default();
+            let show = |down: &Progress| (down.completed() / 2, down.total.load(Ordering::Relaxed));
+            let local = mirror(progress, &down, show, self.download(path, &dir, &down)).await?;
+            let (half, size) = (down.completed() / 2, down.total.load(Ordering::Relaxed));
+            let up = Progress::default();
+            let show = |up: &Progress| (half + up.completed() / 2, size.max(up.total.load(Ordering::Relaxed)));
+            mirror(progress, &up, show, to.upload(&local, remote_dir, name, replace, &up)).await
+        }
+        .await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        result
+    }
+}
+
+/// Run `work`, which reports to `inner`, showing its progress on `outer` as `show` turns it
+/// into bytes done and total. Canceling `outer` cancels `inner`.
+async fn mirror<T>(
+    outer: &Progress, inner: &Progress, show: impl Fn(&Progress) -> (u64, u64), work: impl Future<Output = T>,
+) -> T {
+    let sync = || {
+        let (done, total) = show(inner);
+        outer.total.store(total, Ordering::Relaxed);
+        outer.done.store(done, Ordering::Relaxed);
+        outer.waiting.store(inner.waiting.load(Ordering::Relaxed), Ordering::Relaxed);
+    };
+    futures::pin_mut!(work);
+    let mut canceled = false;
+    loop {
+        tokio::select! {
+            out = &mut work => {
+                sync();
+                return out;
+            }
+            () = outer.cancelled(), if !canceled => {
+                canceled = true;
+                inner.cancel();
+            }
+            () = tokio::time::sleep(Duration::from_millis(100)) => sync(),
+        }
+    }
 }
 
 /// An SFTP channel on a Session's connection, plus who is signed in.
@@ -1074,7 +1140,8 @@ impl Download<'_> {
                 if start > 0 {
                     input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
                 }
-                copy_download_chunks(&mut *input, output, remote, local, progress, Some(activity)).await
+                let size = progress.total.load(Ordering::Relaxed);
+                copy_download_chunks(&mut *input, output, remote, local, progress, Some(activity), (size > 0).then_some(size)).await
             }
             // The file closes when `file` is dropped, without waiting for the server to confirm.
             Download::Paced(file) => file.copy_to(start, output, remote, local, progress).await,
@@ -1113,6 +1180,19 @@ impl PacedFile<'_> {
     }
 
     async fn copy_to(&self, start: u64, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress) -> Result<(), OpError> {
+        let mut writer = tokio::io::BufWriter::with_capacity(transfer_buf_len(self.size, WRITE_BUF), output);
+        let result = self.copy_to_writer(start, &mut writer, remote, local, progress).await;
+        // Flush buffered bytes before returning so a partial checkpoint never records bytes that
+        // have not reached the OS file. Canceled transfers discard their partial anyway.
+        if !matches!(&result, Err(e) if e.kind == ErrorKind::Canceled) {
+            writer.flush().await.map_err(|e| OpError::local(&e, local))?;
+        }
+        result
+    }
+
+    async fn copy_to_writer(
+        &self, start: u64, output: &mut (impl tokio::io::AsyncWrite + Unpin), remote: &str, local: &Path, progress: &Progress,
+    ) -> Result<(), OpError> {
         let flow = &self.channel.down;
         let activity = Some(self.channel.receive_activity.as_ref());
         let mut idle = download_watch::Idle::new();
@@ -1155,8 +1235,9 @@ impl PacedFile<'_> {
                 } else {
                     // Other transfers have the room: wait for some.
                     let len = tokio::select! {
-                        len = flow.reserve(at_most(next, limit)) => len,
+                        biased;
                         () = progress.cancelled() => return Err(OpError::canceled()),
+                        len = flow.reserve(at_most(next, limit)) => len,
                     };
                     pending.push_back((next, len, self.read(next, len)));
                     idle = download_watch::Idle::new();
@@ -1226,7 +1307,13 @@ struct PacedUpload<'a> {
     handle: RemoteHandle,
 }
 
-type WriteReply = tokio::task::JoinHandle<Result<(), SftpError>>;
+struct WriteReply(tokio::task::JoinHandle<Result<(), SftpError>>);
+
+impl Drop for WriteReply {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 impl PacedUpload<'_> {
     /// Write `data` at `offset`, on a task of its own so its round trip is timed as it
@@ -1234,12 +1321,14 @@ impl PacedUpload<'_> {
     fn write(&self, offset: u64, data: Vec<u8>) -> WriteReply {
         let (raw, flow, name) = (self.channel.raw.clone(), self.channel.up.clone(), self.handle.name.clone());
         let len = data.len() as u32;
-        tokio::spawn(async move {
+        // Dropping a canceled or failed upload releases even the writes that never ran.
+        let reservation = Reserved { flow, len };
+        WriteReply(tokio::spawn(async move {
             let sent = Instant::now();
             let reply = timed_request(raw.write(name, offset, data)).await;
-            flow.done(len, reply.is_ok().then(|| sent.elapsed()));
+            reservation.finish(reply.is_ok().then(|| sent.elapsed()));
             reply.map(drop)
-        })
+        }))
     }
 
     async fn copy_from(&self, input: &mut tokio::fs::File, local: &Path, remote: &str, progress: &Progress) -> Result<(), OpError> {
@@ -1250,11 +1339,17 @@ impl PacedUpload<'_> {
         let mut read_all = false;
         loop {
             progress.check()?;
+            // Listen before reserving so a reply arriving in between can make room.
+            let room = flow.room();
             while !read_all {
                 let len = match flow.try_reserve(self.channel.max_write) {
                     Some(len) => len,
                     // Other transfers have the room: wait for some.
-                    None if pending.is_empty() => flow.reserve(self.channel.max_write).await,
+                    None if pending.is_empty() => tokio::select! {
+                        biased;
+                        () = progress.cancelled() => return Err(OpError::canceled()),
+                        len = flow.reserve(self.channel.max_write) => len,
+                    },
                     None => break,
                 };
                 // Given back unless a write takes it: also when this upload is dropped while
@@ -1274,9 +1369,11 @@ impl PacedUpload<'_> {
             }
             let Some((_, front)) = pending.front_mut() else { return Ok(()) };
             let reply = tokio::select! {
-                reply = front => reply,
+                biased;
+                () = progress.cancelled() => return Err(OpError::canceled()),
+                reply = &mut front.0 => reply,
                 // Room for more writes.
-                _ = flow.room(), if !read_all => continue,
+                _ = room, if !read_all => continue,
             };
             let (len, _) = pending.pop_front().expect("not empty");
             reply.map_err(|_| OpError::connection())?.map_err(|e| OpError::from(e).at(remote))?;
@@ -1305,18 +1402,16 @@ impl<F: std::borrow::Borrow<flow::Flow>> Drop for Reserved<F> {
     }
 }
 
-/// Read from `input` until `len` bytes or its end.
+/// Read from `input` until `len` bytes or its end, without zero-initializing the buffer first.
 async fn read_up_to(input: &mut tokio::fs::File, len: usize) -> std::io::Result<Vec<u8>> {
-    let mut data = vec![0u8; len];
-    let mut filled = 0;
-    while filled < len {
-        let n = input.read(&mut data[filled..]).await?;
+    let mut data = Vec::with_capacity(len);
+    let mut limited = input.take(len as u64);
+    while limited.limit() > 0 {
+        let n = limited.read_buf(&mut data).await?;
         if n == 0 {
             break;
         }
-        filled += n;
     }
-    data.truncate(filled);
     Ok(data)
 }
 
@@ -1448,20 +1543,30 @@ impl Sftp {
         let dir_access = access(&self.identity, attrs.permissions, attrs.uid, attrs.gid, true);
         let read = read.map_err(|e| OpError::from(e).at(&path))?;
         let raw: Vec<(String, FileAttributes)> = entries(read).collect();
-        // Look up where symlinks lead, a few at a time.
-        let lookups: Vec<(String, bool)> =
-            raw.iter().map(|(name, attrs)| (join(&path, name), is_link_mode(attrs.permissions))).collect();
-        let session = &self.sftp;
-        let targets: Vec<Option<FileAttributes>> = futures::stream::iter(lookups)
-            .map(|(full, link)| async move { if link { session.metadata(full).await.ok() } else { None } })
-            .buffered(32)
-        .collect()
-        .await;
-        let entries = raw
-            .into_iter()
-            .zip(targets)
-            .map(|((name, attrs), target)| Entry::from_attrs(&path, name, &attrs, target.as_ref(), &self.identity))
+        // Look up only symlinks, a few at a time, avoiding path and future allocations for plain
+        // files and folders.
+        let links: Vec<(usize, String)> = raw
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, attrs))| is_link_mode(attrs.permissions))
+            .map(|(i, (name, _))| (i, join(&path, name)))
             .collect();
+        let entries = if links.is_empty() {
+            raw.into_iter().map(|(name, attrs)| Entry::from_attrs(&path, name, &attrs, None, &self.identity)).collect()
+        } else {
+            let session = &self.sftp;
+            let resolved: Vec<(usize, Option<FileAttributes>)> = futures::stream::iter(links)
+                .map(|(i, full)| async move { (i, session.metadata(full).await.ok()) })
+                .buffered(32)
+                .collect()
+                .await;
+            let mut targets: HashMap<usize, FileAttributes> =
+                resolved.into_iter().filter_map(|(i, attrs)| attrs.map(|a| (i, a))).collect();
+            raw.into_iter()
+                .enumerate()
+                .map(|(i, (name, attrs))| Entry::from_attrs(&path, name, &attrs, targets.remove(&i).as_ref(), &self.identity))
+                .collect()
+        };
         Ok(Listing { path, entries, access: dir_access })
     }
 
@@ -1710,16 +1815,10 @@ impl Sftp {
             let budget = self.budget.acquire_many(kib).await.expect("never closed");
             Room { _slot: slot, _budget: budget }
         };
-        tokio::pin!(acquire);
-        let result = loop {
-            tokio::select! {
-                room = &mut acquire => break Ok(room),
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                    if let Err(err) = progress.check() {
-                        break Err(err);
-                    }
-                }
-            }
+        let result = tokio::select! {
+            biased;
+            () = progress.cancelled() => Err(OpError::canceled()),
+            room = acquire => Ok(room),
         };
         progress.waiting.fetch_sub(1, Ordering::Relaxed);
         result
@@ -2354,18 +2453,28 @@ async fn copy_download_chunks(
     local: &Path,
     progress: &Progress,
     activity: Option<&ReceiveActivity>,
+    size: Option<u64>,
 ) -> Result<(), OpError> {
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        let n = download_watch::read(progress, activity, input.read(&mut buf))
-            .await?
-            .map_err(|err| OpError::remote_io(&err).at(remote))?;
+    let mut buf = vec![0u8; transfer_buf_len(size, CHUNK)];
+    let mut writer = tokio::io::BufWriter::with_capacity(transfer_buf_len(size, WRITE_BUF), output);
+    let result = loop {
+        let n = match download_watch::read(progress, activity, input.read(&mut buf)).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(err)) => break Err(OpError::remote_io(&err).at(remote)),
+            Err(err) => break Err(err),
+        };
         if n == 0 {
-            return Ok(());
+            break Ok(());
         }
-        output.write_all(&buf[..n]).await.map_err(|err| OpError::local(&err, local))?;
+        if let Err(err) = writer.write_all(&buf[..n]).await {
+            break Err(OpError::local(&err, local));
+        }
         progress.add(n as u64);
+    };
+    if !matches!(&result, Err(e) if e.kind == ErrorKind::Canceled) {
+        writer.flush().await.map_err(|err| OpError::local(&err, local))?;
     }
+    result
 }
 
 /// What an upload consists of: ("" for the top, relative paths below it), with `None` for
@@ -2699,6 +2808,35 @@ mod tests {
     fn partial_downloads_sit_beside_the_file() {
         let dir = std::env::temp_dir().join("komando-sftp");
         assert_eq!(partial_path(&dir.join("a.txt")), dir.join(format!("a.txt{PARTIAL_SUFFIX}")));
+    }
+
+    #[tokio::test]
+    async fn read_up_to_reads_exact_chunks_without_overreading() {
+        let dir = std::env::temp_dir().join(format!("komando-read-up-to-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.bin");
+        let payload: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &payload).unwrap();
+        let mut file = tokio::fs::File::open(&path).await.unwrap();
+        let first = read_up_to(&mut file, 4096).await.unwrap();
+        let second = read_up_to(&mut file, 4096).await.unwrap();
+        let third = read_up_to(&mut file, 4096).await.unwrap();
+        let eof = read_up_to(&mut file, 4096).await.unwrap();
+        assert_eq!(first, &payload[..4096]);
+        assert_eq!(second, &payload[4096..8192]);
+        assert_eq!(third, &payload[8192..]);
+        assert!(eof.is_empty());
+        drop(file);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn transfer_buffers_scale_with_known_file_sizes() {
+        assert_eq!(transfer_buf_len(Some(0), CHUNK), 4096);
+        assert_eq!(transfer_buf_len(Some(512), CHUNK), 4096);
+        assert_eq!(transfer_buf_len(Some(64 * 1024), CHUNK), 64 * 1024);
+        assert_eq!(transfer_buf_len(Some(10 * 1024 * 1024), CHUNK), CHUNK);
+        assert_eq!(transfer_buf_len(None, WRITE_BUF), WRITE_BUF);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 
 use super::settings::{group, setting_row, settings_block, stacked};
+use super::windows::{EnterWindow as _, UpdateEntered as _};
 use super::{FIRST_PROJECT_COLOR, FIRST_PROJECT_NAME, Overlay, Workspace, field_label, form_field, icon_picker, kbd, segmented, switch};
 use crate::model::{AgentUse, CredentialId, Desktop, ForwardKind, Host, Inherited, JumpHost, Library, PortForward, Project, Protocol, StartupCommand};
 use crate::session::agent::{self, Agent};
@@ -386,7 +387,7 @@ impl Workspace {
     fn form_input(&mut self, placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let (placeholder, value) = (placeholder.to_string(), value.to_string());
         let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value));
-        let sub = cx.subscribe_in(&field, window, |this, _, event: &InputEvent, window, cx| match event {
+        let sub = cx.subscribe_entered(&field, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.submit_form(window, cx),
             // Typing answers the complaint: it goes until the next Save says otherwise.
             // The form shows what is typed elsewhere too (the jump host route, the rail's counts).
@@ -402,13 +403,13 @@ impl Workspace {
     }
 
     pub(super) fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.overlay, Some(Overlay::SerialForm(_))) {
+        if matches!(self.w.overlay, Some(Overlay::SerialForm(_))) {
             self.submit_serial_form(window, cx);
             return;
         }
         // A key file or a Jump Host's password goes into the Vault: ask for the master
         // password first, then save.
-        let (sign_in, key_path, jumps, desktops) = match &self.overlay {
+        let (sign_in, key_path, jumps, desktops) = match &self.w.overlay {
             Some(Overlay::HostForm(form)) => (form.sign_in, form.key_path.clone(), &form.jumps, &form.desktops[..]),
             Some(Overlay::ProjectForm(form)) => (form.sign_in, form.key_path.clone(), &form.jumps, &[][..]),
             _ => return,
@@ -426,12 +427,12 @@ impl Workspace {
                 None
             };
             if let Some(reason) = reason {
-                self.pending.push(super::Pending::Form);
+                self.pending.push((self.w.id, super::Pending::Form));
                 self.show_unlock(reason, window, cx);
                 return;
             }
         }
-        match &self.overlay {
+        match &self.w.overlay {
             Some(Overlay::HostForm(_)) => self.submit_host_form(window, cx),
             Some(Overlay::ProjectForm(_)) => self.submit_project_form(window, cx),
             _ => {}
@@ -439,14 +440,14 @@ impl Workspace {
     }
 
     fn host_form(&mut self) -> Option<&mut HostForm> {
-        match self.overlay.as_mut() {
+        match self.w.overlay.as_mut() {
             Some(Overlay::HostForm(form)) => Some(form),
             _ => None,
         }
     }
 
     fn project_form(&mut self) -> Option<&mut ProjectForm> {
-        match self.overlay.as_mut() {
+        match self.w.overlay.as_mut() {
             Some(Overlay::ProjectForm(form)) => Some(form),
             _ => None,
         }
@@ -454,7 +455,7 @@ impl Workspace {
 
     /// What the open host or project form has in common with the other.
     fn shared_form(&mut self) -> Option<SharedForm<'_>> {
-        match self.overlay.as_mut()? {
+        match self.w.overlay.as_mut()? {
             Overlay::HostForm(f) => Some(SharedForm {
                 tab: &mut f.tab,
                 error: &mut f.error,
@@ -613,7 +614,7 @@ fn highlight_row(
     cx: &mut Context<Workspace>,
     flip: impl Fn(&mut Workspace) + 'static,
 ) -> AnyElement {
-    let toggle = switch(id.into(), "Highlight output", on, p).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+    let toggle = switch(id.into(), "Highlight output", on, p).on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
         flip(this);
         cx.notify();
     }));

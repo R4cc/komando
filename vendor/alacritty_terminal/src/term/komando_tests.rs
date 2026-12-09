@@ -349,3 +349,23 @@ fn a_wrapped_wide_character_is_copied_from_the_next_line() {
         assert_eq!(term.bounds_to_string(start, end), "xxxxxxxxx\u{1F600}", "{before:?}");
     }
 }
+
+/// Komando patch: growing scrollback across multiple `MAX_CACHE_SIZE` chunks without rezeroing
+/// preserves every history line's order and content.
+#[test]
+fn scrollback_growth_preserves_every_line() {
+    let config = Config { scrolling_history: 3_500, ..Config::default() };
+    let mut term = Term::new(config, &TermSize::new(20, 4), VoidListener);
+    let mut parser: Processor = Processor::new();
+    let total = 3_200usize;
+    for i in 0..total {
+        let line = format!("line-{i:04}\r\n");
+        parser.advance(&mut term, line.as_bytes());
+    }
+    assert_eq!(term.grid.history_size(), total - 3);
+    for i in 0..total {
+        let grid_line = Line(i as i32 - (total as i32 - 3));
+        let text: String = (0..9).map(|c| term.grid[grid_line][Column(c)].c).collect();
+        assert_eq!(text, format!("line-{i:04}"), "line {i} at {grid_line:?}");
+    }
+}

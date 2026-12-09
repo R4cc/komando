@@ -140,9 +140,43 @@ impl Nvt {
     /// Take `input` from the server: its data goes to `data`, the answers to its commands to
     /// `reply`. A command split between reads is carried over to the next.
     pub(crate) fn receive(&mut self, input: &[u8], data: &mut Vec<u8>, reply: &mut Vec<u8>) {
-        for &byte in input {
+        data.reserve(input.len());
+        let mut i = 0;
+        while i < input.len() {
+            // Fast path: bulk-copy spans of plain data up to the next IAC (or CR in NVT mode).
+            if self.state == State::Data {
+                let binary = self.theirs[BINARY as usize].on;
+                let rest = &input[i..];
+                let special = if binary {
+                    rest.iter().position(|&b| b == IAC)
+                } else {
+                    rest.iter().position(|&b| b == IAC || b == b'\r')
+                };
+                match special {
+                    None => {
+                        data.extend_from_slice(rest);
+                        return;
+                    }
+                    Some(offset) => {
+                        if offset > 0 {
+                            data.extend_from_slice(&rest[..offset]);
+                        }
+                        let byte = rest[offset];
+                        i += offset + 1;
+                        self.state = if byte == IAC {
+                            State::Iac
+                        } else {
+                            data.push(b'\r');
+                            State::Cr
+                        };
+                        continue;
+                    }
+                }
+            }
+            let byte = input[i];
+            i += 1;
             self.state = match self.state {
-                State::Data => self.data(byte, data),
+                State::Data => unreachable!(),
                 // A NUL after CR is padding (RFC 854); anything else is data of its own.
                 State::Cr if byte == 0 => State::Data,
                 State::Cr => self.data(byte, data),
@@ -256,7 +290,7 @@ impl Nvt {
         }
         let (cols, rows) = self.size;
         out.extend_from_slice(&[IAC, SB, NAWS]);
-        for byte in [cols.to_be_bytes(), rows.to_be_bytes()].concat() {
+        for byte in [cols.to_be_bytes(), rows.to_be_bytes()].into_iter().flatten() {
             // 255 in a size is doubled, like any IAC in a subnegotiation.
             if byte == IAC {
                 out.push(IAC);
@@ -405,7 +439,7 @@ async fn run(
                 Some(Command::Replace) => break REPLACED.to_string(),
                 Some(Command::Close) | None => break CLOSED_BY_USER.to_string(),
             },
-            _ = sleep_until(sync_deadline) => output.flush(term, proxy),
+            _ = sleep_until(sync_deadline), if sync_deadline.is_some() => output.flush(term, proxy),
         }
     };
     // Said goodbye properly where the server still listens; a server that stopped answering
@@ -636,5 +670,27 @@ mod tests {
         let (data, reply) = receive(&mut nvt, &input);
         assert_eq!(data, b"after");
         assert!(reply.is_empty());
+    }
+
+    #[test]
+    fn bulk_receive_matches_byte_by_byte_across_cr_iac_and_binary_mode() {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"banner line one\r\nline two\r\0after nul\r\r\0double cr ");
+        payload.extend_from_slice(&[IAC, IAC, b'!', IAC, WILL, BINARY]);
+        payload.extend_from_slice(b"binary\r\0kept");
+        payload.extend_from_slice(&vec![b'z'; 4096]);
+        payload.extend_from_slice(&[IAC, WONT, BINARY]);
+        payload.extend_from_slice(b"nvt\r\0stripped");
+
+        let mut bulk_nvt = agreed();
+        let (bulk_data, bulk_reply) = receive(&mut bulk_nvt, &payload);
+
+        let mut single_nvt = agreed();
+        let (mut single_data, mut single_reply) = (Vec::new(), Vec::new());
+        for byte in &payload {
+            single_nvt.receive(std::slice::from_ref(byte), &mut single_data, &mut single_reply);
+        }
+        assert_eq!(bulk_data, single_data);
+        assert_eq!(bulk_reply, single_reply);
     }
 }

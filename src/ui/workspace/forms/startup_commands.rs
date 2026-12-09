@@ -124,18 +124,18 @@ impl Workspace {
                         .child(
                             icon_button_sized((prefix, key * 3), "arrow-up", format!("Move startup command {} up", i + 1), IconButtonSize::Regular, i > 0, p)
                                 .when(i > 0, |el| el.tooltip(|window, cx| Tooltip::new("Move up").build(window, cx)))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.move_command_row(key, true, cx))),
+                                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.move_command_row(key, true, cx))),
                         )
                         .child(
                             icon_button_sized((prefix, key * 3 + 1), "arrow-down", format!("Move startup command {} down", i + 1), IconButtonSize::Regular, i + 1 < count, p)
                                 .when(i + 1 < count, |el| el.tooltip(|window, cx| Tooltip::new("Move down").build(window, cx)))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.move_command_row(key, false, cx))),
+                                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.move_command_row(key, false, cx))),
                         )
                         .child(
                             icon_button((prefix, key * 3 + 2), "x", p)
                                 .aria_label(format!("Remove startup command {}", i + 1))
                                 .tooltip(|window, cx| Tooltip::new("Remove startup command").build(window, cx))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                                     if let Some(rows) = this.shared_form().map(|f| f.commands) {
                                         rows.retain(|r| r.key != key);
                                     }
@@ -153,7 +153,7 @@ impl Workspace {
                 div().flex().child(
                     icon_text_button((prefix, 0usize), "plus", "Add command", ButtonKind::Ghost, p)
                         .px(px(10.))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_command_row(window, cx))),
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.add_command_row(window, cx))),
                 ),
             )
             .into_any_element()

@@ -177,7 +177,7 @@ impl Workspace {
             domain: self.form_input("None (local account)", &domain, window, cx),
             password: {
                 let field = cx.new(|cx| InputState::new(window, cx).masked(true));
-                let sub = cx.subscribe_in(&field, window, |this, _, event: &InputEvent, window, cx| {
+                let sub = cx.subscribe_entered(&field, window, |this, _, event: &InputEvent, window, cx| {
                     if let InputEvent::PressEnter { .. } = event {
                         this.submit_form(window, cx);
                     }
@@ -213,8 +213,8 @@ impl Workspace {
 
     /// Open a menu of the Sessions page below the button clicked, or close the one open.
     fn toggle_form_menu(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>, build: impl FnOnce(PopupMenu) -> PopupMenu + 'static) {
-        if std::mem::take(&mut self.form_menu_open_at_press) {
-            self.form_menu = Popup::default();
+        if std::mem::take(&mut self.w.form_menu_open_at_press) {
+            self.w.form_menu = Popup::default();
             cx.notify();
             return;
         }
@@ -225,7 +225,7 @@ impl Workspace {
             ClickEvent::Keyboard(_) => gpui::point(at.x, at.y + px(4.)),
             _ => gpui::point(at.x - px(12.), at.y + px(14.)),
         };
-        self.form_menu = Popup::open(position, |this: &mut Workspace| &mut this.form_menu, window, cx, move |menu, _, _| build(menu));
+        self.w.form_menu = Popup::open(position, Self::form_menu_of, window, cx, move |menu, _, _| build(menu));
         cx.notify();
     }
 
@@ -235,12 +235,12 @@ impl Workspace {
         let enabled = !missing.is_empty();
         let ws = cx.entity().downgrade();
         icon_text_button_enabled("hf-add-session", "plus", "Add session", ButtonKind::Secondary, enabled, p)
-            .aria_expanded(self.form_menu.is_open())
+            .aria_expanded(self.w.form_menu.is_open())
             .when(!enabled, |el| el.tooltip(|window, cx| Tooltip::new("Every kind of session is listed").build(window, cx)))
-            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
-                this.form_menu_open_at_press = this.form_menu.is_open();
+            .capture_any_mouse_down(cx.listener_in(|this, _: &gpui::MouseDownEvent, _, _| {
+                this.w.form_menu_open_at_press = this.w.form_menu.is_open();
             }))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                 if !enabled {
                     return;
                 }
@@ -320,10 +320,10 @@ impl Workspace {
             .tooltip(|window, cx| Tooltip::new("More actions").build(window, cx))
             .flex_shrink_0()
             .when(!picked, |el| el.opacity(0.).group_hover(row_group.clone(), |s| s.opacity(1.)).focus(|s| s.opacity(1.)))
-            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
-                this.form_menu_open_at_press = this.form_menu.is_open();
+            .capture_any_mouse_down(cx.listener_in(|this, _: &gpui::MouseDownEvent, _, _| {
+                this.w.form_menu_open_at_press = this.w.form_menu.is_open();
             }))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                 // The row is picked too, so the menu's choices are about what is in sight.
                 if let Some(form) = this.host_form() {
                     form.session = protocol;
@@ -342,6 +342,8 @@ impl Workspace {
                 });
                 cx.stop_propagation();
             }));
+        // On the picked row's fill, its content in the selection's colors.
+        let tp = if picked { p.highlighted() } else { p };
         let text_color = match (picked, on) {
             (true, _) => p.active_text,
             (false, true) => p.text,
@@ -359,10 +361,10 @@ impl Workspace {
                         .id(SharedString::from(format!("hf-session-default-mark-{id}")))
                         .flex_shrink_0()
                         .tooltip(|window, cx| Tooltip::new("Opens by default").build(window, cx))
-                        .child(icon_el("mouse-pointer-click", 12., p.text_muted)),
+                        .child(icon_el("mouse-pointer-click", 12., tp.text_muted)),
                 )
             })
-            .when(default && wide, |el| el.child(tag("Default", p.text_muted, p).flex_shrink_0()));
+            .when(default && wide, |el| el.child(tag("Default", tp.text_muted, tp).flex_shrink_0()));
         div()
             .id(row_group.clone())
             .group(row_group)
@@ -384,16 +386,16 @@ impl Workspace {
             .when(picked, |el| el.bg(p.active))
             .when(!picked, |el| el.hover(|s| s.bg(p.hover)))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                 if let Some(form) = this.host_form() {
                     form.session = protocol;
                 }
                 cx.notify();
             }))
-            .child(badge(protocol.icon(), if on { p.brand } else { p.text_faint }, if wide { 32. } else { 28. }))
+            .child(badge(protocol.icon(), if on { tp.brand } else { tp.text_faint }, if wide { 32. } else { 28. }))
             .child(
                 div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(name_row).when(wide, |el| {
-                    el.child(div().truncate().text_size(px(12.)).text_color(if problem { p.danger } else { p.text_muted }).child(line))
+                    el.child(div().truncate().text_size(px(12.)).text_color(if problem && !picked { p.danger } else { tp.text_muted }).child(line))
                 }),
             )
             .child(more)
@@ -406,7 +408,7 @@ impl Workspace {
         let on = form_on(form, protocol);
         let name = protocol.session_label();
         let id = format!("{protocol:?}");
-        let enabled = switch(format!("hf-session-on-{id}").into(), format!("{name} enabled"), on, p).on_click(cx.listener(
+        let enabled = switch(format!("hf-session-on-{id}").into(), format!("{name} enabled"), on, p).on_click(cx.listener_in(
             move |this, _: &ClickEvent, _, cx| {
                 this.change_form_sessions(cx, |form| {
                     set_form_on(form, protocol, !on);
@@ -507,7 +509,7 @@ impl Workspace {
         };
         let toggle = switch(format!("hf-session-default-{protocol:?}").into(), "Open by default", default, p)
             .when(only, |el| el.opacity(0.5).cursor_default())
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                 let next = if default { others.first().copied() } else { Some(protocol) };
                 if let Some(next) = next {
                     this.change_form_sessions(cx, |form| form.opens = next);
@@ -569,7 +571,7 @@ impl Workspace {
                 .when(i < last, |el| el.border_b_1().border_color(p.border))
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                     if let Some(form) = this.host_form() {
                         form.tab = tab;
                     }
@@ -629,7 +631,7 @@ impl Workspace {
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().child(crate::ui::widgets::password_input(&row.password, p)))
                     .when(row.saved.is_some() && !row.forget_saved, |el| {
-                        el.child(button(("hf-desktop-forget", index), "Forget", ButtonKind::Ghost, p).on_click(cx.listener(
+                        el.child(button(("hf-desktop-forget", index), "Forget", ButtonKind::Ghost, p).on_click(cx.listener_in(
                             move |this, _: &ClickEvent, _, cx| {
                                 this.update_desktop_row(index, |row| row.forget_saved = true);
                                 cx.notify();
@@ -649,7 +651,7 @@ impl Workspace {
             (_, false) => "Straight to the host's address.",
         };
         let through_ssh = switch(format!("hf-desktop-ssh-{index}").into(), "Through the host's SSH session", row.through_ssh, p).on_click(
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
+            cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                 this.update_desktop_row(index, |row| row.through_ssh = !row.through_ssh);
                 cx.notify();
             }),

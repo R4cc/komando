@@ -38,13 +38,13 @@ pub mod wsl;
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use gpui::{App, AppContext as _, Bounds, KeyBinding, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, KeyBinding};
 
 use crate::ui::terminal_view::{
     self, Copy, Find, Paste, ScrollPageDown, ScrollPageUp, SearchNewer, SearchOlder, SendBackTab, SendTab, SelectOutput,
 };
 use crate::ui::workspace::{
-    CloseSession, CopyOutputFile, CopyOutputText, LockVault, NewSession, NextSession, OpenSettings, PickerDown, PickerUp,
+    CloseSession, CopyOutputFile, CopyOutputText, LockVault, NewSession, NewWindow, NextSession, OpenSettings, PickerDown, PickerUp,
     PrevSession, QuickConnect, ToggleSftp, TogglePresentation, ToggleSidebar, Workspace,
     nav::{
         self, FocusSidebar, NavCollapse, NavDelete, NavDeleteHost, NavDown, NavEdit, NavEditHost, NavExpand, NavFirst, NavLast,
@@ -110,6 +110,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", PickerDown, Some("QuickConnect > Input")),
         KeyBinding::new("ctrl-shift-k", QuickConnect, None),
         KeyBinding::new("ctrl-shift-t", NewSession, None),
+        KeyBinding::new("ctrl-shift-n", NewWindow, None),
         KeyBinding::new("ctrl-shift-w", CloseSession, None),
         KeyBinding::new("ctrl-tab", NextSession, None),
         KeyBinding::new("ctrl-shift-tab", PrevSession, None),
@@ -180,24 +181,15 @@ pub fn run(options: Options) {
             export::clean_up();
             init(cx);
             perf::startup("app initialized");
-            // Read before the window opens: opening it waits for the GPU driver, which gpui
+            // Read before the window opens: its first frame waits for the GPU driver, which gpui
             // started loading on another thread, and this work fills that wait.
             let loaded = ui::workspace::Loaded::load(&options.data_dir);
-            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            // Where it was when Komando last closed, with Restore tabs on start; it reopens the
+            // other windows (see `Workspace::restore_tabs`), and more open from this one (see
+            // `Workspace::open_window`).
+            let bounds = loaded.first_window_bounds(&options.startup, cx);
             cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(720.), px(420.))),
-                    // Komando draws its own title bar (see `Workspace::render_title_bar`).
-                    titlebar: Some(gpui::TitlebarOptions {
-                        // Like Windows' own consoles, so the taskbar tells the windows apart.
-                        title: Some(if elevate::is_elevated() { "Administrator: Komando" } else { "Komando" }.into()),
-                        appears_transparent: true,
-                        traffic_light_position: ui::workspace::TRAFFIC_LIGHT_POSITION,
-                    }),
-                    app_id: Some("komando".into()),
-                    ..Default::default()
-                },
+                ui::workspace::window_options(bounds),
                 |window, cx| {
                     perf::startup("window created");
                     let workspace = cx.new(|cx| {

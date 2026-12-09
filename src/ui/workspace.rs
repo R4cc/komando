@@ -26,7 +26,6 @@ use crate::model::Protocol;
 use crate::ui::connect_route::RouteCard;
 use crate::ui::desktop_view::DesktopView;
 use crate::ui::file_browser::{self, BrowserEvent, FavoriteStore, FileBrowser, MenuExtras};
-use crate::ui::popup::item as menu_item;
 use crate::ui::terminal_view::{TerminalEvent, TerminalView};
 use crate::ui::transfers::{Activity, Transfers, TransfersChanged};
 use crate::ui::widgets::{
@@ -36,11 +35,12 @@ use crate::ui::widgets::{
 use crate::vault::{Credential, Secret, Vault};
 
 use controls::*;
+use windows::{EnterWindow, UpdateEntered, menu_item};
+pub(crate) use windows::window_options;
 
 mod appearance;
 mod command_history;
 mod controls;
-mod desktop_window;
 mod desktops;
 mod forms;
 mod forwards;
@@ -67,6 +67,7 @@ mod updates;
 mod vault;
 mod vault_page;
 mod window_frame;
+mod windows;
 pub use settings::SettingsSection;
 use desktops::desktop_protocol;
 use nav::NavTarget;
@@ -90,6 +91,7 @@ actions!(
         ToggleSftp,
         ToggleSidebar,
         TogglePresentation,
+        NewWindow,
         PickerUp,
         PickerDown
     ]
@@ -370,24 +372,23 @@ struct SessionParts {
     /// SSH: the Host's address as it connected (see `history::address_label`). Commands go
     /// into the history with it, even if the Host is edited while the Session is open.
     history_on: Option<String>,
-    /// A Remote Desktop dragged out into a window of its own: that window. Set together with
-    /// `Sessions::set_own_window`.
-    window: Option<gpui::AnyWindowHandle>,
+    /// The window its views are bound to (see `Workspace::bind_session`): the one that last
+    /// drew it, where its events are handled.
+    bound: Option<gpui::WindowId>,
     _subscription: Subscription,
     _browser_subscription: Option<Subscription>,
 }
 
 impl SessionParts {
-    /// A Session just opened: titled with its label, without a file browser or a window of
-    /// its own.
-    fn new(view: SessionView, label: &SharedString, subscription: Subscription) -> Self {
+    /// A Session just opened in `window`: titled with its label, without a file browser.
+    fn new(view: SessionView, label: &SharedString, subscription: Subscription, window: &Window) -> Self {
         Self {
             view,
             title: label.clone(),
             browser: None,
             waiting_for_size: false,
             history_on: None,
-            window: None,
+            bound: Some(window.window_handle().window_id()),
             _subscription: subscription,
             _browser_subscription: None,
         }
@@ -432,6 +433,8 @@ enum Overlay {
     UsageConsent(onboarding::UsageConsent),
     /// A Serial Port's settings, or one to open by name (see `serial_ports.rs`).
     SerialForm(Box<serial_ports::SerialForm>),
+    /// Change the Master Password, from Settings → Vault (see `vault_page.rs`).
+    MasterPassword(vault_page::MasterPasswordForm),
 }
 
 #[derive(Clone)]
@@ -463,7 +466,9 @@ enum ConfirmAction {
 enum Pending {
     /// Open a Host's terminal (`Protocol::Ssh`), its files (`Protocol::Sftp`) or its FTP
     /// Session (`Protocol::Ftp`).
-    Open { project_id: String, host_id: String, protocol: Protocol },
+    /// `shown`: the Session shown when it was asked for. While that one still is, the Host's
+    /// row stands selected (see `Workspace::waiting_to_open`).
+    Open { project_id: String, host_id: String, protocol: Protocol, shown: Option<usize> },
     /// Reconnect a dropped SSH Session that signs in with a saved Credential.
     Reconnect { session: usize },
     /// Connect a Remote Desktop Session whose password is in the Vault.
@@ -532,57 +537,15 @@ pub struct Workspace {
     highlights_read_only: Option<crate::model::Held>,
     /// Rules that could not be compiled, with the reason.
     highlight_skipped: Vec<(String, String)>,
-    page: Page,
     highlights_expanded: Option<String>,
     /// Updates from GitHub (sidebar footer and Settings → About).
     update: UpdateState,
-    /// The sidebar list (virtual: only rows in view are built) and the rows it was built for.
-    sidebar_list: ListState,
-    sidebar_rows: Vec<SidebarRow>,
-    /// The sidebar is near its narrowest: rows offer fewer buttons on hover.
-    sidebar_compact: bool,
-    /// The sidebar's width as last drawn, for what fits in its rows.
-    sidebar_width_px: f32,
-    /// Keyboard use of the sidebar (see `nav.rs`).
-    nav: nav::NavState,
-    /// Per-window navigation visibility; the title-bar toggle stays available when hidden.
-    sidebar_visible: bool,
-    sidebar_resizing: bool,
-    /// The hidden sidebar floated out over the Sessions (Expand sidebar on hover).
-    sidebar_peek: bool,
-    /// A pending open (`true`) or close of `sidebar_peek`, canceled by dropping it.
-    sidebar_peek_timer: Option<(bool, gpui::Task<()>)>,
-    /// The floated-out sidebar is sliding back; drawn until this finishes.
-    sidebar_peek_closing: Option<gpui::Task<()>>,
-    /// Follows the pointer outside the window while the sidebar is out.
-    sidebar_peek_watch: Option<gpui::Task<()>>,
     /// The highlight set whose delete button was clicked once and now asks for a second click.
     confirm_delete_set: settings::ConfirmTwice,
     blur_slider: Option<Entity<SliderState>>,
     font_slider: Option<Entity<SliderState>>,
     /// Settings → Appearance: the terminal's font size in Presentation mode.
     presentation_slider: Option<Entity<SliderState>>,
-    /// The menu behind the title bar's ☰ button.
-    main_menu: crate::ui::popup::Popup,
-    /// The menu of the + after the title bar's tabs.
-    tab_menu: crate::ui::popup::Popup,
-    /// The + menu was open when the button was pressed: the click only closes it.
-    tab_menu_open_at_press: bool,
-    /// The tabs that fit in the title bar, and the panel of all of them.
-    tab_strip: tab_strip::TabStrip,
-    /// A menu of the host form's Sessions page: Add session's, or a session's ⋯.
-    form_menu: crate::ui::popup::Popup,
-    /// That menu was open when its button was pressed: the click only closes it.
-    form_menu_open_at_press: bool,
-    /// The ☰ menu was open when the mouse went down on its button. The press itself closes
-    /// the menu (it is a click outside it), so the click that follows must not reopen it.
-    main_menu_open_at_press: bool,
-    /// The active Session's Port Forwards, out of the session strip.
-    forwards_menu: crate::ui::popup::Popup,
-    /// The Session whose forwards the menu shows.
-    forwards_menu_session: Option<usize>,
-    /// Presentation mode is on, with what to put back when it ends.
-    presentation: Option<main_menu::Presentation>,
     font_input: Option<Entity<InputState>>,
     /// The fonts installed, listed once the font field is first used.
     font_names: Option<Vec<String>>,
@@ -613,10 +576,9 @@ pub struct Workspace {
     /// A Vault file is on this PC (looked up when its state can change, not on every frame).
     /// With it locked, the sidebar shows the vault row.
     vault_exists: bool,
-    /// The master password popover, out of the sidebar's vault row.
-    unlock: Option<UnlockState>,
     /// What waits for the master password, in the order it was asked for.
-    pending: Vec<Pending>,
+    /// What waits for the Vault, with the window it was asked for in.
+    pending: Vec<(gpui::WindowId, Pending)>,
     sessions: sessions::Sessions<SessionParts>,
     /// The terminal tabs last written for Restore tabs on start; `None` while they aren't
     /// kept (switched off, before the saved ones are reopened, or a window opened by tooling).
@@ -624,20 +586,9 @@ pub struct Workspace {
     /// `tabs.toml` was left as it is at start (a newer Komando wrote it, or it couldn't be
     /// read nor kept aside): neither saved over nor removed this run.
     tabs_held: bool,
-    /// Where a sidebar item being dragged would land.
-    drop_target: Option<DropTarget>,
-    /// A Remote Desktop's sidebar row held outside the window, to open in its own.
-    tear_off: Option<desktop_window::TearOff>,
-    native_drag: Option<crate::platform::DragPreview>,
-    /// The terminal pane's size, as last laid out. A new Session's shell starts at this size
-    /// instead of a guess, so it isn't resized (and repainted) straight after it starts.
-    pane_size: Option<session::GridSize>,
-    overlay: Option<Overlay>,
-    toast: Option<(SharedString, Instant)>,
     last_activity: SystemTime,
     /// Last activity and policy written to the Windows-protected unlock file.
     remembered_unlock: Option<(SystemTime, u32)>,
-    focus: FocusHandle,
     /// Downloads and uploads from every Files Session (the sidebar's Transfers entry).
     transfers: Entity<Transfers>,
     favorites: Entity<FavoriteStore>,
@@ -645,15 +596,32 @@ pub struct Workspace {
     serial: serial_ports::SerialPorts,
     /// A `cd` for the next terminal connected for an item: "Terminal here" in its files.
     cd_on_open: Option<(ItemKey, String)>,
-    /// The divider between the two panes of a split is being dragged.
-    split_resizing: bool,
     /// The last key handed to a jump host row in a form (see `forms::jump_hosts::JumpRow`).
     next_jump_row: usize,
     /// Settings → Import: where an import from another SSH client is.
     import: import::ImportFlow,
+    /// The current window's own state (see `windows.rs`): the window an event, render or
+    /// callback came from, entered with `enter`.
+    w: windows::WindowState,
+    /// The other windows' states.
+    parked: Vec<windows::WindowState>,
+    /// The window last brought to the front, which later launches, tray clicks and
+    /// notification clicks bring forward.
+    last_active: Option<gpui::WindowId>,
+    /// The windows in the order they were last brought to the front, the frontmost last.
+    activation_order: Vec<gpui::WindowId>,
+    /// Komando is quitting: the windows it closes on the way out stay in the saved tabs.
+    quitting: bool,
+    /// This Komando was started for an administrator shell (Windows): no tray icon nor
+    /// activation by later launches.
+    #[cfg(windows)]
+    auxiliary: bool,
+    /// The window the tray icon and the notifications are on (Windows); another takes them
+    /// over when it closes.
+    #[cfg(windows)]
+    platform_window: gpui::WindowId,
     _subscriptions: Vec<Subscription>,
 }
-
 /// The master password popover. It opens when something needs the Vault (connecting with a
 /// saved password, saving one, importing a key) or from the sidebar's vault row, never at
 /// startup. It doesn't block the window: the terminal and sidebar stay usable while it's open.
@@ -674,7 +642,7 @@ struct UnlockState {
 
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        self.w.focus.clone()
     }
 }
 
@@ -701,6 +669,12 @@ pub struct Loaded {
     highlights_unreadable: Option<Unreadable>,
     /// The library file as it was read (see `Workspace::library_revision`).
     library_revision: Option<u64>,
+    /// The tabs and windows to reopen, read while Restore tabs on start is on.
+    tabs: Option<(crate::model::OpenTabs, Option<Unreadable>)>,
+    favorite_folders: crate::favorites::Favorites,
+    favorites_unreadable: Option<Unreadable>,
+    serial: serial_ports::SerialPorts,
+    serial_unreadable: Option<Unreadable>,
 }
 
 impl Loaded {
@@ -722,6 +696,9 @@ impl Loaded {
         crate::perf::startup("highlights loaded");
         let compiled_highlights = highlighting::compile_highlights(&highlights, &settings);
         crate::perf::startup("highlights compiled");
+        let tabs = settings.restore_tabs.then(|| crate::model::OpenTabs::load(data_dir));
+        let (favorite_folders, favorites_unreadable) = crate::favorites::Favorites::load(data_dir);
+        let (serial, serial_unreadable) = serial_ports::SerialPorts::load(data_dir);
         Self {
             settings,
             library,
@@ -731,7 +708,30 @@ impl Loaded {
             library_unreadable,
             highlights_unreadable,
             library_revision,
+            tabs,
+            favorite_folders,
+            favorites_unreadable,
+            serial,
+            serial_unreadable,
         }
+    }
+
+    /// Where the first window opens: where it was when Komando last closed, if Restore tabs
+    /// on start will reopen the tabs (see `Workspace::restore_tabs`).
+    pub fn first_window_bounds(&self, startup: &Startup, cx: &App) -> gpui::WindowBounds {
+        let restores = self.settings.restore_tabs && !startup.tooling();
+        // A file kept aside, or one a newer Komando wrote, isn't restored from.
+        let saved = self.tabs.as_ref().filter(|(_, unreadable)| unreadable.is_none());
+        let saved = saved.and_then(|(tabs, _)| tabs.windows.first());
+        windows::first_window_bounds(saved.filter(|_| restores), cx)
+    }
+}
+
+impl Startup {
+    /// Development tooling that opens Sessions or unlocks at start: it isn't interrupted by
+    /// the welcome tour, and its Sessions stand in for the tabs Restore tabs on start keeps.
+    fn tooling(&self) -> bool {
+        self.master_password.is_some() || !self.open.is_empty() || self.open_shell.is_some()
     }
 }
 
@@ -758,9 +758,12 @@ impl Workspace {
             library_unreadable,
             highlights_unreadable,
             library_revision,
+            tabs,
+            favorite_folders,
+            favorites_unreadable,
+            serial,
+            serial_unreadable,
         } = loaded;
-        let (favorite_folders, favorites_unreadable) = crate::favorites::Favorites::load(&data_dir);
-        let (serial, serial_unreadable) = serial_ports::SerialPorts::load(&data_dir);
         let transfers = cx.new(Transfers::new);
         let favorites = cx.new(|_| {
             let in_place = favorites_unreadable.as_ref().and_then(|u| u.in_place.clone());
@@ -777,16 +780,18 @@ impl Workspace {
             crate::platform::instance::WindowBinding::new(window, &data_dir)
                 .map_err(|error| log::error!("Could not register the running window: {error:#}")).ok()
         };
-        // A later launch brings this window forward instead of opening a second Komando.
+        // A later launch brings the window last in front forward instead of opening a second
+        // Komando.
         #[cfg(unix)]
         let activation = match crate::platform::instance::WindowBinding::listen(&data_dir) {
             Ok((binding, mut shown)) => {
-                cx.spawn_in(window, async move |_, cx| {
+                cx.spawn(async move |this, cx| {
                     use futures::StreamExt as _;
                     while shown.next().await.is_some() {
-                        let _ = cx.update(|window, cx| {
+                        let Ok(recent) = this.read_with(cx, |this, _| this.recent_window()) else { break };
+                        cx.update(|cx| {
                             cx.activate(true);
-                            window.activate_window();
+                            let _ = recent.update(cx, |_, window, _| window.activate_window());
                         });
                     }
                 })
@@ -816,33 +821,11 @@ impl Workspace {
             highlights,
             highlights_read_only: highlights_unreadable.as_ref().and_then(|u| u.in_place.clone()),
             highlight_skipped: vec![],
-            page: Page::Sessions,
             highlights_expanded: None,
             confirm_delete_set: settings::ConfirmTwice::default(),
-            sidebar_list: ListState::new(0, ListAlignment::Top, px(240.)),
-            sidebar_compact: false,
-            sidebar_width_px: SIDEBAR_WIDTH,
-            nav: nav::NavState::new(cx),
-            sidebar_rows: vec![],
-            sidebar_visible,
-            sidebar_resizing: false,
-            sidebar_peek: false,
-            sidebar_peek_timer: None,
-            sidebar_peek_closing: None,
-            sidebar_peek_watch: None,
             blur_slider: None,
             font_slider: None,
             presentation_slider: None,
-            main_menu: Default::default(),
-            tab_menu: Default::default(),
-            tab_strip: Default::default(),
-            form_menu: Default::default(),
-            form_menu_open_at_press: false,
-            tab_menu_open_at_press: false,
-            main_menu_open_at_press: false,
-            forwards_menu: Default::default(),
-            forwards_menu_session: None,
-            presentation: None,
             font_input: None,
             font_names: None,
             font_suggest: None,
@@ -857,36 +840,40 @@ impl Workspace {
             vault: None,
             vault_revealed: HashSet::new(),
             vault_exists: false,
-            unlock: None,
             pending: vec![],
             sessions: Default::default(),
             tab_memory: None,
             tabs_held: false,
-            drop_target: None,
-            tear_off: None,
-            native_drag: None,
-            pane_size: None,
-            overlay: None,
-            toast: None,
             last_activity: SystemTime::now(),
             remembered_unlock: None,
-            focus: cx.focus_handle(),
             update,
             transfers,
             favorites,
             serial,
             cd_on_open: None,
-            split_resizing: false,
             next_jump_row: 0,
             import: import::ImportFlow::default(),
+            w: windows::WindowState::new(window, sidebar_visible, cx),
+            parked: vec![],
+            last_active: Some(window.window_handle().window_id()),
+            activation_order: vec![window.window_handle().window_id()],
+            quitting: false,
+            #[cfg(windows)]
+            auxiliary,
+            #[cfg(windows)]
+            platform_window: window.window_handle().window_id(),
             _subscriptions: vec![transfers_sub, transfers_ticks],
         };
         crate::perf::startup("workspace built");
         this.apply_appearance(window, cx);
         crate::perf::startup("appearance applied");
         this.install_highlights(compiled_highlights, cx);
-        let sub = cx.observe_window_appearance(window, |this, window, cx| this.apply_appearance(window, cx));
-        this._subscriptions.push(sub);
+        // The first window, and what every window's events go through first.
+        this.sessions.set_current(window.window_handle().window_id());
+        this.w._subscriptions = this.window_subscriptions(window, cx);
+        this._subscriptions.push(Self::watch_keystrokes(cx));
+        this._subscriptions.push(Self::watch_window_closes(cx));
+        this._subscriptions.push(Self::watch_quit(cx));
         // An unexpired timed unlock can survive a restart on this Windows account.
         // Until-restart and one-use unlocks never restore a saved key.
         let minutes = this.settings.auto_lock_minutes;
@@ -906,15 +893,9 @@ impl Workspace {
             }
         }
         this.vault_exists = Vault::exists(&this.data_dir);
-        this.start_auto_lock(window, cx);
+        this.start_auto_lock(cx);
         this.start_notifications(window, cx);
         this.watch_close_to_tray(window, cx);
-        // Desktops in windows of their own close with Komando's.
-        let workspace = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            let _ = workspace.update(cx, |this, cx| this.close_own_windows(cx));
-            true
-        });
         // One toast holds them all, should several files be unreadable.
         let unreadable: Vec<String> = [library_unreadable, settings_unreadable, highlights_unreadable, favorites_unreadable, serial_unreadable]
             .into_iter()
@@ -937,18 +918,19 @@ impl Workspace {
         crate::perf::startup("workspace ready");
         // The welcome tour, on a fresh install. Development tooling that opens Sessions or
         // unlocks at start isn't interrupted by it.
-        let tooling = startup.master_password.is_some() || !startup.open.is_empty() || startup.open_shell.is_some();
+        let tooling = startup.tooling();
         match onboarding::should_offer(&this.settings, &this.library, this.vault_exists) {
-            Some(true) if !tooling => cx.defer_in(window, |this, window, cx| this.start_tour(window, cx)),
+            Some(true) if !tooling => cx.defer_entered(window, |this, window, cx| this.start_tour(window, cx)),
             None => {
                 this.tour_closed(cx);
             }
             _ => {}
         }
         if !startup.open.is_empty() || startup.open_shell.is_some() {
-            cx.defer_in(window, move |this, window, cx| this.run_startup(&startup, window, cx));
+            cx.defer_entered(window, move |this, window, cx| this.run_startup(&startup, window, cx));
         } else if this.settings.restore_tabs && !tooling {
-            cx.defer_in(window, |this, window, cx| this.restore_tabs(window, cx));
+            let tabs = tabs.unwrap_or_else(|| crate::model::OpenTabs::load(&this.data_dir));
+            cx.defer_entered(window, move |this, window, cx| this.restore_tabs(tabs, window, cx));
         }
         this
     }
@@ -1055,17 +1037,22 @@ fn sanitize(s: &str) -> String {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count("workspace render (frame)");
+        // Every window draws this Workspace: draw this one's state.
+        self.enter(window, cx);
+        self.w.bounds = window.bounds();
+        self.sync_claims(window, cx);
         self.remember_tabs();
         self.close_stale_forwards_menu(window, cx);
         self.close_stale_tab_panel(window, cx);
         if !self.modal_open(cx) {
-            self.nav.after_dialog.set(false);
+            self.w.nav.after_dialog.set(false);
         }
         let p = cx.global::<Appearance>().app;
         let root = div()
             .id("workspace")
             .key_context("Workspace")
-            .track_focus(&self.focus)
+            .track_focus(&self.w.focus)
+            .child(self.render_window_entry(cx))
             .size_full()
             .relative()
             .flex()
@@ -1073,7 +1060,7 @@ impl Render for Workspace {
             .font_family(p.font_family)
             .bg(p.background)
             .text_color(p.text)
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener_in(|this, event: &KeyDownEvent, window, cx| {
                 // A key pressed after the auto-lock time, before the timer noticed, doesn't
                 // keep the Vault open: it locks first.
                 if this.idle_past_auto_lock() {
@@ -1086,7 +1073,7 @@ impl Render for Workspace {
                 } else if event.keystroke.key == "escape" && this.transfers.read(cx).takes_escape(window, cx) {
                     this.transfers.update(cx, |transfers, cx| transfers.close_in(window, cx));
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && this.overlay.is_some() {
+                } else if event.keystroke.key == "escape" && this.w.overlay.is_some() {
                     this.cancel_overlay(window, cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && this.prompt_open(cx) {
@@ -1096,7 +1083,7 @@ impl Render for Workspace {
                         None => {}
                     }
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && matches!(this.page, Page::Settings(_)) {
+                } else if event.keystroke.key == "escape" && matches!(this.w.page, Page::Settings(_)) {
                     // A search is emptied first, as in a browser's settings.
                     if this.settings_search.has_text() {
                         this.clear_settings_search(window, cx);
@@ -1105,7 +1092,7 @@ impl Render for Workspace {
                     }
                     cx.stop_propagation();
                 } else if event.keystroke.key == "f"
-                    && matches!(this.page, Page::Settings(_))
+                    && matches!(this.w.page, Page::Settings(_))
                     && event.keystroke.modifiers.secondary(cx)
                     && !event.keystroke.modifiers.shift
                     && !event.keystroke.modifiers.alt
@@ -1115,9 +1102,9 @@ impl Render for Workspace {
                     cx.stop_propagation();
                 }
             }))
-            .on_action(cx.listener(|this, _: &QuickConnect, window, cx| this.open_picker(window, cx)))
+            .on_action(cx.listener_in(|this, _: &QuickConnect, window, cx| this.open_picker(window, cx)))
             // Another Session on the item you're in; without one, quick connect.
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
+            .on_action(cx.listener_in(|this, _: &NewSession, window, cx| {
                 if this.modal_open(cx) {
                     return;
                 }
@@ -1126,58 +1113,60 @@ impl Render for Workspace {
                     None => this.open_picker(window, cx),
                 }
             }))
-            .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
+            .on_action(cx.listener_in(|this, _: &CloseSession, window, cx| {
                 if let Some(id) = this.sessions.active().filter(|_| !this.modal_open(cx)) {
                     this.end_session(id, EndRequest::CloseByKey, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &NextSession, window, cx| {
+            .on_action(cx.listener_in(|this, _: &NextSession, window, cx| {
                 if !this.modal_open(cx) {
                     this.cycle(true, window, cx)
                 }
             }))
-            .on_action(cx.listener(|this, _: &PrevSession, window, cx| {
+            .on_action(cx.listener_in(|this, _: &PrevSession, window, cx| {
                 if !this.modal_open(cx) {
                     this.cycle(false, window, cx)
                 }
             }))
-            .on_action(cx.listener(|this, _: &CopyOutputText, _, cx| this.copy_output_text(cx)))
-            .on_action(cx.listener(|this, _: &CopyOutputFile, _, cx| this.copy_output_file(cx)))
-            .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock_vault(cx)))
-            .on_action(cx.listener(|this, _: &ToggleSftp, window, cx| {
+            .on_action(cx.listener_in(|this, _: &CopyOutputText, _, cx| this.copy_output_text(cx)))
+            .on_action(cx.listener_in(|this, _: &CopyOutputFile, _, cx| this.copy_output_file(cx)))
+            .on_action(cx.listener_in(|this, _: &LockVault, _, cx| this.lock_vault(cx)))
+            .on_action(cx.listener_in(|this, _: &ToggleSftp, window, cx| {
                 if !this.modal_open(cx) {
                     this.toggle_files(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
-            .on_action(cx.listener(|this, _: &TogglePresentation, window, cx| this.toggle_presentation(window, cx)))
-            .on_action(cx.listener(|this, _: &nav::FocusSidebar, window, cx| this.focus_sidebar(window, cx)))
+            .on_action(cx.listener_in(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
+            .on_action(cx.listener_in(|this, _: &TogglePresentation, window, cx| this.toggle_presentation(window, cx)))
+            .on_action(cx.listener_in(|this, _: &NewWindow, window, cx| this.new_window(window, cx)))
+            .on_action(cx.listener_in(|this, _: &nav::FocusSidebar, window, cx| this.focus_sidebar(window, cx)))
             // A sidebar item let go anywhere that takes no drop: nothing happens, and the
             // drop indicators go.
-            .on_drop(cx.listener(|this, _: &DraggedItem, _, cx| {
-                this.drop_target = None;
-                this.tear_off = None;
-                this.native_drag = None;
+            .on_drop(cx.listener_in(|this, _: &DraggedItem, _, cx| {
+                this.w.drop_target = None;
+                this.w.tear_off = None;
+                this.w.native_drag = None;
                 cx.notify();
             }))
-            .on_drop(cx.listener(|this, _: &DraggedProject, _, cx| {
-                this.drop_target = None;
+            .on_drop(cx.listener_in(|this, _: &DraggedProject, _, cx| {
+                this.w.drop_target = None;
                 cx.notify();
             }))
-            // A Remote Desktop's row dragged out of the window opens in a window of its own
-            // where it is let go.
-            .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<DraggedItem>, window, cx| {
-                let session = event.drag(cx).session;
-                if let Some(preview) = &this.native_drag {
+            // A tab, or a sidebar row with Sessions, dragged out of the window moves its
+            // Session to the Komando window it is let go over, or to a new one.
+            .on_drag_move(cx.listener_in(|this, event: &gpui::DragMoveEvent<DraggedItem>, window, cx| {
+                let dragged = event.drag(cx);
+                let session = dragged.session.or_else(|| this.sessions.item_session(&dragged.key));
+                if let Some(preview) = &this.w.native_drag {
                     preview.follow_cursor();
                 }
                 this.drag_outside(session, event.event.position, window, cx);
             }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &gpui::MouseUpEvent, window, cx| {
+            .on_mouse_up_out(MouseButton::Left, cx.listener_in(|this, _: &gpui::MouseUpEvent, window, cx| {
                 this.finish_tear_off(window, cx);
             }))
-            .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<SidebarDivider>, window, cx| {
-                if this.sidebar_resizing {
+            .on_drag_move(cx.listener_in(|this, event: &gpui::DragMoveEvent<SidebarDivider>, window, cx| {
+                if this.w.sidebar_resizing {
                     let preferred = f32::from(event.event.position.x - event.bounds.left()) - ISLAND_GAP * 1.5;
                     let width = sidebar_width(preferred, f32::from(window.bounds().size.width));
                     if !this.settings.sidebar_width.is_finite() || (this.settings.sidebar_width - width).abs() >= 1. {
@@ -1186,27 +1175,27 @@ impl Render for Workspace {
                     }
                 }
             }))
-            .on_drop(cx.listener(|this, _: &SidebarDivider, _, cx| this.finish_sidebar_resize(cx)))
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+            .on_drop(cx.listener_in(|this, _: &SidebarDivider, _, cx| this.finish_sidebar_resize(cx)))
+            .on_mouse_move(cx.listener_in(|this, event: &gpui::MouseMoveEvent, window, cx| {
                 this.sidebar_peek_pointer(f32::from(event.position.x), window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowAbout, window, cx| {
+            .on_action(cx.listener_in(|this, _: &ShowAbout, window, cx| {
                 if !this.modal_open(cx) {
                     this.open_settings(SettingsSection::About, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+            .on_action(cx.listener_in(|this, _: &OpenSettings, window, cx| {
                 if this.modal_open(cx) {
                     return;
                 }
-                if matches!(this.page, Page::Settings(_)) {
+                if matches!(this.w.page, Page::Settings(_)) {
                     this.close_settings(window, cx);
                 } else {
                     this.open_settings(SettingsSection::General, window, cx);
                 }
             }));
 
-        let toast = self.toast.as_ref().map(|(msg, _)| {
+        let toast = self.w.toast.as_ref().map(|(msg, _)| {
             div()
                 .id("toast")
                 // Read out when it appears, as the file browser's notices are.
@@ -1230,14 +1219,16 @@ impl Render for Workspace {
         // Full screen, from a desktop's toolbar: the desktop alone, edge to edge. Presentation
         // mode's full screen keeps the title bar, with its way out.
         if window.is_fullscreen()
-            && self.presentation.is_none()
+            && self.w.presentation.is_none()
             && let Some(SessionView::Desktop(view)) =
-                self.active_entry().filter(|e| !e.own_window() && matches!(self.page, Page::Sessions)).map(|e| e.ui.view.clone())
+                self.active_entry()
+                    .filter(|e| self.sessions.shown_elsewhere(e.id()).is_none() && matches!(self.w.page, Page::Sessions))
+                    .map(|e| e.ui.view.clone())
         {
             return root.bg(p.background).child(view).children(self.render_prompt_modal(p, cx)).children(toast).into_any_element();
         }
         let title_bar = self.render_title_bar(false, p, window, cx);
-        let page = match self.page {
+        let page = match self.w.page {
             Page::Settings(section) => self.render_settings(section, p, cx),
             Page::Sessions => crate::perf::time("sidebar + main", || div()
                 .flex_1()
@@ -1248,7 +1239,7 @@ impl Render for Workspace {
                 .px(px(ISLAND_GAP))
                 .pb(px(ISLAND_GAP))
                 .relative()
-                .when(self.sidebar_visible, |el| {
+                .when(self.w.sidebar_visible, |el| {
                     el.child(self.render_sidebar(p, window, cx)).child(self.render_sidebar_divider(p, cx))
                 })
                 .child(self.render_main(p, window, cx))
@@ -1258,9 +1249,9 @@ impl Render for Workspace {
         // Transfers: floats above the sidebar's footer, from any page.
         // Above the vault row too while the sidebar shows it (see `render_vault_row`): its
         // 34px, the 6px under it and the footer's 2px gap.
-        let vault_row = self.sidebar_visible
-            && !matches!(self.page, Page::Settings(_))
-            && (self.unlock.is_some() || (self.vault.is_none() && self.vault_exists));
+        let vault_row = self.w.sidebar_visible
+            && !matches!(self.w.page, Page::Settings(_))
+            && (self.w.unlock.is_some() || (self.vault.is_none() && self.vault_exists));
         let downloads = self.transfers.read(cx).is_open().then(|| {
             div()
                 .absolute()
@@ -1277,10 +1268,10 @@ impl Render for Workspace {
             .children(self.render_overlay(window.bounds().size, p, cx))
             .children(self.render_prompt_modal(p, cx))
             .children(self.render_tab_panel(p, window, cx))
-            .children(self.main_menu.render())
-            .children(self.tab_menu.render())
-            .children(self.forwards_menu.render())
-            .children(self.form_menu.render())
+            .children(self.w.main_menu.render())
+            .children(self.w.tab_menu.render())
+            .children(self.w.forwards_menu.render())
+            .children(self.w.form_menu.render())
             .children(toast)
             .children(frame)
             .into_any_element()

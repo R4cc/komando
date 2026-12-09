@@ -39,14 +39,14 @@ impl TerminalView {
     }
 
     /// The command rail: one short line per entered command along the left edge, inside the
-    /// terminal's padding so it takes no columns, and under them an arrow back to the bottom.
+    /// terminal's padding so it takes no columns, with arrows to the top and back to the bottom.
     /// The commands whose lines are in view are bright, the rest dim. Hidden until there is
     /// output to scroll back through. Returns the view row to light up, if any.
     pub(super) fn render_rail(&mut self, cx: &mut Context<Self>) -> (Option<gpui::AnyElement>, Option<i32>) {
         if !self.command_rail || self.marks.list().is_empty() {
             return (None, None);
         }
-        let (rows, offset, screen_rows) = {
+        let (rows, offset, screen_rows, history) = {
             let term = self.term.lock();
             if term.mode().contains(TermMode::ALT_SCREEN) {
                 return (None, None);
@@ -56,7 +56,8 @@ impl TerminalView {
                 self.hovered_mark = None;
                 return (None, None);
             }
-            (self.marks.rows(&term), grid.display_offset() as i32, grid.screen_lines() as i32)
+            let (offset, screen, history) = (grid.display_offset(), grid.screen_lines(), grid.history_size());
+            (self.marks.rows(&term), offset as i32, screen as i32, history as i32)
         };
         if rows.is_empty() {
             return (None, None);
@@ -92,6 +93,15 @@ impl TerminalView {
         let bottom = top + screen_rows - 1;
         let in_view = |i: usize| rows[i].1.0 <= bottom && rows.get(i + 1).is_none_or(|(_, next)| next.0 > top);
 
+        // Always there, so the ticks never move; at that end already, faint and doing nothing.
+        // Up to the top of what is shown: never into output a clear hid, which it offers to
+        // restore there, as scrolling up does.
+        let to_top = self.rail_end("rail-to-top", "Scroll to top", "chevron-up", offset < history, fg, cx, |this| {
+            this.scroll_view(Scroll::Top)
+        });
+        let to_bottom = self.rail_end("rail-to-bottom", "Scroll to bottom", "chevron-down", offset != 0, fg, cx, |this| {
+            this.scroll_to_bottom()
+        });
         let ticks = rows[start..end].iter().enumerate().map(|(i, (id, _))| {
             let id = *id;
             let is_in_view = in_view(start + i);
@@ -179,42 +189,6 @@ impl TerminalView {
                 )
                 .children(card)
         });
-        // Always there, so the ticks never move; at the bottom already it is faint and does nothing.
-        let can_go_down = offset != 0;
-        let to_bottom = div()
-            .id("rail-to-bottom")
-            .group("rail-to-bottom")
-            .role(gpui::Role::Button)
-            .aria_label("Scroll to bottom")
-            .mt(px(4.))
-            .w(px(PADDING_X))
-            .h(px(18.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(can_go_down, |el| {
-                el.cursor_pointer().tooltip(|window, cx| Tooltip::new("Scroll to bottom").build(window, cx))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    if !can_go_down {
-                        return;
-                    }
-                    window.focus(&this.focus, cx);
-                    this.scroll_to_bottom();
-                    cx.notify();
-                }),
-            )
-            .child(
-                svg()
-                    .path("icons/arrow-down-to-line.svg")
-                    .size(px(11.))
-                    .flex_shrink_0()
-                    .text_color(with_alpha(if can_go_down { 0.55 } else { 0.15 }))
-                    .when(can_go_down, |el| el.group_hover("rail-to-bottom", move |s| s.text_color(with_alpha(1.0)))),
-            );
         let rail = div()
             .absolute()
             .left_0()
@@ -224,10 +198,52 @@ impl TerminalView {
             .flex()
             .flex_col()
             .justify_center()
+            .child(to_top.mb(px(4.)))
             .children(ticks)
-            .child(to_bottom)
+            .child(to_bottom.mt(px(4.)))
             .into_any_element();
         (Some(rail), flash_row)
+    }
+
+    /// An arrow at one end of the command rail, named `label`, drawn in `fg` and running `go`
+    /// when `enabled`.
+    #[allow(clippy::too_many_arguments)]
+    fn rail_end(
+        &self, id: &'static str, label: &'static str, icon: &str, enabled: bool, fg: Hsla, cx: &mut Context<Self>,
+        go: impl Fn(&mut Self) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let with_alpha = move |a: f32| Hsla { a, ..fg };
+        div()
+            .id(id)
+            .group(id)
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .w(px(PADDING_X))
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(enabled, |el| el.cursor_pointer().tooltip(move |window, cx| Tooltip::new(label).build(window, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if !enabled {
+                        return;
+                    }
+                    window.focus(&this.focus, cx);
+                    go(this);
+                    cx.notify();
+                }),
+            )
+            .when_some(crate::icons::find_symbol(icon), |el, chevron| el.child(
+                svg()
+                    .data(chevron.svg)
+                    .size(px(12.))
+                    .flex_shrink_0()
+                    .text_color(with_alpha(if enabled { 0.55 } else { 0.15 }))
+                    .when(enabled, |el| el.group_hover(id, move |s| s.text_color(with_alpha(1.0)))),
+            ))
     }
 
     /// Whether a question is open: a connection's user name, password or host key, or a paste

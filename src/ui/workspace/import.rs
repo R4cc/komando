@@ -131,7 +131,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update(cx, |this, cx| match from {
+            let _ = this.update_entered(cx, |this, _, cx| match from {
                 Source::ProjectFile => this.load_project_file(path, cx),
                 Source::MobaXterm | Source::OpenSsh => this.load_client(from, path, cx),
                 Source::Tabby => match tabby::config_in(&path) {
@@ -299,19 +299,19 @@ impl Workspace {
         let buttons = if review {
             vec![
                 button("import-back", "Back", ButtonKind::Ghost, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_step(false, cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.import_step(false, cx)))
                     .into_any_element(),
                 button("import-run", format!("Import {}", hosts_label(picked)), ButtonKind::Primary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.run_import(cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.run_import(cx)))
                     .into_any_element(),
             ]
         } else {
             vec![
                 button("import-cancel", "Cancel", ButtonKind::Ghost, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_import(cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.cancel_import(cx)))
                     .into_any_element(),
                 crate::ui::widgets::button_enabled("import-next", format!("Review {}", hosts_label(picked)), ButtonKind::Primary, picked > 0, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_step(true, cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.import_step(true, cx)))
                     .into_any_element(),
             ]
         };
@@ -332,7 +332,7 @@ impl Workspace {
         let import = |id: &'static str, from: Source, find_config: fn() -> Option<PathBuf>| {
             button(id, "Import", ButtonKind::Secondary, p)
                 .aria_label(format!("Import from {}", from.name()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.start_client_import(from, find_config, cx)))
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.start_client_import(from, find_config, cx)))
                 .into_any_element()
         };
         let clients = vec![
@@ -364,7 +364,7 @@ impl Workspace {
             format!("A .{} file made with \"Share project…\".", share::EXTENSION),
             button("import-project", "Choose file…", ButtonKind::Secondary, p)
                 .aria_label("Choose a project file")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.choose_import_file(Source::ProjectFile, window, cx)))
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.choose_import_file(Source::ProjectFile, window, cx)))
                 .into_any_element(),
             p,
         );
@@ -413,7 +413,7 @@ impl Workspace {
             vec![body_text(body, p)],
             vec![
                 button("import-choose", choose, ButtonKind::Secondary, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.choose_import_file(from, window, cx)))
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.choose_import_file(from, window, cx)))
                     .into_any_element(),
                 dismiss_button(p, cx),
             ],
@@ -435,7 +435,7 @@ impl Workspace {
             vec![body_text(error.to_string(), p), file_line(path, p)],
             vec![
                 button("import-choose", "Choose another file…", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.choose_import_file(from, window, cx)))
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.choose_import_file(from, window, cx)))
                     .into_any_element(),
                 dismiss_button(p, cx),
             ],
@@ -492,10 +492,10 @@ impl Workspace {
             ],
             vec![
                 button("import-retry", "Try again", ButtonKind::Primary, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.load_client(Source::Tabby, retry.clone(), cx)))
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.load_client(Source::Tabby, retry.clone(), cx)))
                     .into_any_element(),
                 button("import-choose", "Choose another file…", ButtonKind::Ghost, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.choose_import_file(Source::Tabby, window, cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.choose_import_file(Source::Tabby, window, cx)))
                     .into_any_element(),
                 dismiss_button(p, cx),
             ],
@@ -514,7 +514,7 @@ impl Workspace {
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(p.text_muted).child(selection.source.display().to_string()))
             .child(
                 button("import-other", "Choose another file…", ButtonKind::Ghost, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.choose_import_file(from, window, cx))),
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.choose_import_file(from, window, cx))),
             )
             .into_any_element()
     }
@@ -537,11 +537,11 @@ impl Workspace {
             )
             .child(
                 button("import-all", "Pick all", ButtonKind::Ghost, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_all_import(true, cx))),
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.pick_all_import(true, cx))),
             )
             .child(
                 button("import-none", "Pick none", ButtonKind::Ghost, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_all_import(false, cx))),
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.pick_all_import(false, cx))),
             );
 
         let mut list = div().flex().flex_col().rounded(p.corner(12.)).border_1().border_color(p.border).bg(p.surface);
@@ -576,9 +576,9 @@ impl Workspace {
                 .rounded(p.corner(8.))
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_import_open(g, cx)))
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.toggle_import_open(g, cx)))
                 .child(
-                    checkbox(("import-group-check", g), &found.name, selection.group_state(g), p).on_click(cx.listener(
+                    checkbox(("import-group-check", g), &found.name, selection.group_state(g), p).on_click(cx.listener_in(
                         move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.toggle_import_group(g, cx);
@@ -659,7 +659,7 @@ impl Workspace {
             .rounded(p.corner(8.))
             .cursor_pointer()
             .hover(|s| s.bg(p.hover))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_import_host(g, h, cx)))
+            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.toggle_import_host(g, h, cx)))
             .child(checkbox(
                 SharedString::from(format!("import-host-check-{g}-{h}")),
                 &host.name,
@@ -851,10 +851,10 @@ impl Workspace {
                     .gap(px(8.))
                     .child(
                         button("import-again", "Import more", ButtonKind::Ghost, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_import(cx))),
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.cancel_import(cx))),
                     )
                     .child(
-                        button("import-close", "Back to sessions", ButtonKind::Primary, p).on_click(cx.listener(
+                        button("import-close", "Back to sessions", ButtonKind::Primary, p).on_click(cx.listener_in(
                             |this, _: &ClickEvent, window, cx| {
                                 this.import = ImportFlow::Start;
                                 this.close_settings(window, cx);
@@ -1021,7 +1021,7 @@ fn body_text(text: String, p: AppPalette) -> AnyElement {
 /// Closes a problem card and goes back to the list of sources.
 fn dismiss_button(p: AppPalette, cx: &mut Context<Workspace>) -> AnyElement {
     button("import-dismiss", "Dismiss", ButtonKind::Ghost, p)
-        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_import(cx)))
+        .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.cancel_import(cx)))
         .into_any_element()
 }
 

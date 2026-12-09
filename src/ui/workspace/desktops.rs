@@ -1,10 +1,11 @@
 //! Remote Desktop Sessions: opening a Host's RDP or VNC desktop, connecting it (straight or
 //! through the Host's SSH Session), and the title bar's actions on a desktop.
 
-use gpui::{AnyElement, ClickEvent, Context, Window, prelude::*};
+use gpui::{AnyElement, ClickEvent, Context, Entity, Subscription, Window, prelude::*};
 use zeroize::Zeroizing;
 
 use super::sessions::EndRequest;
+use super::windows::EnterWindow;
 use super::{ItemKey, Pending, SessionEntry, SessionKind, SessionParts, SessionView, Workspace, strip_action_untipped};
 use crate::desktop::{self, Route, Target};
 use crate::model::Protocol;
@@ -57,44 +58,54 @@ impl Workspace {
         let (project, host) = (project_id.to_string(), host_id.to_string());
         let id = self.sessions.add(item.clone(), kind, &name, |id, label| {
             let view = cx.new(|cx| DesktopView::new(protocol, name.clone().into(), target.into(), window, cx));
-            let sub = cx.subscribe_in(&view, window, move |this, view, event: &DesktopViewEvent, window, cx| match event {
-                DesktopViewEvent::Changed => {
-                    let status = view.read(cx).status.clone();
-                    this.sessions.set_status(id, status);
-                    cx.notify();
-                }
-                DesktopViewEvent::Remember { user, password } => {
-                    this.remember_desktop_password(&host, protocol, user.clone(), password.clone(), window, cx)
-                }
-                DesktopViewEvent::Reconnect => this.connect_desktop(id, window, cx),
-                DesktopViewEvent::EditHost => this.open_edit_host(project.clone(), host.clone(), window, cx),
-                DesktopViewEvent::OpenSsh => this.show_terminal_of(&project, &host, window, cx),
-                DesktopViewEvent::ToggleWindow => {
-                    // Finish the emitting view's update before moving it or closing its window.
-                    let ws = cx.entity().downgrade();
-                    window.defer(cx, move |window, cx| {
-                        let _ = ws.update(cx, |this, cx| {
-                            if this.sessions.get(id).is_some_and(|s| s.own_window()) {
-                                this.close_own_window(id, cx);
-                            } else {
-                                this.detach_desktop(id, None, window, cx);
-                            }
-                        });
-                    });
-                }
-                DesktopViewEvent::Options { reconnect } => {
-                    let options = view.read(cx).options;
-                    this.save_viewer_options(&host, protocol, options, cx);
-                    let live = this.sessions.get(id).is_some_and(|s| s.is_live());
-                    if *reconnect && live {
-                        this.connect_desktop(id, window, cx);
-                    }
-                }
-            });
-            SessionParts::new(SessionView::Desktop(view), label, sub)
+            let sub = Self::subscribe_desktop(id, &view, project.clone(), host.clone(), protocol, window, cx);
+            SessionParts::new(SessionView::Desktop(view), label, sub, window)
         });
         self.activate(id, window, cx);
         id
+    }
+
+    /// The Workspace's subscription to a desktop's view, in the window it is shown in.
+    pub(super) fn subscribe_desktop(
+        id: usize,
+        view: &Entity<DesktopView>,
+        project: String,
+        host: String,
+        protocol: Protocol,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_entered(view, window, move |this, view, event: &DesktopViewEvent, window, cx| match event {
+            DesktopViewEvent::Changed => {
+                let status = view.read(cx).status.clone();
+                this.sessions.set_status(id, status);
+                cx.notify();
+            }
+            DesktopViewEvent::Remember { user, password } => {
+                this.remember_desktop_password(&host, protocol, user.clone(), password.clone(), window, cx)
+            }
+            DesktopViewEvent::Reconnect => this.connect_desktop(id, window, cx),
+            DesktopViewEvent::EditHost => this.open_edit_host(project.clone(), host.clone(), window, cx),
+            DesktopViewEvent::OpenSsh => this.show_terminal_of(&project, &host, window, cx),
+            DesktopViewEvent::MoveToNewWindow => {
+                // Finish the emitting view's update before moving it to another window.
+                let ws = cx.entity().downgrade();
+                window.defer(cx, move |window, cx| {
+                    let _ = ws.update(cx, |this, cx| {
+                        this.enter(window, cx);
+                        this.move_to_new_window(id, None, window, cx);
+                    });
+                });
+            }
+            DesktopViewEvent::Options { reconnect } => {
+                let options = view.read(cx).options;
+                this.save_viewer_options(&host, protocol, options, cx);
+                let live = this.sessions.get(id).is_some_and(|s| s.is_live());
+                if *reconnect && live {
+                    this.connect_desktop(id, window, cx);
+                }
+            }
+        })
     }
 
     /// "10.0.4.21:3389", or "port 5900 through SSH".
@@ -143,9 +154,11 @@ impl Workspace {
         };
         if use_vault && remote.credential.is_some() && self.vault.is_none() {
             // Clicked again while the prompt is up: connect once, not twice.
-            if !self.pending.iter().any(|job| matches!(job, Pending::Desktop { session } if *session == id)) {
-                self.pending.push(Pending::Desktop { session: id });
+            if !self.pending.iter().any(|(_, job)| matches!(job, Pending::Desktop { session } if *session == id)) {
+                self.pending.push((self.w.id, Pending::Desktop { session: id }));
             }
+            // Not "Connecting…": nothing connects until the vault is unlocked or skipped.
+            view.update(cx, |v, cx| v.wait_for_vault(cx));
             // Opening the desktop says why, so the popover doesn't.
             self.show_unlock("", window, cx);
             return;
@@ -284,7 +297,7 @@ impl Workspace {
         }
         let name = self.library.host(host_id).map(|h| h.name.clone()).unwrap_or_default();
         let endpoint = self.desktop_endpoint(host_id, protocol);
-        self.pending.push(Pending::SaveDesktop { host_id: host_id.to_string(), protocol, user, password, endpoint });
+        self.pending.push((self.w.id, Pending::SaveDesktop { host_id: host_id.to_string(), protocol, user, password, endpoint }));
         self.show_unlock(format!("To remember the password for {name}'s remote desktop, Komando saves it in your vault."), window, cx);
     }
 
@@ -362,7 +375,7 @@ impl Workspace {
         let disconnect = match live {
             true => strip_action_untipped("desktop-disconnect", "unplug", "Disconnect", false, p)
                 .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Disconnect").build(window, cx))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx)))
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx)))
                 .into_any_element(),
             false => gpui::div().flex_shrink_0().size(gpui::px(26.)).into_any_element(),
         };
@@ -370,7 +383,7 @@ impl Workspace {
         let reconnect = strip_action_untipped("desktop-reconnect", "refresh-cw", "Reconnect", false, p)
             .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(if failed { "Try again" } else { "Reconnect" }).build(window, cx))
             .when(!live, |el| el.bg(p.hover))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.connect_desktop(id, window, cx)))
+            .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.connect_desktop(id, window, cx)))
             .into_any_element();
         vec![disconnect, reconnect]
     }

@@ -47,7 +47,7 @@ impl Workspace {
     /// The width of the terminal area, where the Sessions are shown.
     pub(super) fn terminal_area_width(&self, window: &Window) -> f32 {
         let window_width = f32::from(window.bounds().size.width);
-        window_width - ISLAND_GAP * 2. - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. }
+        window_width - ISLAND_GAP * 2. - if self.w.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. }
     }
 
     /// Whether a shown split's rows of tabs sit in the title bar, each over its pane, rather than
@@ -104,7 +104,7 @@ impl Workspace {
             // The other pane's row is quieter: the focused pane's is the one Ctrl+Tab and the
             // shortcuts act on. Opacity alone, so nothing moves as the focus goes from one to the
             // other.
-            .when(!focused, |el| el.opacity(0.6))
+            .when(!focused, |el| el.opacity(0.75))
             .children(owner)
             .children(strip)
             .into_any_element()
@@ -116,9 +116,9 @@ impl Workspace {
     fn render_split_title_rows(&self, split: Split, end: gpui::Div, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // Where this part of the title bar starts in the window, as last drawn; before that, where
         // it is beside the sidebar.
-        let fallback = if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP * 2. } else { ISLAND_GAP };
-        let start = self.tab_strip.title_x.get().unwrap_or(fallback);
-        let area_x = ISLAND_GAP + if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
+        let fallback = if self.w.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP * 2. } else { ISLAND_GAP };
+        let start = self.w.tab_strip.title_x.get().unwrap_or(fallback);
+        let area_x = ISLAND_GAP + if self.w.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
         let panes = self.terminal_area_width(window) - ISLAND_GAP;
         let left_width = panes * self.sessions.split_ratio();
         let right_width = panes - left_width;
@@ -127,7 +127,7 @@ impl Workspace {
         let left_x = area_x - start;
         let right_x = left_x + left_width + ISLAND_GAP;
         let measure = {
-            let x = self.tab_strip.title_x.clone();
+            let x = self.w.tab_strip.title_x.clone();
             let view = cx.entity_id();
             move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, _: &mut gpui::App| {
                 let now = f32::from(bounds.origin.x);
@@ -165,7 +165,7 @@ impl Workspace {
                     .child(self.render_pane_row(split.right, Side::Right, right_width, p, cx))
                     .child(
                         strip_action("close-split", "columns-2", "Close split view", false, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_split(window, cx))),
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_split(window, cx))),
                     )
                     .child(end),
             )
@@ -202,7 +202,7 @@ impl Workspace {
                     .justify_end()
                     .child(
                         strip_action("close-split", "columns-2", "Close split view", false, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_split(window, cx))),
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_split(window, cx))),
                     )
                     .child(end())
                     .into_any_element(),
@@ -211,7 +211,7 @@ impl Workspace {
         let id = self.sessions.active()?;
         // A narrow window keeps each tab to its icon (and number), as do tabs whose labels
         // don't all fit (see `render_tab_row`).
-        let narrow = f32::from(window.bounds().size.width) - if self.sidebar_visible { self.sidebar_width(window) } else { 0. } < 760.;
+        let narrow = f32::from(window.bounds().size.width) - if self.w.sidebar_visible { self.sidebar_width(window) } else { 0. } < 760.;
         let strip = self.render_session_strip(id, StripAt::Title, narrow, p, cx)?;
         Some(div().id("session-strip").min_w_0().flex_1().h_full().flex().items_center().child(strip).child(end()).into_any_element())
     }
@@ -311,7 +311,7 @@ impl Workspace {
                         .text_color(p.text_muted)
                         .hover(|s| s.bg(p.hover).text_color(p.text))
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                             let item = this.serial_item(&key);
                             this.open_serial_settings(item, super::serial_ports::SerialFocus::None, window, cx)
                         }))
@@ -357,7 +357,7 @@ impl Workspace {
                     el.child(match live {
                         true => strip_action_untipped("session-disconnect", "unplug", "Disconnect", false, p)
                             .tooltip(|window, cx| Tooltip::new("Disconnect, keeping the output").build(window, cx))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx)))
+                            .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.end_session(id, EndRequest::Disconnect, window, cx)))
                             .into_any_element(),
                         false => div().flex_shrink_0().size(px(26.)).into_any_element(),
                     })
@@ -368,7 +368,7 @@ impl Workspace {
                         strip_action_untipped("session-reconnect", "refresh-cw", "Reconnect", false, p)
                             .tooltip(move |window, cx| Tooltip::new(if failed { "Try again" } else { "Reconnect" }).build(window, cx))
                             .when(!live, |el| el.bg(p.hover))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.reconnect(id, window, cx))),
+                            .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.reconnect(id, window, cx))),
                     )
                 })
                 // In the same place as a terminal's disconnect and reconnect.
@@ -391,7 +391,8 @@ impl Workspace {
         let active = id.is_some() && id == self.sessions.active();
         let beside = !active && id.is_some_and(|id| self.sessions.shown_split().is_some_and(|split| split.contains(id)));
         let live = session.is_some_and(|s| s.is_live());
-        let own_window = session.is_some_and(|s| s.own_window());
+        // Drawn in another window: this one shows a placeholder for it.
+        let elsewhere = id.is_some_and(|id| self.sessions.shown_elsewhere(id).is_some());
         let label = self.sessions.tab_label(item, tab);
         let sidebar_item = self.item_for_key(item);
         let icon: String = match (&sidebar_item, item) {
@@ -406,13 +407,14 @@ impl Workspace {
         // changes the tab's width, so the tabs beside it stay put.
         let mark: Option<Hsla> = session.and_then(|s| self.tab_mark(s, p)).map(|(color, _)| color);
         let panel_focus = match place {
-            TabPlace::Panel(n) => self.tab_strip.panel_tab_focus(n),
+            TabPlace::Panel(n) => self.w.tab_strip.panel_tab_focus(n),
             TabPlace::Strip { .. } => None,
         };
         let in_panel = matches!(place, TabPlace::Panel(_));
         // Behind the mark's ring: what the tab sits on.
         let backdrop = if in_panel { p.surface } else { p.canvas };
-        // Not opened yet: there, but fainter than one that is closed or dropped.
+        // Not opened yet: there, but fainter than one that is closed or dropped, as faint as
+        // still reads.
         let text_color = if active {
             p.active_text
         } else if live {
@@ -420,13 +422,16 @@ impl Workspace {
         } else if session.is_some() {
             p.text_faint
         } else {
-            p.text_faint.opacity(0.6)
+            crate::theme::faded(p.text_faint, backdrop, 4.5)
         };
         let icon_color = match &sidebar_item {
             Some(shell @ SidebarItem::Shell { .. }) => shell.icon_color(&icon, color, p),
-            _ if active => color,
+            // The project's color where it shows on the selection's fill, else as near as does.
+            _ if active => crate::theme::legible(color, p.active, 3.),
             _ => text_color,
         };
+        // What sits on the selected tab's fill is drawn in the selection's colors.
+        let tp = if active { p.highlighted() } else { p };
         // × on another Session, and on a main one while it is connected.
         let close = match (main, live) {
             (false, _) => Some((EndRequest::Close, "Close")),
@@ -438,8 +443,8 @@ impl Workspace {
         let dragged = sidebar_item.as_ref().zip(id).map(|(sidebar_item, id)| self.dragged(sidebar_item, Some(id), color));
         let click_item = item.clone();
         let tab_id = SharedString::from(format!("tab-{item:?}-{protocol:?}-{}", id.unwrap_or(0)));
-        let tooltip: SharedString = match (session, own_window) {
-            (_, true) => format!("{label}: in its own window").into(),
+        let tooltip: SharedString = match (session, elsewhere) {
+            (_, true) => format!("{label}: shown in another window").into(),
             (None, _) => format!("Open {label}").into(),
             (Some(s), _) => match s.status() {
                 Status::Disconnected(reason) if !reason.is_empty() && reason != crate::session::CLOSED_BY_USER => {
@@ -487,7 +492,7 @@ impl Workspace {
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             // Its hitbox hides the title bar's drag area: see `strip_action`.
             .occlude()
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                 let another = event.modifiers().control && !protocol.is_desktop();
                 // Choosing a tab in the panel closes it; closing one there keeps it open.
                 if in_panel {
@@ -497,7 +502,7 @@ impl Workspace {
                 this.click_tab(&click_item, protocol, id, another, window, cx);
             }))
             .when_some(close.filter(|_| quick_close.on_middle_click()).zip(id), |el, ((request, _), id)| {
-                el.on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                el.on_aux_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                     if event.is_middle_click() {
                         cx.stop_propagation();
                         this.end_session(id, request, window, cx);
@@ -520,7 +525,7 @@ impl Workspace {
                                 .rounded_full()
                                 .border_1()
                                 .border_color(if active { p.active } else { backdrop })
-                                .bg(color),
+                                .bg(if active { crate::theme::legible(color, p.active, 3.) } else { color }),
                         )
                     }),
             )
@@ -530,18 +535,17 @@ impl Workspace {
                 (true, Some(number)) => el.child(div().text_size(px(11.)).child(number.to_string())),
                 (true, None) => el,
             })
-            .when(own_window, |el| el.child(icon_el("app-window", 12., p.text_faint)))
             // The ×'s room is always there once it is opened, empty when there's nothing to
             // close, so a tab keeps its width as its Session connects and disconnects.
             .when(session.is_some(), |el| el.child(match close.zip(id) {
                 Some(((request, tip), id)) => {
                     let tip: SharedString = tip.into();
                     // The sidebar row's ×, so the two look and act alike.
-                    crate::ui::widgets::close_button(SharedString::from(format!("tab-close-{id}")), 20., p)
+                    crate::ui::widgets::close_button(SharedString::from(format!("tab-close-{id}")), 20., tp)
                         .aria_label(tip.clone())
                         .flex_shrink_0()
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.end_session(id, request, window, cx);
                         }))
@@ -572,20 +576,14 @@ impl Workspace {
         }
     }
 
-    /// A click on a tab: show its Session (raising a desktop in its own window, reconnecting
-    /// one that dropped), or open it. `another`: one more of its kind.
+    /// A click on a tab: show its Session (reconnecting one that dropped), or open it.
+    /// `another`: one more of its kind.
     fn click_tab(&mut self, item: &ItemKey, protocol: Protocol, session: Option<usize>, another: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open(cx) {
             return;
         }
         match (item, session) {
-            (_, Some(id)) if !another => {
-                if self.sessions.get(id).is_some_and(|s| s.own_window()) {
-                    self.activate(id, window, cx)
-                } else {
-                    self.show_session(id, window, cx)
-                }
-            }
+            (_, Some(id)) if !another => self.show_session(id, window, cx),
             (ItemKey::Host { project, host }, _) => self.open_kind(&project.clone(), &host.clone(), protocol, another, window, cx),
             (ItemKey::Shell { .. } | ItemKey::Serial { .. }, _) => {
                 if let Some(shell) = self.item_for_key(item) {
@@ -598,20 +596,20 @@ impl Workspace {
     /// The + after the tabs: a menu of the kinds of Session a Host offers (a Local Shell's opens
     /// another at once).
     fn render_new_tab_button(&self, item: &ItemKey, at: StripAt, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let menu_open = self.tab_menu.is_open();
+        let menu_open = self.w.tab_menu.is_open();
         let item = item.clone();
         let tip = if matches!(item, ItemKey::Host { .. }) { "New session" } else { "New session (Ctrl+Shift+T)" };
         strip_action_untipped("tab-new", "plus", "New session", false, p)
             .size(px(26.))
             .when(!menu_open, |el| el.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)))
             .aria_expanded(menu_open)
-            .when(menu_open, |el| el.bg(p.active))
-            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
-                this.tab_menu_open_at_press = this.tab_menu.is_open();
+            .when(menu_open, |el| el.bg(p.open_fill()))
+            .capture_any_mouse_down(cx.listener_in(|this, _: &gpui::MouseDownEvent, _, _| {
+                this.w.tab_menu_open_at_press = this.w.tab_menu.is_open();
             }))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if std::mem::take(&mut this.tab_menu_open_at_press) {
-                    this.tab_menu = crate::ui::popup::Popup::default();
+            .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
+                if std::mem::take(&mut this.w.tab_menu_open_at_press) {
+                    this.w.tab_menu = crate::ui::popup::Popup::default();
                     cx.notify();
                     return;
                 }
@@ -645,12 +643,12 @@ impl Workspace {
             .collect();
         let ws = cx.entity().downgrade();
         // Shortcut hints resolve against the Workspace (see `toggle_main_menu`).
-        let workspace_focus = self.focus.clone();
+        let workspace_focus = self.w.focus.clone();
         // Below the row it is in, as from the title bar.
-        let below = self.tab_strip.below(at).y;
+        let below = self.w.tab_strip.below(at).y;
         let below = if below > px(0.) { below } else { px(TITLE_BAR_HEIGHT) };
         let position = gpui::point(x - px(12.), below - px(4.));
-        self.tab_menu = crate::ui::popup::Popup::open(position, |this: &mut Workspace| &mut this.tab_menu, window, cx, move |menu, _, _| {
+        self.w.tab_menu = crate::ui::popup::Popup::open(position, Self::tab_menu_of, window, cx, move |menu, _, _| {
             let mut menu = menu.action_context(workspace_focus).min_w(px(200.));
             // What it offers, in tab order, then what it could: a group each, so the list
             // reads the same however many kinds there are.
@@ -691,7 +689,7 @@ impl Workspace {
     /// `minimal` (the unlock screen) shows only the window buttons.
     pub(super) fn render_title_bar(&self, minimal: bool, p: AppPalette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let nudge = px(if window_frame::visible(window) { TITLE_BAR_NUDGE } else { 0. });
-        let strip = match (&self.page, minimal) {
+        let strip = match (&self.w.page, minimal) {
             (Page::Sessions, false) => self.render_title_strip(p, window, cx),
             _ => None,
         };
@@ -717,7 +715,7 @@ impl Workspace {
             })
             .child(
                 div()
-                    .when(self.sidebar_visible || minimal, |el| el.w(px(self.sidebar_width(window) + ISLAND_GAP * 2.)))
+                    .when(self.w.sidebar_visible || minimal, |el| el.w(px(self.sidebar_width(window) + ISLAND_GAP * 2.)))
                     .flex_shrink_0()
                     .h_full()
                     .pt(nudge)
@@ -763,9 +761,9 @@ impl Workspace {
             .flex()
             .child(content)
             .children(self.render_drop_overlay(cx))
-            .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<DraggedItem>, _, cx| this.drag_over_main(event, cx)))
-            .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<split::SplitDivider>, _, cx| this.drag_split_divider(event, cx)))
-            .on_drop(cx.listener(|this, dragged: &DraggedItem, window, cx| this.drop_on_main(dragged, window, cx)))
+            .on_drag_move(cx.listener_in(|this, event: &gpui::DragMoveEvent<DraggedItem>, _, cx| this.drag_over_main(event, cx)))
+            .on_drag_move(cx.listener_in(|this, event: &gpui::DragMoveEvent<split::SplitDivider>, _, cx| this.drag_split_divider(event, cx)))
+            .on_drop(cx.listener_in(|this, dragged: &DraggedItem, window, cx| this.drop_on_main(dragged, window, cx)))
             .into_any_element()
     }
 
@@ -799,7 +797,7 @@ impl Workspace {
         Some(
             column
                 .when(!focused, |el| {
-                    el.capture_any_mouse_down(cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    el.capture_any_mouse_down(cx.listener_in(move |this, _: &gpui::MouseDownEvent, window, cx| {
                         if this.sessions.active() != Some(id) && !this.modal_open(cx) {
                             this.activate(id, window, cx);
                         }
@@ -812,8 +810,8 @@ impl Workspace {
     /// What a pane shows, without the row of tabs a split gives it.
     fn render_pane_content(&self, id: usize, share: Option<f32>, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let entry = self.sessions.get(id)?;
-        if entry.own_window() {
-            let placeholder = self.render_in_own_window(id, p, cx);
+        if self.sessions.shown_elsewhere(id).is_some() {
+            let placeholder = self.render_shown_elsewhere(id, p, cx);
             return Some(div().id(("pane", id)).flex_1().min_w_0().h_full().flex().child(placeholder).into_any_element());
         }
         let term_bg = cx.global::<Appearance>().term.background_hsla();
@@ -822,7 +820,7 @@ impl Workspace {
             Some(browser) => {
                 // Narrow panes drop columns: the browser goes by the pane's width.
                 let window_width = f32::from(window.bounds().size.width);
-                let area = window_width - ISLAND_GAP * 2. - if self.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
+                let area = window_width - ISLAND_GAP * 2. - if self.w.sidebar_visible { self.sidebar_width(window) + ISLAND_GAP } else { 0. };
                 let width = share.map_or(area, |share| (area - ISLAND_GAP) * share);
                 // "Terminal here" follows the Host's settings, edited while the files are open.
                 // An FTP server's folders aren't the SSH server's.
@@ -860,33 +858,6 @@ impl Workspace {
         )
     }
 
-    /// In place of a desktop that is in a window of its own.
-    fn render_in_own_window(&self, id: usize, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        island(p)
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .child(icon_el("app-window", 28., p.text_faint))
-            .child(div().text_size(px(13.)).text_color(p.text_muted).child("This remote desktop is in its own window."))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(button("own-window-show", "Show its window", ButtonKind::Ghost, p).on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| this.activate(id, window, cx),
-                    )))
-                    .child(button("own-window-back", "Bring it back here", ButtonKind::Primary, p).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| this.close_own_window(id, cx),
-                    ))),
-            )
-            .into_any_element()
-    }
-
     fn render_empty(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         if self.library.projects.is_empty() && self.library.hosts.is_empty() {
             return self.render_welcome(p, cx);
@@ -908,11 +879,11 @@ impl Workspace {
                     .gap(px(8.))
                     .child(
                         button("empty-connect", "Quick connect", ButtonKind::Primary, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_picker(window, cx))),
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.open_picker(window, cx))),
                     )
                     .child(
                         button("empty-project", "New project", ButtonKind::Secondary, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_new_project(window, cx))),
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.open_new_project(window, cx))),
                     ),
             )
             .into_any_element()
@@ -927,17 +898,17 @@ impl Workspace {
         };
         let mut actions = vec![
             hero("welcome-add".into(), "plus", "Add host".into(), ButtonKind::Primary)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_new_host(String::new(), window, cx)))
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.open_new_host(String::new(), window, cx)))
                 .into_any_element(),
             hero("welcome-project".into(), "folder-plus", "New project".into(), ButtonKind::Secondary)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_new_project(window, cx)))
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.open_new_project(window, cx)))
                 .into_any_element(),
         ];
         for (label, shell) in shells {
             let icon = crate::icons::shell_icon(&shell);
             actions.push(
                 hero(SharedString::from(format!("welcome-shell-{label}")), icon, label, ButtonKind::Secondary)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                         this.activate_item(SidebarItem::Shell { project: None, shell: shell.clone() }, false, window, cx)
                     }))
                     .into_any_element(),
@@ -962,7 +933,7 @@ impl Workspace {
     /// backdrop gives the keyboard back to the question. A dialog you opened yourself comes
     /// first; the question waits behind it.
     pub(super) fn render_prompt_modal(&self, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.overlay.is_some() {
+        if self.w.overlay.is_some() {
             return None;
         }
         // A Remote Desktop asks inside its own pane.

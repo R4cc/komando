@@ -233,7 +233,7 @@ impl Workspace {
         p: AppPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let strip = self.tab_strip.row(at);
+        let strip = self.w.tab_strip.row(at);
         let active_ix = tabs.iter().position(|tab| tab.session().is_some() && tab.session() == shown);
         let has_add = add.is_some();
         let measured = strip.measured.borrow();
@@ -350,7 +350,7 @@ impl Workspace {
     fn render_tab_chip(
         &self, at: StripAt, item: &ItemKey, count: usize, mark: Option<Hsla>, p: AppPalette, cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.tab_strip.panel_open_for(item, at);
+        let open = self.w.tab_strip.panel_open_for(item, at);
         let label: SharedString = format!("{count} more {}", if count == 1 { "tab" } else { "tabs" }).into();
         let item = item.clone();
         div()
@@ -376,12 +376,12 @@ impl Workspace {
             .when(!open, |el| el.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)))
             // See `strip_action`: a button in the title bar's drag area.
             .occlude()
-            .capture_any_mouse_down(cx.listener(|this, _: &gpui::MouseDownEvent, _, _| {
-                this.tab_strip.open_at_press = this.tab_strip.panel.is_some();
+            .capture_any_mouse_down(cx.listener_in(|this, _: &gpui::MouseDownEvent, _, _| {
+                this.w.tab_strip.open_at_press = this.w.tab_strip.panel.is_some();
             }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                 this.focus_strip(at, window, cx);
-                if std::mem::take(&mut this.tab_strip.open_at_press) || this.tab_strip.panel.is_some() {
+                if std::mem::take(&mut this.w.tab_strip.open_at_press) || this.w.tab_strip.panel.is_some() {
                     this.close_tab_panel(window, cx);
                 } else {
                     this.open_tab_panel(item.clone(), at, window, cx);
@@ -398,7 +398,7 @@ impl Workspace {
                         .rounded_full()
                         .border_1()
                         .border_color(if open { p.active } else { p.canvas })
-                        .bg(color),
+                        .bg(if open { crate::theme::legible(color, p.active, 3.) } else { color }),
                 )
             })
             .into_any_element()
@@ -408,26 +408,26 @@ impl Workspace {
         if self.modal_open(cx) {
             return;
         }
-        self.tab_strip.panel_focus.get_or_insert_with(|| cx.focus_handle());
+        self.w.tab_strip.panel_focus.get_or_insert_with(|| cx.focus_handle());
         // The keyboard starts on the shown tab; the arrow keys go through the others from there,
         // and Escape closes it.
         let tabs = self.item_tabs(&item);
-        self.tab_strip.ensure_panel_tabs(tabs.len(), cx);
+        self.w.tab_strip.ensure_panel_tabs(tabs.len(), cx);
         let row_shown = self.strip_session(at);
         let shown = tabs.iter().position(|tab| tab.session().is_some() && tab.session() == row_shown).unwrap_or(0);
-        if let Some(focus) = self.tab_strip.panel_tab_focus(shown) {
+        if let Some(focus) = self.w.tab_strip.panel_tab_focus(shown) {
             window.focus(&focus, cx);
         }
-        self.tab_strip.panel = Some((item, at));
+        self.w.tab_strip.panel = Some((item, at));
         cx.notify();
     }
 
     /// Close the panel of every tab, giving the keyboard back to the Session if it was there.
     pub(super) fn close_tab_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab_strip.panel.take().is_none() {
+        if self.w.tab_strip.panel.take().is_none() {
             return;
         }
-        if self.tab_strip.panel_focus.as_ref().is_some_and(|f| f.contains_focused(window, cx)) {
+        if self.w.tab_strip.panel_focus.as_ref().is_some_and(|f| f.contains_focused(window, cx)) {
             self.focus_active(window, cx);
         }
         cx.notify();
@@ -435,10 +435,11 @@ impl Workspace {
 
     /// The panel closes when its row no longer shows its item, a dialog opens, or every tab fits.
     pub(super) fn close_stale_tab_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((item, at)) = &self.tab_strip.panel else { return };
-        let shown = self.page == Page::Sessions
+        let Some((item, at)) = &self.w.tab_strip.panel else { return };
+        let shown = self.w.page == Page::Sessions
             && self.strip_session(*at).and_then(|id| self.sessions.get(id)).is_some_and(|entry| entry.item() == item);
         let overflow = self
+            .w
             .tab_strip
             .row(*at)
             .measured
@@ -455,16 +456,16 @@ impl Workspace {
     /// their order. They act as in the row; choosing one closes the panel, closing one keeps it
     /// open.
     pub(super) fn render_tab_panel(&self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (item, at) = self.tab_strip.panel.clone()?;
-        let focus = self.tab_strip.panel_focus.clone()?;
-        let room = self.tab_strip.row(at).measured.borrow().room;
-        let below = self.tab_strip.below(at);
+        let (item, at) = self.w.tab_strip.panel.clone()?;
+        let focus = self.w.tab_strip.panel_focus.clone()?;
+        let room = self.w.tab_strip.row(at).measured.borrow().room;
+        let below = self.w.tab_strip.below(at);
         let window_width = f32::from(window.bounds().size.width);
         let width = room.max(260.).min(window_width - ISLAND_GAP * 2.);
         // Labelled: there is room for them here.
         let tabs = self.item_tabs(&item);
         let count = tabs.len();
-        self.tab_strip.ensure_panel_tabs(count, cx);
+        self.w.tab_strip.ensure_panel_tabs(count, cx);
         let tabs: Vec<AnyElement> =
             tabs.into_iter().enumerate().map(|(n, tab)| self.render_tab(at, &item, tab, false, TabPlace::Panel(n), p, cx)).collect();
         let reduce_motion = cx.reduce_motion();
@@ -486,18 +487,18 @@ impl Workspace {
             .border_1()
             .border_color(p.border)
             .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| this.close_tab_panel(window, cx)))
-            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
+            .on_mouse_down_out(cx.listener_in(|this, _: &gpui::MouseDownEvent, window, cx| this.close_tab_panel(window, cx)))
+            .on_key_down(cx.listener_in(move |this, event: &gpui::KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
                 "escape" => {
                     this.close_tab_panel(window, cx);
                     cx.stop_propagation();
                 }
                 "right" | "down" => {
-                    this.tab_strip.step_panel_focus(count, 1, window, cx);
+                    this.w.tab_strip.step_panel_focus(count, 1, window, cx);
                     cx.stop_propagation();
                 }
                 "left" | "up" => {
-                    this.tab_strip.step_panel_focus(count, -1, window, cx);
+                    this.w.tab_strip.step_panel_focus(count, -1, window, cx);
                     cx.stop_propagation();
                 }
                 _ => {}

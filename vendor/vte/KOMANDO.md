@@ -75,20 +75,24 @@ alternating with the build without it): 0.750 → 0.678 s without Scrollback, 0.
 with 10,000 lines and 1.272 → 1.233 s with 100,000, and 3–6% on log lines with accented,
 Cyrillic and CJK text.
 
-## The change: printable ASCII found in one pass
+## The change: printable ASCII found in one pass, ground fast loop and single-parameter SGR
 
-In the ground state, `advance_ground` found the next ESC with `memchr`, checked the bytes before
-it as UTF-8, and `ground_dispatch` then split them into runs of printable ASCII: three passes,
-each a call, over text that between color changes is mostly runs of ten or twenty bytes. When
-the bytes start with printable ASCII, `advance_ground` now takes the run up to the first byte
-that isn't in one pass and hands it to `print_ascii` itself. The next call starts at that byte
-(an ESC, a control character, UTF-8 beyond ASCII), which goes the way it went before. The
-events are the ones `ground_dispatch` gives for the same bytes, a run perhaps cut in two where
-it already could be at the end of an `advance` call; printing never ends a synchronized update,
-so `advance_until_terminated` still stops at the same places.
+In the ground state, `advance_ground` previously found the next ESC with `memchr`, checked the
+bytes before it as UTF-8, and `ground_dispatch` then split them into runs of printable ASCII.
+`advance_ground` now stays in a tight ground loop for printable ASCII runs (scanned 8 bytes at a
+time with SWAR in `scan_printable_ascii`), C0 controls (`\r`, `\n`, `\t`, etc., dispatched directly
+to `execute` without `memchr` or UTF-8 validation), and simple CSI sequences (`ESC [` handled
+directly via `advance_csi_fast` without `State::Escape` round-trips or double `reset_params`).
+Single-parameter SGR sequences (`ESC [ <digits> m`, including `ESC [ m`) are parsed in registers
+and dispatched via `Perform::csi_sgr_single` (whose default delegates to `csi_dispatch`, and
+`ansi::Performer` maps directly through `attr_from_single_sgr`) without touching `self.params`.
+Anything else (non-ASCII UTF-8, `0x7F`, private markers, intermediates, or sequences split across
+`advance` calls) falls through to the existing paths unchanged. `advance_until_terminated` still
+checks `terminated()` after every CSI dispatch.
 
-The change touches `src/lib.rs` (`advance_ground`). The tests above cover it: a planted bug that
-drops the last byte of each run fails several of vte's tests and five of alacritty_terminal's.
+The change touches `src/lib.rs` (`advance_ground`, `advance_csi_fast`, `scan_printable_ascii`,
+`Perform::csi_sgr_single`, `scan_printable_ascii_exhaustive`) and `src/ansi.rs`
+(`Performer::csi_sgr_single`, `attr_from_single_sgr`, `single_sgr_matches_general_sgr`).
 
 Measured with `throughput_parser_only` (1,000,000 colored log lines, 4-core Linux box,
 release profile, medians of 3 runs alternating with the build without it), MB/s:

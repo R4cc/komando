@@ -12,7 +12,7 @@ impl Workspace {
                 "Restore tabs on start",
                 "Reopens the tabs that were open when Komando last closed.",
                 switch("restore-tabs".into(), "Restore tabs on start", self.settings.restore_tabs, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_restore_tabs(!this.settings.restore_tabs, cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.set_restore_tabs(!this.settings.restore_tabs, cx)))
                     .into_any_element(),
             )],
         );
@@ -24,7 +24,7 @@ impl Workspace {
                     "Expand sidebar on hover",
                     "Slides out at the window's left edge. Ctrl+Shift+B pins it open.",
                     switch("sidebar-auto-hide".into(), "Expand sidebar on hover", self.settings.sidebar_auto_hide, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_sidebar_auto_hide(!this.settings.sidebar_auto_hide, cx)))
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.set_sidebar_auto_hide(!this.settings.sidebar_auto_hide, cx)))
                         .into_any_element(),
                 ),
                 setting_row(
@@ -108,7 +108,7 @@ impl Workspace {
             tray_rows.push(setting_row(
                 p,
                 "Minimize to tray",
-                "Komando stays in the notification area when you minimize or close it.",
+                "Komando stays in the notification area when you minimize or close its last window.",
                 Self::setting_switch(
                     "minimize-to-tray",
                     "Minimize to tray",
@@ -151,10 +151,7 @@ impl Workspace {
 
     /// Hand a changed Minimize to tray to the tray icon (Windows only), and save it.
     pub(in crate::ui::workspace) fn apply_minimize_to_tray(&mut self, cx: &mut Context<Self>) {
-        #[cfg(windows)]
-        if let Some(tray) = &self.tray {
-            tray.set_enabled(self.settings.minimize_to_tray);
-        }
+        self.sync_tray();
         self.save_settings_and_notify(cx);
     }
 

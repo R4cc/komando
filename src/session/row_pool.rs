@@ -34,9 +34,10 @@ const BATCH: usize = 64;
 /// How long the worker keeps ready rows without a request before it gives them back.
 const IDLE: Duration = Duration::from_secs(1);
 /// Blank rows held ready to swap in for rows recycled from a full Scrollback, and the most
-/// handed over at a time: about 512 KB at 177 columns, enough to stay in the CPU's caches.
-const RECYCLE_ROWS: usize = 256;
-const RECYCLE_BATCH: usize = 64;
+/// handed over at a time: about 2 MB at 177 columns, enough to stay in L3 and keep the worker
+/// ahead of fast output floods.
+const RECYCLE_ROWS: usize = 512;
+const RECYCLE_BATCH: usize = 128;
 
 /// The most rows held ready for rows of `columns` cells.
 fn bound(columns: usize) -> usize {
@@ -128,12 +129,15 @@ impl RowSource<Cell> for RowPool {
         } else {
             state.target = state.target.min(limit);
         }
+        let wake = state.waiting && (state.ready.len() < state.target || (state.target == 0 && !state.recycling));
         let start = !state.worker && state.ready.len() < state.target;
         if start {
             state.worker = true;
         }
         drop(state);
-        self.shared.wake.notify_one();
+        if wake {
+            self.shared.wake.notify_one();
+        }
         if start {
             let shared = self.shared.clone();
             let spawned = std::thread::Builder::new().name("scrollback rows".into()).spawn(move || work(&shared));
@@ -200,6 +204,7 @@ impl Drop for RowPool {
 /// Gives every row back and stops when nothing more is wanted.
 fn work(shared: &Shared) {
     let mut state = shared.lock();
+    let mut batch: Vec<Row<Cell>> = Vec::with_capacity(BATCH);
     loop {
         if state.closed || (state.target == 0 && !state.recycling) {
             break;
@@ -207,33 +212,50 @@ fn work(shared: &Shared) {
         // Recycled rows first: the terminal is waiting to swap them out on every new line.
         if state.recycling && (!state.dirty.is_empty() || state.clean.len() < RECYCLE_ROWS) {
             let columns = state.columns;
+            let room = RECYCLE_ROWS.saturating_sub(state.clean.len());
+            if room == 0 {
+                // `clean` is already stocked: drop excess dirty rows unlocked without paying
+                // to reset cells that would be discarded immediately.
+                let excess = std::mem::take(&mut state.dirty);
+                drop(state);
+                drop(excess);
+                state = shared.lock();
+                continue;
+            }
             let take = state.dirty.len().min(BATCH);
             let from = state.dirty.len() - take;
-            let mut rows: Vec<Row<Cell>> = state.dirty.drain(from..).collect();
-            let room = RECYCLE_ROWS.saturating_sub(state.clean.len());
+            batch.clear();
+            batch.extend(state.dirty.drain(from..));
             drop(state);
             let template = Cell::default();
             // Rows of another width (from before a resize) are dropped; new ones fill in.
-            rows.retain(|row| row.len() == columns);
-            for row in &mut rows {
-                row.reset(&template);
+            batch.retain(|row| row.len() == columns);
+            let target = room.min(BATCH);
+            batch.truncate(target);
+            for i in 0..batch.len() {
+                if let Some(ahead) = batch.get(i + 2) {
+                    ahead.prefetch();
+                }
+                batch[i].reset(&template);
             }
-            while rows.len() < room.min(BATCH) {
-                rows.push(Row::new(columns));
+            while batch.len() < target {
+                batch.push(Row::new(columns));
             }
             state = shared.lock();
             if state.columns == columns && !state.closed {
                 let room = RECYCLE_ROWS.saturating_sub(state.clean.len());
-                let extra = rows.split_off(room.min(rows.len()));
-                state.clean.append(&mut rows);
+                let extra = batch.split_off(room.min(batch.len()));
+                state.clean.append(&mut batch);
                 if !extra.is_empty() {
                     drop(state);
                     drop(extra);
                     state = shared.lock();
                 }
             } else {
+                let mut discard = Vec::new();
+                std::mem::swap(&mut batch, &mut discard);
                 drop(state);
-                drop(rows);
+                drop(discard);
                 state = shared.lock();
             }
             continue;
@@ -252,7 +274,8 @@ fn work(shared: &Shared) {
         }
         let columns = state.columns;
         drop(state);
-        let mut batch: Vec<Row<Cell>> = (0..missing.min(BATCH)).map(|_| Row::new(columns)).collect();
+        batch.clear();
+        batch.extend((0..missing.min(BATCH)).map(|_| Row::new(columns)));
         state = shared.lock();
         if state.columns == columns && !state.closed {
             let room = state.target.saturating_sub(state.ready.len());
@@ -264,19 +287,25 @@ fn work(shared: &Shared) {
                 state = shared.lock();
             }
         } else {
+            let mut discard = Vec::new();
+            std::mem::swap(&mut batch, &mut discard);
             drop(state);
-            drop(batch);
+            drop(discard);
             state = shared.lock();
         }
     }
-    let mut rows = std::mem::take(&mut state.ready);
-    rows.append(&mut state.clean);
-    rows.append(&mut state.dirty);
+    let ready = std::mem::take(&mut state.ready);
+    let clean = std::mem::take(&mut state.clean);
+    let dirty = std::mem::take(&mut state.dirty);
+    let freed = !ready.is_empty() || !clean.is_empty() || !dirty.is_empty();
     state.worker = false;
     state.target = 0;
     state.recycling = false;
     drop(state);
-    drop(rows);
+    drop((ready, clean, dirty));
+    if freed {
+        crate::memory::release_soon();
+    }
 }
 
 #[cfg(test)]

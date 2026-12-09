@@ -30,23 +30,44 @@ enum Escape {
 pub struct WaitFor {
     id: u64,
     pattern: Vec<u8>,
+    /// Knuth-Morris-Pratt prefix table for `pattern`, so streaming matches run in O(N)
+    /// without shifting a sliding window on every byte.
+    lps: Vec<usize>,
+    /// Leading bytes of `pattern` currently matched.
+    matched: usize,
     /// Skip output until the first line break: the shell echoing the command just typed,
     /// which may itself contain the text.
     skip_echo: bool,
     escape: Escape,
-    /// The last text seen, as long as the pattern.
-    recent: Vec<u8>,
+}
+
+fn prefix_table(pattern: &[u8]) -> Vec<usize> {
+    let mut lps = vec![0usize; pattern.len()];
+    let mut len = 0usize;
+    for i in 1..pattern.len() {
+        while len > 0 && pattern[i] != pattern[len] {
+            len = lps[len - 1];
+        }
+        if pattern[i] == pattern[len] {
+            len += 1;
+            lps[i] = len;
+        }
+    }
+    lps
 }
 
 impl WaitFor {
     /// Wait for `text`. `after_echo`: a command was just typed, so its echoed line is skipped.
     pub fn new(text: &str, after_echo: bool) -> Self {
+        let pattern = text.as_bytes().to_vec();
+        let lps = prefix_table(&pattern);
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            pattern: text.as_bytes().to_vec(),
+            pattern,
+            lps,
+            matched: 0,
             skip_echo: after_echo,
             escape: Escape::None,
-            recent: Vec::with_capacity(text.len()),
         }
     }
 
@@ -110,12 +131,15 @@ impl WaitFor {
             if self.skip_echo {
                 continue;
             }
-            if self.recent.len() == self.pattern.len() {
-                self.recent.remove(0);
+            while self.matched > 0 && self.pattern[self.matched] != text {
+                self.matched = self.lps[self.matched - 1];
             }
-            self.recent.push(text);
-            if self.recent == self.pattern {
-                return true;
+            if self.pattern[self.matched] == text {
+                self.matched += 1;
+                if self.matched == self.pattern.len() {
+                    self.matched = self.lps[self.matched - 1];
+                    return true;
+                }
             }
         }
         false
@@ -158,6 +182,16 @@ mod tests {
     #[test]
     fn each_wait_has_its_own_id() {
         assert_ne!(WaitFor::new("a", false).id(), WaitFor::new("a", false).id());
+    }
+
+    #[test]
+    fn overlapping_patterns_match_and_continue_cleanly() {
+        assert!(appears("ababac", false, &[b"abab", b"abac"]));
+        assert!(appears("aaa", false, &[b"aa", b"a"]));
+        let mut wait = WaitFor::new("aba", false);
+        assert!(wait.feed(b"aba"));
+        // Feeding again after a match does not panic and finds overlapping follow-ups.
+        assert!(wait.feed(b"ba"));
     }
 
     /// Fuzzed: any output, in any chunks (split at 0xF8), with any text to wait for. Nothing

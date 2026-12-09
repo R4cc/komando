@@ -7,11 +7,12 @@
 //! lines. When the row is overwritten or cleared, the tag goes with it and the mark is dropped.
 
 use alacritty_terminal::Term;
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Row};
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::cell::{Flags, Hyperlink};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::TermMode;
 use chrono::{DateTime, Local};
+use rustc_hash::FxHashMap;
 
 /// Identifies Komando's tags among hyperlinks that programs print themselves (OSC 8). It ends
 /// in a random part made at startup: a program could otherwise print a tag of its own on a line
@@ -79,7 +80,7 @@ impl Marks {
     }
 
     pub fn get(&self, id: u64) -> Option<&Mark> {
-        self.marks.iter().find(|m| m.id == id)
+        self.marks.binary_search_by_key(&id, |m| m.id).ok().map(|i| &self.marks[i])
     }
 
     /// Enter was pressed on the line under the cursor. Call before the key reaches the shell.
@@ -166,11 +167,12 @@ impl Marks {
         let grid = term.grid();
         let history = grid.history_size() as i64;
         let (top, bottom) = (grid.topmost_line(), grid.bottommost_line());
+        let uri = tag_uri();
         let at = |abs: i64| Line((abs - history) as i32);
         let all_there = |marks: &[Mark]| {
             marks.iter().all(|m| {
                 let line = at(m.abs);
-                line >= top && line <= bottom && tag_id(&grid[line][Column(0)]) == Some(m.id)
+                line >= top && line <= bottom && tag_id_with(&grid[line][Column(0)], uri) == Some(m.id)
             })
         };
         if !all_there(&self.marks) && !self.follow_shift(term) {
@@ -189,34 +191,31 @@ impl Marks {
         let history = grid.history_size() as i64;
         let (top, bottom) = (grid.topmost_line(), grid.bottommost_line());
         let Some(newest) = self.marks.last() else { return true };
+        let uri = tag_uri();
         let expected = Line((newest.abs - history) as i32).min(bottom);
         let mut line = expected;
         let found = loop {
             if line < top {
                 break None;
             }
-            if tag_id(&grid[line][Column(0)]) == Some(newest.id) {
+            if tag_id_with(&grid[line][Column(0)], uri) == Some(newest.id) {
                 break Some(line);
             }
             line -= 1;
         };
         let Some(found) = found else { return false };
         let shift = (found.0 - expected.0) as i64 + (expected.0 as i64 - (newest.abs - history));
-        let moved: Vec<i64> = self.marks.iter().map(|m| m.abs + shift).collect();
         // Marks that moved above the top of the Scrollback dropped off with their lines.
-        let keep: Vec<bool> = moved.iter().map(|abs| Line((abs - history) as i32) >= top).collect();
-        let fits = self.marks.iter().zip(&moved).zip(&keep).all(|((m, abs), keep)| {
-            !keep || tag_id(&grid[Line((abs - history) as i32)][Column(0)]) == Some(m.id)
+        let fits = self.marks.iter().all(|m| {
+            let line = Line((m.abs + shift - history) as i32);
+            line < top || tag_id_with(&grid[line][Column(0)], uri) == Some(m.id)
         });
         if !fits {
             return false;
         }
-        let mut i = 0;
         self.marks.retain_mut(|m| {
-            let kept = keep[i];
-            m.abs = moved[i];
-            i += 1;
-            kept
+            m.abs += shift;
+            Line((m.abs - history) as i32) >= top
         });
         true
     }
@@ -224,10 +223,11 @@ impl Marks {
     fn rescan<T>(&mut self, term: &Term<T>) {
         let grid = term.grid();
         let history = grid.history_size() as i64;
-        let mut found = std::collections::HashMap::new();
+        let uri = tag_uri();
+        let mut found = FxHashMap::with_capacity_and_hasher(self.marks.len(), Default::default());
         let mut line = grid.topmost_line();
         while line <= grid.bottommost_line() {
-            if let Some(id) = tag_id(&grid[line][Column(0)]) {
+            if let Some(id) = tag_id_with(&grid[line][Column(0)], uri) {
                 found.insert(id, history + line.0 as i64);
             }
             line += 1;
@@ -247,20 +247,26 @@ fn stamp<T>(term: &mut Term<T>, line: Line, id: u64) {
 }
 
 /// Whether a row's first cell carries a Command Mark: the row starts an entered line.
-pub fn is_marked(cell: &alacritty_terminal::term::cell::Cell) -> bool {
+pub fn is_marked(cell: &Cell) -> bool {
     tag_id(cell).is_some()
 }
 
-fn tag_id(cell: &alacritty_terminal::term::cell::Cell) -> Option<u64> {
+fn tag_id(cell: &Cell) -> Option<u64> {
+    tag_id_with(cell, tag_uri())
+}
+
+#[inline]
+fn tag_id_with(cell: &Cell, uri: &str) -> Option<u64> {
     let link = cell.hyperlink()?;
-    (link.uri() == tag_uri()).then(|| link.id().parse().ok()).flatten()
+    (link.uri() == uri).then(|| link.id().parse().ok()).flatten()
 }
 
 fn find_tag<T>(term: &Term<T>, id: u64) -> Option<Line> {
     let grid = term.grid();
+    let uri = tag_uri();
     let mut line = grid.bottommost_line();
     while line >= grid.topmost_line() {
-        if tag_id(&grid[line][Column(0)]) == Some(id) {
+        if tag_id_with(&grid[line][Column(0)], uri) == Some(id) {
             return Some(line);
         }
         line -= 1;
@@ -331,6 +337,15 @@ pub fn prompt_end(line: &str) -> Option<usize> {
     None
 }
 
+/// Whether `row` contains a recognizable prompt (see `prompt_end`), without allocating a `String`.
+pub fn row_has_prompt(row: &Row<Cell>) -> bool {
+    let cells = &row[..];
+    cells.iter().enumerate().any(|(i, cell)| {
+        matches!(cell.c, '$' | '#' | '>' | '%' | '❯' | '»')
+            && cells.get(i + 1).is_none_or(|next| next.c == ' ')
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,6 +396,18 @@ mod tests {
         assert_eq!(split_prompt(r"PS C:\Users\ops> Get-Process"), (r"PS C:\Users\ops>", "Get-Process"));
         assert_eq!(split_prompt(">>> print(1)"), (">>>", "print(1)"));
         assert_eq!(split_prompt("no prompt here"), ("", "no prompt here"));
+    }
+
+    #[test]
+    fn row_has_prompt_matches_prompt_end() {
+        let mut sh = Shell::new(40, 5, 100);
+        sh.print("$ ls\r\nplain output\r\n❯ echo hi\r\n$notaprompt");
+        let term = sh.term.lock();
+        let grid = term.grid();
+        assert!(row_has_prompt(&grid[Line(0)]));
+        assert!(!row_has_prompt(&grid[Line(1)]));
+        assert!(row_has_prompt(&grid[Line(2)]));
+        assert!(!row_has_prompt(&grid[Line(3)]));
     }
 
     #[test]

@@ -53,10 +53,10 @@ pub(in crate::ui::workspace) fn form_footer(id: &'static str, ok_label: &'static
         None,
         [
             button((id, 1usize), "Cancel", ButtonKind::Ghost, p)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_overlay(window, cx)))
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.cancel_overlay(window, cx)))
                 .into_any_element(),
             button((id, 2usize), ok_label, ButtonKind::Primary, p)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit_form(window, cx)))
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.submit_form(window, cx)))
                 .into_any_element(),
         ],
         p,
@@ -168,7 +168,7 @@ pub(super) fn form_dialog(
             .text_color(if active { np.active_text } else { np.text_muted })
             .when(active, |el| el.bg(np.active).font_weight(FontWeight::MEDIUM))
             .when(!active, |el| el.hover(|s| s.bg(np.hover).text_color(np.hover_text)))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                 pick(this, tab);
                 cx.notify();
             }))

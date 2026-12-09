@@ -1,8 +1,9 @@
-//! Settings → Vault: whether the Vault is locked and when it locks by itself, then every
-//! saved password and key, what signs in with it, and ways to see, copy or delete it (shown
-//! only while the Vault is unlocked).
+//! Settings → Vault: whether the Vault is locked and when it locks by itself, changing the
+//! Master Password, then every saved password and key, what signs in with it, and ways to see,
+//! copy or delete it (shown only while the Vault is unlocked).
 
 use super::settings::{group, setting_row, setting_row_below, settings_block};
+use super::vault::{MASTER_PASSWORD_HINT, no_recovery_warning};
 use super::*;
 use crate::model::CredentialId;
 use crate::ui::desktop_view::CopiedSecret;
@@ -23,7 +24,166 @@ const AUTO_LOCK_CHOICES: [(u32, &str); 8] = [
     (0, "Until restart"),
 ];
 
+/// The dialog that changes the Master Password: the current one, then the new one twice.
+pub(super) struct MasterPasswordForm {
+    current: Entity<InputState>,
+    new: Entity<InputState>,
+    confirm: Entity<InputState>,
+    error: Option<String>,
+    /// The Vault is being encrypted again in the background: Argon2id takes a moment, which
+    /// must not freeze the window.
+    busy: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
 impl Workspace {
+    fn master_password_form(&mut self) -> Option<&mut MasterPasswordForm> {
+        match &mut self.w.overlay {
+            Some(Overlay::MasterPassword(form)) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// Settings → Vault → Change. The Vault may be locked: the current password is asked
+    /// either way, and a locked Vault stays locked.
+    fn open_master_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open(cx) {
+            return;
+        }
+        let masked = |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx).masked(true));
+        let (current, new, confirm) = (masked(window, cx), masked(window, cx), masked(window, cx));
+        let mut subscriptions = Vec::new();
+        for input in [&current, &new, &confirm] {
+            subscriptions.push(cx.subscribe_entered(input, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_master_password(window, cx),
+                // Typing again answers the complaint.
+                InputEvent::Change => {
+                    if let Some(form) = this.master_password_form()
+                        && form.error.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }));
+        }
+        current.update(cx, |input, cx| input.focus(window, cx));
+        self.w.overlay = Some(Overlay::MasterPassword(MasterPasswordForm {
+            current,
+            new,
+            confirm,
+            error: None,
+            busy: false,
+            _subscriptions: subscriptions,
+        }));
+        cx.notify();
+    }
+
+    fn submit_master_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.master_password_form() else { return };
+        if form.busy {
+            return;
+        }
+        let current = zeroize::Zeroizing::new(form.current.read(cx).value().to_string());
+        let new = zeroize::Zeroizing::new(form.new.read(cx).value().to_string());
+        let complaint = if current.is_empty() {
+            Some("Type the current master password.")
+        } else if *new != *form.confirm.read(cx).value() {
+            Some("The two new passwords don't match.")
+        } else if *new == *current {
+            Some("The new master password is the same as the current one.")
+        } else {
+            None
+        };
+        if let Some(complaint) = complaint {
+            form.error = Some(complaint.into());
+            cx.notify();
+            return;
+        }
+        form.busy = true;
+        form.error = None;
+        cx.notify();
+        let dir = self.data_dir.clone();
+        let task = cx.background_spawn(async move { Vault::change_master_password(&dir, &current, &new) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_entered(cx, |this, window, cx| this.finish_master_password(result, window, cx));
+        })
+        .detach();
+    }
+
+    /// The Vault was encrypted again, or not. The dialog may have been closed meanwhile; a
+    /// change that went through still counts, so an unlocked Vault takes the new key either way.
+    fn finish_master_password(&mut self, result: anyhow::Result<Vault>, window: &mut Window, cx: &mut Context<Self>) {
+        match result {
+            Ok(vault) => {
+                // Still on the old key, the next save here would fail.
+                if self.vault.is_some() {
+                    self.vault = Some(vault);
+                    // A remembered unlock holds the old key: save the new one in its place.
+                    self.remembered_unlock = None;
+                    self.sync_remembered_unlock_with_notice(cx);
+                }
+                if self.master_password_form().is_some() {
+                    self.close_overlay(window, cx);
+                }
+                self.show_toast("Master password changed.", cx);
+            }
+            Err(err) => match self.master_password_form() {
+                Some(form) => {
+                    form.busy = false;
+                    let error = format!("{err:#}");
+                    // Back to the field to type again, its text selected to type over.
+                    if error == Vault::WRONG_CURRENT_PASSWORD {
+                        form.current.update(cx, |input, cx| {
+                            input.focus(window, cx);
+                            input.select_all(window, cx);
+                        });
+                    }
+                    form.error = Some(error);
+                }
+                None => self.show_toast(format!("The master password wasn't changed: {err:#}"), cx),
+            },
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_master_password_form(&self, form: &MasterPasswordForm, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let field = |label: &str, hint: Option<&str>, input: &Entity<InputState>| {
+            form_field(label, hint, password_input(input, p).into_any_element(), p)
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(field("Current master password", None, &form.current))
+            .child(field("New master password", Some(MASTER_PASSWORD_HINT), &form.new))
+            .child(field("Repeat new master password", None, &form.confirm))
+            .child(no_recovery_warning(p))
+            .into_any_element();
+        // Wide enough for both labels, so it doesn't change size while it works.
+        let change = crate::ui::widgets::button_enabled(
+            "master-password-change",
+            if form.busy { "Changing…" } else { "Change password" },
+            ButtonKind::Primary,
+            !form.busy,
+            p,
+        )
+        .min_w(px(140.))
+        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.submit_master_password(window, cx)));
+        super::highlights::form_dialog(
+            "master-password-form",
+            "Change master password",
+            None,
+            body,
+            form.error.clone(),
+            None,
+            change.into_any_element(),
+            p,
+            cx,
+        )
+    }
+
     /// Save a new lock-after time, and keep a remembered unlock in step with it.
     pub(super) fn save_auto_lock(&mut self, cx: &mut Context<Self>) {
         self.save_settings(cx);
@@ -47,14 +207,14 @@ impl Workspace {
             (
                 "Unlocked.",
                 button("vault-lock", "Lock now", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.lock_vault(cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.lock_vault(cx)))
                     .into_any_element(),
             )
         } else if self.vault_exists {
             (
                 "Locked.",
                 button("vault-unlock", "Unlock", ButtonKind::Primary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
                         this.show_unlock("Unlock to connect with your saved passwords and keys and see them here.", window, cx)
                     }))
                     .into_any_element(),
@@ -63,12 +223,21 @@ impl Workspace {
             (
                 "Not set up yet.",
                 button("vault-set-up", "Set up", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
                         this.show_unlock("Choose a master password to keep passwords and keys in the vault.", window, cx)
                     }))
                     .into_any_element(),
             )
         };
+        // There to see before a vault exists, and usable once one does.
+        let exists = self.vault_exists;
+        let change_password = crate::ui::widgets::button_enabled("vault-change-password", "Change", ButtonKind::Secondary, exists, p)
+            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
+                if this.vault_exists {
+                    this.open_master_password_form(window, cx)
+                }
+            }))
+            .into_any_element();
         let minutes = self.settings.auto_lock_minutes;
         let auto_lock =
             Self::setting_choice("auto-lock", &AUTO_LOCK_CHOICES, minutes, p, cx, |s, minutes| s.auto_lock_minutes = minutes, Self::save_auto_lock);
@@ -76,6 +245,12 @@ impl Workspace {
             p,
             vec![
                 setting_row(p, "Vault", state, action),
+                setting_row(
+                    p,
+                    "Master password",
+                    "The password that unlocks the vault. Changing it keeps everything saved.",
+                    change_password,
+                ),
                 setting_row_below(
                     p,
                     "Lock the vault after",
@@ -175,7 +350,7 @@ impl Workspace {
                     )
                     .when(!self.vault_revealed.is_empty(), |el| {
                         el.child(
-                            button("vault-hide-all", "Hide all", ButtonKind::Ghost, p).on_click(cx.listener(
+                            button("vault-hide-all", "Hide all", ButtonKind::Ghost, p).on_click(cx.listener_in(
                                 |this, _: &ClickEvent, _, cx| {
                                     this.vault_revealed.clear();
                                     cx.notify();
@@ -240,7 +415,7 @@ impl Workspace {
                 crate::ui::widgets::plural(rest.len(), "other")
             ),
         };
-        self.overlay = Some(Overlay::Confirm {
+        self.w.overlay = Some(Overlay::Confirm {
             title: format!("Delete “{}”?", credential.label),
             body,
             action: ConfirmAction::DeleteCredential(id),
@@ -319,18 +494,18 @@ fn credential_row(
             icon_button(SharedString::from(format!("vault-show-{id}")), if shown { "eye-off" } else { "eye" }, p)
                 .aria_label(if shown { format!("Hide {noun}: {label}") } else { format!("Show {noun}: {label}") })
                 .tooltip(move |window, cx| Tooltip::new(if shown { "Hide" } else { "Show" }).build(window, cx))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_revealed(&show_id, cx))),
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.toggle_revealed(&show_id, cx))),
         )
         .child(
             icon_button(SharedString::from(format!("vault-copy-{id}")), "copy", p)
                 .aria_label(format!("Copy {noun}: {label}"))
                 .tooltip(|window, cx| Tooltip::new("Copy").build(window, cx))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_secret(&copy_id, cx))),
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.copy_secret(&copy_id, cx))),
         )
         .child(
             crate::ui::widgets::delete_button(SharedString::from(format!("vault-delete-{id}")), format!("Delete {noun}: {label}"), p)
                 .tooltip(|window, cx| Tooltip::new("Delete").build(window, cx))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.confirm_delete_credential(delete_id.clone(), cx))),
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.confirm_delete_credential(delete_id.clone(), cx))),
         );
     div()
         .flex()
@@ -427,4 +602,107 @@ fn vault_message(icon: &str, title: &str, hint: &str, action: Option<AnyElement>
                 .into_any_element(),
         ],
     )
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use gpui::WindowOptions;
+
+    /// Run `check` on a Workspace whose Vault (master password "correct horse") holds one
+    /// password, in a headless window, then quit.
+    fn with_a_vault(check: impl FnOnce(&mut Workspace, &std::path::Path, &mut Window, &mut Context<Workspace>) + 'static) {
+        let dir = std::env::temp_dir().join(format!("komando-master-password-{}", uuid::Uuid::new_v4()));
+        Settings { check_for_updates: false, onboarded: true, ..Settings::default() }.save(&dir).unwrap();
+        Vault::create(&dir, "correct horse").unwrap();
+        let data_dir = dir.clone();
+        gpui_platform::headless().run(move |cx| {
+            crate::init(cx);
+            cx.open_window(WindowOptions::default(), move |window, cx| {
+                let workspace = cx.new(|cx| Workspace::new(data_dir.clone(), Startup::default(), window, cx));
+                workspace.update(cx, |this, cx| check(this, &data_dir, window, cx));
+                workspace
+            })
+            .unwrap();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn type_in(this: &mut Workspace, current: &str, new: &str, confirm: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+        let form = this.master_password_form().expect("the dialog is open");
+        let fields = [(form.current.clone(), current), (form.new.clone(), new), (form.confirm.clone(), confirm)];
+        for (field, text) in fields {
+            field.update(cx, |input, cx| input.set_value(text.to_string(), window, cx));
+        }
+    }
+
+    /// A Host clicked while the Vault is locked has no Session yet, but its row is the one
+    /// selected until something else is shown.
+    #[test]
+    fn a_host_waiting_for_the_vault_stands_selected() {
+        with_a_vault(|this, _, _, _| {
+            let web = ItemKey::Host { project: "p".into(), host: "web01".into() };
+            let db = ItemKey::Host { project: "p".into(), host: "db01".into() };
+            let open = |host: &str, shown| Pending::Open { project_id: "p".into(), host_id: host.into(), protocol: Protocol::Ssh, shown };
+            this.pending.push((this.w.id, open("web01", this.sessions.active())));
+            assert!(this.item_state(&web).active);
+            assert!(!this.item_state(&db).active);
+            // The last one clicked.
+            this.pending.push((this.w.id, open("db01", this.sessions.active())));
+            assert!(!this.item_state(&web).active && this.item_state(&db).active);
+            // Something else was shown since it was clicked.
+            this.pending.push((this.w.id, open("web01", Some(999))));
+            assert!(!this.item_state(&web).active && !this.item_state(&db).active);
+        });
+    }
+
+    #[test]
+    fn mistakes_are_caught_before_the_vault_is_touched() {
+        with_a_vault(|this, _, window, cx| {
+            this.open_master_password_form(window, cx);
+            for (current, new, confirm, complaint) in [
+                ("", "battery staple", "battery staple", "Type the current master password."),
+                ("correct horse", "battery staple", "battery stapler", "The two new passwords don't match."),
+                ("correct horse", "correct horse", "correct horse", "The new master password is the same as the current one."),
+            ] {
+                type_in(this, current, new, confirm, window, cx);
+                this.submit_master_password(window, cx);
+                let form = this.master_password_form().unwrap();
+                assert_eq!(form.error.as_deref(), Some(complaint));
+                assert!(!form.busy);
+            }
+        });
+    }
+
+    #[test]
+    fn an_unlocked_vault_takes_the_new_key_and_a_locked_one_stays_locked() {
+        with_a_vault(|this, dir, window, cx| {
+            this.vault = Some(Vault::unlock(dir, "correct horse").unwrap());
+            this.open_master_password_form(window, cx);
+            let changed = Vault::change_master_password(dir, "correct horse", "battery staple");
+            this.finish_master_password(changed, window, cx);
+            assert!(this.w.overlay.is_none(), "the dialog closes");
+            let id = this.vault.as_mut().unwrap().add(crate::vault::Credential {
+                label: "ops".into(),
+                secret: Secret::Password { password: "after".into() },
+            }).expect("saves with the new key");
+            assert!(Vault::unlock(dir, "battery staple").unwrap().get(&id).is_some());
+
+            this.vault = None;
+            this.open_master_password_form(window, cx);
+            let changed = Vault::change_master_password(dir, "battery staple", "third password");
+            this.finish_master_password(changed, window, cx);
+            assert!(this.vault.is_none(), "changing the password doesn't unlock");
+
+            this.open_master_password_form(window, cx);
+            let failed = Vault::change_master_password(dir, "wrong horse!", "another one");
+            this.finish_master_password(failed, window, cx);
+            assert_eq!(this.master_password_form().unwrap().error.as_deref(), Some("The current master password is wrong."));
+        });
+    }
 }

@@ -25,6 +25,7 @@ use super::sessions::{Placed, Side};
 use super::{ItemKey, SidebarItem, SidebarRow, Workspace};
 use crate::theme::{AppPalette, Appearance, project_color};
 use crate::ui::widgets::{ISLAND_GAP, ISLAND_RADIUS, icon_el};
+use super::windows::EnterWindow as _;
 
 /// What is dragged: a sidebar item, or one of its Sessions (a tab in the title bar).
 #[derive(Clone)]
@@ -90,7 +91,7 @@ impl Workspace {
             let ws = ws.clone();
             cx.new(|cx| {
                 cx.on_release(move |_, cx| cx.defer(move |cx| {
-                    let _ = ws.update(cx, |this, cx| this.set_drop_target(None, cx));
+                    let _ = ws.update(cx, |this, cx| this.clear_drop_targets(cx));
                 })).detach();
                 DragPreview { native: false, label: dragged.label.clone(), icon: dragged.icon.clone(), color: dragged.color, offset }
             })
@@ -104,18 +105,18 @@ impl Workspace {
             let to = self.library.projects.iter().position(|p| p.id == project);
             match (from, to) {
                 (Some(from), Some(to)) => {
-                    let after = !matches!(self.sidebar_rows.get(row), Some(SidebarRow::Project { .. }))
+                    let after = !matches!(self.w.sidebar_rows.get(row), Some(SidebarRow::Project { .. }))
                         || event.event.position.y > event.bounds.center().y;
                     let index = to + usize::from(after);
                     let boundary = if after {
-                        self.sidebar_rows.iter().rposition(|r| match r {
+                        self.w.sidebar_rows.iter().rposition(|r| match r {
                             SidebarRow::Project { index } => *index == to,
                             SidebarRow::FirstHost { project } | SidebarRow::Host { project, .. }
                             | SidebarRow::ProjectShell { project, .. } => *project == to,
                             _ => false,
                         })
                     } else {
-                        self.sidebar_rows.iter().position(|r| matches!(r, SidebarRow::Project { index } if *index == to))
+                        self.w.sidebar_rows.iter().position(|r| matches!(r, SidebarRow::Project { index } if *index == to))
                     };
                     boundary.filter(|_| index != from && index != from + 1)
                         .map(|boundary| DropTarget::ProjectOrder { id: project.to_owned(), index, row: boundary, hover_row: row, after })
@@ -127,7 +128,7 @@ impl Workspace {
         };
         // Each row receives movement events; leaving an unrelated row must not erase the
         // target selected by the row currently under the pointer.
-        let here = matches!(&self.drop_target, Some(DropTarget::ProjectOrder { hover_row, .. }) if *hover_row == row);
+        let here = matches!(&self.w.drop_target, Some(DropTarget::ProjectOrder { hover_row, .. }) if *hover_row == row);
         if target.is_some() || (here && !event.bounds.contains(&event.event.position)) {
             self.set_drop_target(target, cx);
         } else if event.bounds.contains(&event.event.position) {
@@ -136,7 +137,7 @@ impl Workspace {
     }
 
     pub(super) fn drop_project_order(&mut self, project: &str, dragged: &DraggedProject, cx: &mut Context<Self>) {
-        let target = self.drop_target.take();
+        let target = self.w.drop_target.take();
         cx.notify();
         if self.modal_open(cx) {
             return;
@@ -168,16 +169,23 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         move |dragged, offset, window, cx| {
             let native = ws.update(cx, |this, cx| {
-                this.drop_target = None;
-                this.native_drag = dragged.session
-                    .filter(|id| this.sessions.get(*id).is_some_and(|s| s.ui.view.desktop().is_some()))
+                this.enter(window, cx);
+                this.w.drop_target = None;
+                // Any Session can be carried out to another window: where the platform can,
+                // its chip follows the pointer outside this one.
+                let session = dragged.session.or_else(|| this.sessions.item_session(&dragged.key));
+                this.w.native_drag = session
                     .and_then(|_| crate::platform::DragPreview::new(&dragged.label, window, cx.global::<Appearance>().app.dark));
-                this.native_drag.is_some()
+                this.w.native_drag.is_some()
             }).unwrap_or(false);
             let ws = ws.clone();
             cx.new(|cx| {
                 cx.on_release(move |_, cx| cx.defer(move |cx| {
-                    let _ = ws.update(cx, |this, _| this.native_drag = None);
+                    let _ = ws.update(cx, |this, _| {
+                        for state in this.states_mut() {
+                            state.native_drag = None;
+                        }
+                    });
                 })).detach();
                 let mut preview = DragPreview::new(dragged, offset);
                 preview.native = native;
@@ -244,16 +252,19 @@ impl Workspace {
             .tooltip(|window, cx| Tooltip::new("Drag to resize, double-click for halves").build(window, cx))
             .on_drag(SplitDivider, move |_, _, _, cx| {
                 let _ = workspace.update(cx, |this, cx| {
-                    this.split_resizing = true;
-                    this.drop_target = None;
+                    this.w.split_resizing = true;
+                    this.w.drop_target = None;
                     cx.notify();
                 });
                 let workspace = workspace.clone();
                 cx.new(|cx| {
                     // Release covers cancellation and letting go outside the window too.
                     cx.on_release(move |_, cx| {
+                        // Every window's: this runs with no window, and a drag is in one only.
                         let _ = workspace.update(cx, |this, cx| {
-                            this.split_resizing = false;
+                            for state in this.states_mut() {
+                                state.split_resizing = false;
+                            }
                             cx.notify();
                         });
                     })
@@ -261,7 +272,7 @@ impl Workspace {
                     SplitDivider
                 })
             })
-            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+            .on_click(cx.listener_in(|this, event: &ClickEvent, _, cx| {
                 if event.click_count() >= 2 {
                     this.sessions.set_split_ratio(0.5);
                     cx.notify();
@@ -273,7 +284,7 @@ impl Workspace {
                     .h_full()
                     .rounded_full()
                     .bg(ink)
-                    .when(self.split_resizing, |el| el.bg(p.brand))
+                    .when(self.w.split_resizing, |el| el.bg(p.brand))
                     .group_hover("split-divider", |s| s.bg(p.brand.opacity(0.6))),
             )
             .into_any_element()
@@ -282,7 +293,7 @@ impl Workspace {
     /// The divider of a split is dragged: the left pane ends where the pointer is, each pane
     /// keeping `MIN_PANE_WIDTH` while there is room. `event.bounds` is the terminal area.
     pub(super) fn drag_split_divider(&mut self, event: &DragMoveEvent<SplitDivider>, cx: &mut Context<Self>) {
-        if !self.split_resizing {
+        if !self.w.split_resizing {
             return;
         }
         let room = f32::from(event.bounds.size.width) - ISLAND_GAP;
@@ -299,9 +310,17 @@ impl Workspace {
         }
     }
 
+    /// A drag ended, run with no window: no window shows where it would land any more.
+    fn clear_drop_targets(&mut self, cx: &mut Context<Self>) {
+        for state in self.states_mut() {
+            state.drop_target = None;
+        }
+        cx.notify();
+    }
+
     fn set_drop_target(&mut self, target: Option<DropTarget>, cx: &mut Context<Self>) {
-        if self.drop_target != target {
-            self.drop_target = target;
+        if self.w.drop_target != target {
+            self.w.drop_target = target;
             cx.notify();
         }
     }
@@ -310,7 +329,7 @@ impl Workspace {
     pub(super) fn drag_over_main(&mut self, event: &DragMoveEvent<DraggedItem>, cx: &mut Context<Self>) {
         let position = event.event.position;
         if !event.bounds.contains(&position) {
-            if matches!(self.drop_target, Some(DropTarget::Pane(_) | DropTarget::Main)) {
+            if matches!(self.w.drop_target, Some(DropTarget::Pane(_) | DropTarget::Main)) {
                 self.set_drop_target(None, cx);
             }
             return;
@@ -331,7 +350,7 @@ impl Workspace {
     }
 
     pub(super) fn drop_on_main(&mut self, dragged: &DraggedItem, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.drop_target.take();
+        let target = self.w.drop_target.take();
         cx.notify();
         if self.modal_open(cx) {
             return;
@@ -366,7 +385,7 @@ impl Workspace {
             // Within its own Project: the place it would take, above or below this row.
             let after = event.event.position.y > event.bounds.center().y;
             let target = if over && session.is_none() { self.reorder_target(project, host, row, after) } else { None };
-            let here = matches!(&self.drop_target, Some(DropTarget::Reorder { row: r, .. }) if *r == row);
+            let here = matches!(&self.w.drop_target, Some(DropTarget::Reorder { row: r, .. }) if *r == row);
             if target.is_some() || here {
                 self.set_drop_target(target, cx);
             }
@@ -375,7 +394,7 @@ impl Workspace {
         // A Session's tab only opens beside another; moving it would take its whole Host,
         // with every other Session of it, into the other Project.
         if session.is_some() {
-            if matches!(&self.drop_target, Some(DropTarget::Project { .. })) {
+            if matches!(&self.w.drop_target, Some(DropTarget::Project { .. })) {
                 self.set_drop_target(None, cx);
             }
             return;
@@ -383,7 +402,7 @@ impl Workspace {
         let target = DropTarget::Project { id: project.to_string(), row };
         if over {
             self.set_drop_target(Some(target), cx);
-        } else if self.drop_target.as_ref() == Some(&target) {
+        } else if self.w.drop_target.as_ref() == Some(&target) {
             self.set_drop_target(None, cx);
         }
     }
@@ -393,7 +412,7 @@ impl Workspace {
     fn reorder_target(&self, project: &str, host: &str, row: usize, after: bool) -> Option<DropTarget> {
         let hosts = &self.library.projects.iter().find(|p| p.id == project)?.hosts;
         let from = hosts.iter().position(|h| h == host)?;
-        let (index, row, after) = match self.sidebar_rows.get(row)? {
+        let (index, row, after) = match self.w.sidebar_rows.get(row)? {
             // The Project's own row: to the top.
             SidebarRow::Project { .. } => (0, row, true),
             SidebarRow::Host { host: at, .. } => {
@@ -403,7 +422,7 @@ impl Workspace {
             }
             // The Project's shells, listed after its Hosts: to the bottom, under the last Host.
             SidebarRow::ProjectShell { .. } => {
-                let last = (0..row).rev().find(|&r| matches!(self.sidebar_rows[r], SidebarRow::Host { .. }))?;
+                let last = (0..row).rev().find(|&r| matches!(self.w.sidebar_rows[r], SidebarRow::Host { .. }))?;
                 (hosts.len(), last, true)
             }
             _ => return None,
@@ -414,7 +433,7 @@ impl Workspace {
     /// The line showing where a Host dragged within its Project would go, when it is drawn
     /// along sidebar row `row`: `Some(true)` along its bottom, `Some(false)` along its top.
     pub(super) fn reorder_line(&self, row: usize, cx: &gpui::App) -> Option<bool> {
-        match &self.drop_target {
+        match &self.w.drop_target {
             Some(DropTarget::ProjectOrder { row: r, after, .. } | DropTarget::Reorder { row: r, after, .. })
                 if *r == row && cx.has_active_drag() =>
             {
@@ -425,7 +444,7 @@ impl Workspace {
     }
 
     pub(super) fn drop_on_project(&mut self, project: &str, dragged: &DraggedItem, cx: &mut Context<Self>) {
-        let target = self.drop_target.take();
+        let target = self.w.drop_target.take();
         cx.notify();
         let ItemKey::Host { project: from, host } = &dragged.key else { return };
         match target {
@@ -453,7 +472,7 @@ impl Workspace {
 
     /// The Project whose sidebar group the dragged Host would move into.
     pub(super) fn drop_project(&self, cx: &gpui::App) -> Option<&str> {
-        match &self.drop_target {
+        match &self.w.drop_target {
             Some(DropTarget::Project { id, .. }) if cx.has_active_drag() => Some(id),
             _ => None,
         }
@@ -504,7 +523,7 @@ impl Workspace {
         if !cx.has_active_drag() {
             return None;
         }
-        let side = match self.drop_target.as_ref()? {
+        let side = match self.w.drop_target.as_ref()? {
             DropTarget::Pane(side) => Some(*side),
             DropTarget::Main => None,
             DropTarget::Project { .. } | DropTarget::Reorder { .. } | DropTarget::ProjectOrder { .. } => return None,

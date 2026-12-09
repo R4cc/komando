@@ -261,7 +261,7 @@ impl Workspace {
             let tile = |i: usize, label: &'static str, thumb: AnyElement| {
                 let theme = [AppThemeSetting::Dark, AppThemeSetting::Light, AppThemeSetting::System][i];
                 choice_tile("app-theme", i, label, app == theme, thumb, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.set_app_theme(theme, window, cx)))
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.set_app_theme(theme, window, cx)))
             };
             div()
                 .id("app-theme")
@@ -406,7 +406,7 @@ impl Workspace {
                     "Larger terminal text for people watching your screen, in a meeting or a screen share. \
                      Ctrl+Shift+P or the ☰ menu starts and ends it.",
                     button("presentation-toggle", if presenting { "Stop presenting" } else { "Start presenting" }, ButtonKind::Secondary, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.toggle_presentation(window, cx)))
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.toggle_presentation(window, cx)))
                         .into_any_element(),
                 ),
                 setting_row(
@@ -513,7 +513,7 @@ impl Workspace {
             .when(system, |el| {
                 let label = if dark { "Edit light mode" } else { "Edit dark mode" };
                 el.child(
-                    button("appearance-other-mode", label, ButtonKind::Ghost, p).flex_shrink_0().on_click(cx.listener(
+                    button("appearance-other-mode", label, ButtonKind::Ghost, p).flex_shrink_0().on_click(cx.listener_in(
                         |this, _: &ClickEvent, _, cx| {
                             this.appearance_other_mode = !this.appearance_other_mode;
                             cx.notify();

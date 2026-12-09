@@ -402,7 +402,7 @@ impl TerminalView {
                 break;
             }
             let current = bar.current == Some(i);
-            for (row, bytes) in snapshot.spans(range.clone()) {
+            for (row, bytes) in snapshot.spans_from(bar.matches.starts[i], range.clone()) {
                 if row < first || row > last {
                     continue;
                 }
@@ -559,7 +559,7 @@ fn toggle(id: &'static str, icon: &str, tip: &'static str, on: bool, p: AppPalet
         .when(on, |el| el.bg(p.brand_soft).border_1().border_color(p.brand))
         .when(!on, |el| el.hover(move |s| s.bg(p.hover)))
         .font_weight(FontWeight::MEDIUM)
-        .child(icon_el(icon, 15., if on { p.brand } else { p.text_muted }))
+        .child(icon_el(icon, 15., if on { p.active_text } else { p.text_muted }))
 }
 
 /// "12,345"

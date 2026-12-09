@@ -48,9 +48,9 @@ impl Workspace {
     /// Asked again while the dialog is open (two hosts opened at once), it stays as it is.
     pub(super) fn show_unlock(&mut self, reason: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
         // The password popover is anchored to a row in the sidebar.
-        self.sidebar_visible = true;
-        if let Some(state) = self.unlock.as_mut() {
-            if self.pending.len() > 1 {
+        self.w.sidebar_visible = true;
+        if let Some(state) = self.w.unlock.as_mut() {
+            if self.pending.iter().filter(|(window, _)| *window == self.w.id).count() > 1 {
                 // Several things wait now, so no one reason covers them.
                 state.reason.clear();
             }
@@ -68,12 +68,12 @@ impl Workspace {
         });
         let confirm = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Repeat master password"));
         for input in [&password, &confirm] {
-            let sub = cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
+            let sub = cx.subscribe_entered(input, window, |this, _, event: &InputEvent, window, cx| {
                 match event {
                     InputEvent::PressEnter { .. } => this.submit_unlock(window, cx),
                     // Typing again answers "wrong password".
                     InputEvent::Change => {
-                        if let Some(state) = this.unlock.as_mut()
+                        if let Some(state) = this.w.unlock.as_mut()
                             && state.error.take().is_some()
                         {
                             cx.notify();
@@ -86,12 +86,12 @@ impl Workspace {
         }
         password.update(cx, |state, cx| state.focus(window, cx));
         let focus = cx.focus_handle();
-        self.unlock = Some(UnlockState { creating, focus, password, confirm, error: None, busy: false, reason: reason.into() });
+        self.w.unlock = Some(UnlockState { creating, focus, password, confirm, error: None, busy: false, reason: reason.into() });
         cx.notify();
     }
 
     fn submit_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.unlock.as_mut() else { return };
+        let Some(state) = self.w.unlock.as_mut() else { return };
         if state.busy {
             return;
         }
@@ -111,7 +111,7 @@ impl Workspace {
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| this.finish_unlock(result, window, cx));
+            let _ = this.update_entered(cx, |this, window, cx| this.finish_unlock(result, window, cx));
         })
         .detach();
     }
@@ -120,41 +120,36 @@ impl Workspace {
     /// dismissed meanwhile: a right password still unlocks, and whatever waits for a popover
     /// opened again since goes ahead.
     fn finish_unlock(&mut self, result: anyhow::Result<Vault>, window: &mut Window, cx: &mut Context<Self>) {
-        let asked = self.unlock.is_some();
+        let asked = self.unlock_asked();
+        let asked_here = self.w.unlock.is_some();
         match result {
             Ok(_) if self.vault.is_some() => {}
             Ok(vault) => {
                 self.vault = Some(vault);
                 self.vault_exists = true;
-                self.unlock = None;
+                // Unlocked in one window, it is unlocked in all: every popover closes.
+                for state in self.states_mut() {
+                    state.unlock = None;
+                }
                 self.last_activity = SystemTime::now();
                 let pending = if asked { std::mem::take(&mut self.pending) } else { vec![] };
                 self.sync_remembered_unlock_with_notice(cx);
-                if asked && pending.is_empty() {
+                let here = self.w.id;
+                if asked_here && !pending.iter().any(|(window, _)| *window == here) {
                     self.focus_active(window, cx);
                 }
-                for job in pending {
-                    match job {
-                        Pending::Open { project_id, host_id, protocol: Protocol::Sftp } => self.open_files(&project_id, &host_id, window, cx),
-                        Pending::Open { project_id, host_id, protocol: Protocol::Ftp } => self.open_ftp(&project_id, &host_id, window, cx),
-                        Pending::Open { project_id, host_id, .. } => self.open_host(&project_id, &host_id, window, cx),
-                        Pending::Reconnect { session } => self.reconnect(session, window, cx),
-                        Pending::Desktop { session } => self.connect_desktop(session, window, cx),
-                        Pending::SaveDesktop { host_id, protocol, user, password, endpoint } => {
-                            if self.desktop_endpoint(&host_id, protocol) == endpoint {
-                                self.save_desktop_password(&host_id, protocol, user, password, cx)
-                            } else {
-                                self.show_toast("The password wasn't saved: the remote desktop's address changed since it signed in.", cx);
-                            }
-                        }
-                        Pending::Save { session, hop, at, password } => self.save_password(session, hop, &at, password, cx),
-                        Pending::Form => self.submit_form(window, cx),
+                // Each goes ahead in the window it was asked for in.
+                for (asked_in, job) in pending {
+                    if asked_in == here {
+                        self.run_unlocked(job, window, cx);
+                    } else {
+                        self.defer_in_window(asked_in, cx, move |this, window, cx| this.run_unlocked(job, window, cx));
                     }
                 }
             }
             Err(err) => {
                 let exists = Vault::exists(&self.data_dir);
-                if let Some(state) = self.unlock.as_mut().filter(|state| state.busy) {
+                if let Some(state) = self.w.unlock.as_mut().filter(|state| state.busy) {
                     state.busy = false;
                     // A vault created elsewhere since the dialog opened: ask for its password now.
                     if state.creating && exists {
@@ -167,13 +162,43 @@ impl Workspace {
         cx.notify();
     }
 
+    /// What waited for the Vault, now that it is unlocked.
+    fn run_unlocked(&mut self, job: Pending, window: &mut Window, cx: &mut Context<Self>) {
+        match job {
+            Pending::Open { project_id, host_id, protocol: Protocol::Sftp, .. } => self.open_files(&project_id, &host_id, window, cx),
+            Pending::Open { project_id, host_id, protocol: Protocol::Ftp, .. } => self.open_ftp(&project_id, &host_id, window, cx),
+            Pending::Open { project_id, host_id, .. } => self.open_host(&project_id, &host_id, window, cx),
+            Pending::Reconnect { session } => self.reconnect(session, window, cx),
+            Pending::Desktop { session } => self.connect_desktop(session, window, cx),
+            Pending::SaveDesktop { host_id, protocol, user, password, endpoint } => {
+                if self.desktop_endpoint(&host_id, protocol) == endpoint {
+                    self.save_desktop_password(&host_id, protocol, user, password, cx)
+                } else {
+                    self.show_toast("The password wasn't saved: the remote desktop's address changed since it signed in.", cx);
+                }
+            }
+            Pending::Save { session, hop, at, password } => self.save_password(session, hop, &at, password, cx),
+            Pending::Form => self.submit_form(window, cx),
+        }
+    }
+
+    /// What was asked for in this window, waiting for the Vault.
+    pub(super) fn pending_here(&self) -> impl DoubleEndedIterator<Item = &Pending> {
+        let here = self.w.id;
+        self.pending.iter().filter(move |(window, _)| *window == here).map(|(_, job)| job)
+    }
+
     /// "Not now", ✕ or Escape on the master password popover, or a second click on the vault row. A connection still goes ahead
     /// and asks for the server's password instead; anything else is dropped.
     pub(super) fn skip_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.unlock = None;
-        for job in std::mem::take(&mut self.pending) {
+        self.w.unlock = None;
+        // What was asked for in other windows still waits for their popovers.
+        let here = self.w.id;
+        let (skipped, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|(window, _)| *window == here);
+        self.pending = waiting;
+        for (_, job) in skipped {
             match job {
-                Pending::Open { project_id, host_id, protocol } => self.open_host_session(&project_id, &host_id, protocol, window, cx),
+                Pending::Open { project_id, host_id, protocol, .. } => self.open_host_session(&project_id, &host_id, protocol, window, cx),
                 Pending::Reconnect { session } => self.reconnect_with(session, false, window, cx),
                 // Connects without the saved password: the desktop asks for one.
                 Pending::Desktop { session } => self.connect_desktop_without_vault(session, window, cx),
@@ -187,7 +212,7 @@ impl Workspace {
                 }
             }
         }
-        if self.overlay.is_none() {
+        if self.w.overlay.is_none() {
             self.focus_active(window, cx);
         }
         cx.notify();
@@ -238,8 +263,9 @@ impl Workspace {
             && self.last_activity.elapsed().map_or(true, |idle| idle >= Duration::from_secs(minutes as u64 * 60))
     }
 
-    pub(super) fn start_auto_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+    /// Not tied to a window: it keeps going whichever windows close.
+    pub(super) fn start_auto_lock(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(20)).await;
                 let alive = this.update(cx, |this, cx| {
@@ -264,7 +290,7 @@ impl Workspace {
     /// closes it), and anything else that needs the Vault opens the popover here too. Before a
     /// Vault exists the row shows only while the popover asks for a new master password.
     pub(super) fn render_vault_row(&self, compact: bool, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let open = self.unlock.as_ref();
+        let open = self.w.unlock.as_ref();
         if open.is_none() && (self.vault.is_some() || !self.vault_exists) {
             return None;
         }
@@ -291,8 +317,8 @@ impl Workspace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.active_text)
             .hover(move |s| s.bg(p.interactive_surface(p.brand_soft, p.active_text, false)))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                if this.unlock.is_some() {
+            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
+                if this.w.unlock.is_some() {
                     this.skip_unlock(window, cx);
                 } else {
                     this.show_unlock("Unlock to connect with your saved passwords and keys.", window, cx);
@@ -314,7 +340,7 @@ impl Workspace {
     fn render_unlock(&self, state: &UnlockState, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let p = p.panel();
         let creating = state.creating;
-        let skip_label = if self.pending.iter().any(|job| matches!(job, Pending::Open { .. } | Pending::Reconnect { .. })) {
+        let skip_label = if self.pending_here().any(|job| matches!(job, Pending::Open { .. } | Pending::Reconnect { .. })) {
             "Use server password"
         } else {
             "Not now"
@@ -355,7 +381,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .mt(px(-4.))
                     .mr(px(-6.))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.skip_unlock(window, cx))),
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.skip_unlock(window, cx))),
             );
 
         let form = div()
@@ -392,7 +418,7 @@ impl Workspace {
                 // Its text lines up with the content above; the hover background reaches out.
                 button("unlock-skip", skip_label, ButtonKind::Ghost, p)
                     .ml(px(-12.))
-                    .on_click(cx.listener(|this, _, window, cx| this.skip_unlock(window, cx))),
+                    .on_click(cx.listener_in(|this, _, window, cx| this.skip_unlock(window, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -410,7 +436,7 @@ impl Workspace {
                     p,
                 )
                 .min_w(px(110.))
-                .on_click(cx.listener(|this, _, window, cx| this.submit_unlock(window, cx))),
+                .on_click(cx.listener_in(|this, _, window, cx| this.submit_unlock(window, cx))),
             );
 
         let card = div()

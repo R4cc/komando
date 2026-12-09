@@ -32,11 +32,11 @@ impl Workspace {
             return;
         }
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search hosts, shells and serial ports…"));
-        let sub = cx.subscribe_in(&query, window, |this, query, event: &InputEvent, window, cx| match event {
+        let sub = cx.subscribe_entered(&query, window, |this, query, event: &InputEvent, window, cx| match event {
             // A new query starts again at its best match.
             InputEvent::Change => {
                 let found = this.picker_results(&query.read(cx).value());
-                if let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut this.overlay {
+                if let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut this.w.overlay {
                     *results = found;
                     *selected = 0;
                     scroll.scroll_to_item(0);
@@ -45,7 +45,7 @@ impl Workspace {
             }
             // Ctrl+Enter: another Session on it, like Ctrl+click in the sidebar.
             InputEvent::PressEnter { secondary, .. } => {
-                let item = match &this.overlay {
+                let item = match &this.w.overlay {
                     Some(Overlay::Picker { results, selected, .. }) if !results.is_empty() => {
                         Some(results[(*selected).min(results.len() - 1)].item.clone())
                     }
@@ -60,14 +60,14 @@ impl Workspace {
         self._subscriptions.push(sub);
         query.update(cx, |q, cx| q.focus(window, cx));
         let results = self.picker_results("");
-        self.overlay = Some(Overlay::Picker { query, results, selected: 0, scroll: ScrollHandle::new() });
+        self.w.overlay = Some(Overlay::Picker { query, results, selected: 0, scroll: ScrollHandle::new() });
         cx.notify();
     }
 
     /// Move quick connect's selection one result down (or up), wrapping at the ends, and
     /// scroll it into view.
     fn step_picker(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut self.overlay else { return };
+        let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut self.w.overlay else { return };
         let count = results.len();
         if count == 0 {
             return;
@@ -81,54 +81,111 @@ impl Workspace {
     }
 
     /// Quick connect: every sidebar item, filtered by name, address (with its port), user or
-    /// Project.
+    /// Project. Filters against borrowed library data first so non-matching hosts never resolve
+    /// or clone into `Arc`s.
     fn picker_results(&self, query: &str) -> Vec<PickerResult> {
+        use std::fmt::Write as _;
+
         let needle = query.to_lowercase();
-        let found = |hay: String| needle.is_empty() || hay.to_lowercase().contains(&needle);
-        let mut results: Vec<PickerResult> = self.sidebar_items()
-            .into_iter()
-            .filter_map(|item| {
-                let (icon, color, name, detail) = match &item {
-                    SidebarItem::Host { project, host } => {
-                        let r = model::resolve(host, project);
-                        let dest = destination(&r);
-                        // `user@address:port` as shown, so a pasted destination finds its Host.
-                        if !found(format!("{} {} {} {}", host.name, dest, project.name, r.port)) {
-                            return None;
-                        }
-                        let via = match r.jump_hosts.as_slice() {
-                            [] => String::new(),
-                            [one] => format!(" · via {}", one.jump.address),
-                            more => format!(" · via {} jump hosts", more.len()),
-                        };
-                        (r.icon.clone(), Some(project_color(&r.color)), host.name.clone(), format!("{dest}{via} · {}", project.name))
+        let mut hay = String::with_capacity(128);
+        let matches_hay = |hay: &str| needle.is_empty() || contains_ignore_case(hay, &needle);
+        let mut results: Vec<PickerResult> = Vec::new();
+
+        for shell in self.library.standalone_shells().into_iter().chain(self.orphan_shells()) {
+            if !needle.is_empty() {
+                hay.clear();
+                let _ = write!(&mut hay, "{}  local", shell.name);
+                if !matches_hay(&hay) {
+                    continue;
+                }
+            }
+            let icon = crate::icons::shell_icon(&shell).to_string();
+            let name = shell.name.clone();
+            let item = SidebarItem::Shell { project: None, shell };
+            let open = self.sessions.of(&item.key()).next().is_some();
+            results.push(PickerResult { item, icon, color: None, name: name.into(), detail: "Local shell".into(), open });
+        }
+
+        for port in self.serial_items() {
+            if !needle.is_empty() {
+                hay.clear();
+                let product = port.product.as_deref().unwrap_or("");
+                let _ = write!(&mut hay, "{} {} {product} serial console", port.name, port.port);
+                if !matches_hay(&hay) {
+                    continue;
+                }
+            }
+            let detail = match port.detail() {
+                Some(detail) if detail != port.name => format!("Serial port · {detail}"),
+                _ => "Serial port".to_string(),
+            };
+            let name = port.name.clone();
+            let item = SidebarItem::Serial(Arc::new(port));
+            let open = self.sessions.of(&item.key()).next().is_some();
+            results.push(PickerResult { item, icon: "usb".into(), color: None, name: name.into(), detail: detail.into(), open });
+        }
+
+        let host_map = self.library.host_indices();
+        for project in &self.library.projects {
+            let mut project_arc: Option<Arc<model::Project>> = None;
+            let mut dest_buf = String::new();
+            for id in &project.hosts {
+                let Some(&host_ix) = host_map.get(id.as_str()) else { continue };
+                let host = &self.library.hosts[host_ix];
+                dest_buf.clear();
+                if let Some(user) = host.user.or_project(project.default_user.as_ref()) {
+                    dest_buf.push_str(user);
+                    dest_buf.push('@');
+                }
+                dest_buf.push_str(&host.address);
+                if host.port != 22 {
+                    let _ = write!(&mut dest_buf, ":{}", host.port);
+                }
+                if !needle.is_empty() {
+                    hay.clear();
+                    // `user@address:port` as shown, so a pasted destination finds its Host.
+                    let _ = write!(&mut hay, "{} {} {} {}", host.name, dest_buf, project.name, host.port);
+                    if !matches_hay(&hay) {
+                        continue;
                     }
-                    SidebarItem::Shell { project, shell } => {
-                        if !found(format!("{} {} local", shell.name, project.as_ref().map(|p| p.name.as_str()).unwrap_or(""))) {
-                            return None;
-                        }
-                        let detail = match project {
-                            Some(project) => format!("Local shell · {}", project.name),
-                            None => "Local shell".to_string(),
-                        };
-                        (crate::icons::shell_icon(shell).to_string(), None, shell.name.clone(), detail)
-                    }
-                    SidebarItem::Serial(port) => {
-                        let product = port.product.clone().unwrap_or_default();
-                        if !found(format!("{} {} {product} serial console", port.name, port.port)) {
-                            return None;
-                        }
-                        let detail = match port.detail() {
-                            Some(detail) if detail != port.name => format!("Serial port · {detail}"),
-                            _ => "Serial port".to_string(),
-                        };
-                        ("usb".to_string(), None, port.name.clone(), detail)
-                    }
+                }
+                let r = model::resolve(host, project);
+                let via = match r.jump_hosts.as_slice() {
+                    [] => String::new(),
+                    [one] => format!(" · via {}", one.jump.address),
+                    more => format!(" · via {} jump hosts", more.len()),
                 };
+                let detail = format!("{dest_buf}{via} · {}", project.name);
+                let project_shared = Arc::clone(project_arc.get_or_insert_with(|| Arc::new(project.clone())));
+                let item = SidebarItem::Host { project: project_shared, host: Arc::new(host.clone()) };
                 let open = self.sessions.of(&item.key()).next().is_some();
-                Some(PickerResult { item, icon, color, name: name.into(), detail: detail.into(), open })
-            })
-            .collect();
+                results.push(PickerResult {
+                    item,
+                    icon: r.icon,
+                    color: Some(project_color(&r.color)),
+                    name: host.name.clone().into(),
+                    detail: detail.into(),
+                    open,
+                });
+            }
+            for shell in &project.shells {
+                if !needle.is_empty() {
+                    hay.clear();
+                    let _ = write!(&mut hay, "{} {} local", shell.name, project.name);
+                    if !matches_hay(&hay) {
+                        continue;
+                    }
+                }
+                let icon = crate::icons::shell_icon(shell).to_string();
+                let name = shell.name.clone();
+                let detail = format!("Local shell · {}", project.name);
+                let project_shared = Arc::clone(project_arc.get_or_insert_with(|| Arc::new(project.clone())));
+                let item = SidebarItem::Shell { project: Some(project_shared), shell: shell.clone() };
+                let open = self.sessions.of(&item.key()).next().is_some();
+                results.push(PickerResult { item, icon, color: None, name: name.into(), detail: detail.into(), open });
+            }
+        }
+
         let extras = self.serial_picker_extras(query, &results);
         results.extend(extras);
         // What runs on this PC first, as cards over the Hosts: shells, then serial ports.
@@ -143,20 +200,20 @@ impl Workspace {
     /// Open what quick connect found, and show where it is in the sidebar: its Project
     /// unfolds and its row scrolls into view.
     pub(super) fn pick(&mut self, item: SidebarItem, another: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = None;
+        self.w.overlay = None;
         let key = item.key();
         if let ItemKey::Host { project, .. } | ItemKey::Shell { project: Some(project), .. } = &key {
             self.set_project_collapsed(project, false, cx);
         }
         self.activate_item(item, another, window, cx);
-        self.nav.cursor = Some(NavTarget::Item(key));
-        self.nav.reveal = true;
+        self.w.nav.cursor = Some(NavTarget::Item(key));
+        self.w.nav.reveal = true;
     }
 
     /// The search box of a form's icon picker.
     pub(super) fn new_icon_query(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search icons"));
-        let sub = cx.subscribe_in(&query, window, |_, _, event: &InputEvent, _, cx| {
+        let sub = cx.subscribe_entered(&query, window, |_, _, event: &InputEvent, _, cx| {
             if let InputEvent::Change = event {
                 cx.notify();
             }
@@ -176,7 +233,7 @@ impl Workspace {
             body.push_str(&format!(" It is in {projects} projects and leaves all of them."));
         }
         body.push_str(" Its open sessions are closed. A saved key or password stays in the vault.");
-        self.overlay = Some(Overlay::Confirm {
+        self.w.overlay = Some(Overlay::Confirm {
             title: format!("Delete {}?", host.name),
             body,
             action: ConfirmAction::DeleteHost(host_id),
@@ -200,12 +257,12 @@ impl Workspace {
             1 => "Its 1 host is deleted too. Open sessions in this project are closed.".to_string(),
             n => format!("Its {n} hosts are deleted too. Open sessions in this project are closed."),
         };
-        self.overlay = Some(Overlay::Confirm { title: format!("Delete {}?", project.name), body, action: ConfirmAction::DeleteProject(project_id) });
+        self.w.overlay = Some(Overlay::Confirm { title: format!("Delete {}?", project.name), body, action: ConfirmAction::DeleteProject(project_id) });
         cx.notify();
     }
 
     fn run_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::Confirm { action, .. }) = self.overlay.take() else { return };
+        let Some(Overlay::Confirm { action, .. }) = self.w.overlay.take() else { return };
         let mut library = self.library.clone();
         match &action {
             ConfirmAction::DeleteHost(id) => library.remove_host(id),
@@ -308,13 +365,19 @@ impl Workspace {
         let removed = self.sessions.remove_where(matches);
         for entry in &removed.entries {
             self.cancel_completion_notification(entry.id());
-            if let Some(handle) = entry.ui.window {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
-            }
             entry.ui.view.close(cx);
         }
         // The other half of a split one of them was in has its minimap back.
         self.sync_split_views(cx);
+        // Another window that showed one shows its next one: the keyboard goes to it there,
+        // unless a window draws it already.
+        for (window, _) in removed.elsewhere {
+            self.defer_in_window(window, cx, |this, window, cx| {
+                if this.sessions.active().is_some_and(|id| this.sessions.shown_elsewhere(id).is_none()) {
+                    this.focus_active(window, cx);
+                }
+            });
+        }
         removed.show
     }
 
@@ -326,12 +389,12 @@ impl Workspace {
     }
 
     /// A press on the backdrop beside a dialog. Quick connect, a question and the history
-    /// close; a host, project, shell or highlight form stays, since a stray click would throw away what was
+    /// close; a host, project, shell, highlight or master password form stays, since a stray click would throw away what was
     /// typed into it, and so do the tour and the usage question after it. Escape, Cancel and the
     /// close button still close it.
     fn backdrop_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(
-            self.overlay,
+            self.w.overlay,
             Some(
                 Overlay::HostForm(_)
                     | Overlay::ProjectForm(_)
@@ -339,6 +402,7 @@ impl Workspace {
                     | Overlay::RuleForm(_)
                     | Overlay::SetForm(_)
                     | Overlay::SerialForm(_)
+                    | Overlay::MasterPassword(_)
                     | Overlay::Tour(_)
                     | Overlay::UsageConsent(_)
             )
@@ -350,14 +414,14 @@ impl Workspace {
     /// Escape, Cancel or the close button. A host or project form with changes asks first, and
     /// closes when asked again (Escape twice).
     pub(super) fn cancel_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.overlay.as_ref().and_then(Overlay::unsaved_form).is_some_and(|form| form.changed(cx));
+        let changed = self.w.overlay.as_ref().and_then(Overlay::unsaved_form).is_some_and(|form| form.changed(cx));
         if let Some(asking) = self.asking_discard()
             && changed
             && !*asking
         {
             *asking = true;
             // Off the form's fields, so typing doesn't change what the question is about.
-            window.focus(&self.focus, cx);
+            window.focus(&self.w.focus, cx);
             cx.notify();
             return;
         }
@@ -369,7 +433,7 @@ impl Workspace {
         if let Some(asking) = self.asking_discard() {
             *asking = false;
         }
-        let name = self.overlay.as_ref().and_then(Overlay::unsaved_form).map(|form| form.name_field());
+        let name = self.w.overlay.as_ref().and_then(Overlay::unsaved_form).map(|form| form.name_field());
         if let Some(name) = name {
             name.update(cx, |field, cx| field.focus(window, cx));
         }
@@ -378,21 +442,21 @@ impl Workspace {
 
     /// Whether the open host or project form asks "Discard your changes?".
     pub(super) fn asking_discard(&mut self) -> Option<&mut bool> {
-        Some(&mut self.overlay.as_mut()?.unsaved_form_mut()?.unsaved_mut().asking_discard)
+        Some(&mut self.w.overlay.as_mut()?.unsaved_form_mut()?.unsaved_mut().asking_discard)
     }
 
     pub(super) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.overlay, Some(Overlay::ShellForm)) {
+        if matches!(self.w.overlay, Some(Overlay::ShellForm)) {
             self.clear_shell_editor(window, cx);
         }
-        if matches!(self.overlay, Some(Overlay::Tour(_))) && self.tour_closed(cx) {
+        if matches!(self.w.overlay, Some(Overlay::Tour(_))) && self.tour_closed(cx) {
             // The first tour is followed by the usage statistics question.
             self.ask_usage_consent(window, cx);
             return;
         }
-        let closed = self.overlay.take();
-        if matches!(self.page, Page::Settings(_)) {
-            window.focus(&self.focus, cx);
+        let closed = self.w.overlay.take();
+        if matches!(self.w.page, Page::Settings(_)) {
+            window.focus(&self.w.focus, cx);
         } else {
             self.focus_active(window, cx);
         }
@@ -419,7 +483,7 @@ impl Workspace {
     /// with it.
     pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let wide = f32::from(window_size.width) >= WIDE_FORM_MIN_WINDOW;
-        let overlay = self.overlay.as_ref()?;
+        let overlay = self.w.overlay.as_ref()?;
         let asking_discard = overlay.unsaved_form().is_some_and(|form| form.unsaved().asking_discard);
         let body = match overlay {
             Overlay::Picker { query, results, selected, scroll } => {
@@ -466,6 +530,8 @@ impl Workspace {
                             |(i, PickerResult { item, icon, color, name, detail, open })| {
                                 let color = color.unwrap_or_else(|| shell_icon_color(icon, p));
                                 let item = item.clone();
+                                // On the selected card's fill, its text in the selection's colors.
+                                let tp = if i == selected { p.highlighted() } else { p };
                                 // The kind is the card's look; what's left says which one.
                                 let short: SharedString = match &item {
                                     // "Serial port…", for a port typed in by name.
@@ -483,7 +549,7 @@ impl Workspace {
                                     .rounded(p.corner(10.))
                                     .border_1()
                                     .border_color(if i == selected { p.brand.opacity(0.5) } else { p.border })
-                                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                    .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                                         this.pick(item.clone(), event.modifiers().control, window, cx)
                                     }))
                                     .child(badge(icon, color, 28.))
@@ -493,12 +559,13 @@ impl Workspace {
                                             .flex_col()
                                             .flex_1()
                                             .min_w_0()
-                                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name.clone()))
-                                            .child(div().truncate().text_size(px(11.5)).text_color(p.text_faint).child(short)),
+                                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(tp.text).child(name.clone()))
+                                            .child(div().truncate().text_size(px(11.5)).text_color(tp.text_faint).child(short)),
                                     )
                                     // Open already: picking it shows its tab (the footer says so).
                                     .when(*open, |el| {
-                                        el.child(div().absolute().top(px(7.)).right(px(7.)).size(px(7.)).rounded_full().bg(p.success))
+                                        let dot = if i == selected { p.active_text } else { p.success };
+                                        el.child(div().absolute().top(px(7.)).right(px(7.)).size(px(7.)).rounded_full().bg(dot))
                                     })
                             },
                         )))
@@ -531,6 +598,7 @@ impl Workspace {
                     let i = local + n;
                     let color = color.unwrap_or_else(|| shell_icon_color(icon, p));
                     let item = item.clone();
+                    let tp = if i == selected { p.highlighted() } else { p };
                     list = list.child(
                         option(i, name, detail, *open, div().id(("pick", i)))
                             .h(px(44.))
@@ -539,7 +607,7 @@ impl Workspace {
                             .items_center()
                             .gap(px(12.))
                             .rounded(p.corner(8.))
-                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                                 this.pick(item.clone(), event.modifiers().control, window, cx)
                             }))
                             .child(badge(icon, color, 26.))
@@ -549,8 +617,8 @@ impl Workspace {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name.clone()))
-                                    .child(div().text_size(px(12.)).text_color(p.text_faint).truncate().child(detail.clone())),
+                                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(tp.text).child(name.clone()))
+                                    .child(div().text_size(px(12.)).text_color(tp.text_faint).truncate().child(detail.clone())),
                             )
                             // Like a browser's address bar offering an open tab: picking it shows
                             // the open Session instead of connecting again.
@@ -560,8 +628,8 @@ impl Workspace {
                 let show_list = !hosts.is_empty() || results.is_empty();
                 div()
                     .key_context(PICKER_CONTEXT)
-                    .on_action(cx.listener(|this, _: &PickerUp, _, cx| this.step_picker(false, cx)))
-                    .on_action(cx.listener(|this, _: &PickerDown, _, cx| this.step_picker(true, cx)))
+                    .on_action(cx.listener_in(|this, _: &PickerUp, _, cx| this.step_picker(false, cx)))
+                    .on_action(cx.listener_in(|this, _: &PickerDown, _, cx| this.step_picker(true, cx)))
                     .w(px(width))
                     .max_w_full()
                     .max_h_full()
@@ -623,6 +691,7 @@ impl Workspace {
             Overlay::Tour(tour) => self.render_tour(tour, p, cx),
             Overlay::UsageConsent(consent) => self.render_usage_consent(consent, p, cx),
             Overlay::SerialForm(form) => self.render_serial_form(form, p, cx),
+            Overlay::MasterPassword(form) => self.render_master_password_form(form, p, cx),
             Overlay::Confirm { title, body, action } => form_card(
                 p,
                 title,
@@ -638,7 +707,7 @@ impl Workspace {
                         let ws = cx.entity().downgrade();
                         el.child(crate::ui::widgets::labeled_checkbox("confirm-dont-ask", "Don't ask again", ticked, p, move |_, _, cx| {
                             let _ = ws.update(cx, |this, cx| {
-                                if let Some(Overlay::Confirm { action: ConfirmAction::CloseRow { dont_ask, .. }, .. }) = &mut this.overlay {
+                                if let Some(Overlay::Confirm { action: ConfirmAction::CloseRow { dont_ask, .. }, .. }) = &mut this.w.overlay {
                                     *dont_ask = !*dont_ask;
                                 }
                                 cx.notify();
@@ -648,7 +717,7 @@ impl Workspace {
                     .into_any_element(),
                 vec![
                     button("confirm-cancel", "Cancel", ButtonKind::Ghost, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
                         .into_any_element(),
                     button("confirm-ok", match action {
                         ConfirmAction::Disconnect(_) => "Disconnect",
@@ -663,7 +732,7 @@ impl Workspace {
                     } else {
                         ButtonKind::Danger
                     }, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.run_confirm(window, cx)))
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.run_confirm(window, cx)))
                         .into_any_element(),
                 ],
             ),
@@ -688,7 +757,7 @@ impl Workspace {
                 .bg(alpha(0x000000, if p.dark { 0.5 } else { 0.2 }))
                 // Close on a press outside the card (not a form's). Not on click: selecting text in a field by
                 // dragging past the card's edge ends outside it, and that must not close it.
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| this.backdrop_pressed(window, cx)))
+                .on_mouse_down(MouseButton::Left, cx.listener_in(|this, _: &gpui::MouseDownEvent, window, cx| this.backdrop_pressed(window, cx)))
                 .child(
                     div()
                         .id("overlay-card")
@@ -709,11 +778,46 @@ impl Workspace {
                                 .absolute()
                                 .top(px(12.))
                                 .right(px(12.))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_overlay(window, cx))),
+                                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.cancel_overlay(window, cx))),
                         ),
                 )
                 .when(asking_discard, |el| el.child(discard_question(p, cx)))
                 .into_any_element(),
         )
+    }
+}
+
+/// Case-insensitive substring search where `needle_lower` is already lowercased. Avoids allocating
+/// a lowercased copy of `hay` for the common ASCII case.
+fn contains_ignore_case(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        let hb = hay.as_bytes();
+        if nb.len() > hb.len() {
+            return false;
+        }
+        let first = nb[0];
+        return hb
+            .windows(nb.len())
+            .any(|w| w[0].to_ascii_lowercase() == first && w[1..].iter().zip(&nb[1..]).all(|(&a, &b)| a.to_ascii_lowercase() == b));
+    }
+    hay.to_lowercase().contains(needle_lower)
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::contains_ignore_case;
+
+    #[test]
+    fn case_insensitive_search_handles_ascii_and_unicode() {
+        assert!(contains_ignore_case("Web01 root@10.0.0.5:2222 Prod", "root@10.0.0.5:2222"));
+        assert!(contains_ignore_case("Web01 Prod", "web01"));
+        assert!(contains_ignore_case("Web01 Prod", ""));
+        assert!(!contains_ignore_case("Web01", "web01-long"));
+        assert!(!contains_ignore_case("Web01", "db02"));
+        assert!(contains_ignore_case("Ärger Server", "ärger"));
     }
 }

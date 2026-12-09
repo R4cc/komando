@@ -155,7 +155,8 @@ impl ConnectRoute {
                                 .bg(p.danger.opacity(0.1))
                                 .text_size(px(12.5))
                                 .line_height(px(18.))
-                                .text_color(p.danger)
+                                // The words in the text color: red on its own tint reads at about 3:1.
+                                .text_color(p.text)
                                 .child(div().pt(px(2.)).child(icon_el("circle-alert", 14., p.danger)))
                                 .child(reason),
                         )
@@ -229,6 +230,9 @@ impl ConnectRoute {
             _ => None,
         };
         let id = index.map_or(0, |i| i + 1);
+        let waiting = state == CardState::Waiting;
+        let name_color = if waiting { p.text_muted } else { p.text };
+        let detail_color = if waiting { crate::theme::faded(p.text_muted, p.surface, 4.5) } else { p.text_muted };
 
         let card = div()
             .relative()
@@ -241,14 +245,14 @@ impl ConnectRoute {
             .bg(p.surface)
             .border_1()
             .border_color(border)
-            .when(state == CardState::Waiting, |el| el.opacity(0.5))
             .when(state == CardState::Failed, |el| el.bg(p.danger.opacity(0.06)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(badge(&icon, color, 30.))
+                    // Not reached yet: its badge faded, its words quieter but still readable.
+                    .child(div().when(waiting, |el| el.opacity(0.5)).child(badge(&icon, color, 30.)))
                     .children(mark.map(|(icon, color)| {
                         div()
                             .size(px(20.))
@@ -266,8 +270,8 @@ impl ConnectRoute {
                     .flex_col()
                     .gap(px(2.))
                     .min_w_0()
-                    .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).truncate().child(name))
-                    .child(div().text_size(px(11.5)).text_color(p.text_muted).truncate().child(detail)),
+                    .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(name_color).truncate().child(name))
+                    .child(div().text_size(px(11.5)).text_color(detail_color).truncate().child(detail)),
             )
             .child(
                 div()

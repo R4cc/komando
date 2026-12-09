@@ -86,6 +86,11 @@ impl OpenError {
     }
 }
 
+/// Buffer size per direction when carrying a forwarded connection: two full SSH packets
+/// (32 KiB each), rather than tokio's 8 KiB default which splits every SSH packet into four
+/// writes and four reads.
+const COPY_BUFFER: usize = 64 * 1024;
+
 /// One forward's state, reported whenever it changes.
 struct Tracker {
     index: usize,
@@ -118,9 +123,9 @@ impl Tracker {
 
     /// A connection went through: it clears the last problem.
     fn connected(&self) {
-        self.connections.fetch_add(1, Ordering::AcqRel);
+        let connections = self.connections.fetch_add(1, Ordering::AcqRel) + 1;
         *self.problem.lock().unwrap() = None;
-        self.send_open();
+        self.send(ForwardState::Open { connections, problem: None });
     }
 
     fn disconnected(&self) {
@@ -137,7 +142,7 @@ impl Tracker {
     /// Carry bytes both ways until either side closes, counted as an open connection.
     async fn carry(&self, mut near: impl AsyncRead + AsyncWrite + Unpin, mut far: BoxTunnel) {
         self.connected();
-        let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+        let _ = tokio::io::copy_bidirectional_with_sizes(&mut near, &mut far, COPY_BUFFER, COPY_BUFFER).await;
         let _ = far.shutdown().await;
         self.disconnected();
     }
@@ -351,8 +356,9 @@ async fn socks_handshake(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> 
     if version != 5 {
         return Err(Some(SocksRefusal::NotSocks5 { version }));
     }
-    let mut offered = vec![0; methods as usize];
-    stream.read_exact(&mut offered).await.map_err(gone)?;
+    let mut offered = [0u8; 256];
+    let offered = &mut offered[..methods as usize];
+    stream.read_exact(offered).await.map_err(gone)?;
     if !offered.contains(&0) {
         let _ = stream.write_all(&[5, 0xff]).await;
         return Err(Some(SocksRefusal::NoMethod));
@@ -364,9 +370,10 @@ async fn socks_handshake(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> 
         4 => Ipv6Addr::from(read_array::<16>(stream).await.map_err(gone)?).to_string(),
         3 => {
             let [len] = read_array::<1>(stream).await.map_err(gone)?;
-            let mut name = vec![0; len as usize];
-            stream.read_exact(&mut name).await.map_err(gone)?;
-            String::from_utf8_lossy(&name).into_owned()
+            let mut name = [0u8; 256];
+            let name = &mut name[..len as usize];
+            stream.read_exact(name).await.map_err(gone)?;
+            String::from_utf8_lossy(name).into_owned()
         }
         other => return Err(Some(SocksRefusal::AddressType(other))),
     };
@@ -506,6 +513,9 @@ mod tests {
         until(&seen, |s| matches!(s.state, ForwardState::Open { .. })).await;
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
         assert_eq!(round_trip(&mut client, b"hello").await, b"hello");
+        // Bulk payload spanning multiple 64 KiB copy buffers round-trips intact.
+        let payload: Vec<u8> = (0..(512 * 1024)).map(|i| (i % 251) as u8).collect();
+        assert_eq!(round_trip(&mut client, &payload).await, payload);
         until(&seen, |s| s.state == ForwardState::Open { connections: 1, problem: None }).await;
         drop(client);
         until(&seen, |s| s.state == ForwardState::Open { connections: 0, problem: None }).await;

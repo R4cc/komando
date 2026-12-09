@@ -40,7 +40,7 @@ impl Workspace {
                     .rounded(p.corner(8.))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                         this.confirm_delete_set.clear();
                         this.highlights_expanded =
                             if this.highlights_expanded.as_deref() == Some(id_open.as_str()) { None } else { Some(id_open.clone()) };
@@ -68,7 +68,7 @@ impl Workspace {
                         icon_button(SharedString::from(format!("hl-rename-{}", set.id)), "pencil", p)
                             .aria_label(format!("Rename highlight set: {}", set.name))
                             .tooltip(|window, cx| Tooltip::new("Rename").build(window, cx))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 this.open_set_form(Some(id_rename.clone()), window, cx);
                             })),
@@ -77,7 +77,7 @@ impl Workspace {
                         icon_button(SharedString::from(format!("hl-export-{}", set.id)), "download", p)
                             .aria_label(format!("Export highlight set: {}", set.name))
                             .tooltip(|window, cx| Tooltip::new("Export").build(window, cx))
-                            .on_click(cx.listener(
+                            .on_click(cx.listener_in(
                             move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 this.confirm_delete_set.clear();
@@ -91,7 +91,7 @@ impl Workspace {
                             .h(px(28.))
                             .w(px(96.))
                             .justify_center()
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 if this.confirm_delete_set.confirm() {
                                     this.delete_highlight_set(&id_delete, cx);
@@ -101,14 +101,14 @@ impl Workspace {
                     } else {
                         crate::ui::widgets::delete_button(SharedString::from(format!("hl-delete-{}", set.id)), format!("Delete highlight set: {}", set.name), p)
                             .tooltip(|window, cx| Tooltip::new("Delete set").build(window, cx))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.confirm_delete_set.arm(id_delete.clone());
                                 cx.notify();
                             }))
                             .into_any_element()
                     })
-                    .child(switch(SharedString::from(format!("hl-toggle-{}", set.id)), format!("Enable highlight set: {}", set.name), on, p).on_click(cx.listener(
+                    .child(switch(SharedString::from(format!("hl-toggle-{}", set.id)), format!("Enable highlight set: {}", set.name), on, p).on_click(cx.listener_in(
                         move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.confirm_delete_set.clear();
@@ -145,7 +145,7 @@ impl Workspace {
                         .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                         // Shown on the row under the pointer: 62 rows of arrows are noise.
                         .map(|el| if possible { el.invisible().group_hover("hl-rule-row", |s| s.visible()) } else { el.invisible() })
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.move_highlight_rule(&id, index, up, cx);
                         }))
@@ -167,7 +167,7 @@ impl Workspace {
                         .rounded(p.corner(6.))
                         .cursor_pointer()
                         .hover(|s| s.bg(p.hover))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_rule_form(&id_edit, Some(index), window, cx)))
+                        .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.open_rule_form(&id_edit, Some(index), window, cx)))
                         // Faded, not the whole row: its switch must stay as clear as the others.
                         .child(
                             div()
@@ -233,7 +233,7 @@ impl Workspace {
                                 .hover(move |s| s.bg(if filled { p.text.opacity(0.16) } else { p.hover }))
                                 .when(!rule.enabled, |el| el.opacity(0.45))
                                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     this.toggle_highlight_fill(&id_fill, index, cx);
                                 }))
@@ -254,7 +254,7 @@ impl Workspace {
                                     rule.enabled,
                                     p,
                                 )
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     this.toggle_highlight_rule(&set_id, index, cx);
                                 })),
@@ -272,7 +272,7 @@ impl Workspace {
                 div().pl(px(28.)).pt(px(2.)).pb(px(6.)).flex().child(
                     icon_text_button(SharedString::from(format!("hl-add-rule-{}", set.id)), "plus", "Add rule", ButtonKind::Ghost, p)
                         .aria_label(format!("Add a rule to {}", set.name))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_rule_form(&id_add, None, window, cx))),
+                        .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.open_rule_form(&id_add, None, window, cx))),
                 ),
             );
         }
@@ -344,12 +344,12 @@ impl Workspace {
                     .child(
                         button("hl-new-set", "New set", ButtonKind::Primary, p)
                             .flex_shrink_0()
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_set_form(None, window, cx))),
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.open_set_form(None, window, cx))),
                     )
                     .child(
                         button("hl-import", "Import sets…", ButtonKind::Secondary, p)
                             .flex_shrink_0()
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.import_highlights(window, cx))),
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.import_highlights(window, cx))),
                     ),
             )
             .child(div().rounded(p.corner(12.)).border_1().border_color(p.border).bg(p.background).child(list))

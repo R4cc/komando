@@ -58,7 +58,7 @@ impl Workspace {
         let default = Protocol::Ftp.default_port().to_string();
         let port = Some(server.port).filter(|p| *p != Protocol::Ftp.default_port()).map(|p| p.to_string()).unwrap_or_default();
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let sub = cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
+        let sub = cx.subscribe_entered(&password, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.submit_form(window, cx);
             }
@@ -104,7 +104,7 @@ impl Workspace {
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().child(crate::ui::widgets::password_input(&row.password, p)))
                     .when(row.saved.is_some() && !row.forget_saved, |el| {
-                        el.child(button("hf-ftp-forget", "Forget", ButtonKind::Ghost, p).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        el.child(button("hf-ftp-forget", "Forget", ButtonKind::Ghost, p).on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| {
                             this.update_ftp_row(|row| row.forget_saved = true);
                             cx.notify();
                         })))
@@ -128,7 +128,7 @@ impl Workspace {
         } else {
             "Plain FTP: the password and the files cross the network unencrypted. Only for servers without TLS."
         };
-        let tls = switch("hf-ftp-tls".into(), "Require TLS", row.tls, p).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let tls = switch("hf-ftp-tls".into(), "Require TLS", row.tls, p).on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| {
             this.update_ftp_row(|row| row.tls = !row.tls);
             cx.notify();
         }));

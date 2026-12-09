@@ -298,16 +298,21 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
     cipher: &mut (dyn OpeningKey + Send),
 ) -> Result<usize, Error> {
     if buffer.len == 0 {
-        let mut len = vec![0; cipher.packet_length_to_read_for_block_length()];
+        // Komando patch: avoid a heap allocation per incoming SSH packet (probe is 4 or 16 bytes).
+        let probe_len = cipher.packet_length_to_read_for_block_length();
+        debug_assert!(probe_len <= 16);
+        let mut probe = [0u8; 16];
+        #[allow(clippy::indexing_slicing)]
+        let len = &mut probe[..probe_len];
 
-        stream.read_exact(&mut len).await?;
+        stream.read_exact(len).await?;
         trace!("reading, len = {len:?}");
         {
             let seqn = buffer.seqn.0;
             buffer.buffer.clear();
-            buffer.buffer.extend_from_slice(&len);
+            buffer.buffer.extend_from_slice(len);
             trace!("reading, seqn = {seqn:?}");
-            let len = cipher.decrypt_packet_length(seqn, &len);
+            let len = cipher.decrypt_packet_length(seqn, len);
             let len = BigEndian::read_u32(&len) as usize;
 
             if len > MAXIMUM_PACKET_LEN {

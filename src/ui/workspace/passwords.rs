@@ -276,14 +276,16 @@ impl Workspace {
 
     pub(super) fn show_toast_for(&mut self, message: impl Into<SharedString>, duration: Duration, cx: &mut Context<Self>) {
         let shown = Instant::now();
-        self.toast = Some((message.into(), shown));
+        self.w.toast = Some((message.into(), shown));
+        let here = self.w.id;
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(duration).await;
             let _ = this.update(cx, |this, cx| {
                 // Unless a newer toast replaced it.
-                if this.toast.as_ref().is_some_and(|(_, at)| *at == shown) {
-                    this.toast = None;
+                let Some(state) = this.state_of(here) else { return };
+                if state.toast.as_ref().is_some_and(|(_, at)| *at == shown) {
+                    state.toast = None;
                     cx.notify();
                 }
             });

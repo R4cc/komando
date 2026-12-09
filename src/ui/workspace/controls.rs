@@ -83,7 +83,7 @@ pub(super) fn segmented<L: Into<SharedString> + Clone>(
                 .text_color(if *selected { p.active_text } else { p.muted_text })
                 .when(*selected, |el| el.bg(p.brand_soft).font_weight(FontWeight::SEMIBOLD))
                 .when(!*selected, |el| el.hover(|s| s.bg(p.hover).text_color(p.hover_text)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| pick(this, i, window, cx)))
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| pick(this, i, window, cx)))
                 .child(label)
         })
         .collect();
@@ -292,7 +292,7 @@ pub(super) fn icon_picker(
             .bg(if is_selected { color.opacity(0.14) } else { gpui::transparent_black() })
             .hover(|s| s.bg(p.hover))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                 set(this, owned.clone());
                 cx.notify();
             }))
@@ -340,10 +340,10 @@ pub(super) fn discard_question(p: AppPalette, cx: &mut Context<Workspace>) -> An
                         .into_any_element(),
                     vec![
                         button("discard-keep", "Keep editing", ButtonKind::Ghost, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.keep_editing(window, cx)))
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.keep_editing(window, cx)))
                             .into_any_element(),
                         button("discard-ok", "Discard", ButtonKind::Danger, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
                             .into_any_element(),
                     ],
                 )),

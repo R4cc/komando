@@ -145,7 +145,7 @@ impl Workspace {
             ),
             _ => return,
         };
-        self.overlay = Some(Overlay::Confirm { title, body, action });
+        self.w.overlay = Some(Overlay::Confirm { title, body, action });
         cx.notify();
     }
 
@@ -260,7 +260,11 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .bg(if matches!(self.update, UpdateState::Failed(_)) { p.danger.opacity(0.10) } else { p.brand_soft })
-                .when(!downloading, |el| el.cursor_pointer().hover(|s| s.bg(p.active)))
+                .when(!downloading, |el| {
+                    // Its fill is the selection's, so a hover darkens that rather than repeat it.
+                    let rest = if matches!(self.update, UpdateState::Failed(_)) { p.background.blend(p.danger.opacity(0.10)) } else { p.brand_soft };
+                    el.cursor_pointer().hover(move |s| s.bg(p.interactive_surface(rest, color, false)))
+                })
                 .child(icon_el(icon, 16., color))
                 // The same ring as the Transfers entry: around the icon, filling clockwise, or
                 // turning until the size is known.
@@ -285,8 +289,8 @@ impl Workspace {
                     .rounded(p.corner(12.))
                     .build(window, cx)
                 })
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.activate_update_button(window, cx)))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.activate_update_button(window, cx)))
+                .on_key_down(cx.listener_in(|this, event: &KeyDownEvent, window, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                         cx.stop_propagation();
                         this.activate_update_button(window, cx);
@@ -395,7 +399,7 @@ impl Workspace {
                 "Check GitHub for a newer version.".into(),
                 p.text_muted,
                 button("update-check", "Check for updates", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_for_updates(false, cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.check_for_updates(false, cx)))
                     .into_any_element(),
             ),
             UpdateState::Checking => (
@@ -410,7 +414,7 @@ impl Workspace {
                 "You have the latest version.".into(),
                 p.text_muted,
                 button("update-check", "Check again", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_for_updates(false, cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.check_for_updates(false, cx)))
                     .into_any_element(),
             ),
             UpdateState::Available(release) => {
@@ -434,7 +438,7 @@ impl Workspace {
                         .into_any_element()
                 } else {
                     button("update-install", "Update and restart", ButtonKind::Primary, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_update(cx)))
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.confirm_update(cx)))
                         .into_any_element()
                 };
                 let (a, b, c) = update::current_version();
@@ -454,7 +458,7 @@ impl Workspace {
                     p.text_muted,
                     div()
                         .w(px(180.))
-                        .child(crate::ui::widgets::progress_bar("update-bar", Some(fraction), 6., p.active, p.brand, cx.reduce_motion()))
+                        .child(crate::ui::widgets::progress_bar("update-bar", Some(fraction), 6., p.border, p.brand, cx.reduce_motion()))
                         .into_any_element(),
                 )
             }
@@ -463,7 +467,7 @@ impl Workspace {
                 "Restart Komando to use it. Open sessions close; connect again after the restart.".into(),
                 p.text_muted,
                 button("update-restart", "Restart now", ButtonKind::Primary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_update(cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.confirm_update(cx)))
                     .into_any_element(),
             ),
             UpdateState::Failed(message) => (
@@ -471,7 +475,7 @@ impl Workspace {
                 message.clone(),
                 p.danger,
                 button("update-retry", "Try again", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.check_for_updates(false, cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.check_for_updates(false, cx)))
                     .into_any_element(),
             ),
         };

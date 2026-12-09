@@ -163,37 +163,103 @@ fn pixel_format(quality: Quality) -> PixelFormat {
     format
 }
 
+/// Precomputed pixel-format converter from VNC's negotiated format into opaque BGRA.
+/// Built once per connection so 8-bit and 16-bit updates convert with table lookups instead of
+/// three integer divisions per pixel.
+enum Converter {
+    Bgra32,
+    Lut8(Box<[[u8; 4]; 256]>),
+    Lut16 {
+        r_shift: u8,
+        g_shift: u8,
+        b_shift: u8,
+        r_mask: u16,
+        g_mask: u16,
+        b_mask: u16,
+        r_lut: Vec<u8>,
+        g_lut: Vec<u8>,
+        b_lut: Vec<u8>,
+    },
+}
+
+impl Converter {
+    fn new(format: &PixelFormat) -> Self {
+        let scale = |value: u32, max: u16| (value * 255 / u32::from(max.max(1))) as u8;
+        match format.bits_per_pixel / 8 {
+            4 => Self::Bgra32,
+            2 => {
+                let table = |max: u16| (0..=u32::from(max)).map(|v| scale(v, max)).collect::<Vec<u8>>();
+                Self::Lut16 {
+                    r_shift: format.red_shift,
+                    g_shift: format.green_shift,
+                    b_shift: format.blue_shift,
+                    r_mask: format.red_max,
+                    g_mask: format.green_max,
+                    b_mask: format.blue_max,
+                    r_lut: table(format.red_max),
+                    g_lut: table(format.green_max),
+                    b_lut: table(format.blue_max),
+                }
+            }
+            _ => {
+                let mut lut = Box::new([[0u8; 4]; 256]);
+                for (i, entry) in lut.iter_mut().enumerate() {
+                    let v = i as u32;
+                    let ch = |shift: u8, max: u16| scale((v >> shift) & u32::from(max), max);
+                    *entry = [
+                        ch(format.blue_shift, format.blue_max),
+                        ch(format.green_shift, format.green_max),
+                        ch(format.red_shift, format.red_max),
+                        0xff,
+                    ];
+                }
+                Self::Lut8(lut)
+            }
+        }
+    }
+
+    /// Convert `data` into BGRA. Returns `(pixels, opaque)`: `opaque` is true when alpha bytes
+    /// are guaranteed to be 0xff already.
+    fn convert<'a>(&self, data: &'a [u8], scratch: &'a mut Vec<u8>) -> (&'a [u8], bool) {
+        match self {
+            Self::Bgra32 => (data, false),
+            Self::Lut8(lut) => {
+                scratch.resize(data.len() * 4, 0);
+                for (dst, &px) in scratch.as_chunks_mut::<4>().0.iter_mut().zip(data) {
+                    *dst = lut[px as usize];
+                }
+                (scratch.as_slice(), true)
+            }
+            Self::Lut16 { r_shift, g_shift, b_shift, r_mask, g_mask, b_mask, r_lut, g_lut, b_lut } => {
+                let pixels = data.len() / 2;
+                scratch.resize(pixels * 4, 0);
+                for (dst, px) in scratch.as_chunks_mut::<4>().0.iter_mut().zip(data.as_chunks::<2>().0) {
+                    let v = u16::from_le_bytes([px[0], px[1]]);
+                    *dst = [
+                        b_lut[((v >> *b_shift) & *b_mask) as usize],
+                        g_lut[((v >> *g_shift) & *g_mask) as usize],
+                        r_lut[((v >> *r_shift) & *r_mask) as usize],
+                        0xff,
+                    ];
+                }
+                (scratch.as_slice(), true)
+            }
+        }
+    }
+}
+
 /// Pixels in `format` (little endian, true color) as the picture's BGRA. Fewer bits per pixel
 /// are widened into `scratch`, kept from one rectangle to the next so a busy screen doesn't
 /// allocate for each, and converted before the picture is locked.
+#[cfg(test)]
 fn to_bgra<'a>(data: &'a [u8], format: &PixelFormat, scratch: &'a mut Vec<u8>) -> &'a [u8] {
-    let bytes = usize::from(format.bits_per_pixel / 8);
-    if bytes == 4 {
-        return data;
-    }
-    // A channel of `max` scaled to 0..=255.
-    let scale = |value: u32, max: u16| (value * 255 / u32::from(max.max(1))) as u8;
-    scratch.clear();
-    scratch.reserve(data.len() / bytes * 4);
-    for pixel in data.chunks_exact(bytes) {
-        let value = match bytes {
-            2 => u32::from(u16::from_le_bytes([pixel[0], pixel[1]])),
-            _ => u32::from(pixel[0]),
-        };
-        let channel = |shift: u8, max: u16| scale((value >> shift) & u32::from(max), max);
-        scratch.extend_from_slice(&[
-            channel(format.blue_shift, format.blue_max),
-            channel(format.green_shift, format.green_max),
-            channel(format.red_shift, format.red_max),
-            0xff,
-        ]);
-    }
-    scratch
+    Converter::new(format).convert(data, scratch).0
 }
 
 async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sharing: bool) -> Result<String> {
     let mut refresh = tokio::time::interval(REFRESH);
     let mut pointer = Pointer::default();
+    let converter = Converter::new(&format);
     let mut scratch = Vec::new();
     // No full refresh here: vnc-rs already asked for the whole screen at the end of the
     // handshake, and a second request could make the server send it twice.
@@ -201,7 +267,7 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
         tokio::select! {
             event = client.recv_event() => match event {
                 Ok(event) => {
-                    if let Some(reason) = show(event, link, &format, &mut scratch, sharing)? {
+                    if let Some(reason) = show(event, link, &converter, &mut scratch, sharing)? {
                         break reason;
                     }
                 }
@@ -250,7 +316,7 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
 }
 
 /// Draw what the server sent. `Some` ends the session, with why.
-fn show(event: VncEvent, link: &Link, format: &PixelFormat, scratch: &mut Vec<u8>, sharing: bool) -> Result<Option<String>> {
+fn show(event: VncEvent, link: &Link, converter: &Converter, scratch: &mut Vec<u8>, sharing: bool) -> Result<Option<String>> {
     match event {
         VncEvent::SetResolution(screen) => link.draw(|p| p.resize(screen.width.into(), screen.height.into()))?,
         // A server that changes its layout on its own (wayvnc): the picture follows.
@@ -258,8 +324,13 @@ fn show(event: VncEvent, link: &Link, format: &PixelFormat, scratch: &mut Vec<u8
             link.draw(|p| p.resize(layout.width.into(), layout.height.into()))?
         }
         VncEvent::RawImage(rect, data) => {
-            let data = to_bgra(&data, format, scratch);
-            link.draw(|p| p.put(rect.x.into(), rect.y.into(), rect.width.into(), rect.height.into(), data, usize::from(rect.width) * 4))
+            let (data, opaque) = converter.convert(&data, scratch);
+            let stride = usize::from(rect.width) * 4;
+            if opaque {
+                link.draw(|p| p.put_opaque(rect.x.into(), rect.y.into(), rect.width.into(), rect.height.into(), data, stride));
+            } else {
+                link.draw(|p| p.put(rect.x.into(), rect.y.into(), rect.width.into(), rect.height.into(), data, stride));
+            }
         }
         VncEvent::Copy(to, from) => {
             link.draw(|p| p.copy((to.x.into(), to.y.into()), (from.x.into(), from.y.into()), to.width.into(), to.height.into()))
@@ -289,25 +360,25 @@ impl Pointer {
         X11Event::PointerEvent(ClientMouseEvent { position_x: self.x, position_y: self.y, bottons: buttons })
     }
 
-    fn events(&mut self, input: Input) -> Vec<X11Event> {
+    fn events(&mut self, input: Input) -> smallvec::SmallVec<[X11Event; 2]> {
         let key = |keysym: u32, down: bool| X11Event::KeyEvent(ClientKeyEvent { keycode: keysym, down });
         match input {
             Input::Key { key: Key::Char(c), down: true } => {
                 let keysym = keys::keysym_for_char(c);
-                vec![key(keysym, true), key(keysym, false)]
+                smallvec::smallvec![key(keysym, true), key(keysym, false)]
             }
-            Input::Key { key: Key::Char(_), down: false } => vec![],
+            Input::Key { key: Key::Char(_), down: false } => smallvec::SmallVec::new(),
             Input::Key { key: Key::Code(code), down } => {
                 if down {
                     self.held.insert(code.keysym);
                 } else {
                     self.held.remove(&code.keysym);
                 }
-                vec![key(code.keysym, down)]
+                smallvec::smallvec![key(code.keysym, down)]
             }
             Input::Pointer { x, y } => {
                 (self.x, self.y) = (x, y);
-                vec![self.message(self.buttons)]
+                smallvec::smallvec![self.message(self.buttons)]
             }
             Input::Button { button, down } => {
                 let bit = match button {
@@ -316,7 +387,7 @@ impl Pointer {
                     Button::Right => 4,
                 };
                 self.buttons = if down { self.buttons | bit } else { self.buttons & !bit };
-                vec![self.message(self.buttons)]
+                smallvec::smallvec![self.message(self.buttons)]
             }
             // Each notch is a press and release of button 4 (up), 5 (down), 6 (left) or 7 (right).
             Input::Wheel { vertical, amount } => {
@@ -337,7 +408,7 @@ impl Pointer {
                 (0..notches).flat_map(|_| [self.message(self.buttons | bit), self.message(self.buttons)]).collect()
             }
             Input::ReleaseAll => {
-                let mut events: Vec<X11Event> = self.held.drain().map(|keysym| key(keysym, false)).collect();
+                let mut events: smallvec::SmallVec<[X11Event; 2]> = self.held.drain().map(|keysym| key(keysym, false)).collect();
                 if self.buttons != 0 {
                     self.buttons = 0;
                     events.push(self.message(0));
@@ -345,7 +416,7 @@ impl Pointer {
                 events
             }
             // Handled by the session loop.
-            Input::Resize { .. } | Input::Clipboard(_) | Input::ShareClipboard(_) | Input::Close => vec![],
+            Input::Resize { .. } | Input::Clipboard(_) | Input::ShareClipboard(_) | Input::Close => smallvec::SmallVec::new(),
         }
     }
 }
@@ -428,9 +499,103 @@ mod tests {
     }
 
     #[test]
+    fn lut_converter_is_bit_exact_for_all_8bit_and_16bit_pixels() {
+        let reference = |value: u32, format: &PixelFormat| -> [u8; 4] {
+            let scale = |v: u32, max: u16| (v * 255 / u32::from(max.max(1))) as u8;
+            let ch = |shift: u8, max: u16| scale((value >> shift) & u32::from(max), max);
+            [
+                ch(format.blue_shift, format.blue_max),
+                ch(format.green_shift, format.green_max),
+                ch(format.red_shift, format.red_max),
+                0xff,
+            ]
+        };
+
+        let low = pixel_format(Quality::Low);
+        let all_8: Vec<u8> = (0..=255u8).collect();
+        let mut scratch = Vec::new();
+        let (out_8, opaque_8) = Converter::new(&low).convert(&all_8, &mut scratch);
+        assert!(opaque_8);
+        for (i, px) in out_8.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*px, reference(i as u32, &low), "8-bit pixel {i}");
+        }
+
+        let medium = pixel_format(Quality::Medium);
+        let all_16: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+        let (out_16, opaque_16) = Converter::new(&medium).convert(&all_16, &mut scratch);
+        assert!(opaque_16);
+        for (i, px) in out_16.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*px, reference(i as u32, &medium), "16-bit pixel {i}");
+        }
+    }
+
+    #[test]
+    #[ignore = "VNC pixel conversion micro-benchmark"]
+    fn bench_pixel_conversion_1080p() {
+        let pixels = 1920 * 1080;
+        let frames = 20;
+        let src_16: Vec<u8> = (0..pixels * 2).map(|i| (i * 31) as u8).collect();
+        let src_8: Vec<u8> = (0..pixels).map(|i| (i * 17) as u8).collect();
+        let medium = pixel_format(Quality::Medium);
+        let low = pixel_format(Quality::Low);
+        let mut scratch = Vec::new();
+
+        let ref_convert = |data: &[u8], format: &PixelFormat, scratch: &mut Vec<u8>| {
+            let bytes = usize::from(format.bits_per_pixel / 8);
+            let scale = |value: u32, max: u16| (value * 255 / u32::from(max.max(1))) as u8;
+            scratch.clear();
+            scratch.reserve(data.len() / bytes * 4);
+            for pixel in data.chunks_exact(bytes) {
+                let value = if bytes == 2 { u32::from(u16::from_le_bytes([pixel[0], pixel[1]])) } else { u32::from(pixel[0]) };
+                let ch = |shift: u8, max: u16| scale((value >> shift) & u32::from(max), max);
+                scratch.extend_from_slice(&[
+                    ch(format.blue_shift, format.blue_max),
+                    ch(format.green_shift, format.green_max),
+                    ch(format.red_shift, format.red_max),
+                    0xff,
+                ]);
+            }
+        };
+
+        let conv_16 = Converter::new(&medium);
+        let t0 = std::time::Instant::now();
+        for _ in 0..frames {
+            std::hint::black_box(conv_16.convert(&src_16, &mut scratch));
+        }
+        let lut_16 = t0.elapsed();
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..frames {
+            ref_convert(&src_16, &medium, &mut scratch);
+            std::hint::black_box(scratch.as_slice());
+        }
+        let div_16 = t0.elapsed();
+
+        let conv_8 = Converter::new(&low);
+        let t0 = std::time::Instant::now();
+        for _ in 0..frames {
+            std::hint::black_box(conv_8.convert(&src_8, &mut scratch));
+        }
+        let lut_8 = t0.elapsed();
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..frames {
+            ref_convert(&src_8, &low, &mut scratch);
+            std::hint::black_box(scratch.as_slice());
+        }
+        let div_8 = t0.elapsed();
+
+        eprintln!(
+            "1080p x {frames}: RGB565 LUT={lut_16:?} vs div={div_16:?} ({:.2}x); BGR233 LUT={lut_8:?} vs div={div_8:?} ({:.2}x)",
+            div_16.as_secs_f64() / lut_16.as_secs_f64(),
+            div_8.as_secs_f64() / lut_8.as_secs_f64(),
+        );
+    }
+
+    #[test]
     fn small_wheel_steps_add_up_to_notches() {
         let mut pointer = Pointer::default();
-        let notches = |events: Vec<X11Event>| events.len() / 2;
+        let notches = |events: smallvec::SmallVec<[X11Event; 2]>| events.len() / 2;
         // A touchpad's small steps: nothing until they make a notch.
         assert_eq!(notches(pointer.events(Input::Wheel { vertical: true, amount: 60 })), 0);
         assert_eq!(notches(pointer.events(Input::Wheel { vertical: true, amount: 60 })), 1);

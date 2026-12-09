@@ -5,7 +5,7 @@ use std::time::Duration;
 use suppaftp::{FtpError, FtpResult, Mode, Status};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::super::download_watch;
+use super::super::{WRITE_BUF, download_watch, transfer_buf_len};
 use super::{CHUNK, COMMAND_TIMEOUT, Conn, ErrorKind, OpError, Progress, ftp_error, revision_fact, timed};
 
 pub(super) type Data = suppaftp::tokio::TransferStream<suppaftp::tokio::AsyncRustlsStream>;
@@ -90,17 +90,31 @@ pub(super) async fn receive(
     exact: bool,
 ) -> Result<bool, OpError> {
     c.keep = false;
-    let mut buf = vec![0; CHUNK];
-    loop {
-        let n = read_data(&mut input, &mut buf, remote, progress).await?;
+    let mut buf = vec![0; transfer_buf_len(size, CHUNK)];
+    let mut writer = tokio::io::BufWriter::with_capacity(transfer_buf_len(size, WRITE_BUF), output);
+    let copy_result: Result<bool, OpError> = loop {
+        let n = match read_data(&mut input, &mut buf, remote, progress).await {
+            Ok(n) => n,
+            Err(err) => break Err(err),
+        };
         if n == 0 {
-            break;
+            break Ok(true);
         }
         if exact && size.is_some_and(|size| n as u64 > size.saturating_sub(progress.completed())) {
-            return Ok(false);
+            break Ok(false);
         }
-        output.write_all(&buf[..n]).await.map_err(|e| OpError::local(&e, local))?;
+        if let Err(e) = writer.write_all(&buf[..n]).await {
+            break Err(OpError::local(&e, local));
+        }
         progress.add(n as u64);
+    };
+    // Flush buffered bytes before checking the server's reply or returning an error so any
+    // checkpoint matches what reached the OS file.
+    if !matches!(&copy_result, Err(e) if e.kind == ErrorKind::Canceled) {
+        writer.flush().await.map_err(|e| OpError::local(&e, local))?;
+    }
+    if !copy_result? {
+        return Ok(false);
     }
 
     progress.check()?;

@@ -69,7 +69,7 @@ impl Workspace {
     /// The form opened on a page other than General: its Name field, focused as it opened, isn't
     /// drawn there. The keyboard goes to the window instead, so Escape still cancels.
     fn focus_form_page(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        window.focus(&self.w.focus, cx);
     }
 
     /// Copy a Host below itself in the Project it was picked from, then open the copy's form
@@ -130,7 +130,7 @@ impl Workspace {
             row.on = h.offers(protocol);
             row
         });
-        self.overlay = Some(Overlay::HostForm(HostForm {
+        self.w.overlay = Some(Overlay::HostForm(HostForm {
             project_id,
             editing,
             name,
@@ -168,7 +168,7 @@ impl Workspace {
             error: None,
             unsaved: Unsaved::default(),
         }));
-        if let Some(Overlay::HostForm(form)) = &mut self.overlay {
+        if let Some(Overlay::HostForm(form)) = &mut self.w.overlay {
             form.opened(cx);
         }
         self.list_agent_keys(cx);
@@ -184,6 +184,8 @@ impl Workspace {
             return;
         };
         let listing = crate::session::ssh::runtime().spawn(async move { agent.keys().await });
+        // The form is in this window, whichever window is in use when the agent answers.
+        let here = self.w.id;
         cx.spawn(async move |this, cx| {
             let keys = match listing.await {
                 Ok(Ok(keys)) => Ok(keys),
@@ -191,7 +193,7 @@ impl Workspace {
                 Err(err) => Err(format!("Couldn't ask the SSH agent: {err}")),
             };
             let _ = this.update(cx, |this, cx| {
-                if let Some(form) = this.host_form() {
+                if let Some(Some(Overlay::HostForm(form))) = this.state_of(here).map(|state| state.overlay.as_mut()) {
                     form.agent_keys = Some(keys);
                     cx.notify();
                 }
@@ -204,7 +206,7 @@ impl Workspace {
         let result = self.save_host_form(cx);
         // A Session's setting at fault: that Session is picked, so the setting is in sight.
         if let Err((Some(FormTab::Sessions), _)) = &result
-            && let Some(Overlay::HostForm(form)) = self.overlay.as_mut()
+            && let Some(Overlay::HostForm(form)) = self.w.overlay.as_mut()
             && let Some(bad) = first_invalid_session(form, cx)
         {
             form.session = bad;
@@ -215,7 +217,7 @@ impl Workspace {
     }
 
     fn save_host_form(&mut self, cx: &mut Context<Self>) -> Result<(), FormError> {
-        let Some(Overlay::HostForm(form)) = self.overlay.as_ref() else { return Ok(()) };
+        let Some(Overlay::HostForm(form)) = self.w.overlay.as_ref() else { return Ok(()) };
         let text = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
         let (name, address, port, user, key_path) =
             (text(&form.name), text(&form.address), text(&form.port), text(&form.user), text(&form.key_path));
@@ -571,6 +573,8 @@ impl Workspace {
                 detail.push_str(&key.fingerprint);
             }
             let fingerprint = key.fingerprint.clone();
+            // On the selected row's fill, its content in the selection's colors.
+            let tp = if selected { p.highlighted() } else { p };
             div()
                 .id(("hf-agent-key", i))
                 .role(gpui::Role::RadioButton)
@@ -589,14 +593,14 @@ impl Workspace {
                 .cursor_pointer()
                 .when(selected, |el| el.bg(p.brand_soft))
                 .when(!selected, |el| el.hover(|s| s.bg(p.hover)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                     if let Some(form) = this.host_form() {
                         form.agent_key = Some(fingerprint.clone());
                         form.error = None;
                     }
                     cx.notify();
                 }))
-                .child(icon_el("key-round", 14., if held { p.text_muted } else { p.text_faint }))
+                .child(icon_el("key-round", 14., if held { tp.text_muted } else { tp.text_faint }))
                 .child(
                     div()
                         .flex_1()
@@ -604,12 +608,12 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(div().truncate().text_size(px(13.)).text_color(if held { p.text } else { p.text_muted }).child(label))
+                        .child(div().truncate().text_size(px(13.)).text_color(if held { tp.text } else { tp.text_muted }).child(label))
                         .when(!detail.is_empty(), |el| {
-                            el.child(div().truncate().text_size(px(11.5)).font_family(p.mono_family).text_color(p.text_muted).child(detail))
+                            el.child(div().truncate().text_size(px(11.5)).font_family(p.mono_family).text_color(tp.text_muted).child(detail))
                         }),
                 )
-                .when(selected, |el| el.child(icon_el("check", 14., p.brand)))
+                .when(selected, |el| el.child(icon_el("check", 14., tp.brand)))
         });
         div().flex().flex_col().gap(px(6.)).children(items).into_any_element()
     }
@@ -702,7 +706,7 @@ impl Workspace {
                         "Start with the project's jump hosts",
                         &project_hint,
                         switch("hf-project-jumps".into(), "Start with the project's jump hosts", form.use_project_jumps, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| {
                                 if let Some(form) = this.host_form() {
                                     form.use_project_jumps = !form.use_project_jumps;
                                 }
@@ -736,7 +740,7 @@ impl Workspace {
                             "Run the project's commands first",
                             &hint,
                             switch("hf-project-commands".into(), "Run the project's commands first", form.run_project_commands, p)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| {
                                     if let Some(form) = this.host_form() {
                                         form.run_project_commands = !form.run_project_commands;
                                     }

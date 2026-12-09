@@ -56,7 +56,7 @@ impl Workspace {
     fn new_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_shell_editor(window, cx);
         self.confirm_remove_shell.clear();
-        self.overlay = Some(Overlay::ShellForm);
+        self.w.overlay = Some(Overlay::ShellForm);
         if let Some(editor) = &self.shell_editor {
             editor.name.update(cx, |f, cx| f.focus(window, cx));
         }
@@ -75,7 +75,7 @@ impl Workspace {
         n.update(cx, |f, cx| f.set_value(shell.name.clone(), window, cx));
         prog.update(cx, |f, cx| f.set_value(shell.program.clone(), window, cx));
         args.update(cx, |f, cx| f.set_value(shell.args_line(), window, cx));
-        self.overlay = Some(Overlay::ShellForm);
+        self.w.overlay = Some(Overlay::ShellForm);
         n.update(cx, |f, cx| f.focus(window, cx));
         cx.notify();
     }
@@ -94,7 +94,7 @@ impl Workspace {
 
     /// Add the shell in the form, or save the changes to the one being edited.
     pub(super) fn save_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.overlay, Some(Overlay::ShellForm)) {
+        if !matches!(self.w.overlay, Some(Overlay::ShellForm)) {
             return;
         }
         let Some(editor) = self.shell_editor.as_ref() else { return };
@@ -161,7 +161,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_entered(cx, |this, window, cx| {
                 let Some(editor) = this.shell_editor.as_ref() else { return };
                 let (program, name) = (editor.program.clone(), editor.name.clone());
                 program.update(cx, |f, cx| f.set_value(path.display().to_string(), window, cx));
@@ -234,7 +234,7 @@ impl Workspace {
                         icon_button(SharedString::from(format!("shell-edit-{name}")), "pencil", p)
                             .aria_label(format!("Edit shell: {name}"))
                             .tooltip(|window, cx| Tooltip::new("Edit").build(window, cx))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                                 this.confirm_remove_shell.clear();
                                 this.edit_shell(&n_edit, window, cx);
                             })),
@@ -245,7 +245,7 @@ impl Workspace {
                             .h(px(28.))
                             .w(px(84.))
                             .justify_center()
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                                 if this.confirm_remove_shell.confirm() {
                                     this.remove_shell(&n_confirm, window, cx);
                                 }
@@ -254,7 +254,7 @@ impl Workspace {
                     } else {
                         crate::ui::widgets::delete_button(SharedString::from(format!("shell-remove-{name}")), format!("Remove shell: {name}"), p)
                             .tooltip(|window, cx| Tooltip::new("Remove").build(window, cx))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                                 this.confirm_remove_shell.arm(n_remove.clone());
                                 cx.notify();
                             }))
@@ -266,7 +266,7 @@ impl Workspace {
                             .tooltip(|window, cx| Tooltip::new("Show in sidebar").build(window, cx))
                             .child(
                                 switch(SharedString::from(format!("shell-toggle-{name}")), format!("Show {name} in the sidebar"), !shell.hidden, p)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                                         this.confirm_remove_shell.clear();
                                         this.toggle_shell_hidden(&n_toggle, cx);
                                     })),
@@ -294,12 +294,12 @@ impl Workspace {
                     .child(
                         button("shells-add", "Add local shell", ButtonKind::Primary, p)
                             .flex_shrink_0()
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_shell(window, cx))),
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.new_shell(window, cx))),
                     )
                     .child(
                         button("shells-restore", "Restore detected shells", ButtonKind::Secondary, p)
                             .flex_shrink_0()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restore_detected_shells(cx))),
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.restore_detected_shells(cx))),
                     ),
             )
             .child(div().rounded(p.corner(12.)).border_1().border_color(p.border).bg(p.background).child(list))
@@ -318,7 +318,7 @@ impl Workspace {
             .child(
                 button("shell-browse", "Browse…", ButtonKind::Secondary, p)
                     .flex_shrink_0()
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.browse_shell_program(window, cx))),
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.browse_shell_program(window, cx))),
             )
             .into_any_element();
         let body = div()
@@ -336,7 +336,7 @@ impl Workspace {
                     .flex_col()
                     .gap(px(8.))
                     .child(button("shell-icon-auto", "Automatic", if editor.icon.is_none() { ButtonKind::Secondary } else { ButtonKind::Ghost }, p).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.listener_in(|this, _: &ClickEvent, _, cx| {
                             if let Some(editor) = this.shell_editor.as_mut() {
                                 editor.icon = None;
                             }
@@ -381,10 +381,10 @@ impl Workspace {
                 None,
                 [
                     button("shell-cancel", "Cancel", ButtonKind::Ghost, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
                         .into_any_element(),
                     button("shell-save", if editor.editing.is_some() { "Save" } else { "Add shell" }, ButtonKind::Primary, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save_shell(window, cx)))
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.save_shell(window, cx)))
                         .into_any_element(),
                 ],
                 p,

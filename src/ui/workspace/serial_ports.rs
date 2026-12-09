@@ -465,7 +465,7 @@ pub(super) struct SerialForm {
 
 impl Workspace {
     fn serial_form(&mut self) -> Option<&mut SerialForm> {
-        match &mut self.overlay {
+        match &mut self.w.overlay {
             Some(Overlay::SerialForm(form)) => Some(form),
             _ => None,
         }
@@ -492,7 +492,7 @@ impl Workspace {
         let name = input(item.as_ref().filter(|i| i.saved.is_some()).map(|i| i.name.clone()).unwrap_or_default(), "Core switch console", window, cx);
         let mut subscriptions = vec![];
         for field in [&port, &speed, &paste_delay, &name] {
-            subscriptions.push(cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| match event {
+            subscriptions.push(cx.subscribe_entered(field, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit_serial_form(window, cx),
                 InputEvent::Change => {
                     if let Some(form) = this.serial_form() {
@@ -503,7 +503,7 @@ impl Workspace {
                 _ => {}
             }));
         }
-        subscriptions.push(cx.subscribe_in(&port, window, |this, _, event: &InputEvent, window, cx| {
+        subscriptions.push(cx.subscribe_entered(&port, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::Change = event {
                 this.serial_port_typed(window, cx);
             }
@@ -519,9 +519,9 @@ impl Workspace {
         };
         match field {
             Some(field) => field.update(cx, |f, cx| f.focus(window, cx)),
-            None => window.focus(&self.focus, cx),
+            None => window.focus(&self.w.focus, cx),
         }
-        self.overlay = Some(Overlay::SerialForm(Box::new(SerialForm {
+        self.w.overlay = Some(Overlay::SerialForm(Box::new(SerialForm {
             item,
             port,
             speed,
@@ -550,7 +550,7 @@ impl Workspace {
 
     /// A port typed into the dialog: its remembered settings show, unless some were chosen.
     fn serial_port_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::SerialForm(form)) = &self.overlay else { return };
+        let Some(Overlay::SerialForm(form)) = &self.w.overlay else { return };
         if form.item.is_some() || form.touched {
             return;
         }
@@ -570,7 +570,7 @@ impl Workspace {
     }
 
     pub(super) fn submit_serial_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::SerialForm(form)) = &self.overlay else { return };
+        let Some(Overlay::SerialForm(form)) = &self.w.overlay else { return };
         let typed = form.port.read(cx).value().trim().to_string();
         let port = form.item.as_ref().map_or(typed, |item| item.port.clone());
         let speed = form.speed.read(cx).value().trim().to_string();
@@ -754,7 +754,7 @@ impl Workspace {
         let enter: Vec<(&str, bool)> = Enter::ALL.iter().map(|v| (v.label(), *v == config.enter)).collect();
         let backspace: Vec<(&str, bool)> = Backspace::ALL.iter().map(|v| (v.label(), *v == config.backspace)).collect();
         let toggle = |id: &'static str, label: &'static str, on: bool, flip: fn(&mut SerialConfig), cx: &mut Context<Self>| {
-            switch(id.into(), label, on, p).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            switch(id.into(), label, on, p).on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                 if let Some(form) = this.serial_form() {
                     flip(&mut form.config);
                     form.touched = true;

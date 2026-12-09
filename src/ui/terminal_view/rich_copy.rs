@@ -1,11 +1,13 @@
 //! Copying a selection with its colors: the plain text plus an HTML version that documents,
 //! mail and chat programs paste with the terminal's colors, styles and font.
 
+use std::fmt::Write as _;
+
 use alacritty_terminal::grid::Dimensions as _;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::vte::ansi::Rgb;
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use gpui::{App, ClipboardItem};
 
 use crate::theme::TerminalPalette;
@@ -38,18 +40,39 @@ pub(super) fn selection_html<T: alacritty_terminal::event::EventListener>(
     let colors = term.colors();
     let last_column = grid.columns() - 1;
     let mut rows: Vec<Row> = vec![Vec::new()];
+    let mut last_fg = (
+        Color::Named(NamedColor::Foreground),
+        palette.resolve(Color::Named(NamedColor::Foreground), colors),
+    );
+    let mut last_bg = (
+        Color::Named(NamedColor::Background),
+        palette.resolve(Color::Named(NamedColor::Background), colors),
+    );
     for line in range.start.line.0..=range.end.line.0 {
         let first = line == range.start.line.0;
         let last = line == range.end.line.0;
         let from = if first || range.is_block { range.start.column.0 } else { 0 };
         let to = if last || range.is_block { range.end.column.0 } else { last_column };
         let cells = &grid[Line(line)];
-        for col in from..=to.min(last_column) {
-            let cell = &cells[Column(col)];
+        let row = rows.last_mut().expect("a row");
+        for cell in &cells[..][from..=to.min(last_column)] {
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let (mut fg, mut bg) = (palette.resolve(cell.fg, colors), palette.resolve(cell.bg, colors));
+            let mut fg = if cell.fg == last_fg.0 {
+                last_fg.1
+            } else {
+                let rgb = palette.resolve(cell.fg, colors);
+                last_fg = (cell.fg, rgb);
+                rgb
+            };
+            let mut bg = if cell.bg == last_bg.0 {
+                last_bg.1
+            } else {
+                let rgb = palette.resolve(cell.bg, colors);
+                last_bg = (cell.bg, rgb);
+                rgb
+            };
             if cell.flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
             }
@@ -62,9 +85,10 @@ pub(super) fn selection_html<T: alacritty_terminal::event::EventListener>(
                 strike: cell.flags.contains(Flags::STRIKEOUT),
             };
             let hidden = cell.flags.contains(Flags::HIDDEN);
-            let row = rows.last_mut().expect("a row");
             row.push((if hidden || cell.c == '\t' { ' ' } else { cell.c }, style));
-            if let Some(extra) = cell.zerowidth().filter(|_| !hidden) {
+            if !hidden
+                && let Some(extra) = cell.zerowidth()
+            {
                 row.extend(extra.iter().map(|&c| (c, style)));
             }
         }
@@ -84,76 +108,126 @@ fn fragment(mut rows: Vec<Row>, palette: &TerminalPalette, font_family: &str, fo
             row.pop();
         }
     }
-    if trim {
-        while rows.first().is_some_and(Vec::is_empty) {
-            rows.remove(0);
-        }
-        while rows.last().is_some_and(Vec::is_empty) {
-            rows.pop();
-        }
-        if let Some(row) = rows.first_mut() {
+    let slice = if trim {
+        let first = rows.iter().position(|r| !r.is_empty()).unwrap_or(rows.len());
+        let last = rows.iter().rposition(|r| !r.is_empty()).map_or(first, |i| i + 1);
+        if let Some(row) = rows.get_mut(first).filter(|_| first < last) {
             let lead = row.iter().take_while(|cell| blank(cell)).count();
             row.drain(..lead);
         }
-    }
-    let mut html = format!(
-        "<pre style=\"font-family:'{}',Consolas,monospace;font-size:{}pt;color:{};background-color:{};padding:6px 8px;margin:0\">",
-        escape(font_family),
+        &rows[first..last]
+    } else {
+        rows.as_slice()
+    };
+    let approx_chars: usize = slice.iter().map(Vec::len).sum();
+    let mut html = String::with_capacity(128 + approx_chars + slice.len());
+    html.push_str("<pre style=\"font-family:'");
+    push_escaped_str(&mut html, font_family);
+    let _ = write!(
+        html,
+        "',Consolas,monospace;font-size:{}pt;color:#{:02x}{:02x}{:02x};background-color:#{:02x}{:02x}{:02x};padding:6px 8px;margin:0\">",
         (font_size * 0.75 * 10.).round() / 10.,
-        css(palette.foreground),
-        css(palette.background),
+        palette.foreground.r, palette.foreground.g, palette.foreground.b,
+        palette.background.r, palette.background.g, palette.background.b,
     );
-    for (i, row) in rows.iter().enumerate() {
+    for (i, row) in slice.iter().enumerate() {
         if i > 0 {
             html.push('\n');
         }
-        let mut cells = row.iter().peekable();
-        while let Some(&(c, style)) = cells.next() {
-            let mut text = String::from(c);
-            while let Some(&&(c, _)) = cells.peek().filter(|(_, next)| *next == style) {
-                text.push(c);
-                cells.next();
+        let mut idx = 0;
+        while idx < row.len() {
+            let style = row[idx].1;
+            let mut end = idx + 1;
+            while end < row.len() && row[end].1 == style {
+                end += 1;
             }
-            push_run(&mut html, &text, style, palette);
+            push_run(&mut html, &row[idx..end], style, palette);
+            idx = end;
         }
     }
     html.push_str("</pre>");
     html
 }
 
-fn push_run(html: &mut String, text: &str, style: Style, palette: &TerminalPalette) {
-    let mut css_text = String::new();
+fn push_run(html: &mut String, run: &[(char, Style)], style: Style, palette: &TerminalPalette) {
+    let styled = style.foreground != palette.foreground
+        || style.background.is_some()
+        || style.bold
+        || style.italic
+        || style.underline
+        || style.strike;
+    if !styled {
+        for &(c, _) in run {
+            push_escaped_char(html, c);
+        }
+        return;
+    }
+    html.push_str("<span style=\"");
+    let mut sep = false;
+    let mut delim = |html: &mut String| {
+        if sep {
+            html.push(';');
+        }
+        sep = true;
+    };
     if style.foreground != palette.foreground {
-        css_text.push_str(&format!("color:{};", css(style.foreground)));
+        delim(html);
+        let _ = write!(html, "color:#{:02x}{:02x}{:02x}", style.foreground.r, style.foreground.g, style.foreground.b);
     }
     if let Some(bg) = style.background {
-        css_text.push_str(&format!("background-color:{};", css(bg)));
+        delim(html);
+        let _ = write!(html, "background-color:#{:02x}{:02x}{:02x}", bg.r, bg.g, bg.b);
     }
     if style.bold {
-        css_text.push_str("font-weight:bold;");
+        delim(html);
+        html.push_str("font-weight:bold");
     }
     if style.italic {
-        css_text.push_str("font-style:italic;");
+        delim(html);
+        html.push_str("font-style:italic");
     }
     match (style.underline, style.strike) {
-        (true, true) => css_text.push_str("text-decoration:underline line-through;"),
-        (true, false) => css_text.push_str("text-decoration:underline;"),
-        (false, true) => css_text.push_str("text-decoration:line-through;"),
+        (true, true) => {
+            delim(html);
+            html.push_str("text-decoration:underline line-through");
+        }
+        (true, false) => {
+            delim(html);
+            html.push_str("text-decoration:underline");
+        }
+        (false, true) => {
+            delim(html);
+            html.push_str("text-decoration:line-through");
+        }
         (false, false) => {}
     }
-    if css_text.is_empty() {
-        html.push_str(&escape(text));
-    } else {
-        html.push_str(&format!("<span style=\"{}\">{}</span>", css_text.trim_end_matches(';'), escape(text)));
+    html.push_str("\">");
+    for &(c, _) in run {
+        push_escaped_char(html, c);
+    }
+    html.push_str("</span>");
+}
+
+#[inline]
+fn push_escaped_char(html: &mut String, c: char) {
+    match c {
+        '&' => html.push_str("&amp;"),
+        '<' => html.push_str("&lt;"),
+        '>' => html.push_str("&gt;"),
+        '"' => html.push_str("&quot;"),
+        _ => html.push(c),
     }
 }
 
-fn css(c: Rgb) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+fn push_escaped_str(html: &mut String, text: &str) {
+    for c in text.chars() {
+        push_escaped_char(html, c);
+    }
 }
 
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+#[cfg(test)]
+fn css(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
 }
 
 /// Put `text` on the clipboard, with `html` beside it where the platform can hold both.

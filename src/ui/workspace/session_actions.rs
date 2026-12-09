@@ -29,7 +29,7 @@ impl Workspace {
 
     /// Standalone shells removed in Settings whose Sessions are still open, so those Sessions
     /// stay reachable until they are closed.
-    fn orphan_shells(&self) -> Vec<LocalShell> {
+    pub(super) fn orphan_shells(&self) -> Vec<LocalShell> {
         let saved = self.library.standalone_shells();
         let mut orphans: Vec<LocalShell> = vec![];
         for s in &self.sessions {
@@ -90,18 +90,17 @@ impl Workspace {
         if (!another || protocol.is_desktop())
             && let Some(id) = self.sessions.main_of(&item, protocol)
         {
-            // A desktop in its own window is only raised: it reconnects from there.
-            match self.sessions.get(id).is_some_and(|s| s.own_window()) {
-                true => self.activate(id, window, cx),
-                false => self.show_session(id, window, cx),
-            }
+            self.show_session(id, window, cx);
             return;
         }
-        // Clicked again while it waits for the Vault: it opens once, not twice.
-        let waiting = self.pending.iter().any(|job| {
-            matches!(job, Pending::Open { project_id: p, host_id: h, protocol: waits } if p == project_id && h == host_id && *waits == protocol)
+        // Clicked again while it waits for the Vault: it opens once, not twice, and in the window
+        // it was clicked in last.
+        let here = self.w.id;
+        let waiting = self.pending.iter_mut().find(|(_, job)| {
+            matches!(job, Pending::Open { project_id: p, host_id: h, protocol: waits, .. } if p == project_id && h == host_id && *waits == protocol)
         });
-        if !another && waiting {
+        if !another && let Some((asked_in, _)) = waiting {
+            *asked_in = here;
             self.show_unlock("", window, cx);
             return;
         }
@@ -184,113 +183,9 @@ impl Workspace {
                 view.clipboard = clipboard;
                 view
             });
-            let sub = cx.subscribe_in(&view, window, move |this, view, event: &TerminalEvent, window, cx| match event {
-                TerminalEvent::Changed => {
-                    let status = view.read(cx).status.clone();
-                    // Remote Desktops waiting to go through this Session can connect now.
-                    let connected = matches!(status, Status::Connected)
-                        && this.sessions.get(id).is_some_and(|s| *s.status() != Status::Connected);
-                    if connected {
-                        cx.defer_in(window, move |this, window, cx| this.ssh_connected(id, window, cx));
-                    }
-                    this.sessions.set_busy(id, view.read(cx).busy);
-                    let changed = this.sessions.set_status(id, status.clone());
-                    if let Some(entry) = this.sessions.get_mut(id) {
-                        entry.ui.title = view.read(cx).title.clone();
-                        // A Files Session's browser follows its connection, and takes the
-                        // keyboard from the connection log once it shows.
-                        if changed && let Some(browser) = entry.ui.browser.clone() {
-                            match status {
-                                Status::Connected => {
-                                    let sink = view.read(cx).sink();
-                                    browser.update(cx, |b, cx| b.connect(sink, cx));
-                                    if this.sessions.active() == Some(id) {
-                                        cx.defer_in(window, |this, window, cx| this.focus_active(window, cx));
-                                    }
-                                }
-                                Status::Disconnected(_) => browser.update(cx, |b, cx| b.disconnected(cx)),
-                                Status::Connecting => {}
-                            }
-                        }
-                    }
-                    if let Some(entry) = this.sessions.get(id)
-                        && this.completion_watches.update(id, entry.busy(), entry.status())
-                    {
-                        let label = entry.label().to_string();
-                        this.notify_output_done(id, &label, cx);
-                    }
-                    cx.notify();
-                }
-                TerminalEvent::Remember { hop, at, what } => match what {
-                    session::Remembered::User(user) => this.save_user(id, *hop, at, user.clone(), cx),
-                    session::Remembered::Password(password) => {
-                        if this.vault.is_some() {
-                            this.save_password(id, *hop, at, password.clone(), cx);
-                        } else {
-                            this.pending.push(Pending::Save { session: id, hop: *hop, at: at.clone(), password: password.clone() });
-                            let host = match this.ftp_host_of(id) {
-                                Some(host_id) => this.library.host(&host_id).map(|h| format!("{}'s FTP server", h.name)),
-                                None => this.hop_target(id, *hop).map(|target| this.hop_name(&target)),
-                            };
-                            let reason = match host {
-                                Some(name) => format!("To remember the password for {name}, Komando saves it in your vault."),
-                                None => "To remember this password, Komando saves it in your vault.".to_string(),
-                            };
-                            this.show_unlock(reason, window, cx);
-                        }
-                    }
-                },
-                TerminalEvent::Reconnect => this.reconnect(id, window, cx),
-                TerminalEvent::Retry => this.retry(id, cx),
-                TerminalEvent::Sized => {
-                    // A new Session opens alone: only a pane laid out like that has its size. Half
-                    // a split would start the next one at half width.
-                    let alone = !this.sessions.shown_split().is_some_and(|s| s.contains(id));
-                    if alone {
-                        this.pane_size = view.read(cx).measured_size().or(this.pane_size);
-                    }
-                    this.start_waiting(cx);
-                }
-                TerminalEvent::Entered { line, at } => this.record_command(id, line, *at, cx),
-                TerminalEvent::Unhighlight { rule } => this.unhighlight(rule, cx),
-                // In a split, only the split's minimap goes.
-                TerminalEvent::HideMinimap if this.sessions.in_split(id) && this.settings.minimap_in_split => {
-                    this.settings.minimap_in_split = false;
-                    this.apply_terminal_settings(cx);
-                    this.show_toast("Minimap hidden in split view. Turn it back on in Settings → Terminal.", cx);
-                }
-                TerminalEvent::HideMinimap => {
-                    this.settings.minimap = false;
-                    this.apply_terminal_settings(cx);
-                    this.show_toast("Minimap hidden. Turn it back on in Settings → Terminal.", cx);
-                }
-                TerminalEvent::CloseSplit => this.close_split(window, cx),
-                TerminalEvent::ClipboardChoice { allow } => this.choose_clipboard(id, *allow, cx),
-                TerminalEvent::ForwardFailed { forward, why } => this.forward_failed(id, forward, why, cx),
-                TerminalEvent::StartupStopped { waited_for } => this.show_toast_for(
-                    format!("Startup commands stopped: \"{}\" didn't appear within a minute.", waited_for.trim()),
-                    Duration::from_secs(8),
-                    cx,
-                ),
-                TerminalEvent::EditHost { hop } => match this.hop_target(id, *hop) {
-                    Some(HopTarget::Jump(model::RouteJump { owner: model::JumpOwner::Project(project_id, _), .. })) => {
-                        this.open_edit_project(project_id, window, cx)
-                    }
-                    Some(HopTarget::Host { project_id, host_id }) => this.open_edit_host(project_id, host_id, window, cx),
-                    // A Host's own Jump Host is edited in that Host's form.
-                    Some(HopTarget::Jump(_)) => {
-                        let entry = this.sessions.get(id);
-                        if let Some((Some(project_id), Some(host_id))) =
-                            entry.map(|e| (e.project_id().map(str::to_string), e.kind().host_id().map(str::to_string)))
-                        {
-                            this.open_edit_host(project_id, host_id, window, cx);
-                        }
-                    }
-                    None => {}
-                },
-            });
+            let sub = Self::subscribe_terminal(id, &view, window, cx);
             made = Some(view.clone());
-            SessionParts::new(SessionView::Terminal(view), label, sub)
+            SessionParts::new(SessionView::Terminal(view), label, sub, window)
         });
         // A Files or FTP Session's browser, shown in place of its connection log once connected.
         if let SessionKind::Files { host_id } | SessionKind::Ftp { host_id } = &kind {
@@ -299,6 +194,115 @@ impl Workspace {
         // Into the split waiting for it, if any (see `Sessions::add`).
         self.activate(id, window, cx);
         made.expect("Sessions::add builds the payload")
+    }
+
+    /// The Workspace's subscription to a terminal's view, in the window it is shown in.
+    pub(super) fn subscribe_terminal(id: usize, view: &Entity<TerminalView>, window: &Window, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe_entered(view, window, move |this, view, event: &TerminalEvent, window, cx| match event {
+            TerminalEvent::Changed => {
+                let status = view.read(cx).status.clone();
+                // Remote Desktops waiting to go through this Session can connect now.
+                let connected = matches!(status, Status::Connected)
+                    && this.sessions.get(id).is_some_and(|s| *s.status() != Status::Connected);
+                if connected {
+                    cx.defer_entered(window, move |this, window, cx| this.ssh_connected(id, window, cx));
+                }
+                this.sessions.set_busy(id, view.read(cx).busy);
+                let changed = this.sessions.set_status(id, status.clone());
+                if let Some(entry) = this.sessions.get_mut(id) {
+                    entry.ui.title = view.read(cx).title.clone();
+                    // A Files Session's browser follows its connection, and takes the
+                    // keyboard from the connection log once it shows.
+                    if changed && let Some(browser) = entry.ui.browser.clone() {
+                        match status {
+                            Status::Connected => {
+                                let sink = view.read(cx).sink();
+                                browser.update(cx, |b, cx| b.connect(sink, cx));
+                                if this.sessions.active() == Some(id) {
+                                    cx.defer_entered(window, |this, window, cx| this.focus_active(window, cx));
+                                }
+                            }
+                            Status::Disconnected(_) => browser.update(cx, |b, cx| b.disconnected(cx)),
+                            Status::Connecting => {}
+                        }
+                    }
+                }
+                if let Some(entry) = this.sessions.get(id)
+                    && this.completion_watches.update(id, entry.busy(), entry.status())
+                {
+                    let label = entry.label().to_string();
+                    this.notify_output_done(id, &label, cx);
+                }
+                cx.notify();
+            }
+            TerminalEvent::Remember { hop, at, what } => match what {
+                session::Remembered::User(user) => this.save_user(id, *hop, at, user.clone(), cx),
+                session::Remembered::Password(password) => {
+                    if this.vault.is_some() {
+                        this.save_password(id, *hop, at, password.clone(), cx);
+                    } else {
+                        this.pending.push((this.w.id, Pending::Save { session: id, hop: *hop, at: at.clone(), password: password.clone() }));
+                        let host = match this.ftp_host_of(id) {
+                            Some(host_id) => this.library.host(&host_id).map(|h| format!("{}'s FTP server", h.name)),
+                            None => this.hop_target(id, *hop).map(|target| this.hop_name(&target)),
+                        };
+                        let reason = match host {
+                            Some(name) => format!("To remember the password for {name}, Komando saves it in your vault."),
+                            None => "To remember this password, Komando saves it in your vault.".to_string(),
+                        };
+                        this.show_unlock(reason, window, cx);
+                    }
+                }
+            },
+            TerminalEvent::Reconnect => this.reconnect(id, window, cx),
+            TerminalEvent::Retry => this.retry(id, cx),
+            TerminalEvent::Sized => {
+                // A new Session opens alone: only a pane laid out like that has its size. Half
+                // a split would start the next one at half width.
+                let alone = !this.sessions.shown_split().is_some_and(|s| s.contains(id));
+                if alone {
+                    this.w.pane_size = view.read(cx).measured_size().or(this.w.pane_size);
+                }
+                this.start_waiting(cx);
+            }
+            TerminalEvent::Entered { line, at } => this.record_command(id, line, *at, cx),
+            TerminalEvent::Unhighlight { rule } => this.unhighlight(rule, cx),
+            // In a split, only the split's minimap goes.
+            TerminalEvent::HideMinimap if this.sessions.in_split(id) && this.settings.minimap_in_split => {
+                this.settings.minimap_in_split = false;
+                this.apply_terminal_settings(cx);
+                this.show_toast("Minimap hidden in split view. Turn it back on in Settings → Terminal.", cx);
+            }
+            TerminalEvent::HideMinimap => {
+                this.settings.minimap = false;
+                this.apply_terminal_settings(cx);
+                this.show_toast("Minimap hidden. Turn it back on in Settings → Terminal.", cx);
+            }
+            TerminalEvent::CloseSplit => this.close_split(window, cx),
+            TerminalEvent::ClipboardChoice { allow } => this.choose_clipboard(id, *allow, cx),
+            TerminalEvent::ForwardFailed { forward, why } => this.forward_failed(id, forward, why, cx),
+            TerminalEvent::StartupStopped { waited_for } => this.show_toast_for(
+                format!("Startup commands stopped: \"{}\" didn't appear within a minute.", waited_for.trim()),
+                Duration::from_secs(8),
+                cx,
+            ),
+            TerminalEvent::EditHost { hop } => match this.hop_target(id, *hop) {
+                Some(HopTarget::Jump(model::RouteJump { owner: model::JumpOwner::Project(project_id, _), .. })) => {
+                    this.open_edit_project(project_id, window, cx)
+                }
+                Some(HopTarget::Host { project_id, host_id }) => this.open_edit_host(project_id, host_id, window, cx),
+                // A Host's own Jump Host is edited in that Host's form.
+                Some(HopTarget::Jump(_)) => {
+                    let entry = this.sessions.get(id);
+                    if let Some((Some(project_id), Some(host_id))) =
+                        entry.map(|e| (e.project_id().map(str::to_string), e.kind().host_id().map(str::to_string)))
+                    {
+                        this.open_edit_host(project_id, host_id, window, cx);
+                    }
+                }
+                None => {}
+            },
+        })
     }
 
     pub(super) fn open_local(&mut self, project_id: Option<String>, shell: LocalShell, window: &mut Window, cx: &mut Context<Self>) {
@@ -333,7 +337,8 @@ impl Workspace {
 
     fn open_ssh(&mut self, project_id: &str, host_id: &str, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
         if self.host_needs_unlock(project_id, host_id, protocol) {
-            self.pending.push(Pending::Open { project_id: project_id.into(), host_id: host_id.into(), protocol });
+            let shown = self.sessions.active();
+            self.pending.push((self.w.id, Pending::Open { project_id: project_id.into(), host_id: host_id.into(), protocol, shown }));
             // Opening the host says why, so the popover doesn't.
             self.show_unlock("", window, cx);
             return;
@@ -390,7 +395,7 @@ impl Workspace {
         // have had. Wait for its own pane.
         let in_split = self.sessions.in_split(id);
         let Some(entry) = self.sessions.get_mut(id) else { return };
-        let size = view.read(cx).measured_size().or(self.pane_size.filter(|_| !in_split));
+        let size = view.read(cx).measured_size().or(self.w.pane_size.filter(|_| !in_split));
         match size {
             Some(size) => {
                 view.update(cx, |v, _| v.assume_size(size));
@@ -420,7 +425,7 @@ impl Workspace {
             })
             .collect();
         for (view, kind, project_id) in waiting {
-            if let Some(size) = self.pane_size {
+            if let Some(size) = self.w.pane_size {
                 view.update(cx, |v, _| v.assume_size(size));
             }
             self.start_backend(&view, &kind, project_id.as_deref(), cx);
@@ -611,8 +616,8 @@ impl Workspace {
             && self.host_needs_unlock(project_id, host_id, kind.protocol())
         {
                 // Clicked again while the prompt is up: reconnect once, not twice.
-                if !self.pending.iter().any(|job| matches!(job, Pending::Reconnect { session } if *session == id)) {
-                    self.pending.push(Pending::Reconnect { session: id });
+                if !self.pending.iter().any(|(_, job)| matches!(job, Pending::Reconnect { session } if *session == id)) {
+                    self.pending.push((self.w.id, Pending::Reconnect { session: id }));
                 }
                 // Reconnecting says why, so the popover doesn't.
                 self.show_unlock("", window, cx);
@@ -683,20 +688,13 @@ impl Workspace {
     }
 
     pub(super) fn activate(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Drawn here from now on: a window that drew it shows its placeholder.
         match self.sessions.activate(id) {
             sessions::Shown::Here => {}
-            // A desktop in a window of its own: that window comes to the front.
-            sessions::Shown::InOwnWindow => {
-                if let Some(handle) = self.sessions.get(id).and_then(|s| s.ui.window) {
-                    let _ = handle.update(cx, |_, window, _| window.activate_window());
-                }
-                cx.notify();
-                return;
-            }
             sessions::Shown::Gone => return,
         }
-        if matches!(self.page, Page::Settings(_)) {
-            self.page = Page::Sessions;
+        if matches!(self.w.page, Page::Settings(_)) {
+            self.w.page = Page::Sessions;
         }
         // It may have just gone into a split (see `Sessions::add`).
         self.sync_split_views(cx);
@@ -736,7 +734,16 @@ impl Workspace {
             browser.protocol = protocol;
             browser
         });
-        let sub = cx.subscribe_in(&browser, window, move |this, browser, event: &BrowserEvent, window, cx| match event {
+        let sub = Self::subscribe_browser(id, &browser, window, cx);
+        let Some(entry) = self.sessions.get_mut(id) else { return };
+        entry.ui.browser = Some(browser);
+        entry.ui._browser_subscription = Some(sub);
+    }
+
+    /// The Workspace's subscription to a Files or FTP Session's browser, in the window it is
+    /// shown in.
+    pub(super) fn subscribe_browser(id: usize, browser: &Entity<FileBrowser>, window: &Window, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe_entered(browser, window, move |this, browser, event: &BrowserEvent, window, cx| match event {
             BrowserEvent::ShowHidden(show) => {
                 this.settings.sftp_show_hidden = *show;
                 this.save_settings(cx);
@@ -757,10 +764,7 @@ impl Workspace {
                 }
                 cx.notify();
             }
-        });
-        let Some(entry) = self.sessions.get_mut(id) else { return };
-        entry.ui.browser = Some(browser);
-        entry.ui._browser_subscription = Some(sub);
+        })
     }
 
     fn reconnect_for_transfer(&mut self, id: usize, browser: &Entity<FileBrowser>, cx: &mut Context<Self>) {
@@ -841,8 +845,12 @@ impl Workspace {
     }
 
     pub(super) fn finish_sidebar_resize(&mut self, cx: &mut Context<Self>) {
-        if self.sidebar_resizing {
-            self.sidebar_resizing = false;
+        // Any window's: the drag's release runs with no window.
+        let resizing = self.states().any(|state| state.sidebar_resizing);
+        if resizing {
+            for state in self.states_mut() {
+                state.sidebar_resizing = false;
+            }
             self.save_settings(cx);
             cx.notify();
         }
@@ -863,8 +871,8 @@ impl Workspace {
             .tooltip(|window, cx| Tooltip::new("Drag to resize sidebar").build(window, cx))
             .on_drag(SidebarDivider, move |_, _, _, cx| {
                 let _ = workspace.update(cx, |this, cx| {
-                    this.sidebar_resizing = true;
-                    this.drop_target = None;
+                    this.w.sidebar_resizing = true;
+                    this.w.drop_target = None;
                     cx.notify();
                 });
                 let workspace = workspace.clone();
@@ -881,7 +889,7 @@ impl Workspace {
                     .w(px(2.))
                     .h_full()
                     .rounded_full()
-                    .when(self.sidebar_resizing, |el| el.bg(p.brand))
+                    .when(self.w.sidebar_resizing, |el| el.bg(p.brand))
                     .group_hover("sidebar-divider", |s| s.bg(p.brand.opacity(0.6))),
             )
             .into_any_element()
@@ -899,8 +907,8 @@ impl Workspace {
     /// to it: switching Sessions while it's open types into the terminal, not the popover.
     pub(super) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         // A dialog the sidebar's keys opened has closed: back to the sidebar.
-        if self.nav.after_dialog.take() && !self.modal_open(cx) {
-            window.focus(&self.nav.focus, cx);
+        if self.w.nav.after_dialog.take() && !self.modal_open(cx) {
+            window.focus(&self.w.nav.focus, cx);
             return;
         }
         if let Some(entry) = self.active_entry() {
@@ -918,74 +926,77 @@ impl Workspace {
                 SessionView::Desktop(view) => view.update(cx, |view, cx| view.focus_prompt(window, cx)),
             }
         } else {
-            window.focus(&self.focus, cx);
+            window.focus(&self.w.focus, cx);
         }
     }
 
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Keep the Vault's pending question visible until it is answered or dismissed.
-        if self.modal_open(cx) || self.unlock.is_some() {
+        if self.modal_open(cx) || self.w.unlock.is_some() {
             return;
         }
-        self.sidebar_visible = !self.sidebar_visible;
+        self.w.sidebar_visible = !self.w.sidebar_visible;
         // Pinning a floated-out sidebar keeps it where it is.
-        self.sidebar_peek = false;
-        self.sidebar_peek_timer = None;
-        if !self.sidebar_visible {
+        self.w.sidebar_peek = false;
+        self.w.sidebar_peek_timer = None;
+        if !self.w.sidebar_visible {
             self.transfers.update(cx, |transfers, cx| transfers.close(cx));
         }
-        if self.page == Page::Sessions {
+        if self.w.page == Page::Sessions {
             self.focus_active(window, cx);
         } else {
-            window.focus(&self.focus, cx);
+            window.focus(&self.w.focus, cx);
         }
         cx.notify();
     }
 
     /// Expand sidebar on hover: whether the hidden sidebar may float out over the Sessions.
     fn sidebar_can_peek(&self) -> bool {
-        self.settings.sidebar_auto_hide && !self.sidebar_visible && self.page == Page::Sessions && self.unlock.is_none()
+        self.settings.sidebar_auto_hide && !self.w.sidebar_visible && self.w.page == Page::Sessions && self.w.unlock.is_none()
     }
 
     /// Float the sidebar out at once (`true`), or slide it back once the pointer has been off
     /// it for a moment, so brushing past its edge doesn't close it. A pending change the
     /// other way is canceled; one the same way keeps its timer.
     fn peek_sidebar_later(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_peek == open {
-            self.sidebar_peek_timer = None;
+        if self.w.sidebar_peek == open {
+            self.w.sidebar_peek_timer = None;
             return;
         }
         if open {
             self.set_sidebar_peek(true, window, cx);
             return;
         }
-        if self.sidebar_peek_timer.as_ref().is_some_and(|(target, _)| *target == open) {
+        if self.w.sidebar_peek_timer.as_ref().is_some_and(|(target, _)| *target == open) {
             return;
         }
         let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(SIDEBAR_PEEK_CLOSE_MS)).await;
-            let _ = this.update_in(cx, |this, window, cx| this.set_sidebar_peek(false, window, cx));
+            let _ = this.update_entered(cx, |this, window, cx| this.set_sidebar_peek(false, window, cx));
         });
-        self.sidebar_peek_timer = Some((open, task));
+        self.w.sidebar_peek_timer = Some((open, task));
     }
 
     /// Float the sidebar out or slide it back now.
     fn set_sidebar_peek(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_peek_timer = None;
-        if open == self.sidebar_peek || (open && !self.sidebar_can_peek()) {
+        self.w.sidebar_peek_timer = None;
+        if open == self.w.sidebar_peek || (open && !self.sidebar_can_peek()) {
             return;
         }
-        self.sidebar_peek = open;
+        self.w.sidebar_peek = open;
         if open {
-            self.sidebar_peek_closing = None;
+            self.w.sidebar_peek_closing = None;
             self.watch_sidebar_peek(window, cx);
         } else {
-            self.sidebar_peek_watch = None;
+            self.w.sidebar_peek_watch = None;
             self.transfers.update(cx, |transfers, cx| transfers.close(cx));
-            self.sidebar_peek_closing = Some(cx.spawn(async move |this, cx| {
+            let here = self.w.id;
+            self.w.sidebar_peek_closing = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(SIDEBAR_PEEK_OUT_MS)).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.sidebar_peek_closing = None;
+                    if let Some(state) = this.state_of(here) {
+                        state.sidebar_peek_closing = None;
+                    }
                     cx.notify();
                 });
             }));
@@ -1000,13 +1011,13 @@ impl Workspace {
         if crate::platform::pointer_in_window(window).is_none() {
             return;
         }
-        self.sidebar_peek_watch = Some(cx.spawn_in(window, async move |this, cx| {
+        self.w.sidebar_peek_watch = Some(cx.spawn_in(window, async move |this, cx| {
             // Whether the pointer left through the left edge, once it is outside.
             let mut left_edge: Option<bool> = None;
             loop {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
-                let alive = this.update_in(cx, |this, window, cx| {
-                    if !this.sidebar_peek {
+                let alive = this.update_entered(cx, |this, window, cx| {
+                    if !this.w.sidebar_peek {
                         return false;
                     }
                     let Some((x, y)) = crate::platform::pointer_in_window(window) else { return false };
@@ -1024,7 +1035,7 @@ impl Workspace {
                             this.set_sidebar_peek(false, window, cx);
                         }
                     } else {
-                        this.sidebar_peek_timer = None;
+                        this.w.sidebar_peek_timer = None;
                     }
                     true
                 });
@@ -1043,7 +1054,7 @@ impl Workspace {
     /// The pointer moved over the Sessions while the sidebar is floated out: slide it back
     /// once the pointer is off it, unless something opened from it is still in use.
     pub(super) fn sidebar_peek_pointer(&mut self, x: f32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.sidebar_peek {
+        if !self.w.sidebar_peek {
             return;
         }
         let right = self.sidebar_width(window) + ISLAND_GAP * 2.;
@@ -1058,10 +1069,10 @@ impl Workspace {
     /// sidebar itself while it is out. Laid over the Sessions; nothing moves underneath.
     pub(super) fn render_sidebar_peek(&mut self, p: AppPalette, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.sidebar_can_peek() {
-            self.sidebar_peek = false;
-            self.sidebar_peek_timer = None;
-            self.sidebar_peek_closing = None;
-            self.sidebar_peek_watch = None;
+            self.w.sidebar_peek = false;
+            self.w.sidebar_peek_timer = None;
+            self.w.sidebar_peek_closing = None;
+            self.w.sidebar_peek_watch = None;
             return None;
         }
         let edge = div()
@@ -1071,12 +1082,12 @@ impl Workspace {
             .top_0()
             .bottom_0()
             .w(px(SIDEBAR_PEEK_EDGE))
-            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+            .on_hover(cx.listener_in(|this, hovered: &bool, window, cx| {
                 if *hovered {
                     this.peek_sidebar_later(true, window, cx);
                 }
             }));
-        if !self.sidebar_peek && self.sidebar_peek_closing.is_none() {
+        if !self.w.sidebar_peek && self.w.sidebar_peek_closing.is_none() {
             return Some(edge.into_any_element());
         }
         let width = self.sidebar_width(window);
@@ -1098,7 +1109,7 @@ impl Workspace {
                 .flex()
                 .child(panels);
         let full = width + ISLAND_GAP * 2.;
-        if !self.sidebar_peek {
+        if !self.w.sidebar_peek {
             // Sliding back: the edge strip under it brings it straight out again.
             let closing = sidebar.with_animation(
                 "sidebar-peek-out",
@@ -1110,7 +1121,7 @@ impl Workspace {
         Some(
             sidebar
                 .occlude()
-                .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                .on_hover(cx.listener_in(|this, hovered: &bool, window, cx| {
                     if *hovered {
                         this.peek_sidebar_later(true, window, cx);
                     }
@@ -1137,12 +1148,12 @@ impl Workspace {
 
     /// Whether the keyboard is in the master password popover.
     pub(super) fn unlock_focused(&self, window: &Window, cx: &App) -> bool {
-        self.unlock.as_ref().is_some_and(|state| state.focus.contains_focused(window, cx))
+        self.w.unlock.as_ref().is_some_and(|state| state.focus.contains_focused(window, cx))
     }
 
     /// Whether a dialog is up, so the window's shortcuts and other dialogs must wait.
     pub(super) fn modal_open(&self, cx: &App) -> bool {
-        self.overlay.is_some() || self.prompt_open(cx)
+        self.w.overlay.is_some() || self.prompt_open(cx)
     }
 
     /// End a Session as the user asked: close or disconnect it now, or ask first (see
@@ -1162,7 +1173,7 @@ impl Workspace {
             Ending::Ask(question) => question,
         };
         let Some(name) = self.sessions.get(id).map(|entry| self.sessions.display_name(entry)) else { return };
-        self.overlay = Some(match question {
+        self.w.overlay = Some(match question {
             Question::CloseWhilePrinting => Overlay::Confirm {
                 title: format!("Close {name}?"),
                 body: format!("{name} is still printing output, so a command may be running. Closing the session ends it."),
@@ -1190,7 +1201,7 @@ impl Workspace {
             use futures::StreamExt as _;
             cx.spawn_in(window, async move |this, cx| {
                 while closes.next().await.is_some() {
-                    let closed = this.update_in(cx, |this, window, cx| {
+                    let closed = this.update_entered(cx, |this, window, cx| {
                         if this.settings.disconnect_on_close_to_tray {
                             this.disconnect_all_sessions(window, cx);
                         }
@@ -1259,7 +1270,7 @@ impl Workspace {
             EndingAll::Ask { printing, count } => {
                 let name = self.item_for_key(key).map(|item| item.label().to_string()).unwrap_or_default();
                 let printing = if printing == 1 { "One of them is".to_string() } else { format!("{printing} of them are") };
-                self.overlay = Some(Overlay::Confirm {
+                self.w.overlay = Some(Overlay::Confirm {
                     title: if count == 1 { format!("Close the session of {name}?") } else { format!("Close all {count} sessions of {name}?") },
                     body: format!("{printing} still printing output, so a command may be running. Closing the sessions ends it."),
                     action: ConfirmAction::CloseAll(key.clone()),
@@ -1288,7 +1299,7 @@ impl Workspace {
             1 => "One of them is still printing output, so a command may be running. Closing the sessions ends it.".to_string(),
             n => format!("{n} of them are still printing output, so a command may be running. Closing the sessions ends it."),
         };
-        self.overlay = Some(Overlay::Confirm {
+        self.w.overlay = Some(Overlay::Confirm {
             title: format!("Close all {count} sessions of {name}?"),
             body,
             action: ConfirmAction::CloseRow { key: key.clone(), dont_ask: false },

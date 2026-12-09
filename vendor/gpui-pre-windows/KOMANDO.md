@@ -7,7 +7,7 @@ diff against the published crate. Each change is marked `Komando:` in the source
 The first three are about how the window behaves while Windows moves, resizes, minimizes or
 hides it. The next two make startup shorter. None changes what a frame looks like. The sixth
 keeps copied secrets out of Clipboard History. The seventh stops resizing from reallocating
-GPU memory at every step.
+GPU memory at every step. The eighth builds the first frame while the GPU driver loads.
 
 ## 1. A hidden or minimized window isn't invalidated every vblank
 
@@ -91,8 +91,8 @@ Komando used to do) only pre-paid part of it.
 
 `WindowsPlatform::new` now starts `DirectXDevices::new` on a thread of its own before anything
 else. `connect_initially` decides between windowed and headless as before, but leaves the
-devices for the first window: `open_window` collects them (`attach_pending_gpu`), and starts
-vsync then. Until that moment the main thread sets up DirectWrite and the platform window, and
+devices for the first window: its first draw collects them (`PendingGpu::ensure_attached`,
+see 8), and starts vsync then. Until that moment the main thread sets up DirectWrite and the platform window, and
 the app runs its launch callback: Komando registers its fonts and reads its settings, Hosts and
 Highlight Rules there. Measured with Komando's startup trace, its first frame came 62 ms sooner
 (237 → 175 ms, median of 10 warm launches).
@@ -142,6 +142,32 @@ size). Zed replaced the intermediate textures altogether in
 [zed-industries/zed#66809](https://github.com/zed-industries/zed/pull/66809), with a new
 path renderer; drop this change if that is picked up.
 
+## 8. The first frame is built while the GPU driver loads
+
+With 4, `open_window` still waited for the device thread before creating the window, so the
+window, the workspace, layout and the first frame's glyphs all came after the driver had
+loaded. Now the first window opens without a renderer and waits only when it first draws:
+
+- `DirectXAtlas::new_pending` allocates tiles and keeps their pixels in memory until
+  `attach_devices` creates the textures and uploads them, so glyphs and icons are rasterized
+  for the first frame before the device exists.
+- The window is placed hidden and shown right after its first frame is presented
+  (`PendingShow`), so it never appears empty. `zoom` and `toggle_fullscreen` before then are
+  applied when it's shown. `visibility` reports it visible meanwhile, so GPUI draws it.
+- The swap chain is created at the window's real size instead of 1x1 and resized at once.
+- OLE drag-and-drop and Direct Manipulation are registered in a task after the window opens;
+  the drag-drop helper is created on the first drag. The AccessKit adapter (UI Automation) is
+  created on the first `WM_GETOBJECT` asking for it, not when the window opens.
+- The system appearance is read from the registry (`AppsUseLightTheme`), falling back to
+  WinRT `UISettings` with High Contrast on.
+- The device is created with `D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`
+  (GPUI draws from one thread), the adapter name is only read when it will be logged, and the
+  pipelines share one blend state.
+
+Komando's `build.rs` also delay-loads DLLs that startup doesn't use. Measured with Komando's
+startup trace on an RTX 5070 Ti, the first frame came 30 ms sooner (194 → 164 ms, median of 10
+warm launches), and the window appears already drawn.
+
 ## Checking it
 
 These changes only build on Windows. The crate and the Komando library type-check for
@@ -165,8 +191,10 @@ These changes only build on Windows. The crate and the Komando library type-chec
 - **Clipboard:** with Clipboard History on, copy a password from the Vault page, then press
   Win+V. It should not be listed, while text copied from a terminal is.
 - **Startup:** run with `KOMANDO_STARTUP_TRACE=1` and `KOMANDO_LOG=info` and read the log
-  (`docs/development.md`, Profiling). "Using GPU" should be logged before `platform ready`, and
-  `highlights compiled` should come before `window created`.
+  (`docs/development.md`, Profiling). `highlights compiled` should come before `window created`,
+  and `window opened` well before `first frame drawn`. The window should appear with its content
+  drawn, maximized or full screen if it was closed that way. Drag a file onto a terminal and
+  check Narrator still reads the window.
 
 To update gpui: copy the new gpui-pre-windows release here and apply `komando.patch`, fixing
 anything that conflicts, or drop changes upstream has made unnecessary. Then regenerate the

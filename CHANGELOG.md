@@ -6,6 +6,71 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
+### Added
+
+- **Copy files between servers.** In a split view showing two hosts' files, drag files or
+  folders from one side to the other to copy them there, onto a folder or anywhere in its list.
+  It works between any mix of SFTP and FTP, asks before replacing what is there, and shows its
+  progress in Transfers, where it can be canceled and retried.
+- The command rail has an arrow at its top that scrolls to the start of the output, beside the
+  one at its bottom. After a clear, it stops at the clear; what the clear hid comes back only
+  with **Restore scrollback**.
+- **More than one window.** Open another with Ctrl+Shift+N (Cmd+N on macOS) or ☰ → **New
+  window**. Every window shows the whole sidebar and every open session's tabs, and shows the
+  sessions you pick there, with its own split view. Drag a tab or a host out of a window to move
+  its session to another window, or to a new one where you let go; **Move to new window** in a
+  tab's menu does the same. A session is shown in one window at a time: another window that has
+  it selected offers **Show here** and **Go to window**. Closing a window ends none of its
+  sessions. With **Restore tabs on start**, every window reopens where it was, showing what it
+  showed.
+- **Change master password** in Settings → Vault. It asks for the current master password
+  and keeps every saved password and key. Other open Komando windows ask for the new password
+  before they save to the vault again.
+
+### Changed
+
+- **Faster terminal output and rendering.**
+  - Printing 1,000,000 colored log lines is up to **1.5× faster** end to end over SSH (~0.32 s →
+    0.21–0.24 s) and **2.2× faster** in the parser on a full scrollback (~325 → 722 MB/s).
+  - Terminal grid frame layout while scrolling is **41–43% faster** (1.7×), the minimap during
+    heavy output is **29–38% faster**, and scrolling long logs is **28% faster**.
+  - Idle SSH sessions use **256–512 KiB less memory** each, and port forwards and tunnels split
+    packets **4× less** often.
+- **Faster file transfers, remote desktops, and browsing.**
+  - FTP/FTPS downloads coalesce disk writes (**up to 32× fewer** blocking writes on FTPS), and
+    directory timestamp parsing is **7.6× faster**.
+  - Low-color VNC decoding is **3.5× faster** for 16-bit (RGB565) and **8.7× faster** for 8-bit
+    (BGR233), and full-screen/resize desktop updates skip cloning the previous frame.
+  - Opening cached folders no longer copies the full listing, the Transfers drawer checks local
+    files off the UI thread, and filtering Quick Connect, command history, and themes allocates
+    far less.
+- **Faster startup on Windows.** The first frame is drawn **15% sooner** (~194 → 164 ms), and
+  the window no longer appears empty before it.
+- Updated dependencies.
+
+### Fixed
+
+- Easier to read in the default light and dark themes. Hovering over rows, tabs and buttons is
+  now visible, the selected sidebar row stands out more, and selected terminal text is easier
+  to find with **Match theme** colors. In light mode, error and success text is darker.
+  Everything drawn on a selection's green now stays legible: selected tabs, Quick Connect
+  results, the Transfers filter, search options and the **Presenting** button.
+  Keyboard focus shows on white and red buttons in dark mode. Progress bars show an empty track,
+  and a folder you drag files over gets an outline.
+- Spinners no longer show stray specks that turn with them.
+- A host clicked while the vault is locked is selected in the sidebar while Komando asks for
+  the master password.
+- A remote desktop whose password is in the locked vault says it is waiting for the vault,
+  instead of seeming to connect until the vault is unlocked or skipped.
+
+### Removed
+
+- A remote desktop's separate window, with its **Back to Komando** button. A remote desktop
+  now moves to another Komando window like any other session.
+- The soft silver glow around the window's edge. A thin outline still marks the window.
+
 ## [0.10.8] - 2026-12-07
 
 ### Added
@@ -2903,7 +2968,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.10.8...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/R4cc/komando/compare/v0.10.8...v0.11.0
 [0.10.8]: https://github.com/R4cc/komando/compare/v0.10.7...v0.10.8
 [0.10.7]: https://github.com/R4cc/komando/compare/v0.10.6...v0.10.7
 [0.10.6]: https://github.com/R4cc/komando/compare/v0.10.5...v0.10.6

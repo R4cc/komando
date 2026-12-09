@@ -9,6 +9,7 @@ Credentials are stored in one encrypted Vault file (key derived from the Master 
 ## Consequences
 
 - When the Vault locks (manually or after inactivity), open Sessions stay connected. Only new connections need it unlocked again.
+- The Master Password can be changed (Settings → Vault) with the current one. The Vault is encrypted again under a new salt in one write, so a failure leaves the old password working. Another Komando process still holding the old key can't save until it is unlocked again.
 
 ## Timed unlocks across restarts
 

@@ -84,8 +84,12 @@ pub struct Vault {
     contents: Contents,
 }
 
+const WRONG_PASSWORD: &str = "Wrong master password.";
+
 impl Vault {
     pub const FILE: &'static str = "vault.json";
+    /// What `change_master_password` says when `current` doesn't open the Vault.
+    pub const WRONG_CURRENT_PASSWORD: &'static str = "The current master password is wrong.";
 
     pub fn path_in(dir: &Path) -> PathBuf {
         dir.join(Self::FILE)
@@ -137,7 +141,7 @@ impl Vault {
         let plaintext = Zeroizing::new(
             cipher
                 .decrypt(&nonce, ciphertext.as_ref())
-                .map_err(|_| anyhow!("Wrong master password."))?,
+                .map_err(|_| anyhow!(WRONG_PASSWORD))?,
         );
         let contents: Contents = serde_json::from_slice(&plaintext).context("the vault contents are damaged")?;
         Ok(Self { path, kdf: file.kdf, salt, key, contents })
@@ -180,21 +184,34 @@ impl Vault {
     /// file next to the Vault; the system releases it if a process ends while holding it. What
     /// is shown here is updated only once the change is on disk.
     fn change<T>(&mut self, edit: impl FnOnce(&mut Contents) -> Result<T>) -> Result<T> {
-        let mut lock_name = self.path.file_name().unwrap_or_default().to_os_string();
-        lock_name.push(".lock");
-        let lock_path = self.path.with_file_name(lock_name);
-        let lock = crate::model::private_file_options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-            .with_context(|| format!("opening {}", lock_path.display()))?;
-        lock.lock().with_context(|| format!("locking {}", lock_path.display()))?;
+        let _turn = take_turn(&self.path)?;
         let mut contents = self.latest()?;
         let result = edit(&mut contents)?;
         self.write(&contents)?;
         self.contents = contents;
         Ok(result)
+    }
+
+    /// Re-encrypt the Vault under `new`, with a new salt, once `current` opens it, and return
+    /// it unlocked with the new key. Slow (two key derivations): keep it off the UI thread.
+    /// It takes its turn like any change, so a Credential another Komando process saves
+    /// meanwhile is kept; that process, still on the old key, then can't save until it
+    /// unlocks again (see `latest`). A failed write leaves the old password in place.
+    pub fn change_master_password(dir: &Path, current: &str, new: &str) -> Result<Self> {
+        if new.chars().count() < 8 {
+            bail!("The new master password needs at least 8 characters.");
+        }
+        let path = Self::path_in(dir);
+        let _turn = take_turn(&path)?;
+        let mut vault = Self::unlock(dir, current).map_err(|err| {
+            if err.to_string() == WRONG_PASSWORD { anyhow!(Self::WRONG_CURRENT_PASSWORD) } else { err }
+        })?;
+        let mut salt = [0u8; 16];
+        rand::rng().fill_bytes(&mut salt);
+        let kdf = KdfParams::DEFAULT;
+        let rekeyed = Self { path, kdf, salt, key: derive_key(new, &salt, kdf)?, contents: Contents::default() };
+        rekeyed.write(&vault.contents)?;
+        Ok(Self { contents: std::mem::take(&mut vault.contents), ..rekeyed })
     }
 
     pub fn get(&self, id: &str) -> Option<&Credential> {
@@ -232,6 +249,22 @@ impl Vault {
             Ok(())
         })
     }
+}
+
+/// Wait for this process's turn to change the Vault at `path`, through a lock file next to
+/// it. The turn ends when the returned file is dropped, or the process ends.
+fn take_turn(path: &Path) -> Result<fs::File> {
+    let mut lock_name = path.file_name().unwrap_or_default().to_os_string();
+    lock_name.push(".lock");
+    let lock_path = path.with_file_name(lock_name);
+    let lock = crate::model::private_file_options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("opening {}", lock_path.display()))?;
+    lock.lock().with_context(|| format!("locking {}", lock_path.display()))?;
+    Ok(lock)
 }
 
 fn derive_key(password: &str, salt: &[u8], kdf: KdfParams) -> Result<Zeroizing<[u8; 32]>> {
@@ -391,6 +424,52 @@ mod tests {
         assert!(Vault::create(&dir, "another horse").is_err());
         let v = Vault::unlock(&dir, "correct horse").unwrap();
         assert_eq!(v.get(&id), Some(&password("hunter2")));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn changing_the_master_password_keeps_every_credential() {
+        let dir = temp_dir();
+        let mut v = Vault::create(&dir, "correct horse").unwrap();
+        let id = v.add(password("hunter2")).unwrap();
+        let salt = v.salt;
+        let changed = Vault::change_master_password(&dir, "correct horse", "battery staple").unwrap();
+        assert_eq!(changed.get(&id), Some(&password("hunter2")));
+        assert_ne!(changed.salt, salt, "a new password gets a new salt");
+        assert_eq!(Vault::unlock(&dir, "correct horse").err().unwrap().to_string(), "Wrong master password.");
+        let reopened = Vault::unlock(&dir, "battery staple").unwrap();
+        assert_eq!(reopened.get(&id), Some(&password("hunter2")));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_wrong_current_or_short_new_master_password_changes_nothing() {
+        let dir = temp_dir();
+        let mut v = Vault::create(&dir, "correct horse").unwrap();
+        let id = v.add(password("hunter2")).unwrap();
+        let err = Vault::change_master_password(&dir, "wrong horse!", "battery staple").err().unwrap();
+        assert_eq!(err.to_string(), "The current master password is wrong.");
+        assert!(Vault::change_master_password(&dir, "correct horse", "short").is_err());
+        crate::model::FAIL_WRITES.set(true);
+        assert!(Vault::change_master_password(&dir, "correct horse", "battery staple").is_err());
+        crate::model::FAIL_WRITES.set(false);
+        assert_eq!(Vault::unlock(&dir, "correct horse").unwrap().get(&id), Some(&password("hunter2")));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    /// Another Komando process still holds the old key: its next save must fail, not write the
+    /// Vault back under the old password.
+    #[test]
+    fn another_process_cannot_save_under_the_old_master_password() {
+        let dir = temp_dir();
+        let mut other = Vault::create(&dir, "correct horse").unwrap();
+        let kept = other.add(password("saved before the change")).unwrap();
+        let changed = Vault::change_master_password(&dir, "correct horse", "battery staple").unwrap();
+        assert!(changed.get(&kept).is_some());
+        let err = other.add(password("too late")).err().unwrap();
+        assert!(err.to_string().contains("master password was changed"), "{err}");
+        let reopened = Vault::unlock(&dir, "battery staple").unwrap();
+        assert_eq!(reopened.list().count(), 1);
         fs::remove_dir_all(dir).ok();
     }
 }

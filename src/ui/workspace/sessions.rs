@@ -3,16 +3,22 @@
 //! bar (ADR 0020), what closing one comes to, Ctrl+Tab's order, and the tabs Restore tabs on
 //! start keeps.
 //!
+//! Every Komando window sees every Session, but each has a view of its own (`View`): the
+//! Session it shows, its split, and the Session each item returns to. The methods that show,
+//! split and cycle act on the current window's view (`set_current`). A Session is drawn live
+//! in one window at a time, the one that claimed it (`Entry::shown_in`); another window that
+//! has it selected shows a placeholder in its place.
+//!
 //! Plain data with no gpui context, so its rules are tested without a window. Each Session
 //! carries a payload `P` with what only the UI needs (its view, file browser, subscriptions);
 //! the rest of an entry changes only through `Sessions`.
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::SharedString;
+use gpui::{SharedString, WindowId};
 
 use super::{ItemKey, SessionKind};
-use crate::model::{OpenTabs, Protocol, SavedTab};
+use crate::model::{OpenTabs, Protocol, SavedSplit, SavedTab, SavedWindow};
 use crate::session::Status;
 
 pub(super) struct Sessions<P> {
@@ -22,9 +28,24 @@ pub(super) struct Sessions<P> {
     /// The highest number given to each item's Sessions of a kind since it last had none of
     /// that kind open (see `next_number`).
     numbers: HashMap<(ItemKey, Protocol), usize>,
-    /// The Session shown in the main window.
+    /// Each window's view, in the order the windows were added.
+    views: Vec<(WindowId, View)>,
+    /// The view used while no window is current: before the first window is added (which
+    /// takes it over), and in tests that need no window.
+    loose: View,
+    /// The window the methods that show and split act on.
+    current: Option<WindowId>,
+    /// Goes up whenever something the saved tabs record may have changed (see `tabs`): not
+    /// for a split's divider, which moves on every frame of a drag. Its place is written with
+    /// the next change, and when a window closes or Komando quits.
+    revision: u64,
+}
+
+/// What one window shows of the Sessions.
+pub(super) struct View {
+    /// The Session it shows.
     active: Option<usize>,
-    /// The Session last shown for each item, so a click returns to it.
+    /// The Session it last showed for each item, so a click returns to it.
     last_shown: HashMap<ItemKey, usize>,
     /// Two Sessions side by side, shown while either is active.
     split: Option<Split>,
@@ -32,8 +53,31 @@ pub(super) struct Sessions<P> {
     split_ratio: f32,
     /// A split waiting for the new Session dropped into it.
     pending_split: Option<PendingSplit>,
-    /// Goes up whenever something the saved tabs record may have changed (see `tabs`).
-    revision: u64,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { active: None, last_shown: HashMap::new(), split: None, split_ratio: 0.5, pending_split: None }
+    }
+}
+
+impl View {
+    /// The split on screen: the remembered one, while one of its Sessions is shown.
+    fn shown_split(&self) -> Option<Split> {
+        let split = self.split?;
+        self.active.filter(|&id| split.contains(id)).map(|_| split)
+    }
+
+    /// Whether it displays Session `id`: shows it, or has it in the other half of its split.
+    fn displays(&self, id: usize) -> bool {
+        self.active == Some(id) || self.shown_split().is_some_and(|split| split.contains(id))
+    }
+
+    /// The Sessions it displays: the shown one, and the other half of its split.
+    fn displayed(&self) -> impl Iterator<Item = usize> + '_ {
+        let partner = self.shown_split().zip(self.active).and_then(|(split, active)| split.other(active));
+        self.active.into_iter().chain(partner)
+    }
 }
 
 /// A way of ending a Session the user asked for.
@@ -178,19 +222,19 @@ pub(super) enum Placed {
 /// What showing a Session comes to.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Shown {
-    /// It is the main window's Session now.
+    /// It is the current window's Session now, drawn there.
     Here,
-    /// A desktop in a window of its own: that window is to come to the front instead.
-    InOwnWindow,
     /// No such Session.
     Gone,
 }
 
-/// Sessions taken out of the list, and what the main window shows next if the shown one was
-/// among them.
+/// Sessions taken out of the list, and what the current window shows next if the shown one
+/// was among them.
 pub(super) struct Removed<P> {
     pub entries: Vec<Entry<P>>,
     pub show: Option<usize>,
+    /// Other windows that showed one of them, and what each shows now (already shown there).
+    pub elsewhere: Vec<(WindowId, usize)>,
 }
 
 /// One of an item's tabs in the title bar (see `Sessions::tabs_of`).
@@ -238,8 +282,9 @@ pub(super) struct Entry<P> {
     busy: bool,
     /// The latest attempt to connect got through. Until it does, ending means it failed.
     reached: bool,
-    /// A Remote Desktop dragged out into a window of its own.
-    own_window: bool,
+    /// The window that draws it live, while one does: the one that last showed it. Another
+    /// window that has it selected shows a placeholder instead.
+    shown_in: Option<WindowId>,
     pub ui: P,
 }
 
@@ -295,8 +340,9 @@ impl<P> Entry<P> {
         self.busy
     }
 
-    pub fn own_window(&self) -> bool {
-        self.own_window
+    /// The window that draws it live, if any (see `Sessions::shown_elsewhere`).
+    pub fn shown_in(&self) -> Option<WindowId> {
+        self.shown_in
     }
 
     pub fn is_live(&self) -> bool {
@@ -307,9 +353,13 @@ impl<P> Entry<P> {
     /// ending after it connected, or being stopped by the user: closed, or a sign-in question
     /// (the Vault's password, the Host's) closed unanswered.
     pub fn failed(&self) -> bool {
-        // A Serial Session waiting for its cable hasn't failed: it connects once it is in.
+        // A Serial Session waiting for its cable hasn't failed: it connects once it is in. Nor
+        // has a desktop waiting for the Vault.
         matches!(&self.status, Status::Disconnected(reason)
-            if !self.reached && !self.status.ended_by_user() && reason != crate::session::serial::NOT_PLUGGED_IN)
+            if !self.reached
+                && !self.status.ended_by_user()
+                && reason != crate::session::serial::NOT_PLUGGED_IN
+                && reason != crate::session::WAITING_FOR_VAULT)
     }
 }
 
@@ -319,11 +369,9 @@ impl<P> Default for Sessions<P> {
             entries: Vec::new(),
             next_id: 1,
             numbers: HashMap::new(),
-            active: None,
-            last_shown: HashMap::new(),
-            split: None,
-            split_ratio: 0.5,
-            pending_split: None,
+            views: Vec::new(),
+            loose: View::default(),
+            current: None,
             revision: 0,
         }
     }
@@ -347,7 +395,7 @@ impl<P> Sessions<P> {
             status: Status::Connecting,
             reached: false,
             busy: false,
-            own_window: false,
+            shown_in: None,
             ui,
         });
         self.take_pending_split(id);
@@ -407,68 +455,240 @@ impl<P> Sessions<P> {
         self.entries.len()
     }
 
-    /// The Session shown in the main window.
+    /// The current window's view (the loose one while no window is current).
+    fn view(&self) -> &View {
+        match self.current {
+            Some(window) => self.view_of(window).unwrap_or(&self.loose),
+            None => &self.loose,
+        }
+    }
+
+    fn view_mut(&mut self) -> &mut View {
+        match self.current.and_then(|window| self.views.iter().position(|(w, _)| *w == window)) {
+            Some(index) => &mut self.views[index].1,
+            None => &mut self.loose,
+        }
+    }
+
+    fn view_of(&self, window: WindowId) -> Option<&View> {
+        self.views.iter().find(|(w, _)| *w == window).map(|(_, view)| view)
+    }
+
+    /// Every view with its window: the loose one has none.
+    fn all_views(&self) -> impl Iterator<Item = (Option<WindowId>, &View)> {
+        self.views.iter().map(|(w, view)| (Some(*w), view)).chain(std::iter::once((None, &self.loose)))
+    }
+
+    /// A window opened: it starts showing nothing. The first one takes over what was done
+    /// before any window was added.
+    pub fn add_window(&mut self, window: WindowId) {
+        if self.view_of(window).is_some() {
+            return;
+        }
+        let view = if self.views.is_empty() && self.current.is_none() { std::mem::take(&mut self.loose) } else { View::default() };
+        self.views.push((window, view));
+        self.revision += 1;
+    }
+
+    /// A window closed: its view goes, and the Sessions it drew are drawn nowhere until
+    /// another window that has them selected claims them.
+    pub fn remove_window(&mut self, window: WindowId) {
+        self.views.retain(|(w, _)| *w != window);
+        for entry in self.entries.iter_mut().filter(|s| s.shown_in == Some(window)) {
+            entry.shown_in = None;
+        }
+        if self.current == Some(window) {
+            self.current = None;
+        }
+        self.revision += 1;
+    }
+
+    /// The window the methods that show and split act on from now on. One not added yet is.
+    pub fn set_current(&mut self, window: WindowId) {
+        self.add_window(window);
+        self.current = Some(window);
+    }
+
+    pub fn current(&self) -> Option<WindowId> {
+        self.current
+    }
+
+    /// The windows, in the order they were added.
+    #[cfg(test)]
+    pub fn windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.views.iter().map(|(w, _)| *w)
+    }
+
+    /// The window that draws Session `id` live, when that isn't the current one: the current
+    /// window shows a placeholder for it.
+    pub fn shown_elsewhere(&self, id: usize) -> Option<WindowId> {
+        self.get(id)?.shown_in.filter(|&window| Some(window) != self.current)
+    }
+
+    /// The Sessions a window displays: the one it shows, and the other half of its split.
+    pub fn displayed_in(&self, window: WindowId) -> impl Iterator<Item = usize> + '_ {
+        self.view_of(window).into_iter().flat_map(View::displayed)
+    }
+
+    /// The current window claims the Sessions it displays that no window draws (one that drew
+    /// them stopped, or closed). Returns the ones it claimed.
+    pub fn claim_displayed(&mut self) -> Vec<usize> {
+        let Some(window) = self.current else { return vec![] };
+        let displayed: Vec<usize> = self.view().displayed().collect();
+        let mut claimed = vec![];
+        for id in displayed {
+            if let Some(entry) = self.get_mut(id)
+                && entry.shown_in.is_none()
+            {
+                entry.shown_in = Some(window);
+                claimed.push(id);
+            }
+        }
+        claimed
+    }
+
+    /// A window that no longer displays a Session it drew lets go of it, so another window
+    /// that has it selected can draw it.
+    fn release_undisplayed(&mut self) {
+        let released: Vec<usize> = self
+            .entries
+            .iter()
+            .filter(|s| s.shown_in.is_some_and(|window| !self.view_of(window).is_some_and(|view| view.displays(s.id))))
+            .map(|s| s.id)
+            .collect();
+        for id in released {
+            if let Some(entry) = self.get_mut(id) {
+                entry.shown_in = None;
+            }
+        }
+    }
+
+    /// The Session shown in the current window.
     pub fn active(&self) -> Option<usize> {
-        self.active
+        self.view().active
     }
 
     pub fn active_entry(&self) -> Option<&Entry<P>> {
-        self.get(self.active?)
+        self.get(self.active()?)
     }
 
-    /// The Session last shown for an item, while it is open.
+    /// The Session the current window last showed for an item, while it is open.
     pub fn last_shown(&self, item: &ItemKey) -> Option<usize> {
-        self.last_shown.get(item).copied()
+        self.view().last_shown.get(item).copied()
     }
 
-    /// Show a Session in the main window, unless it is a desktop in a window of its own. In a
-    /// shown split, another Session of the focused pane's item takes that pane's place: each
-    /// pane has its item's tabs, and they change only that pane (ADR 0030).
+    /// Show a Session in the current window, which draws it from now on: a window that drew
+    /// it shows a placeholder for it instead. In a shown split, another Session of the
+    /// focused pane's item takes that pane's place: each pane has its item's tabs, and they
+    /// change only that pane (ADR 0030).
     pub fn activate(&mut self, id: usize) -> Shown {
-        let Some(entry) = self.get(id) else { return Shown::Gone };
-        if entry.own_window {
-            return Shown::InOwnWindow;
+        if !self.contains(id) {
+            return Shown::Gone;
         }
-        let item = entry.item.clone();
-        if let (Some(split), Some(active)) = (self.shown_split(), self.active)
-            && !split.contains(id)
-            && self.get(active).is_some_and(|shown| shown.item == item)
-        {
-            self.split = Some(split.replace(active, id));
+        let current = self.current;
+        let index = current.and_then(|window| self.views.iter().position(|(w, _)| *w == window));
+        let mut view = match index {
+            Some(index) => std::mem::take(&mut self.views[index].1),
+            None => std::mem::take(&mut self.loose),
+        };
+        self.show_in_view(&mut view, id);
+        match index {
+            Some(index) => self.views[index].1 = view,
+            None => self.loose = view,
         }
-        self.active = Some(id);
-        self.last_shown.insert(item, id);
+        if let Some(entry) = self.get_mut(id) {
+            entry.shown_in = current;
+        }
+        self.release_undisplayed();
         self.revision += 1;
         Shown::Here
     }
 
-    /// Take out every Session that `matches`, keeping the others in order. A split one of
-    /// them was in is forgotten. If the shown one goes, nothing is shown, and `show` says what
-    /// to show next: the other half of its split, or else the tab next to it.
-    pub fn remove_where(&mut self, matches: impl Fn(&Entry<P>) -> bool) -> Removed<P> {
-        // The shown item's tab order, worked out while the shown Session is still in it.
-        let order = self.active_entry().map(|shown| self.tab_order(&shown.item)).unwrap_or_default();
-        let (entries, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entries).into_iter().partition(|s| matches(s));
-        self.entries = kept;
-        self.last_shown.retain(|_, id| !entries.iter().any(|s| s.id == *id));
-        let split = self.split;
-        if split.is_some_and(|split| entries.iter().any(|s| split.contains(s.id))) {
-            self.split = None;
+    /// Show `id` in `view`: its split comes back if it is in one, or it takes the focused
+    /// pane's place when that pane's item is its own.
+    fn show_in_view(&self, view: &mut View, id: usize) {
+        let Some(item) = self.get(id).map(|s| s.item.clone()) else { return };
+        if let (Some(split), Some(active)) = (view.shown_split(), view.active)
+            && !split.contains(id)
+            && self.get(active).is_some_and(|shown| shown.item == item)
+        {
+            view.split = Some(split.replace(active, id));
         }
-        let shown = self.active.and_then(|active| entries.iter().find(|s| s.id == active));
-        let show = shown.and_then(|shown| self.next_to_show(shown.id, &shown.item, split.and_then(|s| s.other(shown.id)), &order));
-        if shown.is_some() {
-            self.active = None;
-        }
-        self.revision += 1;
-        Removed { entries, show }
+        view.active = Some(id);
+        view.last_shown.insert(item, id);
     }
 
-    /// What the main window shows once `id` leaves it: the other half of its split if that is
-    /// still open, or else the open tab after it in `order` (its item's tab order, with `id`
-    /// still in it), or the one before, that isn't in a window of its own.
+    /// Take out every Session that `matches`, keeping the others in order. A split one of
+    /// them was in is forgotten. If the current window's shown one goes, nothing is shown
+    /// there, and `show` says what to show next: the other half of its split, or else the tab
+    /// next to it. Another window that showed one shows its next one at once (`elsewhere`).
+    pub fn remove_where(&mut self, matches: impl Fn(&Entry<P>) -> bool) -> Removed<P> {
+        // Each view's shown item's tab order, worked out while its shown Session is still in it.
+        let orders: Vec<Vec<usize>> = self
+            .all_views()
+            .map(|(_, view)| view.active.and_then(|id| self.get(id)).map(|shown| self.tab_order(&shown.item)).unwrap_or_default())
+            .collect();
+        let (entries, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entries).into_iter().partition(|s| matches(s));
+        self.entries = kept;
+        let gone = |id: usize| entries.iter().any(|s| s.id == id);
+        // What each view shows next, if its shown Session went.
+        let nexts: Vec<Option<usize>> = self
+            .all_views()
+            .zip(&orders)
+            .map(|((_, view), order)| {
+                let shown = view.active.and_then(|active| entries.iter().find(|s| s.id == active))?;
+                let partner = view.split.and_then(|split| split.other(shown.id));
+                self.next_to_show(shown.id, &shown.item, partner, order)
+            })
+            .collect();
+        let current = self.current;
+        let mut show = None;
+        let mut elsewhere = vec![];
+        let windows: Vec<Option<WindowId>> = self.all_views().map(|(window, _)| window).collect();
+        for (window, next) in windows.into_iter().zip(nexts) {
+            let is_current = window == current;
+            let mut view = match window {
+                Some(window) => {
+                    let index = self.views.iter().position(|(w, _)| *w == window).expect("listed above");
+                    std::mem::take(&mut self.views[index].1)
+                }
+                None => std::mem::take(&mut self.loose),
+            };
+            view.last_shown.retain(|_, id| !gone(*id));
+            if view.split.is_some_and(|split| gone(split.left) || gone(split.right)) {
+                view.split = None;
+            }
+            if view.active.is_some_and(gone) {
+                view.active = None;
+                match (is_current, window, next) {
+                    (true, _, next) => show = next,
+                    // Another window shows its next one now, drawn there unless a window
+                    // draws it already (see `claim_displayed`).
+                    (false, Some(window), Some(next)) => {
+                        self.show_in_view(&mut view, next);
+                        elsewhere.push((window, next));
+                    }
+                    (false, _, _) => {}
+                }
+            }
+            match window {
+                Some(window) => {
+                    let index = self.views.iter().position(|(w, _)| *w == window).expect("listed above");
+                    self.views[index].1 = view;
+                }
+                None => self.loose = view,
+            }
+        }
+        self.release_undisplayed();
+        self.revision += 1;
+        Removed { entries, show, elsewhere }
+    }
+
+    /// What a window shows once `id` leaves it: the other half of its split if that is still
+    /// open, or else the open tab after it in `order` (its item's tab order, with `id` still
+    /// in it), or the one before.
     fn next_to_show(&self, id: usize, item: &ItemKey, split_partner: Option<usize>, order: &[usize]) -> Option<usize> {
-        let usable = |other: usize| other != id && self.get(other).is_some_and(|s| !s.own_window);
+        let usable = |other: usize| other != id && self.contains(other);
         let (before, after) = match order.iter().position(|&o| o == id) {
             Some(pos) => (&order[..pos], &order[pos + 1..]),
             None => (&order[..0], order),
@@ -512,21 +732,21 @@ impl<P> Sessions<P> {
         self.revision += 1;
     }
 
-    /// The remembered split, shown or not.
+    /// The current window's remembered split, shown or not.
     pub fn split(&self) -> Option<Split> {
-        self.split
+        self.view().split
     }
 
     /// The left pane's share of the split's width.
     pub fn split_ratio(&self) -> f32 {
-        self.split_ratio
+        self.view().split_ratio
     }
 
     /// Move the divider between the two panes. Kept within `SPLIT_RATIO_LIMITS`.
     pub fn set_split_ratio(&mut self, ratio: f32) {
         let (min, max) = SPLIT_RATIO_LIMITS;
         if ratio.is_finite() {
-            self.split_ratio = ratio.clamp(min, max);
+            self.view_mut().split_ratio = ratio.clamp(min, max);
         }
     }
 
@@ -534,39 +754,65 @@ impl<P> Sessions<P> {
     /// that only changes one side, or swaps them, keeps where the divider was; a new pair
     /// starts at halves.
     fn set_split(&mut self, split: Split, partner: usize) {
-        if !self.split.is_some_and(|old| old.contains(partner)) {
-            self.split_ratio = 0.5;
+        let view = self.view_mut();
+        if !view.split.is_some_and(|old| old.contains(partner)) {
+            view.split_ratio = 0.5;
         }
-        self.split = Some(split);
+        view.split = Some(split);
+        self.release_undisplayed();
+        self.revision += 1;
     }
 
     /// The split on screen: the remembered one, while one of its Sessions is shown.
     pub fn shown_split(&self) -> Option<Split> {
-        let split = self.split?;
-        self.active.filter(|&id| split.contains(id)).map(|_| split)
+        self.view().shown_split()
     }
 
     /// Whether a Session is in the remembered split, shown or not.
     pub fn in_split(&self, id: usize) -> bool {
-        self.split.is_some_and(|split| split.contains(id))
+        self.split().is_some_and(|split| split.contains(id))
     }
 
     /// Back to one Session: the shown one fills the terminal area again.
     pub fn close_split(&mut self) {
-        self.split = None;
+        self.view_mut().split = None;
+        self.release_undisplayed();
+        self.revision += 1;
+    }
+
+    /// Restore tabs on start: the current window's split as it was saved, `left` and `right`
+    /// side by side with the divider at `ratio`. Shown once either is.
+    pub fn restore_split(&mut self, left: usize, right: usize, ratio: f32) {
+        if left == right || !self.contains(left) || !self.contains(right) {
+            return;
+        }
+        let (min, max) = SPLIT_RATIO_LIMITS;
+        let view = self.view_mut();
+        view.split = Some(Split { left, right });
+        view.split_ratio = if ratio.is_finite() { ratio.clamp(min, max) } else { 0.5 };
+        self.revision += 1;
+    }
+
+    /// Restore tabs on start: the current window shows nothing, its saved tab not reopened.
+    pub fn show_nothing(&mut self) {
+        let view = self.view_mut();
+        view.active = None;
+        view.split = None;
+        self.release_undisplayed();
+        self.revision += 1;
     }
 
     /// Forget the split once one of its Sessions leaves it. Returns the one left.
     fn leave_split(&mut self, id: usize) -> Option<usize> {
-        let partner = self.split?.other(id)?;
-        self.split = None;
+        let partner = self.split()?.other(id)?;
+        self.view_mut().split = None;
         Some(partner)
     }
 
     /// What dropping `item` (or its `session`) on `side` would do, and the Session that stays
     /// on the other side, or `None` when it would change nothing (it is already there).
     fn placement(&self, item: &ItemKey, session: Option<usize>, side: Side) -> Option<(Placement, usize)> {
-        let active = self.active?;
+        let active = self.active()?;
         let shown = self.shown_split();
         // The Session that stays on the other side.
         let other = shown.map_or(active, |s| s.at(side.opposite()));
@@ -578,16 +824,12 @@ impl<P> Sessions<P> {
         }
         let placed = match session {
             Some(id) if id == other => return None,
-            // A desktop in its own window: the split would show its placeholder.
-            Some(id) if self.get(id).is_some_and(|s| s.own_window) => return None,
             Some(id) => Placement::Existing(id),
             // The item's Session last shown, unless that one stays on the other side: then
             // another of its Sessions, or a new one (two shells on one server).
             None => {
-                // Not a desktop in its own window: the split would show its placeholder.
-                let in_main = |id: usize| self.get(id).is_some_and(|s| !s.own_window);
-                let last = self.last_shown(item).filter(|&id| id != other && item_of(id) == Some(item) && in_main(id));
-                match last.or_else(|| self.of(item).map(|s| s.id).find(|&id| id != other && in_main(id))) {
+                let last = self.last_shown(item).filter(|&id| id != other && item_of(id) == Some(item));
+                match last.or_else(|| self.of(item).map(|s| s.id).find(|&id| id != other)) {
                     Some(id) => Placement::Existing(id),
                     None => Placement::New,
                 }
@@ -627,13 +869,13 @@ impl<P> Sessions<P> {
     /// The new Session about to be opened for a `Placed::New` goes into its split once it is
     /// added (after the Vault, if the Host needs it).
     pub fn wait_for_split(&mut self, pending: PendingSplit) {
-        self.pending_split = Some(pending);
+        self.view_mut().pending_split = Some(pending);
     }
 
     /// A Session was just added: put it in the split it was opened for.
     fn take_pending_split(&mut self, id: usize) {
         let Some(item) = self.get(id).map(|s| s.item.clone()) else { return };
-        let Some(pending) = self.pending_split.take_if(|p| p.item == item) else { return };
+        let Some(pending) = self.view_mut().pending_split.take_if(|p| p.item == item) else { return };
         if self.contains(pending.partner) {
             self.set_split(Split::new(pending.side, id, pending.partner), pending.partner);
         }
@@ -649,8 +891,10 @@ impl<P> Sessions<P> {
         for s in self.of(to) {
             taken.entry(s.protocol()).or_default().insert(s.number);
         }
-        if let Some(id) = self.last_shown.remove(from) {
-            self.last_shown.entry(to.clone()).or_insert(id);
+        for view in self.views.iter_mut().map(|(_, view)| view).chain(std::iter::once(&mut self.loose)) {
+            if let Some(id) = view.last_shown.remove(from) {
+                view.last_shown.entry(to.clone()).or_insert(id);
+            }
         }
         self.revision += 1;
         for entry in self.entries.iter_mut().filter(|s| s.item == *from) {
@@ -668,31 +912,49 @@ impl<P> Sessions<P> {
         }
     }
 
-    /// A Remote Desktop moved into a window of its own. It leaves its split, it is no longer
-    /// what its item's row returns to, and if the main window showed it, nothing is shown
-    /// there; the result is what to show instead (see `next_to_show`).
-    pub fn detach(&mut self, id: usize) -> Option<usize> {
-        let split_partner = self.leave_split(id);
-        let entry = self.get_mut(id)?;
-        entry.own_window = true;
-        let item = entry.item.clone();
-        if self.last_shown.get(&item) == Some(&id) {
-            self.last_shown.remove(&item);
-        }
-        if self.active != Some(id) {
+    /// Move Session `id` from the current window to window `to` (one just opened for it, or
+    /// another window it was dragged to), which shows and draws it. The result is what the
+    /// current window shows instead, if it showed it (see `leave_window`).
+    pub fn move_to_window(&mut self, id: usize, to: WindowId) -> Option<usize> {
+        if !self.contains(id) {
             return None;
         }
-        let order = self.tab_order(&item);
-        self.active = None;
+        let next = if Some(to) != self.current { self.leave_window(id) } else { None };
+        self.add_window(to);
+        let index = self.views.iter().position(|(w, _)| *w == to).expect("just added");
+        let mut view = std::mem::take(&mut self.views[index].1);
+        self.show_in_view(&mut view, id);
+        self.views[index].1 = view;
+        if let Some(entry) = self.get_mut(id) {
+            entry.shown_in = Some(to);
+        }
+        self.release_undisplayed();
         self.revision += 1;
-        self.next_to_show(id, &item, split_partner, &order)
+        next
     }
 
-    /// A desktop's own window closed: it belongs to the main window again (not shown yet).
-    pub fn reattach(&mut self, id: usize) {
-        if let Some(entry) = self.get_mut(id) {
-            entry.own_window = false;
+    /// Session `id` leaves the current window for another. It leaves this window's split, it
+    /// is no longer what its item's row returns to here, and if this window showed it,
+    /// nothing is shown here: the result is what to show instead (see `next_to_show`).
+    pub fn leave_window(&mut self, id: usize) -> Option<usize> {
+        let item = self.get(id)?.item.clone();
+        // A split it is in goes even while hidden: shown again, it would show the placeholder of
+        // the Session that left.
+        let displayed = self.view().displays(id);
+        let partner = self.leave_split(id);
+        let split_partner = if displayed { partner } else { None };
+        if self.view().last_shown.get(&item) == Some(&id) {
+            self.view_mut().last_shown.remove(&item);
         }
+        let mut next = None;
+        if self.active() == Some(id) {
+            let order = self.tab_order(&item);
+            self.view_mut().active = None;
+            next = self.next_to_show(id, &item, split_partner, &order);
+        }
+        self.release_undisplayed();
+        self.revision += 1;
+        next
     }
 }
 
@@ -723,10 +985,17 @@ impl<P> Sessions<P> {
         if entry.number == 1 && others { format!("{} #1", entry.label).into() } else { entry.label.clone() }
     }
 
-    /// Printing output where it can't be seen: not shown in either pane. Output already
-    /// visible needs no extra moving indicator.
+    /// Printing output where it can't be seen: not drawn in either pane of any window. Output
+    /// already visible needs no extra moving indicator.
     pub fn busy_out_of_sight(&self, entry: &Entry<P>) -> bool {
-        entry.busy && Some(entry.id) != self.active && !self.shown_split().is_some_and(|split| split.contains(entry.id))
+        entry.busy && !self.in_sight(entry.id)
+    }
+
+    /// Whether Session `id` is drawn in a pane of some window: displayed by the window that
+    /// draws it (or by the loose view, without windows).
+    pub fn in_sight(&self, id: usize) -> bool {
+        let Some(entry) = self.get(id) else { return false };
+        self.all_views().any(|(window, view)| view.displays(id) && (window.is_none() || window == entry.shown_in))
     }
 
     /// The main Session of a kind an item has open, if any.
@@ -765,25 +1034,23 @@ impl<P> Sessions<P> {
         }
     }
 
-    /// The Session a click on an item's sidebar row shows: the one last shown for it, else
-    /// one shown here rather than a desktop in its own window.
+    /// The Session a click on an item's sidebar row shows: the one this window last showed
+    /// for it, else one no other window draws, else the first.
     pub fn item_session(&self, item: &ItemKey) -> Option<usize> {
         self.last_shown(item)
             .filter(|&id| self.contains(id))
-            .or_else(|| self.of(item).find(|s| !s.own_window).map(|s| s.id))
+            .or_else(|| self.of(item).find(|s| self.shown_elsewhere(s.id).is_none()).map(|s| s.id))
             .or_else(|| self.of(item).next().map(|s| s.id))
     }
 
     /// Ctrl+Tab (`forward`) and Ctrl+Shift+Tab: the next of the shown item's open Sessions in
-    /// tab order. A desktop in its own window isn't shown here: showing it only raises that
-    /// window, so the cycle would stop on it.
+    /// tab order.
     pub fn cycle(&self, tabs: &[Tab], forward: bool) -> Option<usize> {
-        let order: Vec<usize> =
-            tabs.iter().filter_map(|tab| tab.session()).filter(|&id| self.get(id).is_some_and(|s| !s.own_window)).collect();
+        let order: Vec<usize> = tabs.iter().filter_map(|tab| tab.session()).filter(|&id| self.contains(id)).collect();
         if order.is_empty() {
             return None;
         }
-        let Some(pos) = self.active.and_then(|a| order.iter().position(|&id| id == a)) else {
+        let Some(pos) = self.active().and_then(|a| order.iter().position(|&id| id == a)) else {
             return if forward { order.first().copied() } else { order.last().copied() };
         };
         let next = if forward { (pos + 1) % order.len() } else { (pos + order.len() - 1) % order.len() };
@@ -824,11 +1091,15 @@ impl<P> Sessions<P> {
 
 /// Restore tabs on start.
 impl<P> Sessions<P> {
-    /// The terminals (SSH and Telnet) and Files and FTP Sessions open now, in the order they were opened, and which
-    /// was shown. Remote Desktops aren't kept, nor Serial Sessions, whose cable may be gone
-    /// by the next start (ADR 0021).
-    pub fn tabs(&self) -> OpenTabs {
+    /// The terminals (SSH and Telnet) and Files and FTP Sessions open now, in the order they
+    /// were opened, with the one the first window shows as `active`; and each window, in the
+    /// order they were added, with the tab it shows and its split. The windows' places are
+    /// left for the caller, which knows them: the second list says whose each is. Remote
+    /// Desktops aren't kept, nor Serial Sessions, whose cable may be gone by the next start
+    /// (ADR 0021), nor a split with one of them in it.
+    pub fn tabs(&self) -> (OpenTabs, Vec<WindowId>) {
         let mut tabs = OpenTabs::default();
+        let mut index_of: HashMap<usize, usize> = HashMap::new();
         for entry in &self.entries {
             let tab = match (&entry.kind, &entry.item) {
                 (SessionKind::Ssh { .. }, ItemKey::Host { project, host }) => {
@@ -848,12 +1119,21 @@ impl<P> Sessions<P> {
                 }
                 _ => continue,
             };
-            if self.active == Some(entry.id) {
-                tabs.active = Some(tabs.tabs.len());
-            }
+            index_of.insert(entry.id, tabs.tabs.len());
             tabs.tabs.push(tab);
         }
-        tabs
+        let index = |id: usize| index_of.get(&id).copied();
+        let saved = |view: &View| SavedWindow {
+            active: view.active.and_then(index),
+            split: view.split.and_then(|split| {
+                Some(SavedSplit { left: index(split.left)?, right: index(split.right)?, ratio: view.split_ratio })
+            }),
+            ..SavedWindow::default()
+        };
+        tabs.windows = self.views.iter().map(|(_, view)| saved(view)).collect();
+        let first = self.views.first().map_or(&self.loose, |(_, view)| view);
+        tabs.active = first.active.and_then(index);
+        (tabs, self.views.iter().map(|(window, _)| *window).collect())
     }
 
     /// Goes up whenever `tabs` may have changed, so they are worked out again only then.
@@ -987,7 +1267,7 @@ mod tests {
         let id = open(&mut sessions, &host("web01"), ssh("web01"));
         let entry = sessions.get(id).unwrap();
         assert_eq!(entry.status(), &Status::Connecting);
-        assert!(entry.is_live() && !entry.busy() && !entry.own_window());
+        assert!(entry.is_live() && !entry.busy() && entry.shown_in().is_none());
     }
 
     #[test]
@@ -1042,15 +1322,6 @@ mod tests {
         assert!(matches!(entry.kind(), SessionKind::Local { shell } if shell.name == "PowerShell"));
     }
 
-    #[test]
-    fn a_session_in_its_own_window_says_so() {
-        let mut sessions = Sessions::default();
-        let id = open(&mut sessions, &host("web01"), rdp("web01"));
-        sessions.detach(id);
-        assert!(sessions.get(id).unwrap().own_window());
-        sessions.reattach(id);
-        assert!(!sessions.get(id).unwrap().own_window());
-    }
 
     #[test]
     fn showing_a_session_remembers_it_for_its_item() {
@@ -1066,15 +1337,10 @@ mod tests {
     }
 
     #[test]
-    fn a_desktop_in_its_own_window_is_raised_not_shown() {
+    fn showing_a_session_that_is_gone_changes_nothing() {
         let mut sessions = Sessions::default();
-        let web = host("web01");
-        let terminal = open(&mut sessions, &web, ssh("web01"));
-        let desktop = open(&mut sessions, &web, rdp("web01"));
+        let terminal = open(&mut sessions, &host("web01"), ssh("web01"));
         sessions.activate(terminal);
-        sessions.detach(desktop);
-        assert_eq!(sessions.activate(desktop), Shown::InOwnWindow);
-        assert_eq!(sessions.active(), Some(terminal));
         assert_eq!(sessions.activate(99), Shown::Gone);
         assert_eq!(sessions.active(), Some(terminal));
     }
@@ -1100,7 +1366,7 @@ mod tests {
         let first = open(&mut sessions, &item, ssh("web01"));
         let second = open(&mut sessions, &item, ssh("web01"));
         open(&mut sessions, &host("db01"), ssh("db01"));
-        sessions.detach(desktop);
+        sessions.activate(desktop);
         sessions.activate(first);
         assert_eq!(close(&mut sessions, first).show, Some(second));
     }
@@ -1155,33 +1421,54 @@ mod tests {
     }
 
     #[test]
-    fn detaching_the_shown_desktop_shows_its_split_partner_or_its_items_terminal() {
+    fn moving_the_shown_session_to_another_window_shows_its_split_partner_or_its_items_next_tab() {
+        let (a, b) = (window(1), window(2));
         let mut sessions = Sessions::default();
+        sessions.set_current(a);
         let item = host("web01");
         let terminal = open(&mut sessions, &item, ssh("web01"));
         let desktop = open(&mut sessions, &item, rdp("web01"));
         let db = open(&mut sessions, &host("db01"), ssh("db01"));
         split(&mut sessions, desktop, db);
-        assert_eq!(sessions.detach(desktop), Some(db));
+        assert_eq!(sessions.move_to_window(desktop, b), Some(db));
         assert_eq!(sessions.shown_split(), None);
         assert_eq!(sessions.active(), None);
         assert_eq!(sessions.last_shown(&item), None);
-        sessions.reattach(desktop);
         sessions.activate(desktop);
-        assert_eq!(sessions.detach(desktop), Some(terminal));
+        assert_eq!(sessions.move_to_window(desktop, b), Some(terminal));
     }
 
     #[test]
-    fn detaching_a_desktop_that_is_not_shown_leaves_the_shown_session() {
+    fn moving_a_session_that_is_not_shown_leaves_the_shown_one() {
+        let (a, b) = (window(1), window(2));
         let mut sessions = Sessions::default();
+        sessions.set_current(a);
         let item = host("web01");
         let terminal = open(&mut sessions, &item, ssh("web01"));
         let desktop = open(&mut sessions, &item, rdp("web01"));
         sessions.activate(desktop);
         sessions.activate(terminal);
-        assert_eq!(sessions.detach(desktop), None);
+        assert_eq!(sessions.move_to_window(desktop, b), None);
         assert_eq!(sessions.active(), Some(terminal));
         assert_eq!(sessions.last_shown(&item), Some(terminal));
+        assert_eq!(sessions.get(desktop).unwrap().shown_in(), Some(b));
+    }
+
+    #[test]
+    fn a_session_moved_out_of_a_hidden_split_leaves_it() {
+        let (a, b) = (window(1), window(2));
+        let mut sessions = Sessions::default();
+        sessions.set_current(a);
+        let web = open(&mut sessions, &host("web01"), ssh("web01"));
+        let db = open(&mut sessions, &host("db01"), ssh("db01"));
+        let other = open(&mut sessions, &host("lb01"), ssh("lb01"));
+        split(&mut sessions, web, db);
+        sessions.activate(other);
+        assert_eq!(sessions.move_to_window(web, b), None);
+        // Showing db01 again doesn't bring back a split with the Session now in window b.
+        sessions.activate(db);
+        assert_eq!(sessions.split(), None);
+        assert_eq!(sessions.shown_split(), None);
     }
 
     #[test]
@@ -1233,7 +1520,7 @@ mod tests {
         sessions.activate(first);
         sessions.activate(shown);
         assert!(matches!(sessions.place(&web, None, Side::Right), Some(Placed::Existing(id)) if id == first));
-        assert_eq!(sessions.split, Some(Split { left: shown, right: first }));
+        assert_eq!(sessions.split(), Some(Split { left: shown, right: first }));
     }
 
     #[test]
@@ -1251,14 +1538,16 @@ mod tests {
     }
 
     #[test]
-    fn a_desktop_in_its_own_window_is_not_brought_into_a_split() {
+    fn a_session_another_window_draws_is_brought_into_a_split_here() {
+        let (a, b) = (window(1), window(2));
         let mut sessions = Sessions::default();
+        sessions.set_current(a);
         let (web, db) = (host("web01"), host("db01"));
         let desktop = open(&mut sessions, &web, rdp("web01"));
         let shown = open(&mut sessions, &db, ssh("db01"));
-        sessions.detach(desktop);
+        sessions.move_to_window(desktop, b);
         sessions.activate(shown);
-        assert!(matches!(sessions.place(&web, None, Side::Right), Some(Placed::New(_))));
+        assert!(matches!(sessions.place(&web, None, Side::Right), Some(Placed::Existing(id)) if id == desktop));
     }
 
     #[test]
@@ -1272,7 +1561,7 @@ mod tests {
         close(&mut sessions, shown);
         let new = open(&mut sessions, &web, ssh("web01"));
         assert!(!sessions.in_split(new));
-        assert!(sessions.pending_split.is_none());
+        assert!(sessions.view().pending_split.is_none());
     }
 
     #[test]
@@ -1283,7 +1572,7 @@ mod tests {
         let right = open(&mut sessions, &db, ssh("db01"));
         split(&mut sessions, left, right);
         assert!(matches!(sessions.place(&db, None, Side::Left), Some(Placed::Show(id)) if id == right));
-        assert_eq!(sessions.split, Some(Split { left: right, right: left }));
+        assert_eq!(sessions.split(), Some(Split { left: right, right: left }));
     }
 
     #[test]
@@ -1537,12 +1826,22 @@ mod tests {
     }
 
     #[test]
-    fn clicking_an_items_row_prefers_a_session_shown_here_to_a_desktop_in_its_own_window() {
+    fn a_desktop_waiting_for_the_vault_has_not_failed() {
         let mut sessions = Sessions::default();
+        let id = open(&mut sessions, &host("web01"), rdp("web01"));
+        sessions.set_status(id, Status::Disconnected(crate::session::WAITING_FOR_VAULT.into()));
+        assert!(!sessions.get(id).unwrap().failed());
+    }
+
+    #[test]
+    fn clicking_an_items_row_prefers_a_session_no_other_window_draws() {
+        let (a, b) = (window(1), window(2));
+        let mut sessions = Sessions::default();
+        sessions.set_current(a);
         let web = host("web01");
         let away = open(&mut sessions, &web, rdp("web01"));
         let here = open(&mut sessions, &web, SessionKind::Desktop { host_id: "web01".into(), protocol: crate::model::Protocol::Vnc });
-        sessions.detach(away);
+        sessions.move_to_window(away, b);
         assert_eq!(sessions.item_session(&web), Some(here));
     }
 
@@ -1638,20 +1937,19 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_tab_goes_through_the_items_open_tabs_and_skips_desktops_in_their_own_window() {
+    fn ctrl_tab_goes_through_the_items_open_tabs() {
         let mut sessions = Sessions::default();
         let web = host("web01");
-        let away = open(&mut sessions, &web, rdp("web01"));
+        let desktop = open(&mut sessions, &web, rdp("web01"));
         let browse = open(&mut sessions, &web, files("web01"));
         let terminal = open(&mut sessions, &web, ssh("web01"));
-        sessions.detach(away);
         let tabs = sessions.tabs_of(&web, &[Protocol::Ssh, Protocol::Sftp, Protocol::Rdp, Protocol::Vnc]);
         assert_eq!(sessions.cycle(&tabs, true), Some(terminal), "nothing shown: from the first");
         sessions.activate(terminal);
         assert_eq!(sessions.cycle(&tabs, true), Some(browse));
-        assert_eq!(sessions.cycle(&tabs, false), Some(browse));
-        sessions.activate(browse);
-        assert_eq!(sessions.cycle(&tabs, true), Some(terminal), "around, past the desktop in its own window");
+        assert_eq!(sessions.cycle(&tabs, false), Some(desktop));
+        sessions.activate(desktop);
+        assert_eq!(sessions.cycle(&tabs, true), Some(terminal), "around");
         assert_eq!(Sessions::<()>::default().cycle(&[Tab::Main { protocol: Protocol::Ssh, session: None }], true), None);
     }
 
@@ -1681,16 +1979,6 @@ mod tests {
         assert_eq!(close(&mut sessions, browse).show, Some(second), "the last tab: the one before it");
     }
 
-    #[test]
-    fn a_desktop_in_its_own_window_dragged_by_its_tab_is_not_put_in_a_split() {
-        let mut sessions = Sessions::default();
-        let web = host("web01");
-        let desktop = open(&mut sessions, &web, rdp("web01"));
-        let shown = open(&mut sessions, &host("db01"), ssh("db01"));
-        sessions.detach(desktop);
-        sessions.activate(shown);
-        assert!(!sessions.can_place(&web, Some(desktop), Side::Right));
-    }
 
     #[test]
     fn ctrl_shift_tab_from_outside_the_tabs_starts_at_the_last() {
@@ -1719,7 +2007,7 @@ mod tests {
         let mut sessions = Sessions::default();
         let web = host("web01");
         open(&mut sessions, &web, files("web01"));
-        assert_eq!(sessions.tabs().tabs, vec![SavedTab::Files { project: "p".into(), host: "web01".into() }]);
+        assert_eq!(sessions.tabs().0.tabs, vec![SavedTab::Files { project: "p".into(), host: "web01".into() }]);
     }
 
     #[test]
@@ -1731,7 +2019,7 @@ mod tests {
         open(&mut sessions, &web, rdp("web01"));
         let local = sessions.add(shell, SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
         sessions.activate(local);
-        let tabs = sessions.tabs();
+        let tabs = sessions.tabs().0;
         assert_eq!(
             tabs.tabs,
             vec![
@@ -1779,5 +2067,227 @@ mod tests {
         let gone: Vec<usize> = sessions.remove_where(|s| s.item() == &host("a")).entries.iter().map(|s| s.id()).collect();
         assert_eq!(gone, vec![a, c]);
         assert_eq!(sessions.iter().map(|s| s.id()).collect::<Vec<_>>(), vec![b, d]);
+    }
+
+    fn window(n: u64) -> WindowId {
+        WindowId::from(n)
+    }
+
+    /// Two windows, `a` current, with two Hosts open: `web` shown in `a`.
+    fn two_windows() -> (Sessions<()>, WindowId, WindowId, usize, usize) {
+        let (a, b) = (window(1), window(2));
+        let mut sessions = Sessions::default();
+        sessions.add_window(a);
+        sessions.add_window(b);
+        sessions.set_current(a);
+        let web = open(&mut sessions, &host("web01"), ssh("web01"));
+        let db = open(&mut sessions, &host("db01"), ssh("db01"));
+        sessions.activate(web);
+        (sessions, a, b, web, db)
+    }
+
+    #[test]
+    fn the_first_window_takes_over_what_was_shown_before_it() {
+        let mut sessions = Sessions::default();
+        let web = open(&mut sessions, &host("web01"), ssh("web01"));
+        sessions.activate(web);
+        sessions.set_current(window(1));
+        assert_eq!(sessions.active(), Some(web));
+        sessions.set_current(window(2));
+        assert_eq!(sessions.active(), None, "a new window shows nothing");
+        assert_eq!(sessions.windows().collect::<Vec<_>>(), vec![window(1), window(2)]);
+    }
+
+    #[test]
+    fn showing_a_session_another_window_draws_moves_it_here_and_leaves_it_selected_there() {
+        let (mut sessions, a, b, web, _) = two_windows();
+        assert_eq!(sessions.get(web).unwrap().shown_in(), Some(a));
+        sessions.set_current(b);
+        sessions.activate(web);
+        assert_eq!(sessions.get(web).unwrap().shown_in(), Some(b), "b draws it now");
+        assert_eq!(sessions.shown_elsewhere(web), None);
+        sessions.set_current(a);
+        assert_eq!(sessions.active(), Some(web), "still selected in a");
+        assert_eq!(sessions.shown_elsewhere(web), Some(b), "a shows a placeholder");
+        assert_eq!(sessions.displayed_in(a).collect::<Vec<_>>(), vec![web]);
+    }
+
+    #[test]
+    fn a_window_that_switches_away_lets_go_and_the_other_claims_it() {
+        let (mut sessions, a, b, web, db) = two_windows();
+        sessions.set_current(b);
+        sessions.activate(web);
+        sessions.activate(db);
+        assert_eq!(sessions.get(web).unwrap().shown_in(), None, "b let go of it");
+        sessions.set_current(a);
+        assert_eq!(sessions.shown_elsewhere(web), None);
+        assert_eq!(sessions.claim_displayed(), vec![web]);
+        assert_eq!(sessions.get(web).unwrap().shown_in(), Some(a));
+        assert_eq!(sessions.claim_displayed(), Vec::<usize>::new(), "claimed once");
+    }
+
+    #[test]
+    fn closing_a_session_another_window_shows_shows_its_next_one_there() {
+        let (mut sessions, a, b, web, _) = two_windows();
+        let second = open(&mut sessions, &host("web01"), ssh("web01"));
+        sessions.set_current(b);
+        sessions.activate(web);
+        sessions.set_current(a);
+        sessions.activate(second);
+        let removed = close(&mut sessions, web);
+        assert_eq!(removed.show, None, "a showed another");
+        assert_eq!(removed.elsewhere, vec![(b, second)]);
+        assert_eq!(sessions.active(), Some(second));
+        assert_eq!(sessions.get(second).unwrap().shown_in(), Some(a), "a still draws it");
+        sessions.set_current(b);
+        assert_eq!(sessions.active(), Some(second));
+        assert_eq!(sessions.shown_elsewhere(second), Some(a), "b shows a placeholder for it");
+    }
+
+    #[test]
+    fn a_closed_window_lets_go_of_what_it_drew() {
+        let (mut sessions, a, b, web, _) = two_windows();
+        sessions.set_current(b);
+        sessions.activate(web);
+        sessions.remove_window(b);
+        assert_eq!(sessions.current(), None);
+        assert_eq!(sessions.windows().collect::<Vec<_>>(), vec![a]);
+        assert_eq!(sessions.get(web).unwrap().shown_in(), None);
+        sessions.set_current(a);
+        assert_eq!(sessions.active(), Some(web), "a kept it selected");
+        assert_eq!(sessions.claim_displayed(), vec![web]);
+    }
+
+    #[test]
+    fn each_window_has_its_own_split() {
+        let (mut sessions, a, b, web, db) = two_windows();
+        split(&mut sessions, web, db);
+        sessions.set_current(b);
+        assert_eq!(sessions.shown_split(), None, "b shows nothing");
+        sessions.activate(db);
+        assert_eq!(sessions.shown_split(), None, "a's split isn't b's");
+        assert_eq!(sessions.get(db).unwrap().shown_in(), Some(b));
+        sessions.set_current(a);
+        assert_eq!(sessions.shown_split(), Some(Split { left: web, right: db }), "a keeps its split");
+        assert_eq!(sessions.shown_elsewhere(db), Some(b), "its right half is drawn in b");
+        assert_eq!(sessions.shown_elsewhere(web), None);
+        assert!(sessions.in_sight(db) && sessions.in_sight(web));
+    }
+
+    #[test]
+    fn a_session_moved_to_a_new_window_shows_there_and_the_old_one_shows_its_next() {
+        let (mut sessions, a, _, web, db) = two_windows();
+        let second = open(&mut sessions, &host("web01"), ssh("web01"));
+        sessions.activate(web);
+        let new = window(3);
+        assert_eq!(sessions.move_to_window(web, new), Some(second));
+        assert_eq!(sessions.windows().collect::<Vec<_>>(), vec![a, window(2), new]);
+        assert_eq!(sessions.get(web).unwrap().shown_in(), Some(new));
+        sessions.activate(second);
+        sessions.set_current(new);
+        assert_eq!(sessions.active(), Some(web));
+        assert_eq!(sessions.last_shown(&host("web01")), Some(web));
+        assert_ne!(sessions.active(), Some(db));
+    }
+
+    #[test]
+    fn output_in_a_session_shown_only_as_a_placeholder_is_out_of_sight_until_drawn() {
+        let (mut sessions, _, b, web, db) = two_windows();
+        sessions.set_current(b);
+        sessions.activate(web);
+        sessions.activate(db);
+        // a still has web selected, but nothing draws it until a claims it again.
+        sessions.set_busy(web, true);
+        assert!(sessions.busy_out_of_sight(sessions.get(web).unwrap()));
+        sessions.set_current(window(1));
+        sessions.claim_displayed();
+        assert!(!sessions.busy_out_of_sight(sessions.get(web).unwrap()));
+    }
+
+    #[test]
+    fn the_saved_tabs_say_what_each_window_shows() {
+        let (mut sessions, a, b, web, db) = two_windows();
+        sessions.set_current(b);
+        sessions.activate(db);
+        let (tabs, windows) = sessions.tabs();
+        assert_eq!(tabs.active, Some(0), "the first window's");
+        assert_eq!(windows, vec![a, b]);
+        assert_eq!(tabs.windows.iter().map(|w| w.active).collect::<Vec<_>>(), vec![Some(0), Some(1)]);
+        assert!(tabs.windows.iter().all(|w| w.split.is_none()));
+        let _ = web;
+    }
+
+    #[test]
+    fn the_saved_tabs_keep_each_windows_split_with_its_divider() {
+        let (mut sessions, a, b, web, db) = two_windows();
+        split(&mut sessions, web, db);
+        sessions.set_split_ratio(0.3);
+        let shell = sessions.add(
+            ItemKey::Shell { project: None, name: "pwsh".into() },
+            SessionKind::Local { shell: Default::default() },
+            "pwsh",
+            |_, _| (),
+        );
+        sessions.set_current(b);
+        sessions.activate(shell);
+        let (tabs, windows) = sessions.tabs();
+        assert_eq!(windows, vec![a, b]);
+        assert_eq!(tabs.windows[0].split, Some(SavedSplit { left: 0, right: 1, ratio: 0.3 }));
+        assert_eq!((tabs.windows[1].active, tabs.windows[1].split), (Some(2), None));
+    }
+
+    #[test]
+    fn a_split_with_a_desktop_in_it_is_not_saved() {
+        let (mut sessions, _, _, web, _) = two_windows();
+        let desktop = open(&mut sessions, &host("rdp01"), rdp("rdp01"));
+        split(&mut sessions, web, desktop);
+        let (tabs, _) = sessions.tabs();
+        assert_eq!(tabs.windows[0].split, None);
+        assert_eq!(tabs.windows[0].active, Some(0));
+    }
+
+    #[test]
+    fn a_closed_window_leaves_the_saved_tabs_and_the_first_window_left_gives_active() {
+        let (mut sessions, a, b, _, db) = two_windows();
+        sessions.set_current(b);
+        sessions.activate(db);
+        sessions.remove_window(a);
+        let (tabs, windows) = sessions.tabs();
+        assert_eq!(windows, vec![b]);
+        assert_eq!(tabs.active, Some(1));
+    }
+
+    #[test]
+    fn a_restored_split_shows_once_either_half_is_shown() {
+        let (mut sessions, _, _, web, db) = two_windows();
+        let before = sessions.revision();
+        sessions.restore_split(db, web, 0.99);
+        assert!(sessions.revision() > before, "saved again");
+        assert_eq!(sessions.split(), Some(Split { left: db, right: web }));
+        assert_eq!(sessions.split_ratio(), SPLIT_RATIO_LIMITS.1, "kept within the limits");
+        assert_eq!(sessions.shown_split(), Some(Split { left: db, right: web }), "web is shown");
+        sessions.restore_split(web, web, 0.5);
+        sessions.restore_split(web, 999, 0.5);
+        assert_eq!(sessions.split(), Some(Split { left: db, right: web }), "nothing to split");
+    }
+
+    #[test]
+    fn a_new_window_and_a_split_change_the_saved_tabs() {
+        let (mut sessions, _, _, web, db) = two_windows();
+        let mut last = sessions.revision();
+        let mut changed = |sessions: &Sessions<()>| {
+            let now = sessions.revision();
+            let up = now > last;
+            last = now;
+            up
+        };
+        sessions.add_window(window(3));
+        assert!(changed(&sessions), "a new window");
+        split(&mut sessions, web, db);
+        assert!(changed(&sessions), "split");
+        sessions.close_split();
+        assert!(changed(&sessions), "split closed");
+        sessions.set_split_ratio(0.4);
+        assert!(!changed(&sessions), "the divider is written with the next change");
     }
 }

@@ -44,7 +44,8 @@ testing the protocol adapters and maintaining their dependencies.
 - A Remote Desktop Session can move into a window of its own (dragged out of the main
   window by its row) and back. The Session stays one Session, listed in the main sidebar;
   its connection is untouched by the move. Closing that window returns it to the main
-  window rather than disconnecting it, so a desktop is never lost by closing a window.
+  window rather than disconnecting it, so a desktop is never lost by closing a window. ADR 0031
+  replaced this window with Windows that are all alike.
 - The initial scope excludes clipboard, audio, drives, printers, RD Gateway, Kerberos and
   multi-monitor sessions. Project files and the Tabby import remain SSH-only. The
   MobaXterm import also supports direct RDP and VNC sessions (ADR 0018); desktop SSH gateways

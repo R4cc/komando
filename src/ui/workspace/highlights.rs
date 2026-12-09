@@ -99,14 +99,14 @@ fn to_hsla(c: Rgb8) -> Hsla {
 
 impl Workspace {
     fn rule_form(&mut self) -> Option<&mut RuleForm> {
-        match &mut self.overlay {
+        match &mut self.w.overlay {
             Some(Overlay::RuleForm(form)) => Some(form),
             _ => None,
         }
     }
 
     fn set_form(&mut self) -> Option<&mut SetForm> {
-        match &mut self.overlay {
+        match &mut self.w.overlay {
             Some(Overlay::SetForm(form)) => Some(form),
             _ => None,
         }
@@ -128,7 +128,7 @@ impl Workspace {
         let sample = new_input(sample_line(&draft), "A line of output to try the rule on", window, cx);
         let mut subscriptions = vec![];
         for input in [&pattern, &group, &foreground, &background, &sample] {
-            subscriptions.push(cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
+            subscriptions.push(cx.subscribe_entered(input, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.save_rule(window, cx),
                 // The preview follows every keystroke.
                 InputEvent::Change => {
@@ -141,7 +141,7 @@ impl Workspace {
             }));
         }
         pattern.update(cx, |f, cx| f.focus(window, cx));
-        self.overlay = Some(Overlay::RuleForm(Box::new(RuleForm {
+        self.w.overlay = Some(Overlay::RuleForm(Box::new(RuleForm {
             set: set.to_string(),
             index,
             pattern,
@@ -217,7 +217,7 @@ impl Workspace {
             return;
         }
         let name = new_input(current.unwrap_or_default(), "My rules", window, cx);
-        let subscription = cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
+        let subscription = cx.subscribe_entered(&name, window, |this, _, event: &InputEvent, window, cx| {
             match event {
                 InputEvent::PressEnter { .. } => this.save_set(window, cx),
                 // Typing answers the complaint.
@@ -232,7 +232,7 @@ impl Workspace {
             }
         });
         name.update(cx, |f, cx| f.focus(window, cx));
-        self.overlay = Some(Overlay::SetForm(SetForm { editing, name, error: None, _subscriptions: vec![subscription] }));
+        self.w.overlay = Some(Overlay::SetForm(SetForm { editing, name, error: None, _subscriptions: vec![subscription] }));
         self.confirm_delete_set.clear();
         cx.notify();
     }
@@ -279,7 +279,7 @@ impl Workspace {
             ))
             .into_any_element();
         let save = button("hl-set-save", if form.editing.is_some() { "Save" } else { "Create set" }, ButtonKind::Primary, p)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save_set(window, cx)));
+            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.save_set(window, cx)));
         form_dialog("hl-set-form", title, None, body, form.error.clone(), None, save.into_any_element(), p, cx)
     }
 
@@ -350,7 +350,7 @@ impl Workspace {
                 .min_w(px(160.))
                 // Red even before the second click: it is the one thing here that can't be undone.
                 .when(!confirming, |el| el.text_color(p.danger))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
                     let Some(confirm) = this.rule_form().map(|form| form.confirm_delete) else { return };
                     match confirm {
                         // The second click of a double-click doesn't count as the confirmation.
@@ -367,7 +367,7 @@ impl Workspace {
                 .into_any_element()
         });
         let save = button("hl-rule-save", if editing { "Save" } else { "Add rule" }, ButtonKind::Primary, p)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.save_rule(window, cx)));
+            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.save_rule(window, cx)));
         form_dialog("hl-rule-form", title, Some(set_name), body, form.error.clone(), delete, save.into_any_element(), p, cx)
     }
 
@@ -502,7 +502,7 @@ impl Workspace {
     fn fill_control(&self, form: &RuleForm, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         // The switch, and its label as a larger target for the same thing.
         let toggle = || {
-            cx.listener(|this: &mut Workspace, _: &ClickEvent, _, cx| {
+            cx.listener_in(|this: &mut Workspace, _: &ClickEvent, _, cx| {
                 if let Some(form) = this.rule_form() {
                     form.fill = !form.fill;
                     form.error = None;
@@ -546,7 +546,7 @@ impl Workspace {
         let current = parse_hex(&current_text);
         let none = current_text.trim().is_empty();
         let pick = |value: &'static str| {
-            cx.listener(move |this: &mut Workspace, _: &ClickEvent, window, cx| {
+            cx.listener_in(move |this: &mut Workspace, _: &ClickEvent, window, cx| {
                 let Some(form) = this.rule_form() else { return };
                 form.error = None;
                 let input = field.input(form).clone();
@@ -645,10 +645,11 @@ fn swatch(id: SharedString, name: &'static str, color: Option<Rgb8>, selected: b
         )
 }
 
-/// The frame of a highlight dialog: title (and the set it belongs to), a scrolling body, and a
-/// footer with the error, an optional action on the left, Cancel and the main action.
+/// The frame of a highlight dialog (and the master password one): title (and the set it
+/// belongs to), a scrolling body, and a footer with the error, an optional action on the left,
+/// Cancel and the main action.
 #[allow(clippy::too_many_arguments)]
-fn form_dialog(
+pub(super) fn form_dialog(
     id: &'static str,
     title: &'static str,
     subtitle: Option<String>,
@@ -691,7 +692,7 @@ fn form_dialog(
             left,
             [
                 button(SharedString::from(format!("{id}-cancel")), "Cancel", ButtonKind::Ghost, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
                     .into_any_element(),
                 primary,
             ],

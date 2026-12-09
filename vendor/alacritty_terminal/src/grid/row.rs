@@ -145,6 +145,29 @@ impl<T> Row<T> {
         }
     }
 
+    /// Komando patch: prefetch the start of a fresh blank row where upcoming text will land.
+    #[inline(never)]
+    pub fn prefetch_write(&self) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let bytes = self.inner.len() * std::mem::size_of::<T>();
+            if bytes == 0 {
+                return;
+            }
+            let base = self.inner.as_ptr().cast::<i8>();
+            let limit = bytes.min(256);
+            let mut offset = 0;
+            // SAFETY: prefetching never faults, and every address is inside the row's cells.
+            unsafe {
+                while offset < limit {
+                    _mm_prefetch::<_MM_HINT_T0>(base.add(offset));
+                    offset += 64;
+                }
+            }
+        }
+    }
+
     #[inline]
     pub fn from_vec(vec: Vec<T>, occ: usize) -> Row<T> {
         Row { inner: vec, occ }

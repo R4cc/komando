@@ -45,7 +45,7 @@ impl Workspace {
     /// One row of the sidebar list, built only when it's in view.
     fn render_sidebar_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.global::<Appearance>().app.navigation();
-        let Some(row) = self.sidebar_rows.get(ix).cloned() else { return div().into_any_element() };
+        let Some(row) = self.w.sidebar_rows.get(ix).cloned() else { return div().into_any_element() };
         let element = match row {
             SidebarRow::Shell { index, .. } => match self.sidebar_shells().get(index).cloned() {
                 Some(shell) => div()
@@ -72,7 +72,7 @@ impl Workspace {
                         .aria_label("New project")
                         .size(px(24.))
                         .tooltip(|window, cx| Tooltip::new("New project").build(window, cx))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_new_project(window, cx))),
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.open_new_project(window, cx))),
                 )
             .into_any_element()
             }
@@ -120,7 +120,7 @@ impl Workspace {
                         .text_size(px(12.5))
                         .text_color(p.text_faint)
                         .hover(|s| s.bg(p.hover).text_color(p.text_muted))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_new_host(pid_add.clone(), window, cx)))
+                        .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.open_new_host(pid_add.clone(), window, cx)))
                         .child(icon_el("plus", 14., p.text_faint))
                         .child("Add a host")
                     .into_any_element()
@@ -160,7 +160,7 @@ impl Workspace {
         let lit = self.drop_project(cx) == Some(project_id.as_str());
         let first = matches!(row, SidebarRow::Project { .. });
         let last = !matches!(
-            self.sidebar_rows.get(ix + 1),
+            self.w.sidebar_rows.get(ix + 1),
             Some(SidebarRow::FirstHost { project } | SidebarRow::Host { project, .. } | SidebarRow::ProjectShell { project, .. })
                 if Some(*project) == project_index
         );
@@ -190,14 +190,14 @@ impl Workspace {
                     .when(first, |el| el.rounded_t(p.corner(10.)))
                     .when(last, |el| el.rounded_b(p.corner(10.)))
             })
-            .on_drag_move(cx.listener(move |this, event: &gpui::DragMoveEvent<DraggedItem>, _, cx| {
+            .on_drag_move(cx.listener_in(move |this, event: &gpui::DragMoveEvent<DraggedItem>, _, cx| {
                 this.drag_over_project(&over, ix, event, cx)
             }))
-            .on_drop(cx.listener(move |this, dragged: &DraggedItem, _, cx| this.drop_on_project(&dropped, dragged, cx)))
-            .on_drag_move(cx.listener(move |this, event: &gpui::DragMoveEvent<DraggedProject>, _, cx| {
+            .on_drop(cx.listener_in(move |this, dragged: &DraggedItem, _, cx| this.drop_on_project(&dropped, dragged, cx)))
+            .on_drag_move(cx.listener_in(move |this, event: &gpui::DragMoveEvent<DraggedProject>, _, cx| {
                 this.drag_project_order(&order_over, ix, event, cx)
             }))
-            .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| this.drop_project_order(&order_drop, dragged, cx)))
+            .on_drop(cx.listener_in(move |this, dragged: &DraggedProject, _, cx| this.drop_project_order(&order_drop, dragged, cx)))
             .into_any_element()
     }
 
@@ -246,7 +246,7 @@ impl Workspace {
                     )
                     // Not while something is dragged over it, which would look like a drop inside.
                     .when(!cx.has_active_drag(), |el| el.hover(|s| s.bg(p.hover)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                         this.nav_clicked(NavTarget::Project(click_id.clone()));
                         this.set_project_collapsed(&pid, !collapsed, cx);
                     }))
@@ -303,7 +303,7 @@ impl Workspace {
                                         .aria_label("Add host")
                                         .size(px(24.))
                                         .tooltip(|window, cx| Tooltip::new("Add host").build(window, cx))
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                        .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                                             cx.stop_propagation();
                                             this.open_new_host(pid_host.clone(), window, cx);
                                         })),
@@ -366,54 +366,54 @@ impl Workspace {
         // once there is room for them. Use the clamped width, including in small windows.
         let width = self.sidebar_width(window);
         let compact = width < 240.;
-        self.sidebar_compact = compact;
-        self.sidebar_width_px = width;
+        self.w.sidebar_compact = compact;
+        self.w.sidebar_width_px = width;
         // Only the rows in view are built (hundreds of hosts would otherwise cost milliseconds
         // on every frame). Row heights are measured once and kept until the rows change.
         let rows = crate::perf::time("sidebar rows", || self.sidebar_rows());
-        if rows != self.sidebar_rows {
+        if rows != self.w.sidebar_rows {
             // Replace only the rows that changed. A reset would scroll the list to the top
             // whenever a Session opens or closes.
-            let (old, new) = changed_rows(&self.sidebar_rows, &rows);
-            self.sidebar_list.splice(old, new);
-            self.sidebar_rows = rows;
+            let (old, new) = changed_rows(&self.w.sidebar_rows, &rows);
+            self.w.sidebar_list.splice(old, new);
+            self.w.sidebar_rows = rows;
         }
         // Keyboard use (see `nav.rs`): the cursor shows while the keyboard is in the list.
-        self.nav.focused = self.nav.focus.is_focused(window);
-        if self.nav.focused && self.nav.cursor.is_none() {
-            self.nav.cursor = self.nav_targets(&self.sidebar_rows).first().map(|(t, _)| t.clone());
+        self.w.nav.focused = self.w.nav.focus.is_focused(window);
+        if self.w.nav.focused && self.w.nav.cursor.is_none() {
+            self.w.nav.cursor = self.nav_targets(&self.w.sidebar_rows).first().map(|(t, _)| t.clone());
         }
         if let Some(ix) = self.take_nav_reveal() {
-            self.sidebar_list.scroll_to_reveal_item(ix);
+            self.w.sidebar_list.scroll_to_reveal_item(ix);
         }
         let list = div()
             .id("sidebar-list")
             .key_context(nav::CONTEXT)
-            .track_focus(&self.nav.focus)
+            .track_focus(&self.w.nav.focus)
             .role(gpui::Role::Tree)
             .aria_label("Hosts and sessions")
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .on_action(cx.listener(|this, _: &nav::NavUp, window, cx| if this.nav_owns(window, cx) { this.nav_step(-1, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavDown, window, cx| if this.nav_owns(window, cx) { this.nav_step(1, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavFirst, window, cx| if this.nav_owns(window, cx) { this.nav_step(isize::MIN, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavLast, window, cx| if this.nav_owns(window, cx) { this.nav_step(isize::MAX, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavExpand, window, cx| if this.nav_owns(window, cx) { this.nav_expand(cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavCollapse, window, cx| if this.nav_owns(window, cx) { this.nav_collapse(cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavOpen, window, cx| if this.nav_owns(window, cx) { this.nav_open(false, window, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavOpenAnother, window, cx| if this.nav_owns(window, cx) { this.nav_open(true, window, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavEdit, window, cx| if this.nav_owns(window, cx) { this.nav_edit(window, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavEditHost, window, cx| if this.nav_owns(window, cx) { this.nav_edit(window, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavDelete, window, cx| if this.nav_owns(window, cx) { this.nav_delete(false, window, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavDeleteHost, window, cx| if this.nav_owns(window, cx) { this.nav_delete(true, window, cx) }))
-            .on_action(cx.listener(|this, _: &nav::NavMenu, window, cx| if this.nav_owns(window, cx) { this.nav_menu(window, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavUp, window, cx| if this.nav_owns(window, cx) { this.nav_step(-1, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavDown, window, cx| if this.nav_owns(window, cx) { this.nav_step(1, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavFirst, window, cx| if this.nav_owns(window, cx) { this.nav_step(isize::MIN, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavLast, window, cx| if this.nav_owns(window, cx) { this.nav_step(isize::MAX, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavExpand, window, cx| if this.nav_owns(window, cx) { this.nav_expand(cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavCollapse, window, cx| if this.nav_owns(window, cx) { this.nav_collapse(cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavOpen, window, cx| if this.nav_owns(window, cx) { this.nav_open(false, window, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavOpenAnother, window, cx| if this.nav_owns(window, cx) { this.nav_open(true, window, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavEdit, window, cx| if this.nav_owns(window, cx) { this.nav_edit(window, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavEditHost, window, cx| if this.nav_owns(window, cx) { this.nav_edit(window, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavDelete, window, cx| if this.nav_owns(window, cx) { this.nav_delete(false, window, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavDeleteHost, window, cx| if this.nav_owns(window, cx) { this.nav_delete(true, window, cx) }))
+            .on_action(cx.listener_in(|this, _: &nav::NavMenu, window, cx| if this.nav_owns(window, cx) { this.nav_menu(window, cx) }))
             // A click focuses the list too; the cursor shows again once a key is used.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &gpui::MouseDownEvent, _, _| this.nav.keyboard = false))
-            .on_action(cx.listener(|this, _: &nav::NavLeave, window, cx| if this.nav_owns(window, cx) { this.nav_leave(window, cx) }))
+            .on_mouse_down(MouseButton::Left, cx.listener_in(|this, _: &gpui::MouseDownEvent, _, _| this.w.nav.keyboard = false))
+            .on_action(cx.listener_in(|this, _: &nav::NavLeave, window, cx| if this.nav_owns(window, cx) { this.nav_leave(window, cx) }))
             .child(
-                list(self.sidebar_list.clone(), cx.processor(|this, ix, _window, cx| this.render_sidebar_row(ix, cx)))
+                list(self.w.sidebar_list.clone(), cx.processor(|this, ix, _window, cx| this.render_sidebar_row(ix, cx)))
                     .flex_1()
                     .min_h_0(),
             );
@@ -484,7 +484,7 @@ impl Workspace {
                             .text_size(px(12.5))
                             .text_color(p.hover_text)
                             .hover(|s| s.bg(p.active))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_picker(window, cx)))
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.open_picker(window, cx)))
                             .child(icon_el("search", 14., p.hover_text))
                             .child(div().flex_1().min_w_0().truncate().child("Quick connect"))
                             .when(!compact, |el| el.child(kbd("Ctrl Shift K", p.highlighted()))),
@@ -567,7 +567,7 @@ impl Workspace {
                                         .child(attention.to_string()),
                                 )
                             })
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
                                 this.transfers.update(cx, |t, cx| t.toggle(window, cx));
                             })),
                     )
@@ -579,7 +579,7 @@ impl Workspace {
                                     .child(div().flex_1())
                                     // As Quick connect's: left out where the sidebar is narrow.
                                     .when(!compact, |el| el.child(kbd("Ctrl ,", p)))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
                                         this.open_settings(SettingsSection::General, window, cx)
                                     })),
                             )

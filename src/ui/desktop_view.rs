@@ -55,8 +55,8 @@ pub enum DesktopViewEvent {
     EditHost,
     /// The desktop goes through the Host's SSH Session, which isn't connected: open it.
     OpenSsh,
-    /// Move this Session between the main window and a window of its own.
-    ToggleWindow,
+    /// Move this Session to a new Komando window.
+    MoveToNewWindow,
     /// Its toolbar changed `options`: keep them for the Host. A new quality takes a reconnect.
     Options { reconnect: bool },
 }
@@ -99,11 +99,13 @@ pub struct DesktopView {
     pub fit_desktop: bool,
     /// Waiting for the Host's SSH Session before connecting through it.
     pub waiting_for_ssh: bool,
+    /// Waiting for the Vault to be unlocked, or gone on without, before connecting with the
+    /// password saved there.
+    waiting_for_vault: bool,
     /// Scaling, quality and input options, from the Host and changed in the toolbar.
     pub options: ViewerOptions,
     /// What Auto quality picked for the last connection, for the toolbar.
     pub picked: Option<Quality>,
-    pub detached: bool,
     focus: FocusHandle,
     connection: Option<Connection>,
     _events: Option<Task<()>>,
@@ -129,8 +131,8 @@ pub struct DesktopView {
     modifiers: Modifiers,
     /// Mouse buttons pressed on the picture and not yet let go.
     pressed: HashSet<MouseButton>,
-    /// The window the pane is shown in: Komando's own, or one of its own after it was dragged
-    /// out. Its prompts and pictures belong to that window (see `bind`).
+    /// The Komando window the pane is shown in. Its prompts and pictures belong to that
+    /// window (see `bind`).
     window: Option<AnyWindowHandle>,
     /// A question that came while the pane was between windows, asked once it has one.
     pending_prompt: Option<DesktopPrompt>,
@@ -200,9 +202,9 @@ impl DesktopView {
             status: Status::Connecting,
             fit_desktop: true,
             waiting_for_ssh: false,
+            waiting_for_vault: false,
             options: ViewerOptions::default(),
             picked: None,
-            detached: false,
             focus,
             connection: None,
             _events: None,
@@ -245,9 +247,9 @@ impl DesktopView {
         this
     }
 
-    /// Show the pane in `window` from now on: when it is created, and when it moves into a
-    /// window of its own or back. Call `leave` on the window it was in first, while that one
-    /// is still open.
+    /// Show the pane in `window` from now on: when it is created, and when its Session moves
+    /// to another Komando window. Call `leave` on the window it was in too, while that one is
+    /// still open.
     pub fn bind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = Some(window.window_handle());
         // Keys held when the keyboard leaves would stay down on the remote side.
@@ -302,8 +304,8 @@ impl DesktopView {
     /// The size to ask a server for: the pane in device pixels, and the display's scale in
     /// percent. Before the pane was laid out, the window less the sidebar.
     pub fn desired_size(&self, window: &Window) -> (u32, u32, u32) {
-        // The scale of the window the pane was last laid out in: a desktop in its own window
-        // on another monitor may differ from the window asking (Reconnect from Komando's).
+        // The scale of the window the pane was last laid out in: one on another monitor may
+        // differ from the window asking (Reconnect from another Komando window).
         let scale = self.pane.get().map_or_else(|| window.scale_factor(), |(_, scale)| scale);
         let logical = match self.pane.get() {
             Some((bounds, _)) => bounds.size,
@@ -320,6 +322,7 @@ impl DesktopView {
     pub fn connect(&mut self, target: Target, cx: &mut Context<Self>) {
         self.close();
         self.waiting_for_ssh = false;
+        self.waiting_for_vault = false;
         self.drawn_version = 0;
         self.image_current = false;
         self.requested = Some(target.size);
@@ -361,7 +364,19 @@ impl DesktopView {
     pub fn wait_for_ssh(&mut self, reason: &str, cx: &mut Context<Self>) {
         self.close();
         self.waiting_for_ssh = true;
+        self.waiting_for_vault = false;
         self.status = Status::Disconnected(reason.into());
+        cx.emit(DesktopViewEvent::Changed);
+        cx.notify();
+    }
+
+    /// Show that the desktop waits for the Vault, whose unlock popover is open: not
+    /// connecting yet, and not failed either.
+    pub fn wait_for_vault(&mut self, cx: &mut Context<Self>) {
+        self.close();
+        self.waiting_for_ssh = false;
+        self.waiting_for_vault = true;
+        self.status = Status::Disconnected(crate::session::WAITING_FOR_VAULT.into());
         cx.emit(DesktopViewEvent::Changed);
         cx.notify();
     }
@@ -370,6 +385,7 @@ impl DesktopView {
     pub fn end(&mut self, reason: &str, cx: &mut Context<Self>) {
         self.close();
         self.waiting_for_ssh = false;
+        self.waiting_for_vault = false;
         self.status = Status::Disconnected(reason.into());
         cx.emit(DesktopViewEvent::Changed);
         cx.notify();
@@ -712,8 +728,7 @@ impl DesktopView {
     // Input
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Escape answers the open question with its Cancel button, in Komando's window and in
-        // the desktop's own window alike (which has no Workspace to do it).
+        // Escape answers the open question with its Cancel button.
         if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && self.prompt.is_some() {
             self.cancel_prompt(window, cx);
             cx.stop_propagation();
@@ -903,24 +918,33 @@ impl DesktopView {
         let Some(connection) = &self.connection else { return };
         // Before reading: a change made while reading tells the view again.
         connection.drawn();
-        {
-            let picture = connection.picture.lock().expect("picture");
+        let (width, height, frame) = {
+            let mut picture = connection.picture.lock().expect("picture");
             if picture.version == self.drawn_version || picture.width == 0 || picture.height == 0 {
                 return;
             }
-        }
-        // gpui keeps the frame it is given, so each frame is a new buffer. Copy the last one
-        // before locking, so the engine waits only while what changed since is copied in. A
-        // frame from an earlier connection (`drawn_version` 0) is no starting point.
-        let mut frame = match &self.image {
-            Some(image) if self.drawn_version != 0 => image.as_bytes(0).map(<[u8]>::to_vec).unwrap_or_default(),
-            _ => Vec::new(),
+            let existing_len = if self.drawn_version != 0 {
+                self.image.as_ref().and_then(|img| img.as_bytes(0)).map_or(0, <[u8]>::len)
+            } else {
+                0
+            };
+            // On a full-frame update or resize, skip cloning the previous RenderImage: we would
+            // overwrite every byte immediately afterwards.
+            if picture.needs_full_frame(existing_len) {
+                let frame = picture.take_full_frame();
+                self.drawn_version = picture.version;
+                (picture.width, picture.height, frame)
+            } else {
+                drop(picture);
+                // gpui keeps the frame it is given, so each frame is a new buffer. Copy the last
+                // one before locking, so the engine waits only while what changed since is copied.
+                let mut frame = self.image.as_ref().and_then(|img| img.as_bytes(0)).map(<[u8]>::to_vec).unwrap_or_default();
+                let mut picture = connection.picture.lock().expect("picture");
+                picture.update_frame(&mut frame);
+                self.drawn_version = picture.version;
+                (picture.width, picture.height, frame)
+            }
         };
-        let mut picture = connection.picture.lock().expect("picture");
-        picture.update_frame(&mut frame);
-        let (width, height) = (picture.width, picture.height);
-        self.drawn_version = picture.version;
-        drop(picture);
         self.remote_size = (width, height);
         let Some(buffer) = image::RgbaImage::from_raw(width, height, frame) else {
             // Not drawn: the next frame must not start from the one kept.
@@ -1202,6 +1226,14 @@ impl DesktopView {
                     .child(spinner("rd-connecting", 16., p.brand))
                     .child(text(format!("Remote desktop ({protocol}) · {}", self.target)))
                     .into_any_element(),
+                vec![],
+            )),
+            // No actions: the unlock popover beside it has them, and either answer ends this.
+            Status::Disconnected(_) if self.waiting_for_vault => Some(card(
+                "Waiting for the vault".into(),
+                text(format!(
+                    "{host}'s password is saved in your vault. Unlock it to connect, or go on without it and type the password."
+                )),
                 vec![],
             )),
             Status::Disconnected(reason) if self.waiting_for_ssh => Some(card(

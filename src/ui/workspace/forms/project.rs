@@ -34,7 +34,7 @@ impl Workspace {
         name.update(cx, |f, cx| f.focus(window, cx));
         let icon_query = self.new_icon_query(window, cx);
         let color_hex = self.project_color_input(&pr.color, window, cx);
-        self.overlay = Some(Overlay::ProjectForm(ProjectForm {
+        self.w.overlay = Some(Overlay::ProjectForm(ProjectForm {
             editing,
             name,
             color: pr.color.clone(),
@@ -53,7 +53,7 @@ impl Workspace {
             error: None,
             unsaved: Unsaved::default(),
         }));
-        if let Some(Overlay::ProjectForm(form)) = &mut self.overlay {
+        if let Some(Overlay::ProjectForm(form)) = &mut self.w.overlay {
             form.opened(cx);
         }
         cx.notify();
@@ -62,7 +62,7 @@ impl Workspace {
     /// The project form's hex color field. A valid color takes effect as it is typed.
     fn project_color_input(&mut self, color: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let field = self.form_input("#RRGGBB", &crate::theme::project_color_hex(color), window, cx);
-        let sub = cx.subscribe_in(&field, window, |this, field, event: &InputEvent, _, cx| {
+        let sub = cx.subscribe_entered(&field, window, |this, field, event: &InputEvent, _, cx| {
             if let InputEvent::Change = event
                 && let Some(color) = crate::theme::project_color_from_hex(&field.read(cx).value())
                 && let Some(form) = this.project_form()
@@ -83,7 +83,7 @@ impl Workspace {
     }
 
     fn save_project_form(&mut self, cx: &mut Context<Self>) -> Result<(), FormError> {
-        let Some(Overlay::ProjectForm(form)) = self.overlay.as_ref() else { return Ok(()) };
+        let Some(Overlay::ProjectForm(form)) = self.w.overlay.as_ref() else { return Ok(()) };
         let text = |field: &Entity<InputState>| field.read(cx).value().trim().to_string();
         let (name, default_user, key_path) = (text(&form.name), text(&form.default_user), text(&form.key_path));
         if name.is_empty() {
@@ -219,7 +219,7 @@ impl Workspace {
                 .cursor_pointer()
                 .border_2()
                 .border_color(if selected { c } else { gpui::transparent_black() })
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                     if let Some(form) = this.project_form() {
                         form.color = cname.clone();
                         form.error = None;
@@ -305,7 +305,7 @@ impl Workspace {
                         "Agent forwarding",
                         if form.forward_agent { FORWARD_AGENT_WARNING } else { "Off: the SSH agent stays on this PC." },
                         switch("pf-forward-agent".into(), "Agent forwarding", form.forward_agent, p)
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| {
                                 if let Some(form) = this.project_form() {
                                     form.forward_agent = !form.forward_agent;
                                 }

@@ -307,13 +307,13 @@ impl DesktopView {
                 Button::new("rd-window")
                     .custom(plain)
                     .small()
-                    .icon(icon(if self.detached { "square-arrow-down-left" } else { "square-arrow-out-up-right" }))
-                    .tooltip(if self.detached { "Back to Komando" } else { "Open in its own window" })
+                    .icon(icon("square-arrow-out-up-right"))
+                    .tooltip("Move to new window")
                     .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
                         if window.is_fullscreen() {
                             window.toggle_fullscreen();
                         }
-                        cx.emit(DesktopViewEvent::ToggleWindow);
+                        cx.emit(DesktopViewEvent::MoveToNewWindow);
                     })),
             )
             .child({

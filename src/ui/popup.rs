@@ -15,10 +15,10 @@ pub struct Popup {
 
 impl Popup {
     /// Open a menu at `position` (window coordinates). `field` finds this `Popup` in the view,
-    /// so the menu can clear itself when it is dismissed.
+    /// for the window it is open in, so the menu can clear itself when it is dismissed.
     pub fn open<V: 'static>(
         position: Point<Pixels>,
-        field: fn(&mut V) -> &mut Popup,
+        field: for<'a> fn(&'a mut V, &Window) -> &'a mut Popup,
         window: &mut Window,
         cx: &mut Context<V>,
         build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu,
@@ -27,14 +27,16 @@ impl Popup {
         let previous = window.focused(cx);
         let menu = PopupMenu::build(window, cx, build);
         menu.focus_handle(cx).focus(window, cx);
-        let subscription = cx.subscribe_in(&menu, window, move |this: &mut V, menu, _: &DismissEvent, window, cx| {
+        // In the window it opened in, whichever window drew the view last (see
+        // `subscribe_in_window`).
+        let subscription = super::subscribe_in_window(cx, &menu, window, move |this: &mut V, menu, _: &DismissEvent, window, cx| {
             // Unless the chosen entry moved it on, to a field or dialog it opened.
             if menu.focus_handle(cx).contains_focused(window, cx)
                 && let Some(previous) = &previous
             {
                 window.focus(previous, cx);
             }
-            *field(this) = Popup::default();
+            *field(this, window) = Popup::default();
             cx.notify();
         });
         Popup { menu: Some((menu, position)), _subscription: Some(subscription) }

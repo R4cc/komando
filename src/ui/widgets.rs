@@ -7,7 +7,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, BoxShadow, ElementId, FontWeight, Hsla, IntoElement, ParentElement,
-    SharedString, Stateful, Styled, Transformation, div, percentage, point, prelude::*, px, svg,
+    SharedString, Stateful, Styled, Transformation, div, point, prelude::*, px, svg,
 };
 
 use std::time::{Duration, Instant};
@@ -121,10 +121,11 @@ fn button_shell(id: impl Into<ElementId>, kind: ButtonKind, enabled: bool, p: Ap
         ButtonKind::Danger => (p.danger, p.on_danger, p.interactive_surface(p.danger, p.on_danger, false), None),
     };
     let pressed = p.interactive_surface(if kind == ButtonKind::Ghost { p.hover } else { bg }, fg, true);
+    let ring = focus_ring_on(bg, fg, p);
     let el = div()
         .id(id)
         .role(gpui::Role::Button)
-        .when(enabled, |el| el.tab_index(0).focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus)))
+        .when(enabled, |el| el.tab_index(0).focus_visible(move |s| crate::ui::widgets::focus_outline(s, ring)))
         .h(px(32.))
         .px(px(14.))
         .flex()
@@ -313,7 +314,8 @@ pub fn row_action_button(id: impl Into<ElementId>, icon: &str, p: AppPalette) ->
 }
 
 /// A sidebar row's or a tab's × button: like `icon_button`, but it turns red under the
-/// pointer, icon and all, since it disconnects or discards.
+/// pointer, since it disconnects or discards. Solid red with the danger's own ink, so it reads the
+/// same on a plain row, a hovered one and a selected one.
 pub fn close_button(id: impl Into<ElementId>, size: f32, p: AppPalette) -> Stateful<gpui::Div> {
     let id: ElementId = id.into();
     let group = SharedString::from(format!("close-button-{id}"));
@@ -329,7 +331,7 @@ pub fn close_button(id: impl Into<ElementId>, size: f32, p: AppPalette) -> State
         .justify_center()
         .rounded(p.corner(7.))
         .cursor_pointer()
-        .hover(move |s| s.bg(p.danger.opacity(0.14)))
+        .hover(move |s| s.bg(p.danger))
         .child(
             svg()
                 .path("icons/x.svg")
@@ -337,7 +339,7 @@ pub fn close_button(id: impl Into<ElementId>, size: f32, p: AppPalette) -> State
                 .size(px((size * 0.7).round()))
                 .flex_shrink_0()
                 .text_color(p.text_muted)
-                .group_hover(group, move |s| s.text_color(p.danger)),
+                .group_hover(group, move |s| s.text_color(p.on_danger)),
         )
 }
 
@@ -475,14 +477,34 @@ pub fn icon_el(name: &str, size: f32, color: Hsla) -> AnyElement {
 }
 
 /// A turning `loader-circle`, for work that is under way (connecting, loading a folder).
+///
+/// Drawn as a path, not the icon turned: a turned icon samples its bitmap at an angle, and
+/// near its edges picks up whatever lies beside it in gpui's atlas, which then turns with it.
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> AnyElement {
-    svg()
-        .path("icons/loader-circle.svg")
+    // The icon's shape on its 24px grid: a ring of radius 9, stroke 2, open from 12 o'clock
+    // to a fifth of a turn past 3 o'clock, with round ends.
+    const SWEEP: f32 = 0.8;
+    let (radius, stroke) = (size * 9. / 24., size * 2. / 24.);
+    div()
         .size(px(size))
         .flex_shrink_0()
-        .text_color(color)
-        .with_animation(id, Animation::new(std::time::Duration::from_millis(900)).repeat(), |icon, delta| {
-            icon.with_transformation(Transformation::rotate(percentage(delta)))
+        .with_animation(id, Animation::new(std::time::Duration::from_millis(900)).repeat(), move |el, delta| {
+            el.child(
+                gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                    let center = bounds.center();
+                    let start = 0.25 + delta;
+                    if let Some(path) = arc_path(center, radius, stroke, start, SWEEP) {
+                        window.paint_path(path, color);
+                    }
+                    for turns in [start, start + SWEEP] {
+                        let angle = turns * std::f32::consts::TAU;
+                        let end = point(center.x + px(radius * angle.sin()), center.y - px(radius * angle.cos()));
+                        let cap = gpui::Bounds::centered_at(end, gpui::size(px(stroke), px(stroke)));
+                        window.paint_quad(gpui::fill(cap, color).corner_radii(px(stroke / 2.)));
+                    }
+                })
+                .size(px(size)),
+            )
         })
         .into_any_element()
 }
@@ -818,7 +840,9 @@ pub fn error_box(message: impl Into<SharedString>, p: AppPalette) -> AnyElement 
         .bg(p.danger.opacity(0.1))
         .text_size(px(12.5))
         .line_height(px(17.))
-        .text_color(p.danger)
+        // The words in the text color: red on its own tint reads at about 3:1. The icon and
+        // the tint say it's an error.
+        .text_color(p.surface_text)
         .child(icon_el("circle-alert", 14., p.danger))
         .child(div().flex_1().min_w_0().child(message))
         .into_any_element()
@@ -863,6 +887,12 @@ pub fn island(p: AppPalette) -> gpui::Div {
         .bg(p.background)
         .border_1()
         .border_color(p.border)
+}
+
+/// The focus ring's color on a filled control: the theme's, unless it is too close to the fill
+/// to see (a gray ring on a white or red button in a dark theme); then the control's own ink.
+pub fn focus_ring_on(fill: Hsla, ink: Hsla, p: AppPalette) -> Hsla {
+    if fill.a == 0. || crate::theme::contrast(crate::theme::packed(p.focus), crate::theme::packed(fill)) >= 3. { p.focus } else { ink }
 }
 
 /// How a control shows keyboard focus: a 2px ring painted inside its edge. Widening the
@@ -1076,7 +1106,7 @@ pub fn connection_indicator(
             })
             .into_any_element()
     } else if searching {
-        meter.children((0..4).map(|index| bar(index).bg(p.text_muted.opacity(0.35)))).into_any_element()
+        meter.children((0..4).map(|index| bar(index).bg(p.text_muted.opacity(0.6)))).into_any_element()
     } else if matches!(status, Status::Disconnected(_)) {
         // Like a phone without service: the bars go quiet and a ✕ sits in the empty corner
         // above the short ones, settling in from slightly smaller: red, however it ended.

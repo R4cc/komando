@@ -84,6 +84,9 @@ pub enum Status {
 
 /// The [`Status::Disconnected`] reason when the user ended the Session themselves.
 pub const CLOSED_BY_USER: &str = "Session closed.";
+/// Why a Remote Desktop isn't connecting yet: its saved password is in the locked Vault, and
+/// the user hasn't unlocked it or gone on without it. Nothing has failed.
+pub const WAITING_FOR_VAULT: &str = "Waiting for the vault.";
 
 /// How a [`Status::Disconnected`] reason ends when the user closed a sign-in question (user
 /// name, password, key passphrase) instead of answering it.
@@ -477,9 +480,14 @@ impl EventProxy {
         *slot = wait;
     }
 
+    /// Whether a Startup Command is currently waiting for output.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
+    }
+
     /// Output arrived from the program: look for the awaited text in it.
     pub(crate) fn watch_output(&self, bytes: &[u8]) {
-        if !self.waiting.load(Ordering::Acquire) {
+        if !self.is_waiting() {
             return;
         }
         let mut slot = self.wait.lock().unwrap();
@@ -548,7 +556,13 @@ impl EventListener for EventProxy {
             Event::Wakeup => {
                 // Only a Wakeup that was queued arms the flag: one from a superseded attempt is
                 // dropped, and had it set the flag, the current attempt's would never be sent.
-                if self.is_current() && !self.dirty.swap(true, Ordering::AcqRel) && !self.queue(SessionEvent::Wakeup) {
+                // Check with an Acquire load first so bursts while the UI hasn't painted yet avoid
+                // dirtying the cache line with an atomic swap on every batch.
+                if !self.dirty.load(Ordering::Acquire)
+                    && self.is_current()
+                    && !self.dirty.swap(true, Ordering::AcqRel)
+                    && !self.queue(SessionEvent::Wakeup)
+                {
                     self.dirty.store(false, Ordering::Release);
                 }
             }
@@ -679,7 +693,8 @@ pub(crate) fn compact_rows_until<T>(term: &FairMutex<Term<T>>, cols: usize, canc
             let mut cells = row.front_split_off(len);
             let occupied = occupied(&cells, len);
             if cells.capacity() > len {
-                cells = cells.to_vec();
+                // Shrink via realloc rather than cloning every Cell (and Arc<CellExtra>).
+                cells.shrink_to_fit();
             }
             *row = alacritty_terminal::grid::Row::from_vec(cells, occupied);
         }

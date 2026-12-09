@@ -89,7 +89,7 @@ A terminal Session on a Serial Port. A port has at most one.
 _Avoid_: Serial connection, console session
 
 **Remote Desktop**:
-A Host's graphical desktop reached over RDP or VNC, directly or through that Host's SSH connection (its terminal's or its files'). Each Remote Desktop runs in its own Session, one of the Host's tabs. It can be shown in the main window or in a window of its own.
+A Host's graphical desktop reached over RDP or VNC, directly or through that Host's SSH connection (its terminal's or its files'). Each Remote Desktop runs in its own Session, one of the Host's tabs, and moves between Windows like any other Session.
 _Avoid_: External viewer, remote screen
 
 **Startup Commands**:
@@ -131,6 +131,13 @@ back, and replaced by the echo when it does. It is drawn over the terminal and n
 of its Scrollback.
 _Avoid_: Local echo (that is a Serial Session's own echo of what is typed), typeahead
 
+**Window**:
+One of Komando's windows. All are alike: each has the whole sidebar and every open Session's
+tabs, and shows Sessions of its own choosing, with its own Split View. A Session is drawn in one
+Window at a time; another Window that has it selected shows that it is in another Window.
+Closing a Window ends none of its Sessions.
+_Avoid_: Main window, own window, detached window
+
 **Split View**:
 Two Sessions shown side by side, made by dragging a sidebar item or a Tab onto a half of the
 terminal area. Each pane has its own row of tabs over it, and its tabs change only that pane. The divider between them sets how much room each gets. It comes back when either of its
@@ -146,7 +153,7 @@ A saved remote folder in the File Browser, either for every Host or for one Host
 _Avoid_: Bookmark (that is a Command Mark's old name), shortcut
 
 **Transfer**:
-A download or upload started from a File Browser, listed under Transfers in the sidebar with its outcome.
+A download or upload started from a File Browser, or a copy from one File Browser's server to another's (dragged between the panes of a Split View), listed under Transfers in the sidebar with its outcome.
 _Avoid_: Job, task
 
 ## Secrets

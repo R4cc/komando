@@ -1,8 +1,10 @@
-//! Restore tabs on start: the main window's terminal tabs are written to `tabs.toml` as they
-//! change, and reopened when Komando next starts.
+//! Restore tabs on start: the open terminal tabs, and the windows with the tab each showed,
+//! are written to `tabs.toml` as they change, and reopened when Komando next starts. A
+//! window's place is written with them, and when a window closes or Komando quits.
 
 use super::*;
-use crate::model::{OpenTabs, SavedTab};
+use crate::model::{OpenTabs, SavedTab, SavedWindow};
+use gpui::{WindowBounds, WindowId};
 
 /// The tabs last written for Restore tabs on start, and the `Sessions::revision` they were
 /// worked out at (`None`: not yet).
@@ -17,11 +19,18 @@ impl Workspace {
     /// they may have changed.
     pub(super) fn remember_tabs(&mut self) {
         let Some(memory) = &self.tab_memory else { return };
-        let revision = self.sessions.revision();
-        if memory.revision == Some(revision) {
+        if memory.revision == Some(self.sessions.revision()) {
             return;
         }
-        let now = self.sessions.tabs();
+        self.write_tabs();
+    }
+
+    /// Write the tabs and the windows' places now, when they differ from those last written:
+    /// a window closed, or Komando quits.
+    pub(super) fn write_tabs(&mut self) {
+        let Some(memory) = &self.tab_memory else { return };
+        let revision = self.sessions.revision();
+        let now = self.saved_tabs();
         if memory.written != now
             && let Err(err) = now.save(&self.data_dir)
         {
@@ -33,6 +42,21 @@ impl Workspace {
             return;
         }
         self.tab_memory = Some(TabMemory { written: now, revision: Some(revision) });
+    }
+
+    /// The tabs as Restore tabs on start keeps them, with each window's place.
+    fn saved_tabs(&self) -> OpenTabs {
+        let (mut tabs, windows) = self.sessions.tabs();
+        let mut kept = Vec::with_capacity(windows.len());
+        for (mut saved, id) in std::mem::take(&mut tabs.windows).into_iter().zip(windows) {
+            // Every window has a state; one without would have nowhere to reopen.
+            if let Some(state) = self.states().find(|state| state.id == id) {
+                windows::save_bounds(state.window_bounds, &mut saved);
+                kept.push(saved);
+            }
+        }
+        tabs.windows = kept;
+        tabs
     }
 
     /// The Settings switch: on starts remembering from the tabs open now; off forgets them.
@@ -51,7 +75,8 @@ impl Workspace {
             // Still the only copy of what it holds.
         } else if on {
             // Differs from any real set of tabs, so the next frame writes them.
-            self.tab_memory = Some(TabMemory { written: OpenTabs { tabs: vec![], active: Some(usize::MAX) }, revision: None });
+            let differs = OpenTabs { active: Some(usize::MAX), ..OpenTabs::default() };
+            self.tab_memory = Some(TabMemory { written: differs, revision: None });
         } else {
             self.tab_memory = None;
             if let Err(err) = OpenTabs::clear(&self.data_dir) {
@@ -61,10 +86,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Reopen the tabs saved when Komando last closed. Hosts that sign in from the Vault
-    /// wait for it to be unlocked, as when opened from the sidebar.
-    pub(super) fn restore_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (saved, unreadable) = OpenTabs::load(&self.data_dir);
+    /// Reopen the tabs saved when Komando last closed (`saved`, read at start), and the
+    /// windows that showed them: this one is the first, already where it was (see
+    /// `first_window_bounds`), and the others open where they were. Tabs are shared by every
+    /// window, so all of them open here, then each window shows the one it showed. Hosts that
+    /// sign in from the Vault wait for it to be unlocked, as when opened from the sidebar.
+    pub(super) fn restore_tabs(
+        &mut self,
+        saved: (OpenTabs, Option<Unreadable>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (saved, unreadable) = saved;
         if let Some(unreadable) = unreadable {
             self.show_toast(unreadable.message, cx);
             // Still the only copy of what it holds: don't save over it this run.
@@ -76,8 +109,10 @@ impl Workspace {
         }
         let items = self.sidebar_items();
         let mut missing = 0;
-        let mut active = None;
-        for (index, tab) in saved.tabs.iter().enumerate() {
+        // The Session each tab reopened as, and what waits for the Vault to open it.
+        let mut opened: Vec<Option<usize>> = Vec::with_capacity(saved.tabs.len());
+        let mut waiting: Vec<Option<(String, String, Protocol)>> = Vec::with_capacity(saved.tabs.len());
+        for tab in &saved.tabs {
             let (key, protocol) = match tab {
                 SavedTab::Host { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Ssh),
                 SavedTab::Files { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Sftp),
@@ -87,39 +122,120 @@ impl Workspace {
                 SavedTab::Ftp { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Ftp),
                 SavedTab::Shell { project, shell } => (ItemKey::Shell { project: project.clone(), name: shell.clone() }, Protocol::Ssh),
             };
-            let Some(item) = items.iter().find(|item| item.key() == key).cloned() else {
-                missing += 1;
-                continue;
-            };
-            let before = self.sessions.len();
-            match item {
+            let (sessions, pending) = (self.sessions.len(), self.pending.len());
+            match items.iter().find(|item| item.key() == key).cloned() {
+                None => missing += 1,
                 // What it was, whatever the Host opens with now.
-                SidebarItem::Host { project, host } => match protocol {
+                Some(SidebarItem::Host { project, host }) => match protocol {
                     Protocol::Sftp => self.open_files(&project.id, &host.id, window, cx),
                     Protocol::Telnet => self.open_telnet(&project.id, &host.id, window, cx),
                     Protocol::Ftp => self.open_ftp(&project.id, &host.id, window, cx),
                     _ => self.open_host(&project.id, &host.id, window, cx),
                 },
-                SidebarItem::Shell { project, shell } => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),
+                Some(SidebarItem::Shell { project, shell }) => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),
                 // Never saved (see `Sessions::tabs`).
-                SidebarItem::Serial(_) => {}
+                Some(SidebarItem::Serial(_)) => {}
             }
             // Not yet open when waiting for the Vault.
-            if self.sessions.len() > before
-                && saved.active == Some(index)
-                && let Some(id) = self.sessions.iter().last().map(|s| s.id())
-            {
-                active = Some(id);
+            let session = (self.sessions.len() > sessions).then(|| self.sessions.iter().last().map(|s| s.id())).flatten();
+            let waits = match self.pending.last().filter(|_| self.pending.len() > pending) {
+                Some((_, Pending::Open { project_id, host_id, protocol, .. })) => {
+                    Some((project_id.clone(), host_id.clone(), *protocol))
+                }
+                _ => None,
+            };
+            opened.push(session);
+            waiting.push(waits);
+        }
+        let mut windows = saved.windows.iter();
+        match windows.next() {
+            Some(first) => self.show_saved(first, &opened, window, cx),
+            // Saved before windows were: its one window shows the tab it showed, or the first.
+            None => {
+                let active = saved.active.and_then(|index| opened.get(index).copied().flatten());
+                if let Some(id) = active.or_else(|| self.sessions.iter().next().map(|s| s.id())) {
+                    self.activate(id, window, cx);
+                }
             }
         }
-        if let Some(id) = active.or_else(|| self.sessions.iter().next().map(|s| s.id())) {
-            self.activate(id, window, cx);
+        // The others, each where it was, or else a little below and to the right of the one
+        // before it, as a new window opens.
+        let displays = windows::display_bounds(cx);
+        let display = window.display(cx).map(|display| display.bounds());
+        let mut previous = window.window_bounds().get_bounds();
+        let first = self.w.id;
+        for saved in windows {
+            let bounds = windows::restored_bounds(saved, &displays)
+                .unwrap_or_else(|| WindowBounds::Windowed(windows::next_to(previous, None, display)));
+            previous = bounds.get_bounds();
+            let wait = saved.active.and_then(|index| waiting.get(index).cloned().flatten());
+            let (saved, opened) = (saved.clone(), opened.clone());
+            let show = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.show_saved(&saved, &opened, window, cx);
+                if let Some(wait) = wait {
+                    this.wait_here(first, wait, window, cx);
+                }
+            };
+            self.open_window_with(bounds, show, |_, _, _| {}, None, cx);
+        }
+        if saved.windows.len() > 1 {
+            // Each opens in front: this one, the window Komando was started in, goes back
+            // there once they have.
+            self.defer_in_window(first, cx, |_, window, _| window.activate_window());
         }
         if missing > 0 {
             let tabs = crate::ui::widgets::plural(missing, "tab");
             self.show_toast(format!("{tabs} couldn't be reopened: the host or shell is no longer saved."), cx);
         }
-        self.tab_memory = Some(TabMemory { written: self.sessions.tabs(), revision: Some(self.sessions.revision()) });
+        self.tab_memory = Some(TabMemory { written: self.saved_tabs(), revision: Some(self.sessions.revision()) });
         cx.notify();
+    }
+
+    /// Show in this window what `saved` showed: its split, and its tab. A tab that couldn't be
+    /// reopened leaves it showing nothing.
+    fn show_saved(&mut self, saved: &SavedWindow, opened: &[Option<usize>], window: &mut Window, cx: &mut Context<Self>) {
+        let session = |index: usize| opened.get(index).copied().flatten();
+        if let Some(split) = saved.split
+            && let (Some(left), Some(right)) = (session(split.left), session(split.right))
+        {
+            self.sessions.restore_split(left, right, split.ratio);
+        }
+        match saved.active.and_then(session) {
+            Some(id) => self.activate(id, window, cx),
+            // Not the tab opened last, which may be another window's (it would show as shown
+            // there).
+            None => {
+                self.sessions.show_nothing();
+                self.sync_split_views(cx);
+            }
+        }
+    }
+
+    /// The tab this window shows waits for the Vault, asked for in window `first` while the
+    /// tabs reopened there: it opens here once unlocked, and this window asks for the master
+    /// password. `first` no longer asks if nothing of its own waits.
+    fn wait_here(
+        &mut self,
+        first: WindowId,
+        (project, host, protocol): (String, String, Protocol),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = self.w.id;
+        let job = self.pending.iter_mut().find(|(asked_in, job)| {
+            *asked_in == first
+                && matches!(job, Pending::Open { project_id, host_id, protocol: waits, .. }
+                    if *project_id == project && *host_id == host && *waits == protocol)
+        });
+        let Some((asked_in, Pending::Open { shown, .. })) = job else { return };
+        *asked_in = here;
+        // Nothing is shown here while it waits, so its row stands selected.
+        *shown = None;
+        if !self.pending.iter().any(|(asked_in, _)| *asked_in == first)
+            && let Some(state) = self.state_of(first)
+        {
+            state.unlock = None;
+        }
+        self.show_unlock("", window, cx);
     }
 }

@@ -196,11 +196,37 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     /// to leave anything else (private markers, intermediates, controls in the
     /// middle, a sequence cut off by the end of `bytes`) to the state machine.
     ///
-    /// It takes the same actions as the state machine would for these bytes,
-    /// only without going through `change_state` for each of them.
+    /// Single-parameter SGR (`ESC [ <digits> m`, including `ESC [ m`) is parsed
+    /// in registers and dispatched through [`Perform::csi_sgr_single`] without
+    /// touching `self.params`.
     #[inline(always)]
     fn advance_csi_fast<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> Option<usize> {
-        let end = 1 + bytes[1..].iter().position(|byte| !(0x30..=0x3B).contains(byte))?;
+        let mut idx = 1;
+        let mut first = 0u16;
+        while idx < bytes.len() {
+            let b = bytes[idx];
+            let digit = b.wrapping_sub(b'0');
+            if digit < 10 {
+                first = if idx <= 4 {
+                    first * 10 + digit as u16
+                } else {
+                    first.saturating_mul(10).saturating_add(digit as u16)
+                };
+                idx += 1;
+            } else {
+                if b == b'm' {
+                    self.state = State::Ground;
+                    performer.csi_sgr_single(first);
+                    return Some(idx + 1);
+                }
+                break;
+            }
+        }
+        if idx >= bytes.len() {
+            return None;
+        }
+
+        let end = idx + bytes[idx..].iter().position(|byte| !(0x30..=0x3B).contains(byte))?;
         let final_byte = bytes[end];
         if !(0x40..=0x7E).contains(&final_byte) {
             return None;
@@ -208,8 +234,9 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
 
         // Escape: `[` enters CsiEntry.
         self.reset_params();
+        self.param = first;
         // CsiEntry and CsiParam treat parameter bytes alike.
-        for &byte in &bytes[1..end] {
+        for &byte in &bytes[idx..end] {
             match byte {
                 b';' => self.action_param(),
                 b':' => self.action_subparam(),
@@ -675,16 +702,43 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     /// using SIMD search with [`memchr`].
     #[inline]
     fn advance_ground<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
-        // Komando patch: printable ASCII up to the first byte that isn't, found in one pass
-        // and handed over as it is. Between escape sequences (colours, cursor moves) output is
-        // mostly short runs of it, for which searching for the escape, checking the UTF-8 and
-        // splitting it into runs were three passes with a call each. Anything else (an escape,
-        // a control character, UTF-8 beyond ASCII) goes the way below.
-        let ascii = bytes.iter().position(|&byte| !is_printable_ascii(byte)).unwrap_or(bytes.len());
-        if ascii > 0 {
-            // SAFETY: the bytes are all printable ASCII.
-            performer.print_ascii(unsafe { str::from_utf8_unchecked(&bytes[..ascii]) });
-            return ascii;
+        // Komando patch: stay in a tight ground loop for printable ASCII runs,
+        // C0 controls (`\r`, `\n`, `\t`, ...) and simple CSI sequences (`ESC [ ...`),
+        // avoiding `memchr`, `str::from_utf8`, `State::Escape` round-trips and
+        // `reset_params` on colored logs and plain ASCII output.
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if is_printable_ascii(b) {
+                let run = scan_printable_ascii(&bytes[i..]);
+                // SAFETY: `run` bytes are all printable ASCII.
+                performer.print_ascii(unsafe { str::from_utf8_unchecked(&bytes[i..i + run]) });
+                i += run;
+                continue;
+            }
+            if b == 0x1B {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+                    if let Some(len) = self.advance_csi_fast(performer, &bytes[i + 1..]) {
+                        i += 1 + len;
+                        if performer.terminated() {
+                            return i;
+                        }
+                        continue;
+                    }
+                }
+                self.state = State::Escape;
+                self.reset_params();
+                return i + 1;
+            }
+            if b < 0x20 {
+                performer.execute(b);
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        if i > 0 {
+            return i;
         }
 
         // Find the next escape character.
@@ -854,6 +908,38 @@ fn is_printable_ascii(byte: u8) -> bool {
     (0x20..=0x7e).contains(&byte)
 }
 
+/// Komando patch: length of the leading run of printable ASCII (`0x20..=0x7e`),
+/// scanned 8 bytes at a time via SWAR before checking trailing bytes.
+#[inline(always)]
+fn scan_printable_ascii(bytes: &[u8]) -> usize {
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const SPACE: u64 = 0x2020_2020_2020_2020;
+
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let w = u64::from_le_bytes([
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
+        ]);
+        let bad = (w | w.wrapping_add(LO) | w.wrapping_sub(SPACE)) & HI;
+        if bad != 0 {
+            return i + (bad.trailing_zeros() >> 3) as usize;
+        }
+        i += 8;
+    }
+    while i < bytes.len() && is_printable_ascii(bytes[i]) {
+        i += 1;
+    }
+    i
+}
+
 #[derive(PartialEq, Eq, Debug, Default, Copy, Clone)]
 enum State {
     CsiEntry,
@@ -941,6 +1027,17 @@ pub trait Perform {
         _ignore: bool,
         _action: char,
     ) {
+    }
+
+    /// Komando patch: fast path for single-parameter SGR (`CSI Ps m`, including
+    /// `CSI m` with `param == 0`), with no intermediates and not ignored. Must
+    /// behave identically to `csi_dispatch` with a single parameter `[param]`
+    /// and action `'m'`, which is what the default does.
+    #[inline]
+    fn csi_sgr_single(&mut self, param: u16) {
+        let mut params = Params::default();
+        params.push(param);
+        self.csi_dispatch(&params, &[], false, 'm');
     }
 
     /// The final character of an escape sequence has arrived.
@@ -1926,6 +2023,24 @@ mod tests {
             let mut expected = Dispatcher::default();
             Parser::new().advance(&mut expected, &[first, second].concat());
             assert_eq!(dispatcher.dispatched, expected.dispatched);
+        }
+    }
+
+    // Komando patch: SWAR `scan_printable_ascii` matches byte-by-byte scanning
+    // for every byte value at every position across word boundaries.
+    #[test]
+    fn scan_printable_ascii_exhaustive() {
+        for pos in 0..17 {
+            for byte in 0u8..=255 {
+                let mut buf = vec![b'A'; 20];
+                buf[pos] = byte;
+                let expected = buf.iter().position(|&b| !is_printable_ascii(b)).unwrap_or(buf.len());
+                assert_eq!(scan_printable_ascii(&buf), expected, "pos={pos} byte=0x{byte:02x}");
+            }
+        }
+        for len in 0..17 {
+            let buf = vec![b'~'; len];
+            assert_eq!(scan_printable_ascii(&buf), len);
         }
     }
 }
