@@ -122,17 +122,17 @@ impl Workspace {
         self.ensure_settings_controls(window, cx);
         // Shown secrets don't stay on screen behind another page.
         self.vault_revealed.clear();
-        self.overlay = None;
+        self.w.overlay = None;
         self.confirm_delete_set.clear();
         // Picking a page, or a result, leaves the search.
         self.clear_settings_search(window, cx);
-        self.page = Page::Settings(section);
-        window.focus(&self.focus, cx);
+        self.w.page = Page::Settings(section);
+        window.focus(&self.w.focus, cx);
         cx.notify();
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.page = Page::Sessions;
+        self.w.page = Page::Sessions;
         self.vault_revealed.clear();
         self.clear_settings_search(window, cx);
         self.focus_active(window, cx);
@@ -185,7 +185,7 @@ impl Workspace {
             let program = cx.new(|cx| InputState::new(window, cx).placeholder(program_hint));
             let args = cx.new(|cx| InputState::new(window, cx).placeholder(args_hint));
             for input in [&name, &program, &args] {
-                let sub = cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
+                let sub = cx.subscribe_entered(input, window, |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => this.save_shell(window, cx),
                     // Typing answers the complaint, as in the host form.
                     InputEvent::Change => {
@@ -205,7 +205,7 @@ impl Workspace {
         if self.word_separators_input.is_none() {
             let value = self.settings.pointer.word_separators.clone();
             let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-            let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+            let sub = cx.subscribe_entered(&input, window, |this, input, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let value = input.read(cx).value().to_string();
                     // Empty brings the defaults back, in the field too.
@@ -229,7 +229,7 @@ impl Workspace {
             let value = self.settings.ssh_agent.clone();
             let placeholder = if cfg!(windows) { crate::session::agent::OPENSSH_PIPE } else { "$SSH_AUTH_SOCK" };
             let input = cx.new(|cx| InputState::new(window, cx).default_value(value).placeholder(placeholder));
-            let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+            let sub = cx.subscribe_entered(&input, window, |this, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let value = input.read(cx).value().trim().to_string();
                     if value != this.settings.ssh_agent {
@@ -245,7 +245,7 @@ impl Workspace {
         if self.font_input.is_none() {
             let family = self.settings.font_family.clone();
             let input = cx.new(|cx| InputState::new(window, cx).default_value(family).placeholder(crate::theme::TERMINAL_FONT));
-            let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+            let sub = cx.subscribe_entered(&input, window, |this, input, event: &InputEvent, window, cx| {
                 // Typing opens the installed fonts that match; Enter takes the one picked.
                 if matches!(event, InputEvent::Change | InputEvent::Focus) {
                     if this.font_names.is_none() {
@@ -283,7 +283,7 @@ impl Workspace {
             let inputs = [FontWeightKind::Regular, FontWeightKind::Bold].map(|kind| {
                 let value = self.font_weight_of(kind).to_string();
                 let input = cx.new(|cx| InputState::new(window, cx).default_value(value).placeholder(kind.default().to_string()));
-                let sub = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| {
+                let sub = cx.subscribe_entered(&input, window, move |this, input, event: &InputEvent, window, cx| {
                     // Saved once the field is left (or on Enter), if it changed.
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         let text = input.read(cx).value().to_string();
@@ -330,7 +330,7 @@ impl Workspace {
         change: fn(&mut Self, f32, &mut Window, &mut Context<Self>),
     ) -> Entity<SliderState> {
         let slider = cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(value));
-        let sub = cx.subscribe_in(&slider, window, move |this, _, event: &SliderEvent, window, cx| match event {
+        let sub = cx.subscribe_entered(&slider, window, move |this, _, event: &SliderEvent, window, cx| match event {
             SliderEvent::Change(value) => change(this, value.end().round().clamp(min, max), window, cx),
             SliderEvent::Release(_) => this.save_settings(cx),
         });
@@ -350,7 +350,7 @@ impl Workspace {
         then: fn(&mut Self, &mut Context<Self>),
     ) -> AnyElement {
         switch(id.into(), label, on, p)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                 set(&mut this.settings, !on);
                 then(this, cx);
             }))
@@ -432,7 +432,7 @@ impl Workspace {
                     .text_size(px(13.))
                     .text_color(p.text_muted)
                     .hover(|s| s.bg(p.hover).text_color(p.hover_text))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_settings(window, cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_settings(window, cx)))
                     .child(icon_el("arrow-left", 15., p.text_muted))
                     .child(div().flex_1().child("Back to sessions"))
                     .child(kbd("Esc", p)),
@@ -474,7 +474,7 @@ impl Workspace {
                     .text_color(if active { p.text } else { p.text_muted })
                     .when(active, |el| el.bg(p.active).text_color(p.active_text).font_weight(FontWeight::MEDIUM))
                     .when(!active, |el| el.hover(|st| st.bg(p.hover).text_color(p.hover_text)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_settings(s, window, cx)))
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.open_settings(s, window, cx)))
                     .when(!found, |el| el.opacity(0.7))
                     .flex_shrink_0()
                     .child(icon_el(s.icon(), 16., if active { p.active_text } else { p.text_faint }))
@@ -525,7 +525,7 @@ impl Workspace {
             .px(px(ISLAND_GAP))
             .pb(px(ISLAND_GAP))
             // With the sidebar set to expand on hover, Settings keeps its own list in view.
-            .when(self.sidebar_visible || self.settings.sidebar_auto_hide, |el| el.child(nav))
+            .when(self.w.sidebar_visible || self.settings.sidebar_auto_hide, |el| el.child(nav))
             .child(content)
             .into_any_element()
     }

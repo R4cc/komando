@@ -35,25 +35,35 @@ impl Workspace {
             match crate::platform::Notifications::new(window) {
                 Ok((notifications, mut clicks)) => {
                     self.notifications = Some(notifications);
-                    cx.spawn_in(window, async move |this, cx| {
+                    // Not tied to the window: a click shows the Session in the window that
+                    // draws it, or else in the one last in front.
+                    cx.spawn(async move |this, cx| {
                         while let Some(id) = clicks.next().await {
-                            if this
-                                .update_in(cx, |this, window, cx| {
-                                    // A notification must never reconnect or select a different
-                                    // Session when its original Session has been discarded.
-                                    if let Some(entry) = this.sessions.get(id) {
-                                        let project = entry.project_id().map(str::to_string);
-                                        if let Some(project) = project {
-                                            this.set_project_collapsed(&project, false, cx);
-                                        }
-                                        this.sidebar_visible = true;
-                                        this.activate(id, window, cx);
-                                    }
-                                })
-                                .is_err()
-                            {
+                            let Ok(target) = this.read_with(cx, |this, _| {
+                                let drawn = this.sessions.get(id).and_then(|s| s.shown_in());
+                                drawn.and_then(|window| this.handle_of(window)).unwrap_or_else(|| this.recent_window())
+                            }) else {
                                 break;
-                            }
+                            };
+                            let this = this.clone();
+                            let _ = cx.update(|cx| {
+                                target.update(cx, |_, window, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.enter(window, cx);
+                                        // A notification must never reconnect or select a different
+                                        // Session when its original Session has been discarded.
+                                        if let Some(entry) = this.sessions.get(id) {
+                                            let project = entry.project_id().map(str::to_string);
+                                            if let Some(project) = project {
+                                                this.set_project_collapsed(&project, false, cx);
+                                            }
+                                            this.w.sidebar_visible = true;
+                                            this.activate(id, window, cx);
+                                        }
+                                    });
+                                    window.activate_window();
+                                })
+                            });
                         }
                     })
                     .detach();

@@ -45,16 +45,16 @@ impl Workspace {
     /// Show a Host's Command History. Over another History it switches Host; over a form or a
     /// question it waits, so nothing typed there is lost.
     pub(super) fn open_history(&mut self, host_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let replacing = matches!(self.overlay, Some(Overlay::History(_)));
+        let replacing = matches!(self.w.overlay, Some(Overlay::History(_)));
         if (self.modal_open(cx) && !replacing) || self.prompt_open(cx) {
             return;
         }
         let Some(host) = self.library.host(host_id) else { return };
         let current = history::address_label(&host.address, host.port);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commands"));
-        let sub = cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, _, cx| {
+        let sub = cx.subscribe_entered(&filter, window, |this, _, event: &InputEvent, _, cx| {
             if let InputEvent::Change = event
-                && let Some(Overlay::History(panel)) = &mut this.overlay
+                && let Some(Overlay::History(panel)) = &mut this.w.overlay
             {
                 panel.refresh(cx);
                 panel.confirm_clear = None;
@@ -74,7 +74,7 @@ impl Workspace {
             confirm_clear: None,
         };
         panel.refresh(cx);
-        self.overlay = Some(Overlay::History(panel));
+        self.w.overlay = Some(Overlay::History(panel));
         cx.notify();
     }
 
@@ -97,7 +97,7 @@ impl Workspace {
             }
             return;
         }
-        if let Some(Overlay::History(panel)) = &mut self.overlay
+        if let Some(Overlay::History(panel)) = &mut self.w.overlay
             && panel.host_id == host_id
         {
             panel.entries.push(item);
@@ -127,12 +127,12 @@ impl Workspace {
             1 => "The commands kept for 1 host are deleted from this PC. This can't be undone.".to_string(),
             n => format!("The commands kept for {n} hosts are deleted from this PC. This can't be undone."),
         };
-        self.overlay = Some(Overlay::Confirm { title: "Delete all command history?".into(), body, action: ConfirmAction::DeleteAllHistory });
+        self.w.overlay = Some(Overlay::Confirm { title: "Delete all command history?".into(), body, action: ConfirmAction::DeleteAllHistory });
         cx.notify();
     }
 
     fn history_panel(&self) -> Option<&HistoryPanel> {
-        match &self.overlay {
+        match &self.w.overlay {
             Some(Overlay::History(panel)) => Some(panel),
             _ => None,
         }
@@ -166,15 +166,16 @@ impl Workspace {
     fn clear_history(&mut self, cx: &mut Context<Self>) {
         const ARMED: Duration = Duration::from_secs(5);
         let data_dir = self.data_dir.clone();
-        let Some(Overlay::History(panel)) = &mut self.overlay else { return };
+        let Some(Overlay::History(panel)) = &mut self.w.overlay else { return };
         let failed = match panel.confirm_clear {
             None => {
                 let armed = Instant::now();
                 panel.confirm_clear = Some(armed);
+                let here = self.w.id;
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(ARMED).await;
                     let _ = this.update(cx, |this, cx| {
-                        if let Some(Overlay::History(panel)) = &mut this.overlay
+                        if let Some(Some(Overlay::History(panel))) = this.state_of(here).map(|state| state.overlay.as_mut())
                             && panel.confirm_clear == Some(armed)
                         {
                             panel.confirm_clear = None;
@@ -295,7 +296,7 @@ impl Workspace {
                             // As wide as its longer label, so arming it doesn't move it.
                             button("history-clear", if confirming { "Click again to delete" } else { "Delete history" }, if confirming { ButtonKind::Danger } else { ButtonKind::Ghost }, p)
                                 .min_w(px(160.))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.clear_history(cx))),
+                                .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.clear_history(cx))),
                         )
                     })
                     .child(div().flex_1())
@@ -303,11 +304,11 @@ impl Workspace {
                     .when(total > 0, |el| {
                         el.child(
                             crate::ui::widgets::icon_text_button_enabled("history-copy-text", "copy", "Copy", ButtonKind::Secondary, has_shown, p)
-                                .when(has_shown, |el| el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_history_text(cx)))),
+                                .when(has_shown, |el| el.on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.copy_history_text(cx)))),
                         )
                         .child(
                             crate::ui::widgets::icon_text_button_enabled("history-copy-file", "file-text", "Copy as .txt", ButtonKind::Primary, has_shown, p)
-                                .when(has_shown, |el| el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.copy_history_file(cx)))),
+                                .when(has_shown, |el| el.on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.copy_history_file(cx)))),
                         )
                     }),
             )
@@ -350,7 +351,7 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(|s| s.bg(p.hover))
                             .tooltip(|window, cx| Tooltip::new("Click to copy the command").build(window, cx))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_history_command(index, cx)))
+                            .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.copy_history_command(index, cx)))
                             .child(
                                 div()
                                     .flex_shrink_0()

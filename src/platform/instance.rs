@@ -149,6 +149,11 @@ impl WindowBinding {
         Self::attach(HWND(hwnd as *mut _), dir)
     }
 
+    /// Whether this binding is on `window`.
+    pub fn is_on(&self, window: &gpui::Window) -> bool {
+        crate::platform::window_handle(window).is_some_and(|hwnd| hwnd as *mut core::ffi::c_void == self.hwnd.0)
+    }
+
     fn attach(hwnd: HWND, dir: &Path) -> anyhow::Result<Self> {
         let key = wide(&identity(dir));
         let message = restore_message();

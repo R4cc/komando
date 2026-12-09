@@ -11,7 +11,7 @@ pub(super) fn key_file_row(field: &Entity<InputState>, id: &'static str, p: AppP
             button((id, 0usize), "Browse…", ButtonKind::Secondary, p)
                 .h(px(32.))
                 .flex_shrink_0()
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.browse_key_file(window, cx))),
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.browse_key_file(window, cx))),
         )
         .into_any_element()
 }
@@ -64,7 +64,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_entered(cx, |this, window, cx| {
                 let Some(form) = this.shared_form() else { return };
                 *form.sign_in = SignIn::KeyFile;
                 *form.error = None;

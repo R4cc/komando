@@ -38,7 +38,7 @@ pub(super) struct MasterPasswordForm {
 
 impl Workspace {
     fn master_password_form(&mut self) -> Option<&mut MasterPasswordForm> {
-        match &mut self.overlay {
+        match &mut self.w.overlay {
             Some(Overlay::MasterPassword(form)) => Some(form),
             _ => None,
         }
@@ -54,7 +54,7 @@ impl Workspace {
         let (current, new, confirm) = (masked(window, cx), masked(window, cx), masked(window, cx));
         let mut subscriptions = Vec::new();
         for input in [&current, &new, &confirm] {
-            subscriptions.push(cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| match event {
+            subscriptions.push(cx.subscribe_entered(input, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit_master_password(window, cx),
                 // Typing again answers the complaint.
                 InputEvent::Change => {
@@ -68,7 +68,7 @@ impl Workspace {
             }));
         }
         current.update(cx, |input, cx| input.focus(window, cx));
-        self.overlay = Some(Overlay::MasterPassword(MasterPasswordForm {
+        self.w.overlay = Some(Overlay::MasterPassword(MasterPasswordForm {
             current,
             new,
             confirm,
@@ -107,7 +107,7 @@ impl Workspace {
         let task = cx.background_spawn(async move { Vault::change_master_password(&dir, &current, &new) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| this.finish_master_password(result, window, cx));
+            let _ = this.update_entered(cx, |this, window, cx| this.finish_master_password(result, window, cx));
         })
         .detach();
     }
@@ -170,7 +170,7 @@ impl Workspace {
             p,
         )
         .min_w(px(140.))
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit_master_password(window, cx)));
+        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.submit_master_password(window, cx)));
         super::highlights::form_dialog(
             "master-password-form",
             "Change master password",
@@ -207,14 +207,14 @@ impl Workspace {
             (
                 "Unlocked.",
                 button("vault-lock", "Lock now", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.lock_vault(cx)))
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.lock_vault(cx)))
                     .into_any_element(),
             )
         } else if self.vault_exists {
             (
                 "Locked.",
                 button("vault-unlock", "Unlock", ButtonKind::Primary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
                         this.show_unlock("Unlock to connect with your saved passwords and keys and see them here.", window, cx)
                     }))
                     .into_any_element(),
@@ -223,7 +223,7 @@ impl Workspace {
             (
                 "Not set up yet.",
                 button("vault-set-up", "Set up", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
                         this.show_unlock("Choose a master password to keep passwords and keys in the vault.", window, cx)
                     }))
                     .into_any_element(),
@@ -232,7 +232,7 @@ impl Workspace {
         // There to see before a vault exists, and usable once one does.
         let exists = self.vault_exists;
         let change_password = crate::ui::widgets::button_enabled("vault-change-password", "Change", ButtonKind::Secondary, exists, p)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
                 if this.vault_exists {
                     this.open_master_password_form(window, cx)
                 }
@@ -350,7 +350,7 @@ impl Workspace {
                     )
                     .when(!self.vault_revealed.is_empty(), |el| {
                         el.child(
-                            button("vault-hide-all", "Hide all", ButtonKind::Ghost, p).on_click(cx.listener(
+                            button("vault-hide-all", "Hide all", ButtonKind::Ghost, p).on_click(cx.listener_in(
                                 |this, _: &ClickEvent, _, cx| {
                                     this.vault_revealed.clear();
                                     cx.notify();
@@ -415,7 +415,7 @@ impl Workspace {
                 crate::ui::widgets::plural(rest.len(), "other")
             ),
         };
-        self.overlay = Some(Overlay::Confirm {
+        self.w.overlay = Some(Overlay::Confirm {
             title: format!("Delete “{}”?", credential.label),
             body,
             action: ConfirmAction::DeleteCredential(id),
@@ -494,18 +494,18 @@ fn credential_row(
             icon_button(SharedString::from(format!("vault-show-{id}")), if shown { "eye-off" } else { "eye" }, p)
                 .aria_label(if shown { format!("Hide {noun}: {label}") } else { format!("Show {noun}: {label}") })
                 .tooltip(move |window, cx| Tooltip::new(if shown { "Hide" } else { "Show" }).build(window, cx))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_revealed(&show_id, cx))),
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.toggle_revealed(&show_id, cx))),
         )
         .child(
             icon_button(SharedString::from(format!("vault-copy-{id}")), "copy", p)
                 .aria_label(format!("Copy {noun}: {label}"))
                 .tooltip(|window, cx| Tooltip::new("Copy").build(window, cx))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.copy_secret(&copy_id, cx))),
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.copy_secret(&copy_id, cx))),
         )
         .child(
             crate::ui::widgets::delete_button(SharedString::from(format!("vault-delete-{id}")), format!("Delete {noun}: {label}"), p)
                 .tooltip(|window, cx| Tooltip::new("Delete").build(window, cx))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.confirm_delete_credential(delete_id.clone(), cx))),
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.confirm_delete_credential(delete_id.clone(), cx))),
         );
     div()
         .flex()
@@ -649,14 +649,14 @@ mod tests {
             let web = ItemKey::Host { project: "p".into(), host: "web01".into() };
             let db = ItemKey::Host { project: "p".into(), host: "db01".into() };
             let open = |host: &str, shown| Pending::Open { project_id: "p".into(), host_id: host.into(), protocol: Protocol::Ssh, shown };
-            this.pending.push(open("web01", this.sessions.active()));
+            this.pending.push((this.w.id, open("web01", this.sessions.active())));
             assert!(this.item_state(&web).active);
             assert!(!this.item_state(&db).active);
             // The last one clicked.
-            this.pending.push(open("db01", this.sessions.active()));
+            this.pending.push((this.w.id, open("db01", this.sessions.active())));
             assert!(!this.item_state(&web).active && this.item_state(&db).active);
             // Something else was shown since it was clicked.
-            this.pending.push(open("web01", Some(999)));
+            this.pending.push((this.w.id, open("web01", Some(999))));
             assert!(!this.item_state(&web).active && !this.item_state(&db).active);
         });
     }
@@ -686,7 +686,7 @@ mod tests {
             this.open_master_password_form(window, cx);
             let changed = Vault::change_master_password(dir, "correct horse", "battery staple");
             this.finish_master_password(changed, window, cx);
-            assert!(this.overlay.is_none(), "the dialog closes");
+            assert!(this.w.overlay.is_none(), "the dialog closes");
             let id = this.vault.as_mut().unwrap().add(crate::vault::Credential {
                 label: "ops".into(),
                 secret: Secret::Password { password: "after".into() },

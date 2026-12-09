@@ -64,8 +64,14 @@ impl Workspace {
         let app_dark = self.app_dark(window);
         let term_dark = self.terminal_dark(app_dark);
         let backdrop = self.style_window(window, app_dark);
-        for handle in self.own_windows() {
-            let _ = handle.update(cx, |_, window, _| self.style_window(window, app_dark));
+        // Every other window too: it is drawn in the same theme.
+        let here = window.window_handle().window_id();
+        let others: Vec<gpui::AnyWindowHandle> = self.states().filter(|s| s.id != here).map(|s| s.handle).collect();
+        for handle in others {
+            let _ = handle.update(cx, |_, window, _| {
+                let dark = self.app_dark(window);
+                self.style_window(window, dark)
+            });
         }
         let t = if backdrop.is_some() { self.settings.background_blur_intensity as f32 / 100. } else { 0. };
         let backdrop = backdrop.unwrap_or(crate::theme::Backdrop::Mica);

@@ -125,7 +125,7 @@ impl Workspace {
         let address = self.form_input("host name or IP", jump.map_or("", |j| j.address.as_str()), window, cx);
         let port = self.form_input("22", &port, window, cx);
         let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Password"));
-        let sub = cx.subscribe_in(&password, window, |this, _, event: &InputEvent, window, cx| {
+        let sub = cx.subscribe_entered(&password, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.submit_form(window, cx);
             }
@@ -203,7 +203,7 @@ impl Workspace {
                                 .gap(px(0.))
                                 .aria_label(format!("{password_label} for jump host {}", i + 1))
                                 .tooltip(move |window, cx| Tooltip::new(password_label).build(window, cx))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                                     let mut focus = None;
                                     this.update_jump_row(key, |row| {
                                         row.password_open = !row.password_open;
@@ -219,7 +219,7 @@ impl Workspace {
                             icon_button((prefix, 101 + key * 4), "x", p)
                                 .aria_label(format!("Remove jump host {}", i + 1))
                                 .tooltip(|window, cx| Tooltip::new("Remove jump host").build(window, cx))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                                     if let Some(rows) = this.shared_form().map(|f| f.jumps) {
                                         rows.retain(|r| r.key != key);
                                     }
@@ -246,7 +246,7 @@ impl Workspace {
                             .child(div().flex_1().min_w_0().child(super::super::password_input(&row.password, p)))
                             .when(has_saved, |el| {
                                 el.child(
-                                    button((prefix, 102 + key * 4), "Forget saved password", ButtonKind::Ghost, p).on_click(cx.listener(
+                                    button((prefix, 102 + key * 4), "Forget saved password", ButtonKind::Ghost, p).on_click(cx.listener_in(
                                         move |this, _: &ClickEvent, window, cx| {
                                             let mut field = None;
                                             this.update_jump_row(key, |row| {
@@ -275,7 +275,7 @@ impl Workspace {
                 div().flex().child(
                     icon_text_button((prefix, 99usize), "plus", "Add jump host", ButtonKind::Ghost, p)
                         .px(px(10.))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_jump_row(window, cx))),
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.add_jump_row(window, cx))),
                 ),
             )
             .into_any_element()

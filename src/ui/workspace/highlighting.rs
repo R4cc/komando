@@ -202,7 +202,7 @@ impl Workspace {
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_entered(cx, |this, _, cx| {
                 let mut imported = vec![];
                 for path in &paths {
                     match std::fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|t| highlight::parse(&t)) {
@@ -241,7 +241,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = picked.await else { return };
             let result = highlight::export(&set).and_then(|json| Ok(std::fs::write(&path, json)?));
-            let _ = this.update(cx, |this, cx| match result {
+            let _ = this.update_entered(cx, |this, _, cx| match result {
                 Ok(()) => this.show_toast(format!("Exported {} to {}", set.name, path.display()), cx),
                 Err(err) => this.show_toast(format!("Couldn't export: {err:#}"), cx),
             });
@@ -265,7 +265,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = picked.await else { return };
             let result = std::fs::write(&path, text);
-            let _ = this.update(cx, |this, cx| match result {
+            let _ = this.update_entered(cx, |this, _, cx| match result {
                 Ok(()) => this.show_toast_for(
                     format!(
                         "Saved {project_name} with {} to {}. It has no saved passwords or keys, but its Startup Commands go as written; import it under Settings → Import.",

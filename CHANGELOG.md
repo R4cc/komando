@@ -15,6 +15,14 @@ All notable changes to Komando are listed here. The format follows
 - The command rail has an arrow at its top that scrolls to the start of the output, beside the
   one at its bottom. After a clear, it stops at the clear; what the clear hid comes back only
   with **Restore scrollback**.
+- **More than one window.** Open another with Ctrl+Shift+N (Cmd+N on macOS) or ☰ → **New
+  window**. Every window shows the whole sidebar and every open session's tabs, and shows the
+  sessions you pick there, with its own split view. Drag a tab or a host out of a window to move
+  its session to another window, or to a new one where you let go; **Move to new window** in a
+  tab's menu does the same. A session is shown in one window at a time: another window that has
+  it selected offers **Show here** and **Go to window**. Closing a window ends none of its
+  sessions. With **Restore tabs on start**, every window reopens where it was, showing what it
+  showed.
 - **Change master password** in Settings → Vault. It asks for the current master password
   and keeps every saved password and key. Other open Komando windows ask for the new password
   before they save to the vault again.
@@ -36,6 +44,8 @@ All notable changes to Komando are listed here. The format follows
 
 ### Removed
 
+- A remote desktop's separate window, with its **Back to Komando** button. A remote desktop
+  now moves to another Komando window like any other session.
 - The soft silver glow around the window's edge. A thin outline still marks the window.
 
 ## [0.10.8] - 2026-12-07

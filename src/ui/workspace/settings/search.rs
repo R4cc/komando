@@ -266,7 +266,7 @@ impl Workspace {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
-        let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
+        let sub = cx.subscribe_entered(&input, window, |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 let query = input.read(cx).value().to_string();
                 this.search_settings(query, cx);
@@ -401,7 +401,7 @@ impl Workspace {
                 .id("settings-search")
                 .flex_shrink_0()
                 // The arrow keys move through the results while typing.
-                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                .capture_key_down(cx.listener_in(|this, event: &KeyDownEvent, _, cx| {
                     let key = event.keystroke.key.as_str();
                     if matches!(key, "up" | "down") && this.settings_search.searching() && !event.keystroke.modifiers.modified() {
                         this.move_search_selection(key == "down", cx);
@@ -461,7 +461,7 @@ impl Workspace {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_muted)
                     .hover(|s| s.text_color(p.text))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_settings(section, window, cx)))
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.open_settings(section, window, cx)))
                     .child(icon_el(section.icon(), 14., p.text_faint))
                     .child(marked(section.label(), &words, mark))
                     .into_any_element(),
@@ -485,7 +485,7 @@ impl Workspace {
                         .cursor_pointer()
                         .when(selected, |el| el.bg(p.hover))
                         .hover(|s| s.bg(p.hover))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_search_result(index, window, cx)))
+                        .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.open_search_result(index, window, cx)))
                         .child(
                             div()
                                 .flex_1()

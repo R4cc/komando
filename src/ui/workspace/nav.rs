@@ -17,6 +17,7 @@ use gpui_component::popover::Popover;
 use super::sessions::EndRequest;
 use super::{ItemKey, SidebarRow, Workspace, serial_ports};
 use crate::ui::widgets::MenuTrigger;
+use super::windows::EnterWindow as _;
 
 actions!(
     sidebar,
@@ -98,9 +99,9 @@ impl Workspace {
         if self.modal_open(cx) {
             return false;
         }
-        let owns = self.nav.focus.is_focused(window);
+        let owns = self.w.nav.focus.is_focused(window);
         if owns {
-            self.nav.keyboard = true;
+            self.w.nav.keyboard = true;
         } else {
             cx.propagate();
         }
@@ -109,13 +110,13 @@ impl Workspace {
 
     /// Whether the keyboard cursor is on this row and should be drawn.
     pub(super) fn nav_focus_on(&self, target: &NavTarget) -> bool {
-        self.nav.focused && self.nav.keyboard && self.nav.cursor.as_ref() == Some(target)
+        self.w.nav.focused && self.w.nav.keyboard && self.w.nav.cursor.as_ref() == Some(target)
     }
 
     /// A click on a row: the cursor follows it, without showing until a key is used.
     pub(super) fn nav_clicked(&mut self, target: NavTarget) {
-        self.nav.cursor = Some(target);
-        self.nav.keyboard = false;
+        self.w.nav.cursor = Some(target);
+        self.w.nav.keyboard = false;
     }
 
     /// The Session a row stands for: an item's only one, or with several the one a click on
@@ -150,7 +151,7 @@ impl Workspace {
         };
         // Opened from the keyboard: Escape returns there. A chosen action keeps the focus it
         // gave (a terminal it showed, a dialog it opened).
-        let from_sidebar = self.nav.focus.is_focused(window);
+        let from_sidebar = self.w.nav.focus.is_focused(window);
         // Build the menu once this update is over. A builder reads the Workspace (the
         // "Notify when done" entry does, on Windows), and reading it while it is being updated,
         // as it is here, panics; inside a click from the window procedure that aborts Komando.
@@ -167,11 +168,11 @@ impl Workspace {
             return;
         }
         let menu_focus = menu.focus_handle(cx);
-        let dismissed = cx.subscribe_in(&menu, window, move |this, _, _: &DismissEvent, window, cx| {
-            this.nav.menu = None;
+        let dismissed = cx.subscribe_entered(&menu, window, move |this, _, _: &DismissEvent, window, cx| {
+            this.w.nav.menu = None;
             if menu_focus.is_focused(window) {
                 if from_sidebar {
-                    window.focus(&this.nav.focus, cx);
+                    window.focus(&this.w.nav.focus, cx);
                 } else {
                     this.focus_active(window, cx);
                 }
@@ -181,24 +182,24 @@ impl Workspace {
         menu.focus_handle(cx).focus(window, cx);
         // A ⋯ click needn't reach the row's click handler. Keep the cursor on the row
         // whose menu opened, without scrolling away from the pointer's position.
-        self.nav.cursor = Some(target.clone());
-        self.nav.menu = Some(RowMenu { target, menu, _dismissed: dismissed });
+        self.w.nav.cursor = Some(target.clone());
+        self.w.nav.menu = Some(RowMenu { target, menu, _dismissed: dismissed });
         cx.notify();
     }
 
     pub(super) fn close_row_menu(&mut self, cx: &mut Context<Self>) {
-        if self.nav.menu.take().is_some() {
+        if self.w.nav.menu.take().is_some() {
             cx.notify();
         }
     }
 
     pub(super) fn row_menu_open(&self, target: &NavTarget) -> bool {
-        self.nav.menu.as_ref().is_some_and(|m| m.target == *target)
+        self.w.nav.menu.as_ref().is_some_and(|m| m.target == *target)
     }
 
     /// The row's menu hung from `trigger` (a ⋯ button), open while `open_row_menu` says so.
     pub(super) fn menu_popover(&self, id: SharedString, target: NavTarget, trigger: MenuTrigger, cx: &mut Context<Self>) -> AnyElement {
-        let menu = self.nav.menu.as_ref().filter(|m| m.target == target).map(|m| m.menu.clone());
+        let menu = self.w.nav.menu.as_ref().filter(|m| m.target == target).map(|m| m.menu.clone());
         let ws = cx.entity().downgrade();
         Popover::new(id)
             .appearance(false)
@@ -299,32 +300,32 @@ impl Workspace {
     /// Ctrl+Shift+H: the keyboard into the sidebar (showing it if hidden), or back to the
     /// Session when it is already there.
     pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal_open(cx) || self.unlock.is_some() {
+        if self.modal_open(cx) || self.w.unlock.is_some() {
             return;
         }
-        if self.nav.focus.is_focused(window) {
+        if self.w.nav.focus.is_focused(window) {
             self.leave_sidebar(window, cx);
             return;
         }
-        if matches!(self.page, super::Page::Settings(_)) {
-            self.page = super::Page::Sessions;
+        if matches!(self.w.page, super::Page::Settings(_)) {
+            self.w.page = super::Page::Sessions;
         }
-        if !self.sidebar_visible {
-            self.sidebar_visible = true;
-            self.sidebar_peek = false;
-            self.sidebar_peek_timer = None;
+        if !self.w.sidebar_visible {
+            self.w.sidebar_visible = true;
+            self.w.sidebar_peek = false;
+            self.w.sidebar_peek_timer = None;
         }
         let targets = self.nav_targets(&self.sidebar_rows());
-        if !self.nav.cursor.as_ref().is_some_and(|c| targets.iter().any(|(t, _)| t == c)) {
-            self.nav.cursor = self.nav_home(&targets);
+        if !self.w.nav.cursor.as_ref().is_some_and(|c| targets.iter().any(|(t, _)| t == c)) {
+            self.w.nav.cursor = self.nav_home(&targets);
         }
         // Back on the row of the Session in use, which may have changed since.
         if let Some(home) = self.nav_home(&targets).filter(|_| self.sessions.active().is_some()) {
-            self.nav.cursor = Some(home);
+            self.w.nav.cursor = Some(home);
         }
-        self.nav.reveal = true;
-        self.nav.keyboard = true;
-        window.focus(&self.nav.focus, cx);
+        self.w.nav.reveal = true;
+        self.w.nav.keyboard = true;
+        window.focus(&self.w.nav.focus, cx);
         cx.notify();
     }
 
@@ -337,15 +338,15 @@ impl Workspace {
     /// (its Host deleted, its Session closed).
     fn nav_cursor(&mut self) -> Option<(NavTarget, Vec<(NavTarget, usize)>)> {
         let targets = self.nav_targets(&self.sidebar_rows());
-        if !self.nav.cursor.as_ref().is_some_and(|c| targets.iter().any(|(t, _)| t == c)) {
-            self.nav.cursor = self.nav_home(&targets);
+        if !self.w.nav.cursor.as_ref().is_some_and(|c| targets.iter().any(|(t, _)| t == c)) {
+            self.w.nav.cursor = self.nav_home(&targets);
         }
-        Some((self.nav.cursor.clone()?, targets))
+        Some((self.w.nav.cursor.clone()?, targets))
     }
 
     fn nav_move_to(&mut self, target: NavTarget, cx: &mut Context<Self>) {
-        self.nav.cursor = Some(target);
-        self.nav.reveal = true;
+        self.w.nav.cursor = Some(target);
+        self.w.nav.reveal = true;
         cx.notify();
     }
 
@@ -411,7 +412,7 @@ impl Workspace {
     /// F2 (and Shift+F2): edit the Host, Project or Serial Port the row stands for.
     pub(super) fn nav_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.nav_edit_inner(window, cx);
-        self.nav.after_dialog.set(self.modal_open(cx));
+        self.w.nav.after_dialog.set(self.modal_open(cx));
     }
 
     fn nav_edit_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,7 +433,7 @@ impl Workspace {
     /// `host` (Shift+Delete): always ask to delete the Host.
     pub(super) fn nav_delete(&mut self, host: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.nav_delete_inner(host, window, cx);
-        self.nav.after_dialog.set(self.modal_open(cx));
+        self.w.nav.after_dialog.set(self.modal_open(cx));
     }
 
     fn nav_delete_inner(&mut self, host: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -441,7 +442,7 @@ impl Workspace {
             self.end_session(id, EndRequest::Close, window, cx);
             // Stay in the sidebar, which closing would have left.
             if !self.modal_open(cx) {
-                window.focus(&self.nav.focus, cx);
+                window.focus(&self.w.nav.focus, cx);
             }
             return;
         }
@@ -456,7 +457,7 @@ impl Workspace {
     pub(super) fn nav_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((cursor, _)) = self.nav_cursor() else { return };
         // The keyboard cursor may be off screen after scrolling with the pointer.
-        self.nav.reveal = true;
+        self.w.nav.reveal = true;
         self.open_row_menu(cursor, window, cx);
     }
 
@@ -467,11 +468,11 @@ impl Workspace {
 
     /// The list row to scroll into view for the cursor, once per move.
     pub(super) fn take_nav_reveal(&mut self) -> Option<usize> {
-        if !std::mem::take(&mut self.nav.reveal) {
+        if !std::mem::take(&mut self.w.nav.reveal) {
             return None;
         }
-        let cursor = self.nav.cursor.clone()?;
-        self.nav_targets(&self.sidebar_rows).into_iter().find(|(t, _)| *t == cursor).map(|(_, ix)| ix)
+        let cursor = self.w.nav.cursor.clone()?;
+        self.nav_targets(&self.w.sidebar_rows).into_iter().find(|(t, _)| *t == cursor).map(|(_, ix)| ix)
     }
 }
 
@@ -500,35 +501,35 @@ mod tests {
                         project: project.id.clone(), host: hosts[60].id.clone(),
                     });
                     this.library = Library { shells: Some(vec![]), projects: vec![project], hosts };
-                    this.sidebar_rows = this.sidebar_rows();
-                    this.sidebar_list = ListState::new(this.sidebar_rows.len(), ListAlignment::Top, px(0.));
-                    this.sidebar_list.reset_with_uniform_height(this.sidebar_rows.len(), px(36.));
+                    this.w.sidebar_rows = this.sidebar_rows();
+                    this.w.sidebar_list = ListState::new(this.w.sidebar_rows.len(), ListAlignment::Top, px(0.));
+                    this.w.sidebar_list.reset_with_uniform_height(this.w.sidebar_rows.len(), px(36.));
                     let top = ListOffset { item_ix: 60, offset_in_item: px(10.) };
 
                     // The pointer has scrolled past an old keyboard cursor, or the keyboard
                     // hasn't been used at all. Neither should move the list when ⋯ opens.
                     for cursor in [Some(first), None] {
-                        this.nav.cursor = cursor;
-                        this.nav.reveal = false;
-                        this.sidebar_list.scroll_to(top);
+                        this.w.nav.cursor = cursor;
+                        this.w.nav.reveal = false;
+                        this.w.sidebar_list.scroll_to(top);
                         let menu = PopupMenu::build(window, cx, |menu, _, _| menu);
                         this.show_row_menu(target.clone(), menu, false, window, cx);
                         let _ = this.render_sidebar(crate::theme::AppPalette::dark(), window, cx);
-                        assert_eq!(this.sidebar_list.logical_scroll_top(), top, "opening ⋯ must keep the sidebar in place");
-                        assert_eq!(this.nav.cursor.as_ref(), Some(&target));
+                        assert_eq!(this.w.sidebar_list.logical_scroll_top(), top, "opening ⋯ must keep the sidebar in place");
+                        assert_eq!(this.w.nav.cursor.as_ref(), Some(&target));
                         this.close_row_menu(cx);
                     }
 
                     // Rows changing (a Session opened or closed, a Host removed) keep the list
                     // on the same row rather than jumping to the top.
-                    this.sidebar_list.scroll_to(top);
+                    this.w.sidebar_list.scroll_to(top);
                     this.library.projects[0].hosts.pop();
                     let _ = this.render_sidebar(crate::theme::AppPalette::dark(), window, cx);
-                    assert_eq!(this.sidebar_list.logical_scroll_top(), top, "a change below must keep the sidebar in place");
+                    assert_eq!(this.w.sidebar_list.logical_scroll_top(), top, "a change below must keep the sidebar in place");
                     this.library.projects[0].hosts.remove(10);
                     let _ = this.render_sidebar(crate::theme::AppPalette::dark(), window, cx);
                     assert_eq!(
-                        this.sidebar_list.logical_scroll_top(),
+                        this.w.sidebar_list.logical_scroll_top(),
                         ListOffset { item_ix: 59, ..top },
                         "a change above must keep the same row at the top"
                     );
@@ -538,7 +539,7 @@ mod tests {
                         project: this.library.projects[0].id.clone(),
                         host: this.library.hosts[60].id.clone(),
                     });
-                    this.nav.cursor = Some(target);
+                    this.w.nav.cursor = Some(target);
                     this.nav_menu(window, cx);
                     assert_eq!(this.take_nav_reveal(), Some(61), "host-60 moved up a row");
                     assert_eq!(this.take_nav_reveal(), None);

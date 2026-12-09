@@ -60,7 +60,8 @@ Key, passwords) and once it drops; the File Browser fills the pane while it is c
 - The sidebar row shows how many Sessions a Host has when it has several and all are quiet, and
   the state that needs a look otherwise (connecting, failed, output out of sight). Its keyboard
   navigation has no Session rows to step into.
-- Split View and a Remote Desktop's own window are dragged from tabs, as they were from rows.
+- Split View and a Remote Desktop's own window are dragged from tabs, as they were from rows. (ADR 0031 later made
+  every Session movable to another Window this way.)
 - The File Browser beside the terminal is gone, and with it its width setting. Ctrl+Shift+E
   switches between a Host's terminal and its files. "Terminal here" in a file's or folder's
   menu takes the Host's terminal to that folder: `cd` at its prompt, or typed after sign-in when it connects.

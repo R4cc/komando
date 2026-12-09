@@ -7,14 +7,13 @@
 use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType, actions};
 
 use crate::ui::terminal_view::{self, Copy, Find, Paste};
-use crate::ui::workspace::{CloseSession, NewSession, OpenSettings, ShowAbout};
+use crate::ui::workspace::{CloseSession, NewSession, NewWindow, OpenSettings, ShowAbout};
 
 actions!(komando_mac, [Quit, Hide, HideOthers, ShowAll, Minimize, Zoom]);
 
 pub fn install(cx: &mut App) {
-    // Closing Komando's window ends it, as on Windows and Linux. Its desktop windows close
-    // with it (`Workspace::close_own_windows`), so this is the last window. Without it the
-    // app would stay in the Dock with sessions still connected and no window to show them.
+    // Closing Komando's last window ends it, as on Windows and Linux. Without it the app
+    // would stay in the Dock with sessions still connected and no window to show them.
     cx.set_quit_mode(gpui::QuitMode::LastWindowClosed);
 
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -40,6 +39,7 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-t", NewSession, None),
+        KeyBinding::new("cmd-n", NewWindow, None),
         KeyBinding::new("cmd-w", CloseSession, None),
         KeyBinding::new("cmd-c", Copy, t),
         KeyBinding::new("cmd-v", Paste, t),
@@ -61,6 +61,7 @@ pub fn install(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Quit Komando", Quit),
         ]),
+        Menu::new("File").items([MenuItem::action("New Window", NewWindow)]),
         Menu::new("Session").items([
             MenuItem::action("New Session", NewSession),
             MenuItem::action("Close Session", CloseSession),

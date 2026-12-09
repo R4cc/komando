@@ -287,6 +287,8 @@ pub struct FileBrowser {
     /// Subfolders being listed ahead, until the user goes elsewhere.
     prefetch: Option<Prefetch>,
     _subscriptions: Vec<Subscription>,
+    /// What is bound to the window it is shown in (see `bind`).
+    _window_subscriptions: Vec<Subscription>,
 }
 
 /// Listing the subfolders of the folder shown ahead of the user opening them.
@@ -324,27 +326,8 @@ impl FileBrowser {
         cx: &mut Context<Self>,
     ) -> Self {
         let path_input = cx.new(|cx| InputState::new(window, cx).placeholder("Go to folder…"));
-        let subscriptions = vec![
-            cx.observe(&favorites, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&path_input, window, |this, input, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    let text = input.read(cx).value().trim().to_string();
-                    this.editing_path = false;
-                    if !text.is_empty() {
-                        let path = this.expand(&text);
-                        this.navigate(path, cx);
-                    }
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }
-                InputEvent::Blur => {
-                    this.editing_path = false;
-                    cx.notify();
-                }
-                _ => {}
-            }),
-        ];
-        Self {
+        let subscriptions = vec![cx.observe(&favorites, |_, _, cx| cx.notify())];
+        let mut this = Self {
             host_id,
             host_label,
             target,
@@ -393,7 +376,33 @@ impl FileBrowser {
             listings: Default::default(),
             prefetch: None,
             _subscriptions: subscriptions,
-        }
+            _window_subscriptions: vec![],
+        };
+        this.bind(window, cx);
+        this
+    }
+
+    /// Show the browser in `window` from now on: when it is created, and when its Session
+    /// moves to another Komando window.
+    pub fn bind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = cx.subscribe_in(&self.path_input, window, |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let text = input.read(cx).value().trim().to_string();
+                this.editing_path = false;
+                if !text.is_empty() {
+                    let path = this.expand(&text);
+                    this.navigate(path, cx);
+                }
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                this.editing_path = false;
+                cx.notify();
+            }
+            _ => {}
+        });
+        self._window_subscriptions = vec![path];
     }
 
     // ---- connection ---------------------------------------------------------------
@@ -1787,7 +1796,7 @@ impl FileBrowser {
         &mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>,
         build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu,
     ) {
-        self.popup = Popup::open(position, |this: &mut Self| &mut this.popup, window, cx, build);
+        self.popup = Popup::open(position, |this: &mut Self, _| &mut this.popup, window, cx, build);
     }
 
     /// The menu of the selected rows (or of the folder, with none), from the keyboard: beside

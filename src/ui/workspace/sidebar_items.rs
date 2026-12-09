@@ -6,7 +6,7 @@ impl Workspace {
     /// The Host last clicked whose Session waits for the Vault, while what was shown then
     /// still is: its row stands selected, as it would once open, instead of the shown one's.
     fn waiting_to_open(&self) -> Option<ItemKey> {
-        match self.pending.iter().rev().find(|job| matches!(job, Pending::Open { .. }))? {
+        match self.pending_here().rev().find(|job| matches!(job, Pending::Open { .. }))? {
             Pending::Open { project_id, host_id, shown, .. } if *shown == self.sessions.active() => {
                 Some(ItemKey::Host { project: project_id.clone(), host: host_id.clone() })
             }
@@ -70,13 +70,15 @@ impl Workspace {
         let sessions_live = main.is_some_and(|s| s.is_live());
         let open_session = self.sessions.item_session(&key).and_then(|id| sessions.iter().find(|s| s.id() == id));
         let open_live = open_session.is_some_and(|s| s.is_live());
+        let open_id = open_session.map(|s| s.id());
         // A dropped Session reconnects in place: "Reconnect", as its tab's menu and the
         // title bar say.
         let open_dropped = open_session.is_some_and(|s| !s.is_live());
-        let visible = self.page == Page::Sessions && open_session.is_some_and(|s| {
-            !s.own_window() && (Some(s.id()) == self.sessions.active() || self.sessions.shown_split().is_some_and(|split| split.contains(s.id())))
+        let visible = self.w.page == Page::Sessions && open_session.is_some_and(|s| {
+            self.sessions.shown_elsewhere(s.id()).is_none()
+                && (Some(s.id()) == self.sessions.active() || self.sessions.shown_split().is_some_and(|split| split.contains(s.id())))
         });
-        let sidebar_focus = self.nav.focus.clone();
+        let sidebar_focus = self.w.nav.focus.clone();
         let ws = cx.entity().downgrade();
         let menu_item_src = item.clone();
         let menu_key = key.clone();
@@ -90,7 +92,7 @@ impl Workspace {
         let serial = self.serial_menu_items(&key, cx);
         move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let item = menu_item_src.clone();
-            let (open, another) = (item.clone(), item.clone());
+            let (open, another, elsewhere) = (item.clone(), item.clone(), item.clone());
             // Hint the sidebar's row actions, rather than global New/Close, which act on
             // the active Session and may belong to a different Host. Keep click handlers
             // bound to this menu's item regardless of the keyboard cursor's position.
@@ -115,6 +117,13 @@ impl Workspace {
             if linked {
                 menu = menu.item(menu_item("Close split view", Some("columns-2"), &ws, |this, window, cx| this.close_split(window, cx)));
             }
+            // Its Session moves to a new window; without one, it opens in one.
+            menu = menu.item(menu_item("Open in new window", Some("square-arrow-out-up-right"), &ws, move |this, window, cx| {
+                match open_id {
+                    Some(id) => this.move_to_new_window(id, None, window, cx),
+                    None => this.open_item_in_new_window(elsewhere.clone(), window, cx),
+                }
+            }));
             // A dropped Session still needs Connect, even with its retained output visible.
             if !open_live || !visible {
                 let label = if open_live {
@@ -290,12 +299,12 @@ impl Workspace {
             .when(active, |el| el.bg(p.active).text_color(p.active_text))
             .when(!active, |el| el.hover(|s| s.bg(p.hover)))
             .when(beside && !active, |el| el.bg(p.hover))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                 this.nav_clicked(NavTarget::Item(click_key.clone()));
                 this.activate_item(item_for_click.clone(), event.modifiers().control, window, cx)
             }))
             .when_some(middle_close, |el, close| {
-                el.on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                el.on_aux_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                     if event.is_middle_click() {
                         cx.stop_propagation();
                         this.close_row(&close, window, cx);
@@ -388,7 +397,7 @@ impl Workspace {
                                     close_button(button_id, 20., p)
                                         .aria_label(tip.clone())
                                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                        .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                                             cx.stop_propagation();
                                             this.close_row(&close, window, cx);
                                         })),
@@ -456,8 +465,8 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         let session = self.sessions.get(id);
         let dropped = session.is_some_and(|s| !s.is_live());
-        let desktop = session.and_then(desktop_protocol);
-        let own_window = session.is_some_and(|s| s.own_window());
+        // Drawn in another window, it moves here; otherwise it goes on to a new one.
+        let elsewhere = self.sessions.shown_elsewhere(id).is_some();
         // A terminal's Host's files, in their own tab.
         let files = session.and_then(|s| match (s.kind(), s.item()) {
             (SessionKind::Ssh { host_id }, ItemKey::Host { project, .. }) if self.library.host(host_id).is_some_and(|h| h.offers(Protocol::Sftp)) => {
@@ -496,15 +505,13 @@ impl Workspace {
             if telnet_break {
                 menu = menu.separator().item(menu_item("Send break", Some("zap"), &ws, move |this, _, cx| this.send_break(id, cx)));
             }
-            if desktop.is_some() {
-                menu = menu.separator().item(if own_window {
-                    menu_item("Show its window", None, &ws, move |this, window, cx| this.activate(id, window, cx))
-                } else {
-                    menu_item("Open in its own window", None, &ws, move |this, window, cx| {
-                        this.detach_desktop(id, None, window, cx)
-                    })
-                });
+            menu = menu.separator();
+            if elsewhere {
+                menu = menu.item(menu_item("Show here", None, &ws, move |this, window, cx| this.show_here(id, window, cx)));
             }
+            menu = menu.item(menu_item("Move to new window", Some("square-arrow-out-up-right"), &ws, move |this, window, cx| {
+                this.move_to_new_window(id, None, window, cx)
+            }));
             notifications::completion_menu(menu, &ws, &[id], cx)
         }
     }

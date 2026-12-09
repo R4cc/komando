@@ -13,6 +13,7 @@ use crate::session::forward::{ForwardState, ForwardStatus};
 use crate::theme::AppPalette;
 use crate::ui::popup::Popup;
 use crate::ui::widgets::{icon_el, plural};
+use super::windows::EnterWindow as _;
 
 /// How the Session's forwards are doing, in a few words: for the button's tooltip and name.
 fn summary(forwards: &[ForwardStatus]) -> String {
@@ -75,7 +76,7 @@ impl Workspace {
             return None;
         }
         let id = entry.id();
-        let open = self.forwards_menu.is_open() && self.forwards_menu_session == Some(id);
+        let open = self.w.forwards_menu.is_open() && self.w.forwards_menu_session == Some(id);
         let trouble = forwards
             .iter()
             .any(|f| matches!(f.state, ForwardState::Failed(_) | ForwardState::Open { problem: Some(_), .. }));
@@ -113,7 +114,7 @@ impl Workspace {
                 // Its hitbox hides the title bar's drag area: see `strip_action`.
                 .occlude()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| this.toggle_forwards_menu(id, event, window, cx)))
+                .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| this.toggle_forwards_menu(id, event, window, cx)))
                 .child(icon_el(if trouble { "triangle-alert" } else { "arrow-right-left" }, 13., color))
                 .child(forwards.len().to_string())
                 .into_any_element(),
@@ -122,9 +123,9 @@ impl Workspace {
 
     /// Open the forwards menu of Session `id` below the button, or close it.
     fn toggle_forwards_menu(&mut self, id: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.forwards_menu.is_open() {
-            self.forwards_menu = Popup::default();
-            self.forwards_menu_session = None;
+        if self.w.forwards_menu.is_open() {
+            self.w.forwards_menu = Popup::default();
+            self.w.forwards_menu_session = None;
             cx.notify();
             return;
         }
@@ -150,7 +151,7 @@ impl Workspace {
         // starts, fails or takes a connection while the menu is open shows it at once.
         let live = view.downgrade();
         let rows: Vec<(usize, PortForward)> = forwards.iter().map(|f| (f.index, f.forward.clone())).collect();
-        self.forwards_menu = Popup::open(position, |this: &mut Workspace| &mut this.forwards_menu, window, cx, move |mut menu, _, _| {
+        self.w.forwards_menu = Popup::open(position, Self::forwards_menu_of, window, cx, move |mut menu, _, _| {
             menu = menu.min_w(px(300.)).max_w(px(400.)).label(if rows.len() == 1 { "Port forward" } else { "Port forwards" });
             for (index, forward) in &rows {
                 let index = *index;
@@ -218,7 +219,7 @@ impl Workspace {
             }
             menu
         });
-        self.forwards_menu_session = Some(id);
+        self.w.forwards_menu_session = Some(id);
         cx.notify();
     }
 
@@ -227,8 +228,8 @@ impl Workspace {
     /// every frame, so no path that changes either can leave it behind. The keyboard goes
     /// back to the Session when the menu had it.
     pub(super) fn close_stale_forwards_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.forwards_menu.is_open() {
-            self.forwards_menu_session = None;
+        if !self.w.forwards_menu.is_open() {
+            self.w.forwards_menu_session = None;
             return;
         }
         let shown = self.active_entry().map(|entry| entry.id());
@@ -236,13 +237,13 @@ impl Workspace {
             let entry = this.active_entry()?;
             Some(!entry.ui.view.terminal()?.read(cx).forwards.is_empty())
         };
-        let current = shown.is_some() && shown == self.forwards_menu_session && has_forwards(self) == Some(true);
+        let current = shown.is_some() && shown == self.w.forwards_menu_session && has_forwards(self) == Some(true);
         if !current {
-            let had_focus = self.forwards_menu.contains_focus(window, cx);
-            self.forwards_menu = Popup::default();
-            self.forwards_menu_session = None;
+            let had_focus = self.w.forwards_menu.contains_focus(window, cx);
+            self.w.forwards_menu = Popup::default();
+            self.w.forwards_menu_session = None;
             if had_focus {
-                cx.defer_in(window, |this, window, cx| this.focus_active(window, cx));
+                cx.defer_entered(window, |this, window, cx| this.focus_active(window, cx));
             }
             cx.notify();
         }

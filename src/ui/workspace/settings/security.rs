@@ -27,7 +27,7 @@ impl Workspace {
                     "Trusted SSH host keys",
                     "To trust a certificate authority's host certificates, add an @cert-authority line here or in ~/.ssh/known_hosts.",
                     button("open-known-hosts", "Show file", ButtonKind::Secondary, p)
-                        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.reveal_path(&known_hosts)))
+                        .on_click(cx.listener_in(move |_, _: &ClickEvent, _, cx| cx.reveal_path(&known_hosts)))
                         .into_any_element(),
                 ),
                 setting_row(
@@ -39,13 +39,13 @@ impl Workspace {
                         n => format!("{n} servers."),
                     },
                     crate::ui::widgets::button_enabled("rdp-forget-certificates", "Forget all", ButtonKind::Secondary, trusted_rdp > 0, p)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                             if trusted_rdp > 0 && !this.prompt_open(cx) {
                                 let body = match trusted_rdp {
                                     1 => "Komando asks again before connecting to the 1 server whose certificate you trusted.".to_string(),
                                     n => format!("Komando asks again before connecting to the {n} servers whose certificates you trusted."),
                                 };
-                                this.overlay = Some(Overlay::Confirm {
+                                this.w.overlay = Some(Overlay::Confirm {
                                     title: "Forget trusted RDP certificates?".into(),
                                     body,
                                     action: ConfirmAction::ForgetCertificates,

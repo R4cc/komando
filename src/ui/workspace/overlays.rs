@@ -32,11 +32,11 @@ impl Workspace {
             return;
         }
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search hosts, shells and serial ports…"));
-        let sub = cx.subscribe_in(&query, window, |this, query, event: &InputEvent, window, cx| match event {
+        let sub = cx.subscribe_entered(&query, window, |this, query, event: &InputEvent, window, cx| match event {
             // A new query starts again at its best match.
             InputEvent::Change => {
                 let found = this.picker_results(&query.read(cx).value());
-                if let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut this.overlay {
+                if let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut this.w.overlay {
                     *results = found;
                     *selected = 0;
                     scroll.scroll_to_item(0);
@@ -45,7 +45,7 @@ impl Workspace {
             }
             // Ctrl+Enter: another Session on it, like Ctrl+click in the sidebar.
             InputEvent::PressEnter { secondary, .. } => {
-                let item = match &this.overlay {
+                let item = match &this.w.overlay {
                     Some(Overlay::Picker { results, selected, .. }) if !results.is_empty() => {
                         Some(results[(*selected).min(results.len() - 1)].item.clone())
                     }
@@ -60,14 +60,14 @@ impl Workspace {
         self._subscriptions.push(sub);
         query.update(cx, |q, cx| q.focus(window, cx));
         let results = self.picker_results("");
-        self.overlay = Some(Overlay::Picker { query, results, selected: 0, scroll: ScrollHandle::new() });
+        self.w.overlay = Some(Overlay::Picker { query, results, selected: 0, scroll: ScrollHandle::new() });
         cx.notify();
     }
 
     /// Move quick connect's selection one result down (or up), wrapping at the ends, and
     /// scroll it into view.
     fn step_picker(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut self.overlay else { return };
+        let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut self.w.overlay else { return };
         let count = results.len();
         if count == 0 {
             return;
@@ -143,20 +143,20 @@ impl Workspace {
     /// Open what quick connect found, and show where it is in the sidebar: its Project
     /// unfolds and its row scrolls into view.
     pub(super) fn pick(&mut self, item: SidebarItem, another: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = None;
+        self.w.overlay = None;
         let key = item.key();
         if let ItemKey::Host { project, .. } | ItemKey::Shell { project: Some(project), .. } = &key {
             self.set_project_collapsed(project, false, cx);
         }
         self.activate_item(item, another, window, cx);
-        self.nav.cursor = Some(NavTarget::Item(key));
-        self.nav.reveal = true;
+        self.w.nav.cursor = Some(NavTarget::Item(key));
+        self.w.nav.reveal = true;
     }
 
     /// The search box of a form's icon picker.
     pub(super) fn new_icon_query(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search icons"));
-        let sub = cx.subscribe_in(&query, window, |_, _, event: &InputEvent, _, cx| {
+        let sub = cx.subscribe_entered(&query, window, |_, _, event: &InputEvent, _, cx| {
             if let InputEvent::Change = event {
                 cx.notify();
             }
@@ -176,7 +176,7 @@ impl Workspace {
             body.push_str(&format!(" It is in {projects} projects and leaves all of them."));
         }
         body.push_str(" Its open sessions are closed. A saved key or password stays in the vault.");
-        self.overlay = Some(Overlay::Confirm {
+        self.w.overlay = Some(Overlay::Confirm {
             title: format!("Delete {}?", host.name),
             body,
             action: ConfirmAction::DeleteHost(host_id),
@@ -200,12 +200,12 @@ impl Workspace {
             1 => "Its 1 host is deleted too. Open sessions in this project are closed.".to_string(),
             n => format!("Its {n} hosts are deleted too. Open sessions in this project are closed."),
         };
-        self.overlay = Some(Overlay::Confirm { title: format!("Delete {}?", project.name), body, action: ConfirmAction::DeleteProject(project_id) });
+        self.w.overlay = Some(Overlay::Confirm { title: format!("Delete {}?", project.name), body, action: ConfirmAction::DeleteProject(project_id) });
         cx.notify();
     }
 
     fn run_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::Confirm { action, .. }) = self.overlay.take() else { return };
+        let Some(Overlay::Confirm { action, .. }) = self.w.overlay.take() else { return };
         let mut library = self.library.clone();
         match &action {
             ConfirmAction::DeleteHost(id) => library.remove_host(id),
@@ -308,13 +308,19 @@ impl Workspace {
         let removed = self.sessions.remove_where(matches);
         for entry in &removed.entries {
             self.cancel_completion_notification(entry.id());
-            if let Some(handle) = entry.ui.window {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
-            }
             entry.ui.view.close(cx);
         }
         // The other half of a split one of them was in has its minimap back.
         self.sync_split_views(cx);
+        // Another window that showed one shows its next one: the keyboard goes to it there,
+        // unless a window draws it already.
+        for (window, _) in removed.elsewhere {
+            self.defer_in_window(window, cx, |this, window, cx| {
+                if this.sessions.active().is_some_and(|id| this.sessions.shown_elsewhere(id).is_none()) {
+                    this.focus_active(window, cx);
+                }
+            });
+        }
         removed.show
     }
 
@@ -331,7 +337,7 @@ impl Workspace {
     /// close button still close it.
     fn backdrop_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(
-            self.overlay,
+            self.w.overlay,
             Some(
                 Overlay::HostForm(_)
                     | Overlay::ProjectForm(_)
@@ -351,14 +357,14 @@ impl Workspace {
     /// Escape, Cancel or the close button. A host or project form with changes asks first, and
     /// closes when asked again (Escape twice).
     pub(super) fn cancel_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.overlay.as_ref().and_then(Overlay::unsaved_form).is_some_and(|form| form.changed(cx));
+        let changed = self.w.overlay.as_ref().and_then(Overlay::unsaved_form).is_some_and(|form| form.changed(cx));
         if let Some(asking) = self.asking_discard()
             && changed
             && !*asking
         {
             *asking = true;
             // Off the form's fields, so typing doesn't change what the question is about.
-            window.focus(&self.focus, cx);
+            window.focus(&self.w.focus, cx);
             cx.notify();
             return;
         }
@@ -370,7 +376,7 @@ impl Workspace {
         if let Some(asking) = self.asking_discard() {
             *asking = false;
         }
-        let name = self.overlay.as_ref().and_then(Overlay::unsaved_form).map(|form| form.name_field());
+        let name = self.w.overlay.as_ref().and_then(Overlay::unsaved_form).map(|form| form.name_field());
         if let Some(name) = name {
             name.update(cx, |field, cx| field.focus(window, cx));
         }
@@ -379,21 +385,21 @@ impl Workspace {
 
     /// Whether the open host or project form asks "Discard your changes?".
     pub(super) fn asking_discard(&mut self) -> Option<&mut bool> {
-        Some(&mut self.overlay.as_mut()?.unsaved_form_mut()?.unsaved_mut().asking_discard)
+        Some(&mut self.w.overlay.as_mut()?.unsaved_form_mut()?.unsaved_mut().asking_discard)
     }
 
     pub(super) fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.overlay, Some(Overlay::ShellForm)) {
+        if matches!(self.w.overlay, Some(Overlay::ShellForm)) {
             self.clear_shell_editor(window, cx);
         }
-        if matches!(self.overlay, Some(Overlay::Tour(_))) && self.tour_closed(cx) {
+        if matches!(self.w.overlay, Some(Overlay::Tour(_))) && self.tour_closed(cx) {
             // The first tour is followed by the usage statistics question.
             self.ask_usage_consent(window, cx);
             return;
         }
-        let closed = self.overlay.take();
-        if matches!(self.page, Page::Settings(_)) {
-            window.focus(&self.focus, cx);
+        let closed = self.w.overlay.take();
+        if matches!(self.w.page, Page::Settings(_)) {
+            window.focus(&self.w.focus, cx);
         } else {
             self.focus_active(window, cx);
         }
@@ -420,7 +426,7 @@ impl Workspace {
     /// with it.
     pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let wide = f32::from(window_size.width) >= WIDE_FORM_MIN_WINDOW;
-        let overlay = self.overlay.as_ref()?;
+        let overlay = self.w.overlay.as_ref()?;
         let asking_discard = overlay.unsaved_form().is_some_and(|form| form.unsaved().asking_discard);
         let body = match overlay {
             Overlay::Picker { query, results, selected, scroll } => {
@@ -486,7 +492,7 @@ impl Workspace {
                                     .rounded(p.corner(10.))
                                     .border_1()
                                     .border_color(if i == selected { p.brand.opacity(0.5) } else { p.border })
-                                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                    .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                                         this.pick(item.clone(), event.modifiers().control, window, cx)
                                     }))
                                     .child(badge(icon, color, 28.))
@@ -544,7 +550,7 @@ impl Workspace {
                             .items_center()
                             .gap(px(12.))
                             .rounded(p.corner(8.))
-                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
                                 this.pick(item.clone(), event.modifiers().control, window, cx)
                             }))
                             .child(badge(icon, color, 26.))
@@ -565,8 +571,8 @@ impl Workspace {
                 let show_list = !hosts.is_empty() || results.is_empty();
                 div()
                     .key_context(PICKER_CONTEXT)
-                    .on_action(cx.listener(|this, _: &PickerUp, _, cx| this.step_picker(false, cx)))
-                    .on_action(cx.listener(|this, _: &PickerDown, _, cx| this.step_picker(true, cx)))
+                    .on_action(cx.listener_in(|this, _: &PickerUp, _, cx| this.step_picker(false, cx)))
+                    .on_action(cx.listener_in(|this, _: &PickerDown, _, cx| this.step_picker(true, cx)))
                     .w(px(width))
                     .max_w_full()
                     .max_h_full()
@@ -644,7 +650,7 @@ impl Workspace {
                         let ws = cx.entity().downgrade();
                         el.child(crate::ui::widgets::labeled_checkbox("confirm-dont-ask", "Don't ask again", ticked, p, move |_, _, cx| {
                             let _ = ws.update(cx, |this, cx| {
-                                if let Some(Overlay::Confirm { action: ConfirmAction::CloseRow { dont_ask, .. }, .. }) = &mut this.overlay {
+                                if let Some(Overlay::Confirm { action: ConfirmAction::CloseRow { dont_ask, .. }, .. }) = &mut this.w.overlay {
                                     *dont_ask = !*dont_ask;
                                 }
                                 cx.notify();
@@ -654,7 +660,7 @@ impl Workspace {
                     .into_any_element(),
                 vec![
                     button("confirm-cancel", "Cancel", ButtonKind::Ghost, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
                         .into_any_element(),
                     button("confirm-ok", match action {
                         ConfirmAction::Disconnect(_) => "Disconnect",
@@ -669,7 +675,7 @@ impl Workspace {
                     } else {
                         ButtonKind::Danger
                     }, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.run_confirm(window, cx)))
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.run_confirm(window, cx)))
                         .into_any_element(),
                 ],
             ),
@@ -694,7 +700,7 @@ impl Workspace {
                 .bg(alpha(0x000000, if p.dark { 0.5 } else { 0.2 }))
                 // Close on a press outside the card (not a form's). Not on click: selecting text in a field by
                 // dragging past the card's edge ends outside it, and that must not close it.
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| this.backdrop_pressed(window, cx)))
+                .on_mouse_down(MouseButton::Left, cx.listener_in(|this, _: &gpui::MouseDownEvent, window, cx| this.backdrop_pressed(window, cx)))
                 .child(
                     div()
                         .id("overlay-card")
@@ -715,7 +721,7 @@ impl Workspace {
                                 .absolute()
                                 .top(px(12.))
                                 .right(px(12.))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_overlay(window, cx))),
+                                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.cancel_overlay(window, cx))),
                         ),
                 )
                 .when(asking_discard, |el| el.child(discard_question(p, cx)))

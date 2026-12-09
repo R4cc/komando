@@ -15,10 +15,10 @@ pub struct Popup {
 
 impl Popup {
     /// Open a menu at `position` (window coordinates). `field` finds this `Popup` in the view,
-    /// so the menu can clear itself when it is dismissed.
+    /// for the window it is open in, so the menu can clear itself when it is dismissed.
     pub fn open<V: 'static>(
         position: Point<Pixels>,
-        field: fn(&mut V) -> &mut Popup,
+        field: for<'a> fn(&'a mut V, &Window) -> &'a mut Popup,
         window: &mut Window,
         cx: &mut Context<V>,
         build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu,
@@ -34,7 +34,7 @@ impl Popup {
             {
                 window.focus(previous, cx);
             }
-            *field(this) = Popup::default();
+            *field(this, window) = Popup::default();
             cx.notify();
         });
         Popup { menu: Some((menu, position)), _subscription: Some(subscription) }

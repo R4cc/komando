@@ -115,16 +115,16 @@ impl Workspace {
         let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("New master password"));
         let confirm = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Repeat master password"));
         for input in [&password, &confirm] {
-            let sub = cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
+            let sub = cx.subscribe_entered(input, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.tour_create_vault(window, cx);
                 }
             });
             self._subscriptions.push(sub);
         }
-        self.unlock = None;
-        self.overlay = Some(Overlay::Tour(Tour { step: 0, password, confirm, error: None }));
-        window.focus(&self.focus, cx);
+        self.w.unlock = None;
+        self.w.overlay = Some(Overlay::Tour(Tour { step: 0, password, confirm, error: None }));
+        window.focus(&self.w.focus, cx);
         cx.notify();
     }
 
@@ -141,14 +141,14 @@ impl Workspace {
 
     /// Ask whether to share usage statistics, with the switch off.
     pub(super) fn ask_usage_consent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay = Some(Overlay::UsageConsent(UsageConsent { share: false, then: TourThen::Nothing }));
-        window.focus(&self.focus, cx);
+        self.w.overlay = Some(Overlay::UsageConsent(UsageConsent { share: false, then: TourThen::Nothing }));
+        window.focus(&self.w.focus, cx);
         cx.notify();
     }
 
     /// "Finish setup": keep the choice, and send today's ping if it is on.
     fn finish_usage_consent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Overlay::UsageConsent(consent)) = &self.overlay else { return };
+        let Some(Overlay::UsageConsent(consent)) = &self.w.overlay else { return };
         self.settings.usage_ping = consent.share;
         self.save_settings(cx);
         self.send_usage_ping(cx);
@@ -161,7 +161,7 @@ impl Workspace {
     }
 
     fn tour_mut(&mut self) -> Option<&mut Tour> {
-        match self.overlay.as_mut() {
+        match self.w.overlay.as_mut() {
             Some(Overlay::Tour(tour)) => Some(tour),
             _ => None,
         }
@@ -176,7 +176,7 @@ impl Workspace {
             let password = tour.password.clone();
             password.update(cx, |input, cx| input.focus(window, cx));
         } else {
-            window.focus(&self.focus, cx);
+            window.focus(&self.w.focus, cx);
         }
         cx.notify();
     }
@@ -185,7 +185,7 @@ impl Workspace {
     fn tour_finish(&mut self, then: TourThen, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay(window, cx);
         // After the first tour the usage question comes first, and this once it is answered.
-        if let Some(Overlay::UsageConsent(consent)) = self.overlay.as_mut() {
+        if let Some(Overlay::UsageConsent(consent)) = self.w.overlay.as_mut() {
             consent.then = then;
             return;
         }
@@ -230,7 +230,7 @@ impl Workspace {
                 self.vault_exists = true;
                 self.last_activity = SystemTime::now();
                 self.sync_remembered_unlock_with_notice(cx);
-                window.focus(&self.focus, cx);
+                window.focus(&self.w.focus, cx);
             }
             Err(err) => {
                 if let Some(tour) = self.tour_mut() {
@@ -289,7 +289,7 @@ impl Workspace {
                 .py(px(9.))
                 .rounded_full()
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.tour_go(i, window, cx)))
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.tour_go(i, window, cx)))
                 .child(
                     div()
                         .h(px(6.))
@@ -304,24 +304,24 @@ impl Workspace {
         let back = (tour.step > 0).then(|| {
             let to = tour.step - 1;
             button("tour-back", "Back", ButtonKind::Ghost, p)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.tour_go(to, window, cx)))
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.tour_go(to, window, cx)))
         });
         let next_step = tour.step + 1;
         let primary = if creating {
             button("tour-create-vault", "Create vault", ButtonKind::Primary, p)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.tour_create_vault(window, cx)))
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.tour_create_vault(window, cx)))
         } else if last {
             button("tour-done", "Start using Komando", ButtonKind::Primary, p)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::Nothing, window, cx)))
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::Nothing, window, cx)))
         } else {
             icon_text_button("tour-next", "arrow-right", "Next", ButtonKind::Primary, p)
                 .flex_row_reverse()
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.tour_go(next_step, window, cx)))
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.tour_go(next_step, window, cx)))
         };
         // Creating a vault is optional: Komando asks for one when something first needs it.
         let later = creating.then(|| {
             button("tour-vault-later", "Not now", ButtonKind::Ghost, p)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.tour_go(next_step, window, cx)))
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.tour_go(next_step, window, cx)))
         });
         let footer = div()
             .flex()
@@ -337,7 +337,7 @@ impl Workspace {
                 div().flex_1().min_w_0().flex().child(
                     button("tour-skip", if last { "Close" } else { "Skip tour" }, ButtonKind::Ghost, p)
                         .ml(px(-6.))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::Nothing, window, cx))),
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::Nothing, window, cx))),
                 ),
             )
             .child(dots)
@@ -364,8 +364,8 @@ impl Workspace {
 
     pub(super) fn render_usage_consent(&self, consent: &UsageConsent, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let share = consent.share;
-        let toggle = switch("usage-consent-share".into(), USAGE_PING_LABEL, share, p).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            if let Some(Overlay::UsageConsent(consent)) = this.overlay.as_mut() {
+        let toggle = switch("usage-consent-share".into(), USAGE_PING_LABEL, share, p).on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
+            if let Some(Overlay::UsageConsent(consent)) = this.w.overlay.as_mut() {
                 consent.share = !share;
                 cx.notify();
             }
@@ -427,7 +427,7 @@ impl Workspace {
             .child(div().flex_shrink_0().child(toggle));
         let footer = div().flex().justify_end().px(px(24.)).py(px(14.)).child(
             button("usage-consent-finish", "Finish setup", ButtonKind::Secondary, p)
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.finish_usage_consent(window, cx))),
+                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.finish_usage_consent(window, cx))),
         );
         div()
             .id("usage-consent")
@@ -644,7 +644,7 @@ impl Workspace {
                     .gap(px(12.))
                     .child(
                         icon_text_button("tour-open-import", "import", "Import hosts now", ButtonKind::Primary, p).on_click(
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                            cx.listener_in(|this, _: &ClickEvent, window, cx| {
                                 this.tour_finish(TourThen::Settings(SettingsSection::Import), window, cx)
                             }),
                         ),
@@ -814,12 +814,12 @@ impl Workspace {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        icon_text_button("tour-add-host", "plus", "Add your first host", ButtonKind::Secondary, p).on_click(cx.listener(
+                        icon_text_button("tour-add-host", "plus", "Add your first host", ButtonKind::Secondary, p).on_click(cx.listener_in(
                             |this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::AddConnection, window, cx),
                         )),
                     )
                     .child(
-                        icon_text_button("tour-import", "import", "Import hosts", ButtonKind::Secondary, p).on_click(cx.listener(
+                        icon_text_button("tour-import", "import", "Import hosts", ButtonKind::Secondary, p).on_click(cx.listener_in(
                             |this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::Settings(SettingsSection::Import), window, cx),
                         )),
                     ),
@@ -1089,19 +1089,19 @@ mod usage_consent_tests {
         on_a_fresh_install(|this, dir, window, cx| {
             this.start_tour(window, cx);
             this.tour_finish(TourThen::Settings(SettingsSection::Import), window, cx);
-            let Some(Overlay::UsageConsent(consent)) = &this.overlay else { panic!("no usage question") };
+            let Some(Overlay::UsageConsent(consent)) = &this.w.overlay else { panic!("no usage question") };
             assert!(!consent.share, "the switch starts off");
             assert!(this.settings.onboarded && !this.settings.usage_ping);
-            assert!(!matches!(this.page, Page::Settings(_)), "what the tour asked for waits for the answer");
+            assert!(!matches!(this.w.page, Page::Settings(_)), "what the tour asked for waits for the answer");
 
-            if let Some(Overlay::UsageConsent(consent)) = this.overlay.as_mut() {
+            if let Some(Overlay::UsageConsent(consent)) = this.w.overlay.as_mut() {
                 consent.share = true;
             }
             this.finish_usage_consent(window, cx);
-            assert!(this.overlay.is_none());
+            assert!(this.w.overlay.is_none());
             assert!(this.settings.usage_ping);
             assert!(Settings::load(dir).0.usage_ping, "the choice is saved");
-            assert!(matches!(this.page, Page::Settings(SettingsSection::Import)));
+            assert!(matches!(this.w.page, Page::Settings(SettingsSection::Import)));
         });
     }
 
@@ -1111,13 +1111,13 @@ mod usage_consent_tests {
             this.start_tour(window, cx);
             // Skip tour, Escape or ✕.
             this.cancel_overlay(window, cx);
-            assert!(matches!(this.overlay, Some(Overlay::UsageConsent(_))));
-            if let Some(Overlay::UsageConsent(consent)) = this.overlay.as_mut() {
+            assert!(matches!(this.w.overlay, Some(Overlay::UsageConsent(_))));
+            if let Some(Overlay::UsageConsent(consent)) = this.w.overlay.as_mut() {
                 consent.share = true;
             }
             // A switch flipped but not confirmed with "Finish setup" counts for nothing.
             this.cancel_overlay(window, cx);
-            assert!(this.overlay.is_none());
+            assert!(this.w.overlay.is_none());
             assert!(!this.settings.usage_ping);
             assert!(!Settings::load(dir).0.usage_ping);
         });
@@ -1129,7 +1129,7 @@ mod usage_consent_tests {
             this.settings.onboarded = true;
             this.start_tour(window, cx);
             this.cancel_overlay(window, cx);
-            assert!(this.overlay.is_none());
+            assert!(this.w.overlay.is_none());
         });
     }
 }

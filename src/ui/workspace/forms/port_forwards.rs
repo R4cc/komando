@@ -149,7 +149,7 @@ impl Workspace {
                     "Open the project's forwards too",
                     &hint,
                     switch("hf-project-forwards".into(), "Open the project's forwards too", form.use_project_forwards, p)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| {
                             if let Some(form) = this.host_form() {
                                 form.use_project_forwards = !form.use_project_forwards;
                                 form.error = None;
@@ -321,7 +321,7 @@ impl Workspace {
                 .aria_label(format!("{network_label}: port forward {n}"))
                 .aria_toggled(if open { gpui::Toggled::True } else { gpui::Toggled::False })
                 .tooltip(move |window, cx| Tooltip::new(network_tip).build(window, cx))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                     this.update_forward_row(key, |row| row.open_to_network = !row.open_to_network);
                     cx.notify();
                 }));
@@ -346,7 +346,7 @@ impl Workspace {
                             icon_button((prefix, 202 + key * 4), "x", p)
                                 .aria_label(format!("Remove port forward {n}"))
                                 .tooltip(|window, cx| Tooltip::new("Remove port forward").build(window, cx))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                                     if let Some(rows) = this.shared_form().map(|f| f.forwards) {
                                         rows.retain(|r| r.key != key);
                                     }
@@ -376,7 +376,7 @@ impl Workspace {
         });
         let add = icon_text_button((prefix, 99usize), "plus", "Add port forward", ButtonKind::Ghost, p)
             .px(px(10.))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_forward_row(window, cx)));
+            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.add_forward_row(window, cx)));
         let card = div().rounded(p.corner(12.)).border_1().border_color(p.border).bg(p.surface).flex().flex_col();
         let card = if any {
             card.child(header).children(rows).child(div().px(px(8.)).py(px(6.)).border_t_1().border_color(p.border).flex().child(add))

@@ -353,7 +353,11 @@ pub struct TerminalView {
     /// The search bar, while open (Ctrl+Shift+F), and what it last searched for.
     search: Option<search::SearchBar>,
     last_search: crate::search::Query,
+    /// The window it is shown in (see `bind`), where its session's events are handled.
+    window: Option<gpui::AnyWindowHandle>,
     _subscriptions: Vec<Subscription>,
+    /// What is bound to that window: the keyboard's and the window's activation.
+    _window_subscriptions: Vec<Subscription>,
 }
 
 /// How long the width must stay the same before the rows are compacted, so dragging a window
@@ -562,29 +566,10 @@ impl TerminalView {
             proxy.set_palette(&appearance.term);
         }
         let term = new_term(initial, scrollback, proxy.clone());
-        Self::listen(rx, window, cx);
+        Self::listen(rx, cx);
         let focus = cx.focus_handle();
-        let subscriptions = vec![
-            cx.on_focus_in(&focus, window, |this, window, cx| {
-                this.reset_cursor();
-                this.report_focus(window.is_window_active());
-                cx.notify();
-            }),
-            cx.on_focus_out(&focus, window, |this, _, _, cx| {
-                this.reset_cursor();
-                this.report_focus(false);
-                cx.notify();
-            }),
-            cx.observe_window_activation(window, |this, window, cx| {
-                this.proxy.set_window_active(window.is_window_active());
-                let focused = window.is_window_active() && this.focus.is_focused(window);
-                this.reset_cursor();
-                this.report_focus(focused);
-                cx.notify();
-            }),
-        ];
         let title = title.into();
-        Self {
+        let mut this = Self {
             base_title: title.clone(),
             title,
             status: Status::Connecting,
@@ -654,15 +639,66 @@ impl TerminalView {
             scrollback,
             search: None,
             last_search: Default::default(),
-            _subscriptions: subscriptions,
-        }
+            window: None,
+            _subscriptions: vec![],
+            _window_subscriptions: vec![],
+        };
+        this.bind(window, cx);
+        this
     }
 
-    fn listen(mut rx: mpsc::UnboundedReceiver<SessionEvent>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
+    /// Show the terminal in `window` from now on: when it is created, and when its Session
+    /// moves to another Komando window. What follows the keyboard and the window's
+    /// activation is moved there, and the session's events are handled in it.
+    pub fn bind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window = Some(window.window_handle());
+        self.proxy.set_window_active(window.is_window_active());
+        let focus = self.focus.clone();
+        self._window_subscriptions = vec![
+            cx.on_focus_in(&focus, window, |this, window, cx| {
+                this.reset_cursor();
+                this.report_focus(window.is_window_active());
+                cx.notify();
+            }),
+            cx.on_focus_out(&focus, window, |this, _, _, cx| {
+                this.reset_cursor();
+                this.report_focus(false);
+                cx.notify();
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.proxy.set_window_active(window.is_window_active());
+                let focused = window.is_window_active() && this.focus.is_focused(window);
+                this.reset_cursor();
+                this.report_focus(focused);
+                cx.notify();
+            }),
+        ];
+        cx.notify();
+    }
+
+    /// Handle the session's events for as long as the terminal exists: in the window it is
+    /// bound to, or another one should that have closed, so no window closing ends the
+    /// Session with it.
+    fn listen(mut rx: mpsc::UnboundedReceiver<SessionEvent>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
-                let alive = this.update_in(cx, |this, window, cx| this.on_session_event(event, window, cx));
-                if alive.is_err() {
+                let alive = cx.update(|cx| {
+                    let Some(view) = this.upgrade() else { return false };
+                    let mut event = Some(event);
+                    let bound = view.read(cx).window;
+                    for handle in bound.into_iter().chain(cx.windows()) {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            if let Some(event) = event.take() {
+                                view.update(cx, |this, cx| this.on_session_event(event, window, cx));
+                            }
+                        });
+                        if event.is_none() {
+                            break;
+                        }
+                    }
+                    true
+                });
+                if !alive {
                     break;
                 }
             }

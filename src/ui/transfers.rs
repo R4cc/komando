@@ -1134,7 +1134,7 @@ impl Transfers {
             move |this, event: &ClickEvent, window, cx| {
                 let (view, local, remote_path, host, error) =
                     (view.clone(), local.clone(), remote_path.clone(), host.clone(), error.clone());
-                this.popup = Popup::open(event.position(), |this: &mut Self| &mut this.popup, window, cx, move |mut menu, _, _| {
+                this.popup = Popup::open(event.position(), |this: &mut Self, _| &mut this.popup, window, cx, move |mut menu, _, _| {
                     if let Some(local) = local {
                         let text = local.display().to_string();
                         menu = menu.item(popup::item("Copy path", None, &view, move |this, _, cx| {

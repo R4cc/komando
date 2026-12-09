@@ -55,8 +55,8 @@ pub enum DesktopViewEvent {
     EditHost,
     /// The desktop goes through the Host's SSH Session, which isn't connected: open it.
     OpenSsh,
-    /// Move this Session between the main window and a window of its own.
-    ToggleWindow,
+    /// Move this Session to a new Komando window.
+    MoveToNewWindow,
     /// Its toolbar changed `options`: keep them for the Host. A new quality takes a reconnect.
     Options { reconnect: bool },
 }
@@ -106,7 +106,6 @@ pub struct DesktopView {
     pub options: ViewerOptions,
     /// What Auto quality picked for the last connection, for the toolbar.
     pub picked: Option<Quality>,
-    pub detached: bool,
     focus: FocusHandle,
     connection: Option<Connection>,
     _events: Option<Task<()>>,
@@ -132,8 +131,8 @@ pub struct DesktopView {
     modifiers: Modifiers,
     /// Mouse buttons pressed on the picture and not yet let go.
     pressed: HashSet<MouseButton>,
-    /// The window the pane is shown in: Komando's own, or one of its own after it was dragged
-    /// out. Its prompts and pictures belong to that window (see `bind`).
+    /// The Komando window the pane is shown in. Its prompts and pictures belong to that
+    /// window (see `bind`).
     window: Option<AnyWindowHandle>,
     /// A question that came while the pane was between windows, asked once it has one.
     pending_prompt: Option<DesktopPrompt>,
@@ -206,7 +205,6 @@ impl DesktopView {
             waiting_for_vault: false,
             options: ViewerOptions::default(),
             picked: None,
-            detached: false,
             focus,
             connection: None,
             _events: None,
@@ -249,9 +247,9 @@ impl DesktopView {
         this
     }
 
-    /// Show the pane in `window` from now on: when it is created, and when it moves into a
-    /// window of its own or back. Call `leave` on the window it was in first, while that one
-    /// is still open.
+    /// Show the pane in `window` from now on: when it is created, and when its Session moves
+    /// to another Komando window. Call `leave` on the window it was in too, while that one is
+    /// still open.
     pub fn bind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = Some(window.window_handle());
         // Keys held when the keyboard leaves would stay down on the remote side.
@@ -306,8 +304,8 @@ impl DesktopView {
     /// The size to ask a server for: the pane in device pixels, and the display's scale in
     /// percent. Before the pane was laid out, the window less the sidebar.
     pub fn desired_size(&self, window: &Window) -> (u32, u32, u32) {
-        // The scale of the window the pane was last laid out in: a desktop in its own window
-        // on another monitor may differ from the window asking (Reconnect from Komando's).
+        // The scale of the window the pane was last laid out in: one on another monitor may
+        // differ from the window asking (Reconnect from another Komando window).
         let scale = self.pane.get().map_or_else(|| window.scale_factor(), |(_, scale)| scale);
         let logical = match self.pane.get() {
             Some((bounds, _)) => bounds.size,
@@ -730,8 +728,7 @@ impl DesktopView {
     // Input
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Escape answers the open question with its Cancel button, in Komando's window and in
-        // the desktop's own window alike (which has no Workspace to do it).
+        // Escape answers the open question with its Cancel button.
         if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && self.prompt.is_some() {
             self.cancel_prompt(window, cx);
             cx.stop_propagation();

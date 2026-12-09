@@ -91,7 +91,7 @@ impl Workspace {
             .child(div().flex_1().children(input))
             .child(
                 button(id, "Reset", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                         this.set_font_weight(kind, kind.default(), window, cx);
                     })),
             )
@@ -364,7 +364,7 @@ impl Workspace {
                         .child(
                             crate::ui::widgets::button_enabled("delete-all-history", "Delete all", ButtonKind::Secondary, history_hosts > 0, p)
                                 .when(history_hosts > 0, |el| {
-                                    el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm_delete_all_history(cx)))
+                                    el.on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.confirm_delete_all_history(cx)))
                                 }),
                         )
                         .into_any_element(),
@@ -400,7 +400,7 @@ impl Workspace {
                     .cursor_pointer()
                     .when(i == selected, |el| el.bg(p.hover))
                     .hover(|s| s.bg(p.hover))
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener_in(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.pick_font(pick.clone(), window, cx);
                     }))
@@ -432,7 +432,7 @@ impl Workspace {
         div()
             .relative()
             .w(px(260.))
-            .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener_in(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 let Some(i) = this.font_suggest.filter(|_| count > 0) else { return };
                 match event.keystroke.key.as_str() {
                     "down" => this.font_suggest = Some((i + 1).min(count - 1)),
