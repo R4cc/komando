@@ -26,6 +26,10 @@ All notable changes to Komando are listed here. The format follows
   Keyboard focus shows on white and red buttons in dark mode. Progress bars show an empty track,
   and a folder you drag files over gets an outline.
 
+### Removed
+
+- The soft silver glow around the window's edge. A thin outline still marks the window.
+
 ## [0.10.8] - 2026-12-07
 
 ### Added
