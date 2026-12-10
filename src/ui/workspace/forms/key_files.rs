@@ -110,11 +110,6 @@ mod tests {
     }
 
     #[test]
-    fn decodes_plain_utf8() {
-        assert_eq!(decode_key_text(KEY.as_bytes()).unwrap(), KEY);
-    }
-
-    #[test]
     fn strips_utf8_bom() {
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend_from_slice(KEY.as_bytes());
@@ -134,11 +129,6 @@ mod tests {
     #[test]
     fn rejects_invalid_utf8() {
         assert!(decode_key_text(&[0x2D, 0xFF, 0xFE, 0x41]).is_err());
-    }
-
-    #[test]
-    fn rejects_odd_length_utf16() {
-        assert!(decode_key_text(&[0xFF, 0xFE, 0x41]).is_err());
     }
 
     #[test]

@@ -58,9 +58,10 @@ pub fn find_config() -> Option<PathBuf> {
     with_sessions.or_else(|| files.into_iter().next())
 }
 
-/// Read `MobaXterm.ini` or an exported `.mxtsessions` file.
+/// Read `MobaXterm.ini` or an exported `.mxtsessions` file (capped at 16 MiB).
 pub fn read(path: &Path) -> Result<Found> {
-    let bytes = std::fs::read(path).with_context(|| format!("Couldn't read {}", path.display()))?;
+    let bytes = crate::text::read_bounded(path, 16 * 1024 * 1024)
+        .with_context(|| format!("Couldn't read {}", path.display()))?;
     parse(&decode(&bytes))
 }
 
@@ -229,9 +230,9 @@ fn ssh_host(name: &str, session: &Session) -> Option<FoundHost> {
     let port = port(session.field(2).as_deref()).unwrap_or(22);
     let user = session.field(3).and_then(user);
     let mut left_out = vec![];
-    // Typed as is: a line break or escape inside it would run more than the review shows.
+    // Typed as is: a line break, escape or BiDi control inside it could disguise what runs.
     let command = session.field(7).filter(|command| {
-        let plain = !command.chars().any(char::is_control);
+        let plain = !command.chars().any(crate::text::is_bidi_or_control);
         if !plain {
             left_out.push(LeftOut::new("Command", "has control characters"));
         }

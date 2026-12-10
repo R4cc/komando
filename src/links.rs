@@ -10,12 +10,17 @@ use std::ops::Range;
 /// The schemes a link may start with, lower case.
 const SCHEMES: [&str; 3] = ["https://", "http://", "ftp://"];
 
-/// Whether `url` is an address Komando opens: one of `SCHEMES` followed by something.
+/// Whether `url` is an address Komando opens: one of `SCHEMES` followed by a valid URL body
+/// with no whitespace, control characters, or shell/URI delimiters.
 pub fn is_openable(url: &str) -> bool {
     let url = url.trim();
-    SCHEMES.iter().any(|scheme| {
-        url.len() > scheme.len() && url.as_bytes()[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
-    })
+    let Some(rest) = SCHEMES.iter().find_map(|scheme| {
+        (url.len() > scheme.len() && url.as_bytes()[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes()))
+            .then(|| &url[scheme.len()..])
+    }) else {
+        return false;
+    };
+    !rest.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '`' | '{' | '}' | '|' | '\\' | '^'))
 }
 
 /// The link in `line` covering byte `at`, if any: its byte range in `line`.
@@ -177,6 +182,9 @@ mod tests {
         assert!(!is_openable("javascript:alert(1)"));
         assert!(!is_openable("komando:command-mark"));
         assert!(!is_openable("http://"));
+        assert!(!is_openable("https://example.com/a b"));
+        assert!(!is_openable("https://example.com/\x1b]0;title"));
+        assert!(!is_openable("https://example.com/\" --flag"));
     }
 
     /// Found by fuzzing (`fuzz::targets::fuzz_links_in_output`): closing brackets after an

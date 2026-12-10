@@ -18,7 +18,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
-pub use self::row::Row;
+pub use self::row::{Cells, Row};
 use self::storage::Storage;
 
 /// Komando patch: where a grid's new rows come from.
@@ -41,9 +41,13 @@ pub trait RowSource<T>: Send + Sync + std::fmt::Debug {
     }
 }
 
-pub trait GridCell: Sized {
+pub trait GridCell: Sized + 'static {
     /// Check if the cell contains any content.
     fn is_empty(&self) -> bool;
+
+    /// Komando patch: the cell `Default` makes, which a row's cells it doesn't store are (see
+    /// `Row::trim`).
+    fn blank() -> &'static Self;
 
     /// Perform an opinionated cell reset based on a template cell.
     fn reset(&mut self, template: &Self);
@@ -162,6 +166,11 @@ pub struct Grid<T> {
     /// back. Together with the history they never hold more than `max_scroll_limit` rows.
     #[cfg_attr(feature = "serde", serde(skip))]
     hidden: VecDeque<Row<T>>,
+
+    /// Komando patch: how many of the newest history rows scrolled in since `trim_history` last
+    /// went through them (it may count more rows than the history has).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    untrimmed: usize,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -171,6 +180,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             max_scroll_limit,
             display_offset: 0,
             hidden: VecDeque::new(),
+            untrimmed: 0,
             saved_cursor: Cursor::default(),
             cursor: Cursor::default(),
             lines,
@@ -214,6 +224,40 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    /// Komando patch: count rows that scrolled from the screen into the history, for
+    /// `trim_history`. Trimming them right away made the parser several times slower: a
+    /// trimmed row needs an allocation of its own, and allocating and freeing one per line cost
+    /// more than parsing the line.
+    #[inline(always)]
+    fn note_new_history(&mut self, count: usize) {
+        self.untrimmed = self.untrimmed.saturating_add(count);
+    }
+
+    /// Komando patch: trim up to `max_rows` of the rows that scrolled into the history since the
+    /// last call (see `Row::trim`), so the history stores each line only up to its blank end.
+    /// Returns how many such rows are left. For when output pauses: it costs about as much as
+    /// parsing the lines did.
+    pub fn trim_history(&mut self, max_rows: usize) -> usize {
+        let pending = min(self.untrimmed, self.history_size());
+        let count = min(pending, max_rows);
+        // The oldest of them first, so the ones left are still the newest rows.
+        for line in (pending - count + 1..=pending).rev() {
+            self.raw[Line(-(line as i32))].trim();
+        }
+        self.untrimmed = pending - count;
+        self.untrimmed
+    }
+
+    /// Komando patch: the most rows the history holds.
+    pub fn history_limit(&self) -> usize {
+        self.max_scroll_limit
+    }
+
+    /// Komando patch: how many rows `trim_history` has yet to go through.
+    pub fn untrimmed_history(&self) -> usize {
+        min(self.untrimmed, self.history_size())
+    }
+
     /// Komando patch: drop the oldest hidden rows the Scrollback no longer has room for.
     #[inline]
     fn trim_hidden(&mut self) {
@@ -237,6 +281,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.raw[Line(-1)][last].flags_mut().remove(Flags::WRAPLINE);
         self.hidden.extend(self.raw.take_history());
         self.display_offset = 0;
+        self.untrimmed = 0;
         self.report_rows_left();
     }
 
@@ -253,6 +298,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.trim_hidden();
         let rows = std::mem::take(&mut self.hidden);
         self.raw.put_history_above(rows.into_iter());
+        // Komando patch: whatever the hidden rows missed of trimming, `trim_history` makes up.
+        self.untrimmed = self.history_size();
         self.report_rows_left();
     }
 
@@ -337,6 +384,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         let grew = self.increase_scroll_limit(1);
         self.raw.rotate_up_one();
+        self.note_new_history(1);
         let bottom = Line(self.lines as i32 - 1);
         let default_disc = T::default().discriminant();
         let default_bg = self.cursor.template.discriminant() == default_disc;
@@ -378,6 +426,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         let grew = self.increase_scroll_limit(1);
         self.raw.rotate_up_one();
+        self.note_new_history(1);
         let default_disc = T::default().discriminant();
         let default_bg = self.cursor.template.discriminant() == default_disc;
         if grew {
@@ -427,6 +476,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
             let grew = self.increase_scroll_limit(1);
             self.raw.rotate_up_one();
+            self.note_new_history(1);
             let bottom = Line(self.lines as i32 - 1);
             if grew {
                 let default_disc = T::default().discriminant();
@@ -488,6 +538,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             for i in (region.end.0..screen_lines).rev().map(Line::from) {
                 self.raw.swap(i, i - positions);
             }
+
+            self.note_new_history(positions);
 
             // Komando patch: blank rows in place of the recycled ones, cleared ahead elsewhere.
             for i in (region.end.0 - positions as i32..region.end.0).map(Line::from) {
@@ -599,6 +651,7 @@ impl<T> Grid<T> {
     pub fn clear_history(&mut self) {
         // Explicitly purge all lines from history.
         self.raw.shrink_lines(self.history_size());
+        self.untrimmed = 0;
 
         // Reset display offset.
         self.display_offset = 0;
@@ -650,13 +703,16 @@ impl<T> Grid<T> {
     }
 
     #[inline]
-    pub fn cursor_cell(&mut self) -> &mut T {
+    pub fn cursor_cell(&mut self) -> &mut T
+    where
+        T: GridCell + Default,
+    {
         let point = self.cursor.point;
         &mut self[point.line][point.column]
     }
 }
 
-impl<T: PartialEq> PartialEq for Grid<T> {
+impl<T: GridCell + PartialEq> PartialEq for Grid<T> {
     fn eq(&self, other: &Self) -> bool {
         // Compare struct fields and check result of grid comparison.
         self.raw.eq(&other.raw)
@@ -682,7 +738,7 @@ impl<T> IndexMut<Line> for Grid<T> {
     }
 }
 
-impl<T> Index<Point> for Grid<T> {
+impl<T: GridCell> Index<Point> for Grid<T> {
     type Output = T;
 
     #[inline]
@@ -691,7 +747,7 @@ impl<T> Index<Point> for Grid<T> {
     }
 }
 
-impl<T> IndexMut<Point> for Grid<T> {
+impl<T: GridCell + Default> IndexMut<Point> for Grid<T> {
     #[inline]
     fn index_mut(&mut self, point: Point) -> &mut T {
         &mut self[point.line][point.column]
@@ -793,7 +849,7 @@ pub struct GridIterator<'a, T> {
     end: Point,
 }
 
-impl<'a, T> GridIterator<'a, T> {
+impl<'a, T: GridCell> GridIterator<'a, T> {
     /// Current iterator position.
     pub fn point(&self) -> Point {
         self.point
@@ -805,7 +861,7 @@ impl<'a, T> GridIterator<'a, T> {
     }
 }
 
-impl<'a, T> Iterator for GridIterator<'a, T> {
+impl<'a, T: GridCell> Iterator for GridIterator<'a, T> {
     type Item = Indexed<&'a T>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -849,7 +905,7 @@ pub trait BidirectionalIterator: Iterator {
     fn prev(&mut self) -> Option<Self::Item>;
 }
 
-impl<T> BidirectionalIterator for GridIterator<'_, T> {
+impl<T: GridCell> BidirectionalIterator for GridIterator<'_, T> {
     fn prev(&mut self) -> Option<Self::Item> {
         let topmost_line = self.grid.topmost_line();
         let last_column = self.grid.last_column();

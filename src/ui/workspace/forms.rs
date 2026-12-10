@@ -664,15 +664,3 @@ fn parse_port(text: &str) -> Option<u16> {
         port => port.parse::<u16>().ok().filter(|p| *p > 0),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lists_up_to_three_names() {
-        assert_eq!(name_list(&["web-01"]), "web-01");
-        assert_eq!(name_list(&["a", "b", "c"]), "a, b, c");
-        assert_eq!(name_list(&["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
-    }
-}

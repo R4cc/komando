@@ -3,23 +3,31 @@
 
 use super::*;
 
-/// The sign that output is streaming in.
-pub(super) fn activity_icon(p: AppPalette) -> AnyElement {
+/// The sign that output is streaming in: drawn at `phase` turns (`0.0..1.0`) from the
+/// workspace's low-rate activity timer rather than a continuous vsync animation.
+pub(super) fn activity_icon(id: impl Into<ElementId>, phase: f32, p: AppPalette) -> AnyElement {
     div()
-        .id("output-activity-status")
+        .id(id)
         .role(gpui::Role::Status)
         .aria_label("Receiving output")
         .flex_shrink_0()
-        .child(spinner("output-activity", 12., p.success))
+        .child(spinner_frame(12., p.success, phase))
         .into_any_element()
 }
 
 /// A Session's state in the sidebar: a dot while live (green) or connecting (amber), a hollow
 /// ring once it dropped (red, with its reason as the tooltip, when it never connected), and a
 /// small turning green ring for output streaming in the background.
-pub(super) fn status_indicator(status: Option<&Status>, busy: bool, failed: bool, p: AppPalette) -> AnyElement {
+pub(super) fn status_indicator(
+    id: impl Into<ElementId>,
+    status: Option<&Status>,
+    busy: bool,
+    phase: f32,
+    failed: bool,
+    p: AppPalette,
+) -> AnyElement {
     match status {
-        Some(Status::Connected) if busy => activity_icon(p),
+        Some(Status::Connected) if busy => activity_icon(id, phase, p),
         Some(Status::Connected) => status_dot(p.success).into_any_element(),
         Some(Status::Connecting) => status_dot(p.warning).into_any_element(),
         Some(Status::Disconnected(reason)) if failed => {
@@ -79,7 +87,7 @@ pub(super) fn segmented<L: Into<SharedString> + Clone>(
                 .rounded(p.corner(6.))
                 .cursor_pointer()
                 .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::theme::MEDIUM)
                 .text_color(if *selected { p.active_text } else { p.muted_text })
                 .when(*selected, |el| el.bg(p.brand_soft).font_weight(FontWeight::SEMIBOLD))
                 .when(!*selected, |el| el.hover(|s| s.bg(p.hover).text_color(p.hover_text)))
@@ -367,7 +375,7 @@ pub(super) fn form_card(p: AppPalette, title: &str, body: AnyElement, actions: V
 
 /// A form field's name, above its control.
 pub(super) fn field_label(label: &str, p: AppPalette) -> AnyElement {
-    div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label.to_string()).into_any_element()
+    div().text_size(px(12.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(label.to_string()).into_any_element()
 }
 
 /// A form field: label above the control, an optional hint below.
@@ -490,7 +498,7 @@ pub(super) fn admin_badge(p: AppPalette) -> impl IntoElement {
         .border_1()
         .border_color(p.warning.opacity(0.3))
         .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(crate::theme::MEDIUM)
         .text_color(p.warning)
         .child(icon_el("shield", 13., p.warning))
         .child("Administrator")
@@ -549,7 +557,7 @@ pub(super) fn switch_to_tab_badge(selected: bool, p: AppPalette) -> impl IntoEle
         // Readable on the selected row's active color and on a plain one.
         .bg(if selected { p.surface } else { p.hover })
         .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(crate::theme::MEDIUM)
         .text_color(p.text_muted)
         .child("Switch to tab")
         .child(icon_el("arrow-right", 12., p.text_muted))

@@ -87,6 +87,20 @@ pub fn button_enabled(
     button_shell(id, kind, enabled, p).0.aria_label(label.clone()).child(label)
 }
 
+/// A [`button_enabled`] as wide as the widest of `labels`, of which `label` is the one shown, so
+/// switching between them (a second click to confirm, work in progress) moves nothing.
+pub fn stable_button(
+    id: impl Into<ElementId>, label: &'static str, labels: &[&'static str], kind: ButtonKind, enabled: bool, p: AppPalette,
+) -> Stateful<gpui::Div> {
+    button_shell(id, kind, enabled, p).0.aria_label(label).child(stable_label(label, labels).text_center())
+}
+
+/// Text that keeps the room of the widest of `labels`, of which `shown` is the one drawn, in
+/// whatever font the system draws it. The others are laid out unseen, at no height.
+pub fn stable_label(shown: impl Into<SharedString>, labels: &[&'static str]) -> gpui::Div {
+    div().flex().flex_col().children(labels.iter().map(|label| div().h_0().invisible().child(*label))).child(shown.into())
+}
+
 /// A text button with a leading icon, drawn in the label's color.
 pub fn icon_text_button(
     id: impl Into<ElementId>,
@@ -137,7 +151,7 @@ fn button_shell(id: impl Into<ElementId>, kind: ButtonKind, enabled: bool, p: Ap
         .text_color(fg)
         .font_family(p.font_family)
         .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(crate::theme::MEDIUM)
         .whitespace_nowrap()
         .map(|el| {
             if enabled {
@@ -448,32 +462,81 @@ impl gpui::RenderOnce for ShellArtwork {
     }
 }
 
+/// Cached `"icons/{name}.svg"` asset paths so repeated Lucide icon renders don't allocate a
+/// formatted `SharedString` on every frame.
+pub(crate) fn lucide_icon_path(name: &str) -> SharedString {
+    use std::cell::RefCell;
+    use rustc_hash::FxHashMap;
+    thread_local! {
+        static PATHS: RefCell<FxHashMap<Box<str>, SharedString>> = RefCell::new(FxHashMap::default());
+    }
+    PATHS.with(|paths| {
+        let mut map = paths.borrow_mut();
+        if let Some(path) = map.get(name) {
+            return path.clone();
+        }
+        let path = SharedString::from(format!("icons/{name}.svg"));
+        if map.len() < 512 {
+            map.insert(name.into(), path.clone());
+        }
+        path
+    })
+}
+
 /// Whether an icon name is full-color artwork rather than a Lucide icon drawn in one color.
 pub fn is_artwork(name: &str) -> bool {
-    name.starts_with("shell:") || crate::icons::find(name).is_some() || crate::icons::find_app(name).is_some()
+    name.as_bytes().contains(&b':')
+        && (name.starts_with("shell:") || crate::icons::find(name).is_some() || crate::icons::find_app(name).is_some())
 }
 
 /// A Lucide icon by name (e.g. "server"), drawn in `color`. `shell:` and `devicon:` IDs
 /// preserve their full-color artwork instead.
 pub fn icon_el(name: &str, size: f32, color: Hsla) -> AnyElement {
-    if let Some(icon) = crate::icons::find_symbol(name) {
-        return svg().data(icon.svg).size(px(size)).flex_shrink_0().text_color(color).into_any_element();
-    }
-    if let Some(logo) = crate::icons::find_app(name) {
-        return gpui::img(logo.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();
-    }
-    if let Some(icon) = crate::icons::find(name) {
-        return gpui::img(icon.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();
-    }
-    if let Some(frames) = shell_frames(name) {
-        return ShellArtwork { frames, size }.into_any_element();
+    if name.as_bytes().contains(&b':') {
+        if let Some(icon) = crate::icons::find_symbol(name) {
+            return svg().data(icon.svg).size(px(size)).flex_shrink_0().text_color(color).into_any_element();
+        }
+        if let Some(logo) = crate::icons::find_app(name) {
+            return gpui::img(logo.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();
+        }
+        if let Some(icon) = crate::icons::find(name) {
+            return gpui::img(icon.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();
+        }
+        if let Some(frames) = shell_frames(name) {
+            return ShellArtwork { frames, size }.into_any_element();
+        }
     }
     svg()
-        .path(SharedString::from(format!("icons/{name}.svg")))
+        .path(lucide_icon_path(name))
         .size(px(size))
         .flex_shrink_0()
         .text_color(color)
         .into_any_element()
+}
+
+/// One frame of the `loader-circle` ring at `delta` turns (`0.0..1.0`), without starting a
+/// continuous animation loop. Used by both [`spinner`] and low-rate timer-driven indicators.
+pub fn spinner_frame(size: f32, color: Hsla, delta: f32) -> AnyElement {
+    // The icon's shape on its 24px grid: a ring of radius 9, stroke 2, open from 12 o'clock
+    // to a fifth of a turn past 3 o'clock, with round ends.
+    const SWEEP: f32 = 0.8;
+    let (radius, stroke) = (size * 9. / 24., size * 2. / 24.);
+    gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let center = bounds.center();
+        let start = 0.25 + delta;
+        if let Some(path) = arc_path(center, radius, stroke, start, SWEEP) {
+            window.paint_path(path, color);
+        }
+        for turns in [start, start + SWEEP] {
+            let angle = turns * std::f32::consts::TAU;
+            let end = point(center.x + px(radius * angle.sin()), center.y - px(radius * angle.cos()));
+            let cap = gpui::Bounds::centered_at(end, gpui::size(px(stroke), px(stroke)));
+            window.paint_quad(gpui::fill(cap, color).corner_radii(px(stroke / 2.)));
+        }
+    })
+    .size(px(size))
+    .flex_shrink_0()
+    .into_any_element()
 }
 
 /// A turning `loader-circle`, for work that is under way (connecting, loading a folder).
@@ -481,30 +544,11 @@ pub fn icon_el(name: &str, size: f32, color: Hsla) -> AnyElement {
 /// Drawn as a path, not the icon turned: a turned icon samples its bitmap at an angle, and
 /// near its edges picks up whatever lies beside it in gpui's atlas, which then turns with it.
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> AnyElement {
-    // The icon's shape on its 24px grid: a ring of radius 9, stroke 2, open from 12 o'clock
-    // to a fifth of a turn past 3 o'clock, with round ends.
-    const SWEEP: f32 = 0.8;
-    let (radius, stroke) = (size * 9. / 24., size * 2. / 24.);
     div()
         .size(px(size))
         .flex_shrink_0()
         .with_animation(id, Animation::new(std::time::Duration::from_millis(900)).repeat(), move |el, delta| {
-            el.child(
-                gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| {
-                    let center = bounds.center();
-                    let start = 0.25 + delta;
-                    if let Some(path) = arc_path(center, radius, stroke, start, SWEEP) {
-                        window.paint_path(path, color);
-                    }
-                    for turns in [start, start + SWEEP] {
-                        let angle = turns * std::f32::consts::TAU;
-                        let end = point(center.x + px(radius * angle.sin()), center.y - px(radius * angle.cos()));
-                        let cap = gpui::Bounds::centered_at(end, gpui::size(px(stroke), px(stroke)));
-                        window.paint_quad(gpui::fill(cap, color).corner_radii(px(stroke / 2.)));
-                    }
-                })
-                .size(px(size)),
-            )
+            el.child(spinner_frame(size, color, delta))
         })
         .into_any_element()
 }
@@ -1236,5 +1280,49 @@ mod tests {
         for shell in crate::model::default_shells() {
             assert!(shell_icon(&shell.program).is_some(), "{}", shell.program);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stable_button_keeps_the_width_of_its_widest_label() {
+        use std::{cell::RefCell, rc::Rc};
+        const LABELS: &[&str] = &["Delete rule", "Click again to delete"];
+
+        /// The two stable buttons and plain buttons with the same labels, in a column.
+        struct Probe(Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>);
+        impl gpui::Render for Probe {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let p = AppPalette::dark();
+                let bounds = self.0.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(stable_button("a", LABELS[0], LABELS, ButtonKind::Ghost, true, p))
+                    .child(stable_button("b", LABELS[1], LABELS, ButtonKind::Danger, true, p))
+                    .child(button("c", LABELS[0], ButtonKind::Ghost, p))
+                    .child(button("d", LABELS[1], ButtonKind::Danger, p))
+                    .on_children_prepainted(move |children, _, _| *bounds.borrow_mut() = children)
+            }
+        }
+
+        let bounds = Rc::new(RefCell::new(Vec::new()));
+        let seen = bounds.clone();
+        gpui_platform::headless().run(move |cx| {
+            crate::init(cx);
+            let window = cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe(seen))).unwrap();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            // Quit after the headless event loop starts; an earlier quit is reset on entry.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(10)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        let widths: Vec<f32> = bounds.borrow().iter().map(|b| f32::from(b.size.width)).collect();
+        let [short, long, plain_short, plain_long] = widths[..] else { panic!("{widths:?}") };
+        assert!(plain_short < plain_long, "{widths:?}");
+        assert_eq!(short, long, "{widths:?}");
+        assert_eq!(long, plain_long, "{widths:?}");
     }
 }

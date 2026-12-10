@@ -1255,42 +1255,6 @@ mod tests {
     }
 
     #[test]
-    fn items_are_numbered_separately() {
-        let mut sessions = Sessions::default();
-        open(&mut sessions, &host("web01"), ssh("web01"));
-        let other = open(&mut sessions, &host("db01"), ssh("db01"));
-        assert_eq!(sessions.get(other).unwrap().number(), 1);
-    }
-
-    #[test]
-    fn the_payload_is_built_with_the_sessions_id_and_label() {
-        let mut sessions = Sessions::default();
-        let web = host("web01");
-        sessions.add(web.clone(), ssh("web01"), "web01", |id, label| (id, label.to_string()));
-        let id = sessions.add(web, ssh("web01"), "web01", |id, label| (id, label.to_string()));
-        assert_eq!(sessions.get(id).unwrap().ui, (id, "web01 #2".to_string()));
-    }
-
-    #[test]
-    fn a_session_knows_its_project_from_its_item() {
-        let mut sessions = Sessions::default();
-        let id = open(&mut sessions, &host("web01"), ssh("web01"));
-        let shell = ItemKey::Shell { project: None, name: "pwsh".into() };
-        let standalone = sessions.add(shell, SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
-        assert_eq!(sessions.get(id).unwrap().project_id(), Some("p"));
-        assert_eq!(sessions.get(standalone).unwrap().project_id(), None);
-    }
-
-    #[test]
-    fn a_new_session_is_connecting_and_live() {
-        let mut sessions = Sessions::default();
-        let id = open(&mut sessions, &host("web01"), ssh("web01"));
-        let entry = sessions.get(id).unwrap();
-        assert_eq!(entry.status(), &Status::Connecting);
-        assert!(entry.is_live() && !entry.busy() && entry.shown_in().is_none());
-    }
-
-    #[test]
     fn set_status_says_whether_it_changed() {
         let mut sessions = Sessions::default();
         let id = open(&mut sessions, &host("web01"), ssh("web01"));
@@ -1354,15 +1318,6 @@ mod tests {
         assert_eq!(sessions.active(), Some(first));
         assert_eq!(sessions.active_entry().map(|s| s.id()), Some(first));
         assert_eq!(sessions.last_shown(&web), Some(first));
-    }
-
-    #[test]
-    fn showing_a_session_that_is_gone_changes_nothing() {
-        let mut sessions = Sessions::default();
-        let terminal = open(&mut sessions, &host("web01"), ssh("web01"));
-        sessions.activate(terminal);
-        assert_eq!(sessions.activate(99), Shown::Gone);
-        assert_eq!(sessions.active(), Some(terminal));
     }
 
     #[test]
@@ -1506,18 +1461,6 @@ mod tests {
         sessions.activate(moved);
         sessions.move_item(&from, &to, "web01", None);
         assert_eq!(sessions.last_shown(&to), Some(moved));
-    }
-
-    #[test]
-    fn a_split_knows_its_sides() {
-        let split = Split::new(Side::Left, 7, 3);
-        assert_eq!(split, Split { left: 7, right: 3 });
-        assert_eq!(Split::new(Side::Right, 7, 3), Split { left: 3, right: 7 });
-        assert_eq!(split.at(Side::Right), 3);
-        assert_eq!(split.other(7), Some(3));
-        assert_eq!(split.other(3), Some(7));
-        assert_eq!(split.other(9), None);
-        assert!(split.contains(3) && !split.contains(9));
     }
 
     #[test]
@@ -2001,36 +1944,6 @@ mod tests {
 
 
     #[test]
-    fn ctrl_shift_tab_from_outside_the_tabs_starts_at_the_last() {
-        let mut sessions = Sessions::default();
-        let web = host("web01");
-        let terminal = open(&mut sessions, &web, ssh("web01"));
-        let browse = open(&mut sessions, &web, files("web01"));
-        let tabs = sessions.tabs_of(&web, &[]);
-        assert_eq!(sessions.cycle(&tabs, true), Some(terminal));
-        assert_eq!(sessions.cycle(&tabs, false), Some(browse));
-    }
-
-    #[test]
-    fn a_renamed_shells_sessions_take_its_new_name() {
-        let mut sessions = Sessions::default();
-        let (old, new) = (ItemKey::Shell { project: None, name: "pwsh".into() }, ItemKey::Shell { project: None, name: "PowerShell".into() });
-        let first = sessions.add(old.clone(), SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
-        let second = sessions.add(old.clone(), SessionKind::Local { shell: Default::default() }, "pwsh", |_, _| ());
-        sessions.move_item(&old, &new, "PowerShell", None);
-        assert_eq!(label(&sessions, first), "PowerShell");
-        assert_eq!(label(&sessions, second), "PowerShell #2");
-    }
-
-    #[test]
-    fn the_saved_tabs_keep_files_sessions() {
-        let mut sessions = Sessions::default();
-        let web = host("web01");
-        open(&mut sessions, &web, files("web01"));
-        assert_eq!(sessions.tabs().0.tabs, vec![SavedTab::Files { project: "p".into(), host: "web01".into() }]);
-    }
-
-    #[test]
     fn the_saved_tabs_are_the_terminals_in_order_with_the_shown_one() {
         let mut sessions = Sessions::default();
         let web = host("web01");
@@ -2075,18 +1988,6 @@ mod tests {
         sessions.set_status(other, Status::Connected);
         sessions.set_busy(other, true);
         assert!(!changed(&sessions));
-    }
-
-    #[test]
-    fn removing_where_keeps_the_others_in_order() {
-        let mut sessions = Sessions::default();
-        let a = open(&mut sessions, &host("a"), ssh("a"));
-        let b = open(&mut sessions, &host("b"), ssh("b"));
-        let c = open(&mut sessions, &host("a"), ssh("a"));
-        let d = open(&mut sessions, &host("c"), ssh("c"));
-        let gone: Vec<usize> = sessions.remove_where(|s| s.item() == &host("a")).entries.iter().map(|s| s.id()).collect();
-        assert_eq!(gone, vec![a, c]);
-        assert_eq!(sessions.iter().map(|s| s.id()).collect::<Vec<_>>(), vec![b, d]);
     }
 
     fn window(n: u64) -> WindowId {

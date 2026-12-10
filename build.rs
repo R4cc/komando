@@ -1,16 +1,11 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-/// Fonts needed on frame 1 (UI sans, UI mono, default terminal mono), compressed into
+/// Fonts needed on frame 1 (UI and default terminal mono), compressed into
 /// `$OUT_DIR/fonts_core.bin` at build time and inflated once at startup.
 const CORE_FONT_PATHS: &[&str] = &[
     "assets/fonts/CascadiaMono-Regular.ttf",
     "assets/fonts/CascadiaMono-Bold.ttf",
-    "assets/fonts/Geist-Regular.ttf",
-    "assets/fonts/Geist-Medium.ttf",
-    "assets/fonts/Geist-SemiBold.ttf",
-    "assets/fonts/Geist-Bold.ttf",
-    "assets/fonts/themes/jetbrainsmono/JetBrainsMono[wght].ttf",
 ];
 
 /// Additional bundled fonts available as terminal fonts in Settings, compressed into

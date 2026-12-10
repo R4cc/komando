@@ -236,14 +236,14 @@ impl TerminalView {
                     cx.notify();
                 }),
             )
-            .when_some(crate::icons::find_symbol(icon), |el, chevron| el.child(
+            .child(
                 svg()
-                    .data(chevron.svg)
+                    .path(crate::ui::widgets::lucide_icon_path(icon))
                     .size(px(12.))
                     .flex_shrink_0()
                     .text_color(with_alpha(if enabled { 0.55 } else { 0.15 }))
                     .when(enabled, |el| el.group_hover(id, move |s| s.text_color(with_alpha(1.0)))),
-            ))
+            )
     }
 
     /// Whether a question is open: a connection's user name, password or host key, or a paste
@@ -302,7 +302,7 @@ impl TerminalView {
         let text = |s: String| dialog_text(s, p);
         let mono = |s: String| dialog_mono(s, p);
         let element = match prompt {
-            ActivePrompt::HostKey { fingerprint, algorithm, other_types, .. } => card(
+            ActivePrompt::HostKey { fingerprint, algorithm, other_types, expected_cert, .. } => card(
                 &match &hop_name {
                     Some(name) => format!("Trust {name}?"),
                     None => "Trust this server?".to_string(),
@@ -311,7 +311,11 @@ impl TerminalView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(text(if other_types.is_empty() {
+                    .child(text(if *expected_cert {
+                        format!(
+                            "A certificate authority is trusted for this host, yet the server presented an unsigned {algorithm} key instead of a certificate. That can happen on a server without a certificate, but it can also mean someone is intercepting the connection. Check this fingerprint with the server before trusting it."
+                        )
+                    } else if other_types.is_empty() {
                         format!("First connection to this host. Check that this {algorithm} key fingerprint matches the server before trusting it.")
                     } else {
                         format!(
@@ -422,18 +426,25 @@ impl TerminalView {
                     p,
                 ),
             ),
-            ActivePrompt::ConfirmPaste { lines, .. } => card(
-                &format!("Paste {lines} lines?"),
-                text("Each line may run as a separate command on this machine.".into()),
-                vec![
-                    button("pp-cancel", "Cancel", ButtonKind::Ghost, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
-                        .into_any_element(),
-                    button("pp-ok", "Paste", ButtonKind::Primary, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.confirm_paste(window, cx)))
-                        .into_any_element(),
-                ],
-            ),
+            ActivePrompt::ConfirmPaste { lines, .. } => {
+                let (title, body) = if *lines > 1 {
+                    (format!("Paste {lines} lines?"), "Each line may run as a separate command on this machine.")
+                } else {
+                    ("Paste text ending with a line break?".into(), "The trailing line break may run this command immediately on this machine.")
+                };
+                card(
+                    &title,
+                    text(body.into()),
+                    vec![
+                        button("pp-cancel", "Cancel", ButtonKind::Ghost, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
+                            .into_any_element(),
+                        button("pp-ok", "Paste", ButtonKind::Primary, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.confirm_paste(window, cx)))
+                            .into_any_element(),
+                    ],
+                )
+            }
         };
         Some(element)
     }

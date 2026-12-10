@@ -59,7 +59,7 @@ impl Workspace {
                                 .flex()
                                 .flex_col()
                                 .gap(px(3.))
-                                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child("Data folder"))
+                                .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child("Data folder"))
                                 // A path: monospace, on one line, cut off at the end rather than wrapped.
                                 .child(
                                     div()

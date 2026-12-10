@@ -298,9 +298,15 @@ impl Workspace {
                     .when(total > 0, |el| {
                         el.child(
                             // As wide as its longer label, so arming it doesn't move it.
-                            button("history-clear", if confirming { "Click again to delete" } else { "Delete history" }, if confirming { ButtonKind::Danger } else { ButtonKind::Ghost }, p)
-                                .min_w(px(160.))
-                                .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.clear_history(cx))),
+                            crate::ui::widgets::stable_button(
+                                "history-clear",
+                                if confirming { "Click again to delete" } else { "Delete history" },
+                                &["Delete history", "Click again to delete"],
+                                if confirming { ButtonKind::Danger } else { ButtonKind::Ghost },
+                                true,
+                                p,
+                            )
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.clear_history(cx))),
                         )
                     })
                     .child(div().flex_1())
@@ -337,7 +343,7 @@ impl Workspace {
                         .text_size(px(11.5))
                         .text_color(p.text_faint)
                         .child(icon_el("server", 12., p.text_faint))
-                        .child(div().font_weight(FontWeight::MEDIUM).text_color(p.text_muted).child(format!("On {address}")))
+                        .child(div().font_weight(crate::theme::MEDIUM).text_color(p.text_muted).child(format!("On {address}")))
                         .when(!current, |el| el.child("· an earlier address of this host"))
                         .into_any_element(),
                     Row::Entry(index) => {

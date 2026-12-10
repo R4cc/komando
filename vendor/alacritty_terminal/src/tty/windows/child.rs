@@ -59,9 +59,15 @@ pub struct ChildExitWatcher {
     event_rx: mpsc::Receiver<ChildEvent>,
     interest: Arc<Mutex<Option<Interest>>>,
     child_handle: OwnedHandle,
-    _sender: Box<ChildExitSender>,
+    // Komando patch: owned raw pointer reclaimed in Drop after UnregisterWaitEx completes,
+    // avoiding aliasing UB from moving a Box while the wait thread pool holds a pointer to it.
+    sender: *mut ChildExitSender,
     pid: Option<NonZeroU32>,
 }
+
+// SAFETY: `ChildExitSender` is only accessed through `&ChildExitSender` (all fields are Sync)
+// and freed exclusively in `Drop` after `UnregisterWaitEx` waits for any running callback.
+unsafe impl Send for ChildExitWatcher {}
 
 impl ChildExitWatcher {
     pub fn new(child_handle: HANDLE) -> Result<ChildExitWatcher, Error> {
@@ -77,26 +83,30 @@ impl ChildExitWatcher {
 
         let mut wait_handle: HANDLE = ptr::null_mut();
         let interest = Arc::new(Mutex::new(None));
-        let mut sender_ref = Box::new(ChildExitSender {
+        let sender_ptr = Box::into_raw(Box::new(ChildExitSender {
             sender: event_tx,
             interest: interest.clone(),
             child_handle: AtomicPtr::from(child_handle),
             exited: AtomicBool::new(false),
-        });
+        }));
 
         let success = unsafe {
             RegisterWaitForSingleObject(
                 &mut wait_handle,
                 child_handle,
                 Some(child_exit_callback),
-                (&mut *sender_ref as *mut ChildExitSender).cast(),
+                sender_ptr.cast(),
                 INFINITE,
                 WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE,
             )
         };
 
         if success == 0 {
-            Err(Error::last_os_error())
+            let err = Error::last_os_error();
+            unsafe {
+                drop(Box::from_raw(sender_ptr));
+            }
+            Err(err)
         } else {
             let pid = unsafe { NonZeroU32::new(GetProcessId(child_handle)) };
             Ok(ChildExitWatcher {
@@ -104,7 +114,7 @@ impl ChildExitWatcher {
                 interest,
                 pid,
                 child_handle: owned_handle,
-                _sender: sender_ref,
+                sender: sender_ptr,
                 wait_handle: AtomicPtr::from(wait_handle),
             })
         }
@@ -121,7 +131,7 @@ impl ChildExitWatcher {
         // queues its event even without interest, so replay the wakeup on registration.
         // Hold the callback's mutex across the check: either we see its queued exit or
         // it sees our new interest and posts the wakeup itself.
-        if self._sender.exited.load(Ordering::Acquire) {
+        if unsafe { &*self.sender }.exited.load(Ordering::Acquire) {
             poller.post(CompletionPacket::new(event)).ok();
         }
     }
@@ -151,9 +161,10 @@ impl ChildExitWatcher {
 impl Drop for ChildExitWatcher {
     fn drop(&mut self) {
         unsafe {
-            // No mutex held here: the callback can finish before its context and
-            // process handle are dropped. A cancelled wait releases the context too.
+            // No mutex held here: wait for any running callback to finish before freeing the
+            // context and closing the process handle.
             UnregisterWaitEx(self.wait_handle.load(Ordering::Relaxed) as HANDLE, INVALID_HANDLE_VALUE);
+            drop(Box::from_raw(self.sender));
         }
     }
 }

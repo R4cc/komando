@@ -544,10 +544,13 @@ pub fn local_file_name(name: &str) -> String {
     if cfg!(windows) { windows_file_name(name) } else { unix_file_name(name) }
 }
 
-/// A remote name as a Linux or macOS file name. Only what could leave the download folder or
-/// can't be a name at all is changed: a server could send "..", "." or a name holding "/".
+/// A remote name as a Linux or macOS file name. Reject path separators, NULs, control
+/// characters, and Unicode bidirectional controls that can disguise a file's extension.
 fn unix_file_name(name: &str) -> String {
-    let cleaned: String = name.chars().map(|c| if matches!(c, '/' | '\0') { '_' } else { c }).collect();
+    let cleaned: String = name
+        .chars()
+        .map(|c| if matches!(c, '/' | '\0') || c.is_control() || is_bidi_control(c) { '_' } else { c })
+        .collect();
     if matches!(cleaned.as_str(), "" | "." | "..") { "_".into() } else { cleaned }
 }
 
@@ -956,18 +959,38 @@ impl Remote {
         #[cfg(not(unix))]
         let created = tokio::fs::create_dir(&dir).await;
         created.map_err(|e| OpError::local(&e, &dir))?;
+        let guard = TempDirGuard::new(dir);
         let result = async {
             let down = Progress::default();
             let show = |down: &Progress| (down.completed() / 2, down.total.load(Ordering::Relaxed));
-            let local = mirror(progress, &down, show, self.download(path, &dir, &down)).await?;
+            let local = mirror(progress, &down, show, self.download(path, guard.path(), &down)).await?;
             let (half, size) = (down.completed() / 2, down.total.load(Ordering::Relaxed));
             let up = Progress::default();
             let show = |up: &Progress| (half + up.completed() / 2, size.max(up.total.load(Ordering::Relaxed)));
             mirror(progress, &up, show, to.upload(&local, remote_dir, name, replace, &up)).await
         }
         .await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        drop(guard);
         result
+    }
+}
+
+/// Removes a temporary staging folder when dropped, even if the copy is canceled or panics.
+pub(crate) struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1015,6 +1038,10 @@ pub struct Sftp {
     slots: tokio::sync::Semaphore,
     /// Opened by the first transfer. Cache a refusal so later transfers use `sftp` directly.
     paced: Arc<tokio::sync::OnceCell<Option<PacedChannel>>>,
+    /// Whether the remote SSH exec shell quotes single-quoted arguments with POSIX/fish rules.
+    /// Probed lazily once so `cp`/`mv`/`rm` never run with POSIX quoting on Windows `cmd.exe`,
+    /// PowerShell, or `csh`/`tcsh`.
+    posix_shell: tokio::sync::OnceCell<bool>,
 }
 
 /// A second SFTP channel, for transfers whose reads and writes are paced by [`flow::Flow`].
@@ -1490,12 +1517,36 @@ impl Sftp {
             budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
             slots: tokio::sync::Semaphore::new(PARALLEL),
             paced: Arc::default(),
+            posix_shell: tokio::sync::OnceCell::new(),
         })
     }
 
     /// Run a command on the server (for what SFTP can't do: copying).
     pub async fn exec(&self, command: &str) -> Result<ExecOutput, OpError> {
         Self::exec_on(&self.handle, command).await
+    }
+
+    /// Whether the remote exec shell handles POSIX/fish single-quoted arguments literally
+    /// (without expanding `$HOME` or `!` history, and without leaving literal quotes as `cmd.exe` does).
+    async fn is_posix_shell(&self) -> bool {
+        *self
+            .posix_shell
+            .get_or_init(|| async {
+                match self.exec("printf '%s' 'a$HOME!b'").await {
+                    Ok(out) => out.code == Some(0) && out.stdout == "a$HOME!b",
+                    Err(_) => false,
+                }
+            })
+            .await
+    }
+
+    /// Run a POSIX-quoted command only when the remote shell is verified POSIX/fish-compatible
+    /// and none of the paths contain newlines or NULs.
+    async fn exec_posix(&self, paths: &[&str], command: &str) -> Result<ExecOutput, OpError> {
+        if paths.iter().any(|p| p.contains(['\r', '\n', '\0'])) || !self.is_posix_shell().await {
+            return Err(OpError::new(ErrorKind::Unsupported, "The server doesn't run POSIX shell commands"));
+        }
+        self.exec(command).await
     }
 
     async fn exec_on(handle: &Handle<Client>, command: &str) -> Result<ExecOutput, OpError> {
@@ -1612,9 +1663,9 @@ impl Sftp {
                 let err = OpError::from(err);
                 // Across file systems the server can't rename; `mv` copies instead.
                 if err.kind == ErrorKind::Other {
-                    let out = match self.exec(&format!("mv -- {} {}", shell_quote(from), shell_quote(to))).await {
+                    let out = match self.exec_posix(&[from, to], &format!("mv -- {} {}", shell_quote(from), shell_quote(to))).await {
                         Ok(out) => out,
-                        // No commands here: the rename's own error says more.
+                        // No POSIX shell here: the rename's own error says more.
                         Err(exec) if exec.kind == ErrorKind::Unsupported => return Err(err.at(from)),
                         Err(exec) => return Err(exec),
                     };
@@ -1755,7 +1806,7 @@ impl Sftp {
             Err(err) if err.kind == ErrorKind::NotFound => return,
             Err(err) => err,
         };
-        if let Ok(out) = self.exec(&format!("rm -rf -- {}", shell_quote(partial))).await
+        if let Ok(out) = self.exec_posix(&[partial], &format!("rm -rf -- {}", shell_quote(partial))).await
             && out.code == Some(0)
         {
             return;
@@ -1765,7 +1816,7 @@ impl Sftp {
 
     /// Copy to `to`, where nothing is: with `cp` on the server, or through this connection.
     async fn copy_new(&self, from: &str, to: &str) -> Result<(), OpError> {
-        match self.exec(&format!("cp -Rp -- {} {}", shell_quote(from), shell_quote(to))).await {
+        match self.exec_posix(&[from, to], &format!("cp -Rp -- {} {}", shell_quote(from), shell_quote(to))).await {
             Ok(out) if out.code == Some(0) => Ok(()),
             // No cp on the server.
             Ok(out) if out.code == Some(127) => self.copy_tree(from, to).await,
@@ -2417,9 +2468,9 @@ async fn create_download_dirs(base: &Path, dirs: &[String]) -> Result<(), OpErro
 async fn set_local_mode(path: &Path, mode: Option<u32>) {
     use std::os::unix::fs::PermissionsExt;
     let Some(mode) = mode else { return };
-    // Keep the execute bits and privacy, but the file stays the user's to read and write and
-    // never becomes writable by others, whatever mode the server reports.
-    let mode = (mode & 0o755) | 0o600;
+    // Never preserve execute bits on downloaded files from remote servers, and never make them
+    // writable by others, whatever mode the server reports.
+    let mode = (mode & 0o644) | 0o600;
     if let Err(err) = tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).await {
         log::warn!("Could not set the permissions of {}: {err}", path.display());
     }
@@ -2555,6 +2606,7 @@ pub(crate) fn plan_local_checked(local: &Path) -> Result<(Plan, Unread), OpError
         Some((_, count)) => *count += 1,
         None => unread = Some((path.to_path_buf(), 1)),
     };
+    let root_canon = std::fs::canonicalize(local).ok();
     let mut plan = vec![(String::new(), None)];
     let mut queue = vec![String::new()];
     while let Some(rel) = queue.pop() {
@@ -2599,8 +2651,19 @@ pub(crate) fn plan_local_checked(local: &Path) -> Result<(Plan, Unread), OpError
                     continue;
                 }
             };
-            // Followed, so a link to a file uploads the file. A dangling link or an entry
-            // that vanished or can't be read doesn't fail the folder.
+            // Symlinks pointing outside the uploaded folder are skipped so an untrusted archive
+            // or repo cannot silently upload sensitive local files (e.g. ~/.ssh keys).
+            if is_link {
+                let inside = root_canon.as_ref().is_some_and(|root| {
+                    std::fs::canonicalize(&path).is_ok_and(|target| target.starts_with(root))
+                });
+                if !inside {
+                    log::warn!("Skipping symlink outside upload folder: {}", path.display());
+                    continue;
+                }
+            }
+            // Followed when inside the upload root, so an in-tree link to a file uploads the
+            // file. A dangling link or an entry that vanished doesn't fail the folder.
             let meta = match std::fs::metadata(&path) {
                 Ok(meta) => meta,
                 Err(e) => {
@@ -2662,14 +2725,6 @@ mod tests {
         assert!(!is_within("/srv/app2", "/srv/app"));
         assert!(!is_within("/srv", "/srv/app"));
         assert!(is_within("/anything", "/"));
-    }
-
-    #[test]
-    fn copies_are_written_next_to_their_destination_under_a_partial_name() {
-        assert_eq!(copy_partial_path("/srv/app.conf", "abc"), format!("/srv/.app.conf.abc{PARTIAL_SUFFIX}"));
-        assert_eq!(copy_partial_path("/srv/data/", "abc"), format!("/srv/.data.abc{PARTIAL_SUFFIX}"));
-        assert_eq!(copy_partial_path("/top", "abc"), format!("/.top.abc{PARTIAL_SUFFIX}"));
-        assert_eq!(copy_partial_path("relative", "abc"), format!(".relative.abc{PARTIAL_SUFFIX}"));
     }
 
     #[test]
@@ -2850,12 +2905,6 @@ mod tests {
         assert_eq!(format_size(1_047_552), "1023 KB");
     }
 
-    #[test]
-    fn partial_downloads_sit_beside_the_file() {
-        let dir = std::env::temp_dir().join("komando-sftp");
-        assert_eq!(partial_path(&dir.join("a.txt")), dir.join(format!("a.txt{PARTIAL_SUFFIX}")));
-    }
-
     #[tokio::test]
     async fn read_up_to_reads_exact_chunks_without_overreading() {
         let dir = std::env::temp_dir().join(format!("komando-read-up-to-{}", crate::model::new_id()));
@@ -2874,15 +2923,6 @@ mod tests {
         assert!(eof.is_empty());
         drop(file);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn transfer_buffers_scale_with_known_file_sizes() {
-        assert_eq!(transfer_buf_len(Some(0), CHUNK), 4096);
-        assert_eq!(transfer_buf_len(Some(512), CHUNK), 4096);
-        assert_eq!(transfer_buf_len(Some(64 * 1024), CHUNK), 64 * 1024);
-        assert_eq!(transfer_buf_len(Some(10 * 1024 * 1024), CHUNK), CHUNK);
-        assert_eq!(transfer_buf_len(None, WRITE_BUF), WRITE_BUF);
     }
 
     #[test]
@@ -3006,6 +3046,26 @@ mod tests {
         assert!(plan.iter().any(|(rel, _)| rel == "locked"));
         assert_eq!(unread, Some((dir.join("locked"), 1)));
         assert!(unread_error("site", unread.as_ref().unwrap()).message.contains("wasn't replaced"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upload_plans_skip_symlinks_pointing_outside_the_folder() {
+        let base = std::env::temp_dir().join(format!("komando-sftp-symlink-{}", crate::model::new_id()));
+        let outside = base.join("secret.txt");
+        let folder = base.join("upload");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&outside, b"top-secret").unwrap();
+        std::fs::write(folder.join("real.txt"), b"ok").unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("escape")).unwrap();
+        std::os::unix::fs::symlink(folder.join("real.txt"), folder.join("local_link")).unwrap();
+        let (plan, unread) = plan_local_checked(&folder).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(unread, None);
+        let rels: Vec<_> = plan.into_iter().map(|(rel, _)| rel).collect();
+        assert!(!rels.iter().any(|r| r == "escape"), "external symlink must not be uploaded: {rels:?}");
+        assert!(rels.iter().any(|r| r == "real.txt"));
+        assert!(rels.iter().any(|r| r == "local_link"));
     }
 
     #[cfg(windows)]

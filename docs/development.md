@@ -177,27 +177,21 @@ demo window with isolated fixture data, and check the resulting PNG before repla
 
 ### Output throughput
 
-`throughput_sidebar_width_preparation` compares the terminal resize caused by collapsing
-the sidebar (100 to 134 columns), with and without background allocation preparation:
+`throughput_sidebar_widen` times the terminal resize caused by collapsing the sidebar (100 to
+134 columns), and the compaction that follows it off the UI thread:
 
 ```sh
-cargo test --test throughput throughput_sidebar_width_preparation -- --ignored --nocapture --test-threads=1
+cargo test --test throughput throughput_sidebar_widen -- --ignored --nocapture --test-threads=1
 ```
 
-With at least 4,096 Scrollback rows, a wider layout prepares row allocations off the UI
-thread in batches of 128, while drawing at the old column count. Once ready, the usual
-resize reflows the text and reports the new size to the shell. New requests cancel obsolete
-preparation and compaction; abandoned allocations are reclaimed after the layout settles.
-Short Scrollbacks still resize immediately. This also applies to widening the window and
-closing the File Browser. It does not move the final reflow off the UI thread.
-
-On the Linux development host, three runs with 100,000 log rows in the ordinary dev/test
-profile gave a median blocking resize of 197.99 ms synchronously and 27.05 ms after
-preparation. The longest sampled terminal-lock wait during preparation was 3.35 ms across
-those runs. Total preparation plus resize was about 230 ms: this improves responsiveness
-by moving allocations off the UI thread, rather than reducing total work. These are
-headless resize measurements, not Windows sidebar click-to-paint measurements. The benchmark
-also reports a 1,000-row case for comparison; the UI does not start a worker for that case.
+Getting wider stores no new cells: a row keeps the cells it had and reads blank past them until
+something is written there (see `vendor/alacritty_terminal/KOMANDO.md`). So the resize only
+reflows the text, with no allocation for every row, and nothing has to be prepared ahead.
+Komando used to prepare row allocations off the UI thread for Scrollbacks of 4,096 rows or more;
+that is gone. With 100,000 log rows in the dev/test profile on the Linux development host, the
+blocking resize went from 198 ms synchronously (27 ms after the old preparation) to 17.6 ms.
+These are headless resize measurements, not Windows sidebar click-to-paint measurements. The
+benchmark also reports a 1,000-row case for comparison.
 
 `throughput_sftp_divider_resize` exercises a sequence of widths matching an SFTP divider
 drag with 56,000 log rows:
@@ -212,13 +206,11 @@ the medians after the change were 3.79, 3.97 and 3.94 ms. Steps that wrap real t
 need to move cells and can be much slower: the largest observed step remained over 100 ms.
 These headless tests time synchronous reflow, not GPUI rendering or Windows SFTP interaction.
 
-During widening, preparation groups up to 16 adjacent column widths so small drag movements
-share work. The extra capacity is reclaimed when the layout settles. Reflows are spaced by
-twice the previous reflow duration with a maximum interval of 100 ms, measured from the
-previous reflow's start. Previously the interval was five times that duration, with no cap:
-a 250 ms reflow could leave another second before the next requested width. Regression tests
-cover both the cooldown and preparation coalescing. The current grid continues repainting
-while a new column count waits; reflow itself is still synchronous.
+Reflows are spaced by twice the previous reflow duration with a maximum interval of 100 ms,
+measured from the previous reflow's start. Previously the interval was five times that duration,
+with no cap: a 250 ms reflow could leave another second before the next requested width. A
+regression test covers the cooldown. The current grid continues repainting while a new column
+count waits; reflow itself is still synchronous.
 
 `tests/throughput.rs` measures how fast SSH output gets into the terminal: an SSH server in
 the test process prints 1,000,000 colored log lines through the real Session path, while a
@@ -234,7 +226,8 @@ holds the terminal locked: Copy output, resizes, and finding Command Marks. A si
 columns with a mix of log lines, prompts, blank lines and long lines, and reports the memory they
 take: live heap bytes (counted by an allocator that only counts during this test) and the
 process's private bytes, per row and in total, how many cells hold anything, and what widening by
-a column, halving the width and compacting the rows cost. Each case runs in a process of its own
+a column, halving the width and compacting the rows cost; then what trimming the rows' blank
+tails gives back, as Komando does once output pauses, and what refilling the Scrollback takes. Each case runs in a process of its own
 (`KOMANDO_THROUGHPUT_MEMORY=500000x350` runs one), since Windows' heap keeps freed memory for
 about a second before giving it back. A seventh floods a shell with colored logs until Ctrl+C
 arrives, directly and through the same simulated links, and reports how long the prompt took to show after Ctrl+C, how much output still arrived after

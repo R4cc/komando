@@ -559,7 +559,7 @@ impl Workspace {
                                             .flex_col()
                                             .flex_1()
                                             .min_w_0()
-                                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(tp.text).child(name.clone()))
+                                            .child(div().truncate().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(tp.text).child(name.clone()))
                                             .child(div().truncate().text_size(px(11.5)).text_color(tp.text_faint).child(short)),
                                     )
                                     // Open already: picking it shows its tab (the footer says so).
@@ -617,7 +617,7 @@ impl Workspace {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(tp.text).child(name.clone()))
+                                    .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(tp.text).child(name.clone()))
                                     .child(div().text_size(px(12.)).text_color(tp.text_faint).truncate().child(detail.clone())),
                             )
                             // Like a browser's address bar offering an open tab: picking it shows
@@ -673,7 +673,11 @@ impl Workspace {
                                 .text_color(p.text_faint)
                                 // As wide as its longer label, so the next hint doesn't slide
                                 // as the selection moves between open and closed hosts.
-                                .child(div().min_w(px(120.)).flex().items_center().gap(px(6.)).child(kbd("Enter", p)).child(enter_label))
+                                .child(
+                                    div().flex().items_center().gap(px(6.)).child(kbd("Enter", p)).child(
+                                        crate::ui::widgets::stable_label(enter_label, &["Switch to tab", "Open"]),
+                                    ),
+                                )
                                 .child(div().flex().items_center().gap(px(6.)).child(kbd("Ctrl Enter", p)).child("New session")),
                     )
                     .into_any_element()

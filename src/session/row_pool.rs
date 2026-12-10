@@ -237,7 +237,13 @@ fn work(shared: &Shared) {
                 if let Some(ahead) = batch.get(i + 2) {
                     ahead.prefetch();
                 }
-                batch[i].reset(&template);
+                // A trimmed row (see `trim_scrollback`) has no room for its blank cells: a new
+                // row is quicker than growing it, which copies the cells a reset then clears.
+                if batch[i].is_trimmed() {
+                    batch[i] = Row::new(columns);
+                } else {
+                    batch[i].reset(&template);
+                }
             }
             while batch.len() < target {
                 batch.push(Row::new(columns));

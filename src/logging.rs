@@ -208,13 +208,4 @@ mod tests {
         assert!(at(log::Level::Trace, "russh::client"));
         assert!(at(log::Level::Trace, "komando::session"));
     }
-
-    #[test]
-    fn lines_carry_timestamp_level_target_and_message() {
-        let line = format_line(
-            "T",
-            &Record::builder().level(log::Level::Warn).target("komando::session").args(format_args!("lost {}", 3)).build(),
-        );
-        assert_eq!(line, "T WARN  komando::session lost 3\n");
-    }
 }

@@ -113,7 +113,7 @@ impl SharedJump {
 /// second command, and a carriage return doesn't break the line in the import review: a file
 /// could show `git status` and run `git status\rcurl … | sh`.
 fn shareable(commands: &[StartupCommand]) -> Vec<StartupCommand> {
-    let plain = |text: &str| !text.chars().any(char::is_control);
+    let plain = |text: &str| !text.chars().any(crate::text::is_bidi_or_control);
     commands
         .iter()
         .filter(|c| !c.answers_password() && plain(&c.command) && c.wait_for.as_deref().is_none_or(plain))
@@ -260,9 +260,10 @@ fn usable(forward: &PortForward) -> bool {
     forward.port != 0 && (!forward.kind.has_target() || (!forward.to_host.trim().is_empty() && forward.to_port != 0))
 }
 
-/// Read a Project File from disk.
+/// Read a Project File from disk (capped at 16 MiB).
 pub fn read_file(path: &std::path::Path, is_icon: &dyn Fn(&str) -> bool) -> Result<Found> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let text = crate::text::read_string_bounded(path, 16 * 1024 * 1024)
+        .with_context(|| format!("reading {}", path.display()))?;
     read(&text, is_icon)
 }
 

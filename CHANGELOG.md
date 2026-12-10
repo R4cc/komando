@@ -6,6 +6,93 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc1] - 2026-12-10
+
+### Changed
+
+- The interface now uses your system's font instead of a bundled one, like other desktop apps:
+  Segoe UI on Windows, SF Pro on macOS, and your desktop's default sans-serif font on Linux.
+- Monospace text in the interface now uses Cascadia Mono, the terminal's default font, instead
+  of JetBrains Mono. JetBrains Mono is no longer bundled, which makes the app smaller and its
+  startup a little faster; it remains available as a terminal font when installed on the system.
+- **Lower memory use and smoother performance across terminals, search, and remote desktops.**
+  - Long Scrollbacks use far less memory once output pauses (typically cutting a full 100,000-line
+    Scrollback by more than half), and widening a window or dragging the sidebar or Files divider
+    no longer pauses to grow every Scrollback row.
+  - The minimap paces its rebuilds during fast output floods and batches its drawing into one layer,
+    keeping scrolling, resizing, and theme changes immediate while taking far less work off the UI
+    thread.
+  - Background sessions streaming output no longer drive full-rate window redraws while the active
+    session is idle; the sidebar's activity ring now steps at a low rate and pauses when the sidebar
+    is hidden or reduced motion is enabled.
+  - Live Scrollback Search scans only newly arrived lines as output streams in instead of rescanning
+    the entire Scrollback on every update.
+  - Terminal highlight rules search with per-thread reusable caches and no per-row allocations.
+  - Remote Desktop sessions (RDP and VNC) now draw in tiles, so small screen changes such as a
+    blinking cursor or typed text copy and upload only the touched tiles instead of the entire
+    screen.
+- **Faster, leaner internal caches.**
+  - Terminal views now share one highlight-rule cache on the UI thread (alongside the shared
+    shaped-glyph cache) and promote generational hits without reallocating keys.
+  - The minimap ages its line cache once per frame by swapping and reusing its hash table instead
+    of reallocating mid-frame, and deduplicates repeated lines within a single paint.
+  - The SFTP/FTP folder listing cache uses `FxHashMap`, trims in a single sorted pass instead of
+    repeated linear scans, and skips alias pruning when no aliases exist.
+  - Interface icons cache formatted Lucide SVG paths and short-circuit non-prefixed lookups;
+    scaled raster artwork decodes from compressed PNG bytes on demand instead of keeping
+    uncompressed RGBA copies in memory.
+
+### Fixed
+
+- Closing a Host's Files or FTP tab with × now closes the session instead of only disconnecting it, so
+  the sidebar no longer counts it.
+- The command rail's arrows to scroll to the top and back to the bottom are now visible.
+
+### Security
+
+- **Updater & Windows hardening:**
+  - Komando now reads Windows proxy settings directly from the registry instead of spawning `reg`,
+    locks down Windows DLL search directories at startup, resolves default Windows shell paths, and
+    rejects malformed Windows shell program paths.
+  - All-users MSI updates resolve the canonical file path from the locked installer handle before
+    launching elevated Windows Installer, preventing directory-junction swaps during UAC prompts;
+    portable updates re-verify SHA-256 right before replacing the executable.
+  - Update downloads and release-page links are restricted to Komando's GitHub release paths, Linux
+    and macOS update notifications now wait for signed releases, and `KOMANDO_PRETEND_VERSION` is
+    restricted to debug builds.
+- **File transfers & SFTP/FTP:**
+  - Every file downloaded on Windows (including files in downloaded folders) now receives Mark of
+    the Web, the Transfers panel's Open button applies the same executable-file safeguard as the File
+    Browser (with an expanded dangerous-extension list), and Unix downloads no longer preserve remote
+    execute bits or bidirectional control characters in filenames.
+  - Folder uploads now skip symbolic links pointing outside the uploaded folder, and server-to-server
+    copies clean up temporary staging folders reliably on cancellation or failure.
+- **Importers, shared projects & highlighting:**
+  - Shared project reviews now warn when a project enables SSH agent forwarding by default.
+  - Importing SSH configs blocks UNC paths, `..` traversal, and recursive include-explosion bombs,
+    and external configs can only include files inside their own folder.
+  - Imported configs, shared projects, and highlight sets enforce file-size and rule-complexity
+    limits, and imported startup commands reject Unicode bidirectional spoofing characters.
+- **Vault, Remote Desktops & Terminal:**
+  - Vault unlock now enforces safe upper bounds on Argon2id KDF parameters read from `vault.json`.
+  - Shared Vault secrets on Remote Desktops are withdrawn from the remote clipboard when the 30-second
+    local clipboard timer clears them, and incoming RDP/VNC clipboard payloads are size-capped.
+  - Single-line pastes ending with a line break now trigger paste confirmation, OSC 52 clipboard
+    previews flag carriage returns and hidden control characters beyond the preview window, OSC 8
+    links reject control characters and whitespace and display a bottom-left destination preview on
+    hover, and sudo password hints ignore concealed (SGR 8) or cursor-manipulated prompts.
+  - Startup commands now pause when a full-screen application (alternate screen) is active, and
+    `Wait for` skips 8-bit C1 escape controls cleanly.
+  - SSH connections no longer offer pre-authentication `zlib` compression (and `Off` offers only
+    `none`), warn when a `@cert-authority`-covered host presents an unsigned plain host key,
+    reject nested SSH certificate-as-CA chains, handle arbitrary whitespace/wildcards/case and
+    multi-host lines cleanly in `known_hosts`, and verify a POSIX shell before running remote SFTP
+    `cp`/`mv`/`rm` commands (falling back to pure SFTP copy on Windows/non-POSIX servers).
+  - SOCKS5 forwarding validates request headers and domain names, certificate trust entries match
+    case-insensitively while rejecting whitespace, FTP recursive delete improves symlink detection,
+    Windows `conpty.dll` loads strictly from the application directory, and the Unix single-instance
+    socket enforces `0600` permissions.
+
 ## [0.11.1] - 2026-12-10
 
 ### Changed
@@ -3048,7 +3135,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc1...HEAD
+[1.0.0-rc1]: https://github.com/R4cc/komando/compare/v0.11.1...v1.0.0-rc1
 [0.11.1]: https://github.com/R4cc/komando/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/R4cc/komando/compare/v0.10.8...v0.11.0
 [0.10.8]: https://github.com/R4cc/komando/compare/v0.10.7...v0.10.8

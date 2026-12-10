@@ -174,7 +174,15 @@ pub enum HopStep {
 pub enum Prompt {
     /// First connection to this Host: trust its Host Key? `other_types` are the algorithms of
     /// keys already trusted for it: a key of a new type is not proof of the same server.
-    HostKey { fingerprint: String, algorithm: String, other_types: Vec<String>, reply: oneshot::Sender<bool> },
+    /// `expected_cert` is true when a `@cert-authority` covers this host yet the server offered
+    /// an unsigned plain key instead of a certificate.
+    HostKey {
+        fingerprint: String,
+        algorithm: String,
+        other_types: Vec<String>,
+        expected_cert: bool,
+        reply: oneshot::Sender<bool>,
+    },
     /// The Host Key differs from the trusted one: replace the trusted key with this one?
     /// `previous` is the trusted key's fingerprint, when it can be read back. `openssh` says it
     /// was trusted in the user's OpenSSH known_hosts, which Komando leaves as it is.
@@ -648,16 +656,46 @@ pub fn drop_blank_scrollback<T>(term: &mut Term<T>) -> bool {
     blank
 }
 
-/// Give every row of the Scrollback an allocation the size of the terminal's width.
+/// The smallest Scrollback [`trim_scrollback`] is worth it for. Smaller ones take little memory
+/// (4,096 rows of 177 columns are 17 MB), and their rows are recycled without the row pool, on
+/// the parser's thread, which would have to store a trimmed row's cells in full again.
+pub const TRIM_MIN_SCROLLBACK: usize = 4_096;
+
+/// Trim the rows that scrolled into the Scrollback since the last pass: each keeps its cells
+/// only up to the blank end of its line (see `Grid::trim_history` in the patched
+/// alacritty_terminal). Most lines are much shorter than the terminal is wide: a full
+/// Scrollback of 100,000 rows of 177 columns took 413 MiB, and about 165 MiB trimmed.
 ///
-/// Resizing leaves rows bigger than they need to be: alacritty keeps a row's allocation when the
-/// terminal gets narrower, and widening a row at least doubles it (`Vec` growth). With a full
-/// Scrollback, widening the window by one column doubled the Session's memory, for good, as rows
-/// are recycled rather than reallocated.
+/// For when output has paused: trimming costs about as much as parsing the lines did, too
+/// much to do while parsing them. Works through the rows a stretch at a time, so the parser and
+/// the UI never wait long for the terminal (see `compact_rows_until`), and stops when
+/// `canceled`; the rows left are trimmed the next time.
+pub fn trim_scrollback<T>(term: &FairMutex<Term<T>>, canceled: &AtomicBool) {
+    // About half a millisecond.
+    const STRETCH: usize = 1024;
+    if term.lock().grid().untrimmed_history() == 0 {
+        return;
+    }
+    loop {
+        if canceled.load(Ordering::Relaxed) {
+            return;
+        }
+        let left = term.lock().grid_mut().trim_history(STRETCH);
+        if left == 0 {
+            // The rows' full-width allocations are free now.
+            crate::memory::release_soon();
+            return;
+        }
+    }
+}
+
+/// Give back the memory the rows don't need once the width has settled after a resize.
 ///
-/// Only rows that are bigger than their length get a new allocation: reallocating rows already
-/// the right size (after [`resize`] widened them, say) would only hold a second copy of the
-/// Scrollback until the heap gives the old one back.
+/// Scrollback rows store their cells only up to the blank end of their line once trimmed (see
+/// [`trim_scrollback`]). Resizing undoes some of that: rewrapping stores the rows it joins or
+/// splits in full, and alacritty keeps a row's allocation when the terminal gets narrower. This
+/// trims the Scrollback's rows again and fits every other row's allocation to the cells it
+/// stores.
 ///
 /// Works through the rows a stretch at a time, so the parser and the UI never wait long for the
 /// terminal. Stops when the width changes again: the resize that changed it starts another pass.
@@ -685,116 +723,35 @@ pub(crate) fn compact_rows_until<T>(term: &FairMutex<Term<T>>, cols: usize, canc
         }
         let top = -(grid.history_size() as i32);
         let end = (done + STRETCH).min(total);
+        // Rows on the screen are written to, which stores their cells in full again. So are rows
+        // recycled from a small Scrollback (see `TRIM_MIN_SCROLLBACK`).
+        let trim = grid.history_limit() >= TRIM_MIN_SCROLLBACK;
         for i in done..end {
-            let row = &mut grid[Line(top + i as i32)];
-            let len = row.len();
-            // Taking the cells hands over the row's allocation, but not its count of cells a
-            // reset has to clear (see `occupied`).
-            let mut cells = row.front_split_off(len);
-            let occupied = occupied(&cells, len);
-            if cells.capacity() > len {
-                // Shrink via realloc rather than cloning every Cell (and Arc<CellExtra>).
-                cells.shrink_to_fit();
+            let line = Line(top + i as i32);
+            let row = &mut grid[line];
+            if line.0 >= 0 || !trim || !row.trim() {
+                row.shrink_to_fit();
             }
-            *row = alacritty_terminal::grid::Row::from_vec(cells, occupied);
         }
         drop(term);
         done = end;
-        // No `yield_now` here, nor in `prepare_width`: `FairMutex::lock` already queues behind
-        // a thread waiting for the terminal (it holds the mutex's `next` lock while it waits),
-        // so the parser and the UI get in between two stretches. A yield added nothing, and on
-        // macOS it is costly: `sched_yield` lowers the thread's priority until something else
-        // has run, up to a scheduler quantum (10 ms) while every core is busy. This pass
-        // yielded even after its last stretch, once per resize: 500 resizes of a small terminal
-        // took over 5 s on a loaded Mac (`fuzz_terminal_output` on macOS CI).
+        // No `yield_now` here: `FairMutex::lock` already queues behind a thread waiting for the
+        // terminal (it holds the mutex's `next` lock while it waits), so the parser and the UI
+        // get in between two stretches. A yield added nothing, and on macOS it is costly:
+        // `sched_yield` lowers the thread's priority until something else has run, up to a
+        // scheduler quantum (10 ms) while every core is busy. This pass yielded even after its
+        // last stretch, once per resize: 500 resizes of a small terminal took over 5 s on a
+        // loaded Mac (`fuzz_terminal_output` on macOS CI).
     }
 }
 
-/// Resize the terminal. Getting wider, every row first gets an allocation of exactly the new
-/// width, which the terminal then fills in place.
+/// Resize the terminal.
 ///
-/// Left to itself, the terminal grows each row as a `Vec` does, to at least twice its size: with
-/// a full Scrollback, one column wider briefly took twice the memory (three times, as Windows
-/// counts it, until the heap released the old rows), and copying every row into its doubled
-/// allocation took longer than reallocating it at the right size. `compact_rows` still trims
-/// what reflowing leaves oversized.
-///
-/// Only the grid on screen is reached: while a full-screen program has the alternate screen up,
-/// the Scrollback behind it grows the old way.
+/// Getting wider costs no memory up front: the cells a row gains are blank, and a row doesn't
+/// store those until something is written to them (see `Row::grow` in the patched
+/// alacritty_terminal). `compact_rows` trims what rewrapping leaves stored in full.
 pub fn resize<T: EventListener>(term: &mut Term<T>, size: GridSize) {
-    reserve_width(term, size.cols as usize);
     term.resize(size.term_size());
-}
-
-/// Prepare a wider Scrollback off the UI thread without changing its size or contents.
-/// Each batch releases the lock so drawing and output can continue. Output may rotate new
-/// rows into an already visited part of the grid; `resize` handles those remaining rows.
-pub fn prepare_width<T>(term: &FairMutex<Term<T>>, from: usize, cols: usize, canceled: &AtomicBool) -> bool {
-    const BATCH: usize = 128;
-    let mut done = 0;
-    loop {
-        if canceled.load(Ordering::Relaxed) {
-            return false;
-        }
-        let mut term = term.lock();
-        let grid = term.grid_mut();
-        if grid.columns() != from {
-            return false;
-        }
-        let end = (done + BATCH).min(grid.total_lines());
-        let top = -(grid.history_size() as i32);
-        for i in done..end {
-            reserve_row(&mut grid[Line(top + i as i32)], cols);
-        }
-        let finished = end >= grid.total_lines();
-        drop(term);
-        if finished {
-            return true;
-        }
-        // Without a yield: see `compact_rows_until`.
-        done = end;
-    }
-}
-
-fn reserve_width<T>(term: &mut Term<T>, cols: usize) {
-    let grid = term.grid_mut();
-    if cols <= grid.columns() {
-        return;
-    }
-    let top = -(grid.history_size() as i32);
-    for line in top..grid.screen_lines() as i32 {
-        reserve_row(&mut grid[Line(line)], cols);
-    }
-}
-
-fn reserve_row(row: &mut alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Cell>, cols: usize) {
-    use alacritty_terminal::grid::Row;
-    let len = row.len();
-    // Taking all cells hands over their allocation without copying. Preserve the reset
-    // accounting used by the synchronous resize, including rows with colored blank tails.
-    let mut cells = row.front_split_off(len);
-    let occupied = if cells.capacity() >= cols {
-        len
-    } else {
-        let occupied = occupied(&cells, cols);
-        cells.reserve_exact(cols - len);
-        occupied
-    };
-    *row = Row::from_vec(cells, occupied);
-}
-
-/// How many cells from the start of a row a reset has to clear once the row is `cols` wide.
-///
-/// A reset compares the background of the row's last cell with the new one: when they differ it
-/// clears the whole row, otherwise only the cells counted. Past them, every cell must already be
-/// what a reset makes it: blank, in that background. Growing to `cols` adds blank cells in the
-/// default background, which is then the last cell's.
-fn occupied(cells: &[alacritty_terminal::term::cell::Cell], cols: usize) -> usize {
-    use alacritty_terminal::term::cell::Cell;
-    let Some(last) = cells.last() else { return 0 };
-    let bg = if cells.len() < cols { Cell::default().bg } else { last.bg };
-    let blank = Cell { bg, ..Cell::default() };
-    cells.iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1)
 }
 
 /// The whole Scrollback plus screen as plain text: colors dropped, trailing blanks trimmed,
@@ -814,7 +771,8 @@ pub fn scrollback_text<T>(term: &Term<T>) -> String {
     for line in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
         let row = &grid[Line(line)];
         let len = row.line_length().0;
-        let cells = &row[..][..len];
+        // The text ends before the cells a row doesn't store, which are blank.
+        let cells = &row.cells()[..len];
         let row_start = out.len();
         let mut tab = false;
         for cell in cells {
@@ -1147,18 +1105,30 @@ mod tests {
         }
     }
 
+    /// Ours trims its Scrollback rows (with a Scrollback big enough for that), and compacts them
+    /// after resizing; the plain terminal is alacritty's own.
     #[test]
     fn resizing_keeps_every_cell_the_terminal_would_keep() {
+        resizing_keeps_every_cell(300);
+        resizing_keeps_every_cell(5_000);
+    }
+
+    fn resizing_keeps_every_cell(scrollback: usize) {
         let size = GridSize { cols: 40, rows: 8, cell_width: 8, cell_height: 18 };
-        let ours = new_term(size, 300, EventProxy::new(mpsc::unbounded().0));
-        let plain = new_term(size, 300, EventProxy::new(mpsc::unbounded().0));
+        let ours = new_term(size, scrollback, EventProxy::new(mpsc::unbounded().0));
+        let plain = Arc::new(FairMutex::new(Term::new(terminal_config(scrollback), &size.term_size(), EventProxy::new(mpsc::unbounded().0))));
         let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
+        // Ours is trimmed whenever its output pauses, as in the app.
         let mut feed = |from: usize, to: usize| {
             for i in from..to {
                 let text = varied_output(i);
                 parsers[0].advance(&mut *ours.lock(), text.as_bytes());
                 parsers[1].advance(&mut *plain.lock(), text.as_bytes());
+                if i % 1_500 == 0 {
+                    trim_scrollback(&ours, &AtomicBool::new(false));
+                }
             }
+            trim_scrollback(&ours, &AtomicBool::new(false));
         };
         let same = |when: &str| {
             let (a, b) = (ours.lock(), plain.lock());
@@ -1168,38 +1138,43 @@ mod tests {
             assert_eq!(scrollback_text(&*a), scrollback_text(&*b), "{when}");
         };
         // A full Scrollback, so new output recycles the oldest rows.
-        feed(0, 500);
+        let fill = scrollback + 200;
+        // Enough output to recycle every row (a resize leaves room for 1,000 more rows first).
+        let recycle = scrollback + 1_700;
+        feed(0, fill);
         same("before resizing");
+        if scrollback >= TRIM_MIN_SCROLLBACK {
+            let t = ours.lock();
+            let grid = t.grid();
+            let trimmed = (1..=grid.history_size() as i32).filter(|&line| grid[Line(-line)].is_trimmed()).count();
+            assert!(trimmed > grid.history_size() / 2, "only {trimmed} rows trimmed");
+        }
         // One column wider, much wider, narrower, wider within what the rows had room for, and
         // wider than ever; after each, enough output to recycle every row, which resets them
         // (a resize leaves the terminal room for 1,000 more rows before it reuses old ones).
         // The rows are compacted after some steps, as when the width has settled.
         let steps = [(41u16, true), (97, true), (30, false), (60, false), (50, true), (120, true)];
-        for (step, (cols, compact)) in steps.into_iter().enumerate() {
+        let mut at = fill;
+        for (cols, compact) in steps {
             let size = GridSize { cols, ..size };
-            let from = ours.lock().columns();
-            if cols > from as u16 {
-                let before = rows(&*ours.lock());
-                assert!(prepare_width(&ours, from, cols as usize, &AtomicBool::new(false)));
-                assert_eq!(ours.lock().columns(), from, "preparation must not change layout");
-                assert!(rows(&*ours.lock()) == before, "preparation changed cells");
-            }
             resize(&mut *ours.lock(), size);
             plain.lock().resize(size.term_size());
             same(&format!("resized to {cols}"));
-            feed(500 + step * 2_000, 2_500 + step * 2_000);
+            feed(at, at + recycle);
+            at += recycle;
             same(&format!("output after resizing to {cols}"));
             if compact {
                 compact_rows(&ours, cols as usize);
                 same(&format!("compacted at {cols}"));
-                feed(10_000 + step * 2_000, 12_000 + step * 2_000);
+                feed(at, at + recycle);
+                at += recycle;
                 same(&format!("output after compacting at {cols}"));
             }
         }
     }
 
     #[test]
-    fn obsolete_width_preparation_and_compaction_stop_without_changing_cells() {
+    fn obsolete_compaction_stops_without_changing_cells() {
         let size = GridSize { cols: 40, rows: 8, cell_width: 8, cell_height: 18 };
         let term = new_term(size, 300, EventProxy::new(mpsc::unbounded().0));
         let mut parser: Processor = Processor::new();
@@ -1207,12 +1182,17 @@ mod tests {
             parser.advance(&mut *term.lock(), varied_output(i).as_bytes());
         }
         let before = rows(&*term.lock());
-        let canceled = AtomicBool::new(true);
-        assert!(!prepare_width(&term, 40, 80, &canceled));
-        // The layout changed before the worker acquired its first batch.
-        assert!(!prepare_width(&term, 39, 80, &AtomicBool::new(false)));
-        compact_rows_until(&term, 40, &canceled);
+        let capacity = |term: &SharedTerm| {
+            let t = term.lock();
+            let grid = t.grid();
+            (-(grid.history_size() as i32)..grid.screen_lines() as i32).map(|line| grid[Line(line)].capacity()).collect::<Vec<_>>()
+        };
+        let allocated = capacity(&term);
+        compact_rows_until(&term, 40, &AtomicBool::new(true));
+        // The width changed before the pass took its first stretch.
+        compact_rows_until(&term, 39, &AtomicBool::new(false));
         assert!(rows(&*term.lock()) == before);
+        assert_eq!(capacity(&term), allocated);
     }
 
     #[test]
@@ -1239,42 +1219,11 @@ mod tests {
                 };
                 let mut row: Row<Cell> = Row::from_vec(cells.clone(), cells.len());
                 assert_eq!(row.shrink(cols), expected);
-                assert_eq!(&row[..], &original);
+                assert_eq!(row.cells(), &original);
                 row.reset(&Cell::default());
                 assert!(row.into_iter().all(|cell| *cell == Cell::default()));
             }
         }
-    }
-
-    #[test]
-    fn occupied_cells_are_those_a_reset_has_to_clear() {
-        use alacritty_terminal::grid::Row;
-        use alacritty_terminal::term::cell::{Cell, Flags};
-        use alacritty_terminal::vte::ansi::{Color, NamedColor};
-        let mut row: Row<Cell> = Row::new(10);
-        assert_eq!(occupied(&row[..], 10), 0);
-        row[Column(3)].c = 'a';
-        assert_eq!(occupied(&row[..], 10), 4);
-        // A space with an attribute is not blank.
-        row[Column(6)].flags.insert(Flags::UNDERLINE);
-        assert_eq!(occupied(&row[..], 10), 7);
-        row[Column(6)].flags = Flags::empty();
-        // Spaces in the last cell's background are blank: a reset to that background leaves them
-        // as they are, and one to any other background clears the whole row. Spaces in another
-        // background before them are not.
-        let blue = Color::Named(NamedColor::Blue);
-        for col in 7..10 {
-            row[Column(col)].bg = blue;
-        }
-        assert_eq!(occupied(&row[..], 10), 7);
-        for col in 4..7 {
-            row[Column(col)].bg = blue;
-        }
-        assert_eq!(occupied(&row[..], 10), 4);
-        // Not once the row grows: its last cell will be in the default background.
-        assert_eq!(occupied(&row[..], 11), 10);
-        row[Column(9)].c = 'z';
-        assert_eq!(occupied(&row[..], 10), 10);
     }
 
     #[test]
@@ -1567,9 +1516,6 @@ root@web01:~# ");
                 match part {
                     [b'R', cols, rows, rest @ ..] => {
                         let size = GridSize { cols: 2 + u16::from(*cols) % 299, rows: 1 + u16::from(*rows) % 100, cell_width: 9, cell_height: 18 };
-                        let canceled = AtomicBool::new(false);
-                        let from = term.lock().columns();
-                        prepare_width(&term, from, usize::from(size.cols), &canceled);
                         proxy.set_size(size);
                         resize(&mut *term.lock(), size);
                         compact_rows(&term, usize::from(size.cols));

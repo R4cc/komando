@@ -12,6 +12,9 @@
 //! row it is on is checked against the copy, so a highlight is only ever drawn over the text it
 //! matched, even when output has moved the rows since the copy was made.
 //!
+//! As output arrives the matches are found again the same way: those in the rows kept from the
+//! last copy stay, and only the new rows are searched ([`Matches::refind`]).
+//!
 //! [`refresh`]: Snapshot::refresh
 
 use std::ops::Range;
@@ -74,31 +77,117 @@ pub struct Matches {
 impl Matches {
     /// Run `regex` over the copy. Empty matches (`a*` between letters) are not shown.
     pub fn find(snapshot: &Snapshot, regex: &Regex) -> Self {
-        let (mut ranges, mut starts) = (Vec::new(), Vec::new());
-        let (mut total, mut row) = (0, 0);
+        Self::find_keeping(snapshot, regex, MAX_MATCHES)
+    }
+
+    fn find_keeping(snapshot: &Snapshot, regex: &Regex, keep: usize) -> Self {
+        let mut found = Found::new(snapshot, 0, keep);
         for m in regex.find_iter(&snapshot.text) {
-            if m.is_empty() {
-                continue;
-            }
-            total += 1;
-            // Matches come in order, so the row only moves forward.
-            while snapshot.rows.get(row + 1).is_some_and(|r| r.start <= m.start()) {
-                row += 1;
-            }
-            ranges.push(m.range());
-            starts.push(row);
-            // Drop the oldest in batches rather than one per match.
-            if ranges.len() == 2 * MAX_MATCHES {
-                ranges.drain(..MAX_MATCHES);
-                starts.drain(..MAX_MATCHES);
+            if !m.is_empty() {
+                found.push(m.range());
             }
         }
-        if ranges.len() > MAX_MATCHES {
-            let excess = ranges.len() - MAX_MATCHES;
-            ranges.drain(..excess);
-            starts.drain(..excess);
+        found.finish()
+    }
+
+    /// The matches of `regex` in `new`, which [`Snapshot::assemble`] built from `old`, given
+    /// that `self` are its matches in `old`: what [`Matches::find`] gives, but as output streams
+    /// in, only the new rows are searched.
+    ///
+    /// A pattern runs within a line when it can't match a line break, so the rows kept from
+    /// `old` keep their matches, but for the first line (the text above it dropped off the
+    /// top, which `\A` and a wrapped row's `^` and `\b` can tell) and the last one (it may
+    /// run on into the new rows). A pattern that can match a line break is run over all of
+    /// `new` again, as is `new` when it was copied afresh.
+    pub fn refind(&self, old: &Snapshot, new: &Snapshot, refreshed: Refreshed, regex: &Regex) -> Self {
+        self.refind_keeping(old, new, refreshed, regex, MAX_MATCHES)
+    }
+
+    fn refind_keeping(&self, old: &Snapshot, new: &Snapshot, refreshed: Refreshed, regex: &Regex, keep: usize) -> Self {
+        if std::ptr::eq(old, new) {
+            return self.clone();
         }
-        Self { ranges, starts, total }
+        self.follow(old, new, refreshed, regex, keep).unwrap_or_else(|| Self::find_keeping(new, regex, keep))
+    }
+
+    /// [`Self::refind`] without searching all of `new`, or `None` when that is needed.
+    fn follow(&self, old: &Snapshot, new: &Snapshot, refreshed: Refreshed, regex: &Regex, keep: usize) -> Option<Self> {
+        let Refreshed::Moved(moved) = refreshed else { return None };
+        let kept = new.kept;
+        if kept == 0 || crosses_lines(regex) {
+            return None;
+        }
+        // `new` starts with `kept` bytes of `old`, from its row `moved` on.
+        let dropped = old.rows.get(moved)?.start;
+        let edge = kept.min(64);
+        if old.text.len() < dropped + kept
+            || old.text.as_bytes()[dropped..dropped + edge] != new.text.as_bytes()[..edge]
+            || old.text.as_bytes()[dropped + kept - edge..dropped + kept] != new.text.as_bytes()[kept - edge..kept]
+        {
+            return None;
+        }
+        // Lines searched again: the first, unless nothing dropped off the top, and everything
+        // from the start of the last kept line on. The lines between keep their matches.
+        let head = if dropped == 0 { 0 } else { new.text.find('\n')? + 1 };
+        let resume = new.text[..kept].rfind('\n').map_or(0, |i| i + 1);
+        if head > resume {
+            return None;
+        }
+        let (old_head, old_resume) = (dropped + head, dropped + resume);
+        // When the matches counted include some not kept, count those around them again: the
+        // text dropped off the top, or the old screen.
+        let count = |text: &str, at: usize| {
+            let mut count = 0;
+            scan(text, at, regex, |_| count += 1);
+            count
+        };
+        let before_resume =
+            self.counted_before(old_resume).unwrap_or_else(|| self.total - count(&old.text, old_resume));
+        let before_head = self.counted_before(old_head).unwrap_or_else(|| count(&old.text[..old_head], 0));
+        let (lo, hi) = (
+            self.ranges.partition_point(|m| m.start < old_head),
+            self.ranges.partition_point(|m| m.start < old_resume),
+        );
+        let middle = before_resume - before_head;
+        // Matches between the first line and the last kept one that weren't kept.
+        let unkept = middle - (hi - lo);
+
+        let mut first = Found::new(new, 0, keep);
+        scan(&new.text[..head], 0, regex, |m| first.push(m));
+        let mut last = Found::new(new, new.position(resume).0, keep);
+        scan(&new.text, resume, regex, |m| last.push(m));
+        let (first, last) = (first.finish(), last.finish());
+        if unkept > 0 && hi - lo + last.ranges.len() < keep {
+            // The matches to keep include some the old search didn't.
+            return None;
+        }
+
+        let mut ranges = Vec::with_capacity(keep.min(first.ranges.len() + (hi - lo) + last.ranges.len()));
+        let mut starts = Vec::with_capacity(ranges.capacity());
+        // How many of `len` matches followed by `after` more are too old to keep.
+        let skip = |len: usize, after: usize| len.saturating_sub(keep.saturating_sub(after));
+        let after_first = (hi - lo) + last.ranges.len();
+        if unkept == 0 {
+            let from = skip(first.ranges.len(), after_first);
+            ranges.extend_from_slice(&first.ranges[from..]);
+            starts.extend_from_slice(&first.starts[from..]);
+        }
+        let from = lo + skip(hi - lo, last.ranges.len());
+        ranges.extend(self.ranges[from..hi].iter().map(|m| m.start - dropped..m.end - dropped));
+        starts.extend(self.starts[from..hi].iter().map(|row| row - moved));
+        let from = skip(last.ranges.len(), 0);
+        ranges.extend_from_slice(&last.ranges[from..]);
+        starts.extend_from_slice(&last.starts[from..]);
+        Some(Self { ranges, starts, total: first.total + middle + last.total })
+    }
+
+    /// How many matches start before byte `at`, or `None` when that includes some not kept.
+    fn counted_before(&self, at: usize) -> Option<usize> {
+        let unkept = self.total - self.ranges.len();
+        if unkept > 0 && self.ranges.first().is_none_or(|m| m.start > at) {
+            return None;
+        }
+        Some(self.total - (self.ranges.len() - self.ranges.partition_point(|m| m.start < at)))
     }
 
     /// The position shown to the user of the match at `index` (1 is the oldest counted).
@@ -115,6 +204,84 @@ impl Matches {
     }
 }
 
+/// Matches as they are found, oldest first, keeping the newest `keep` and counting them all.
+struct Found<'a> {
+    snapshot: &'a Snapshot,
+    /// The row of the last match, from which the next one's is looked for.
+    row: usize,
+    keep: usize,
+    matches: Matches,
+}
+
+impl<'a> Found<'a> {
+    fn new(snapshot: &'a Snapshot, row: usize, keep: usize) -> Self {
+        Self { snapshot, row, keep, matches: Matches::default() }
+    }
+
+    fn push(&mut self, m: Range<usize>) {
+        let Matches { ranges, starts, total } = &mut self.matches;
+        *total += 1;
+        // Matches come in order, so the row only moves forward.
+        while self.snapshot.rows.get(self.row + 1).is_some_and(|r| r.start <= m.start) {
+            self.row += 1;
+        }
+        ranges.push(m);
+        starts.push(self.row);
+        // Drop the oldest in batches rather than one per match.
+        if ranges.len() == 2 * self.keep {
+            ranges.drain(..self.keep);
+            starts.drain(..self.keep);
+        }
+    }
+
+    fn finish(mut self) -> Matches {
+        let Matches { ranges, starts, .. } = &mut self.matches;
+        if ranges.len() > self.keep {
+            let excess = ranges.len() - self.keep;
+            ranges.drain(..excess);
+            starts.drain(..excess);
+        }
+        self.matches
+    }
+}
+
+/// Run `regex` over `text` from byte `at` on, calling `each` with every match that isn't empty,
+/// in the same places [`Regex::find_iter`] finds them: the text before `at` is seen by `^` and
+/// `\b`, and an empty match passes over the character after it.
+fn scan(text: &str, mut at: usize, regex: &Regex, mut each: impl FnMut(Range<usize>)) {
+    while at <= text.len() {
+        let Some(m) = regex.find_at(text, at) else { return };
+        if m.is_empty() {
+            at = m.end() + text[m.end()..].chars().next().map_or(1, char::len_utf8);
+        } else {
+            each(m.range());
+            at = m.end();
+        }
+    }
+}
+
+/// Whether a match of `regex` can take in a line break, and so run from one row of the copy
+/// into the next one that doesn't wrap. When it can't, each line is searched on its own.
+pub fn crosses_lines(regex: &Regex) -> bool {
+    use regex_syntax::hir::{Class, Hir, HirKind};
+    fn can(hir: &Hir) -> bool {
+        match hir.kind() {
+            HirKind::Empty | HirKind::Look(_) => false,
+            HirKind::Literal(literal) => literal.0.contains(&b'\n'),
+            HirKind::Class(Class::Unicode(class)) => class.ranges().iter().any(|r| r.start() <= '\n' && '\n' <= r.end()),
+            HirKind::Class(Class::Bytes(class)) => class.ranges().iter().any(|r| r.start() <= b'\n' && b'\n' <= r.end()),
+            HirKind::Repetition(repetition) => repetition.max != Some(0) && can(&repetition.sub),
+            HirKind::Capture(capture) => can(&capture.sub),
+            HirKind::Concat(all) | HirKind::Alternation(all) => all.iter().any(can),
+        }
+    }
+    // A pattern that doesn't parse here can't be told apart: take it as one that can.
+    match regex_syntax::ParserBuilder::new().multi_line(true).build().parse(regex.as_str()) {
+        Ok(hir) => can(&hir),
+        Err(_) => true,
+    }
+}
+
 /// The grid's text, copied (see the module documentation).
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -128,6 +295,8 @@ pub struct Snapshot {
     columns: usize,
     /// Copied from the alternate screen (vim, less), a grid of its own with no Scrollback.
     alt_screen: bool,
+    /// How many bytes at the start of `text` [`Snapshot::assemble`] kept from the copy before.
+    kept: usize,
 }
 
 /// What [`Snapshot::refresh`] did.
@@ -233,6 +402,7 @@ impl Snapshot {
         rows.extend(tail.rows.iter().map(|r| r.start + base..r.end + base));
         tail.text = text;
         tail.rows = rows;
+        tail.kept = base;
         (tail, refreshed)
     }
 
@@ -344,7 +514,8 @@ pub struct Fresh {
 /// without the spacer after a wide character or before one that didn't fit at the line's end.
 fn text_cells(row: &Row<Cell>) -> impl Iterator<Item = (usize, &Cell)> {
     let len = row.line_length().0;
-    row[..][..len]
+    // The text ends before the cells a row doesn't store, which are blank.
+    row.cells()[..len]
         .iter()
         .enumerate()
         .filter(|(_, cell)| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
@@ -361,7 +532,7 @@ fn push_row(row: &Row<Cell>, out: &mut String) -> bool {
     if len == 0 {
         return false;
     }
-    let cells = &row[..][..len];
+    let cells = &row.cells()[..len];
     out.reserve(len);
     for cell in cells {
         if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -379,7 +550,9 @@ fn push_row(row: &Row<Cell>, out: &mut String) -> bool {
 
 /// Whether a row of the grid holds `text`, stopping at the first difference.
 pub fn row_equals(row: &Row<Cell>, text: &str) -> bool {
-    let cells = &row[..];
+    // A row's text ends before the cells it doesn't store (see `text_cells`), so a text that
+    // goes on past them doesn't match.
+    let cells = row.cells();
     if text.is_empty() {
         let len = row.line_length().0;
         return cells[..len]
@@ -662,5 +835,323 @@ mod tests {
         assert!(!row_equals(&grid[Line(3)], "cafe"));
         assert!(row_equals(&grid[Line(4)], "abcdefghijkl"));
         assert!(row_equals(&grid[Line(5)], "XY"));
+    }
+
+    /// A pattern as the search bar builds it.
+    fn pattern(text: &str) -> Regex {
+        Query { text: text.into(), regex: true, ..Query::default() }.compile().unwrap().unwrap()
+    }
+
+    fn same(found: &Matches, expected: &Matches, context: &str) {
+        assert_eq!(found.total, expected.total, "total: {context}");
+        assert_eq!(found.ranges, expected.ranges, "ranges: {context}");
+        assert_eq!(found.starts, expected.starts, "starts: {context}");
+    }
+
+    /// Refresh `old` after `output` and check that the matches found from the old ones are the
+    /// ones a whole search finds. Returns the new copy and its matches, and whether only the new
+    /// rows were searched.
+    fn refresh_and_check(
+        term: &Term<VoidListener>,
+        max_history: usize,
+        old: &Snapshot,
+        prior: &Matches,
+        regex: &Regex,
+        keep: usize,
+        context: &str,
+    ) -> (Snapshot, Matches, bool) {
+        let (new, refreshed) = old.assemble(old.refresh(term, max_history));
+        let expected = Matches::find_keeping(&new, regex, keep);
+        let followed = prior.follow(old, &new, refreshed, regex, keep);
+        let incremental = followed.is_some();
+        let found = prior.refind_keeping(old, &new, refreshed, regex, keep);
+        same(&found, &expected, context);
+        if let Some(followed) = followed {
+            same(&followed, &expected, context);
+        }
+        (new, found, incremental)
+    }
+
+    #[test]
+    fn scanning_from_a_point_finds_what_find_iter_finds() {
+        let text = "ab a\nb ab\n\nxx ab-ab 漢a\naaa";
+        for p in [r"a", r"a*", r"\b", r"^", r"$", r"\bab\b", r"a|ab", r"ab|a", r"(?:)", r"漢?a", r"\Aa", r"a\z"] {
+            let regex = pattern(p);
+            let mut found = Vec::new();
+            scan(text, 0, &regex, |m| found.push(m));
+            let expected: Vec<_> = regex.find_iter(text).filter(|m| !m.is_empty()).map(|m| m.range()).collect();
+            assert_eq!(found, expected, "{p}");
+        }
+    }
+
+    #[test]
+    fn patterns_that_match_a_line_break_are_told_apart() {
+        for p in [r"a\nb", r"\s", r"[^a]", r"(?s)a.b", r"\W", r"\D+", r"[[:space:]]", r"\x0A", r"(a|\n)"] {
+            assert!(crosses_lines(&pattern(p)), "{p}");
+        }
+        for p in [r"error", r"^a$", r"\bfoo\b", r"a.b", r"\w+", r"\d+ms", r"[a-z ]+", r"\S+", r"\A\z", r"(?:\n){0}a"] {
+            assert!(!crosses_lines(&pattern(p)), "{p}");
+        }
+        // Literal text is escaped; a literal line break still crosses.
+        assert!(!crosses_lines(&query("a.b(")));
+    }
+
+    #[test]
+    fn new_output_is_searched_without_searching_the_scrollback_again() {
+        let (mut term, mut p) = term(30, 4, 1000);
+        for i in 0..50 {
+            print(&mut term, &mut p, &format!("log {i} ok\n"));
+        }
+        let regex = query("log 4");
+        let old = Snapshot::copy(&term);
+        let prior = Matches::find(&old, &regex);
+        assert_eq!(prior.total, 11);
+        for i in 50..60 {
+            print(&mut term, &mut p, &format!("log {} ok\n", i - 10));
+        }
+        let (new, found, incremental) = refresh_and_check(&term, 1000, &old, &prior, &regex, MAX_MATCHES, "append");
+        assert!(incremental);
+        assert_eq!(found.total, 21);
+        assert_eq!(found.ranges[..11], prior.ranges[..]);
+        assert_eq!(*found_in(&new, &found).last().unwrap(), "log 4");
+    }
+
+    fn found_in<'a>(snapshot: &'a Snapshot, matches: &Matches) -> Vec<&'a str> {
+        matches.ranges.iter().map(|m| &snapshot.text()[m.clone()]).collect()
+    }
+
+    #[test]
+    fn rows_dropping_off_a_full_scrollback_take_their_matches_along() {
+        let (mut term, mut p) = term(30, 4, 40);
+        for i in 0..100 {
+            print(&mut term, &mut p, &format!("log {i}\n"));
+        }
+        let old = Snapshot::copy(&term);
+        for i in 100..113 {
+            print(&mut term, &mut p, &format!("log {i}\n"));
+        }
+        // Rows "log 57" to "log 69" drop off the top.
+        assert_eq!(old.shift(&term, 40), Some(13));
+        let cases = [("log 5", 3, 0), ("log 6", 10, 0), ("log 7", 10, 10), ("log 10", 0, 10), ("log 11", 0, 3)];
+        for (text, before, after) in cases {
+            let regex = query(text);
+            let prior = Matches::find(&old, &regex);
+            assert_eq!(prior.total, before, "{text}");
+            let (_, found, incremental) = refresh_and_check(&term, 40, &old, &prior, &regex, MAX_MATCHES, text);
+            assert!(incremental, "{text}");
+            assert_eq!(found.total, after, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_wrapped_row_at_either_end_of_the_kept_rows_is_searched_again() {
+        // 10 columns: each line wraps over three rows. With a full Scrollback the top row that
+        // drops wraps into the first one kept; the last row kept wraps into the old screen.
+        for max_history in [1000, 12, 13] {
+            let (mut term, mut p) = term(10, 3, max_history);
+            for i in 0..20 {
+                print(&mut term, &mut p, &format!("{i:02}-aaaa-bbbb-cccc-dd\n"));
+            }
+            print(&mut term, &mut p, "ab-ab-ab-ab-ab-ab");
+            let old = Snapshot::copy(&term);
+            print(&mut term, &mut p, "-ab-ab\nbbbb-cccc-dd\n");
+            for p_text in [r"bbbb-cccc", r"^b", r"\bb", r"^\d+", r"c-d", r"\Ab", r"(?-m)^b", r"ab-ab", r"d$", r"\w+"] {
+                let regex = pattern(p_text);
+                let prior = Matches::find(&old, &regex);
+                let context = format!("{p_text} with {max_history} rows of Scrollback");
+                let (_, _, incremental) = refresh_and_check(&term, max_history, &old, &prior, &regex, 1000, &context);
+                assert!(incremental, "{context}");
+            }
+        }
+    }
+
+    #[test]
+    fn patterns_that_can_match_a_line_break_search_everything_again() {
+        let (mut term, mut p) = term(20, 4, 1000);
+        for i in 0..30 {
+            print(&mut term, &mut p, &format!("a{i}\nb\n"));
+        }
+        let old = Snapshot::copy(&term);
+        print(&mut term, &mut p, "a\nb tail\n");
+        for p_text in [r"a\d*\nb", r"(?s)b.a", r"\s+", r"[^x]+"] {
+            let regex = pattern(p_text);
+            let prior = Matches::find(&old, &regex);
+            let (_, _, incremental) = refresh_and_check(&term, 1000, &old, &prior, &regex, MAX_MATCHES, p_text);
+            assert!(!incremental, "{p_text}");
+        }
+    }
+
+    #[test]
+    fn the_newest_matches_kept_and_the_count_stay_right_past_the_limit() {
+        // A full Scrollback dropping rows with more matches than are kept.
+        for keep in [1, 3, 7, 40, 1000] {
+            let (mut term, mut p) = term(12, 3, 60);
+            for i in 0..90 {
+                print(&mut term, &mut p, &format!("x{i} x\n"));
+            }
+            let regex = query("x");
+            let mut old = Snapshot::copy(&term);
+            let mut prior = Matches::find_keeping(&old, &regex, keep);
+            let mut incremental = 0;
+            for round in 0..12 {
+                for i in 0..round * 3 {
+                    print(&mut term, &mut p, &format!("{}x\n", "y".repeat(i % 5)));
+                }
+                let context = format!("keep {keep}, round {round}");
+                let (new, found, followed) = refresh_and_check(&term, 60, &old, &prior, &regex, keep, &context);
+                incremental += followed as usize;
+                (old, prior) = (new, found);
+            }
+            assert!(incremental > 8, "keep {keep}: {incremental}");
+        }
+    }
+
+    #[test]
+    fn the_match_stepped_to_stays_put_as_output_streams_in() {
+        let (mut term, mut p) = term(20, 4, 50);
+        for i in 0..80 {
+            print(&mut term, &mut p, &format!("hit {i}\n"));
+        }
+        let regex = query("hit");
+        let mut old = Snapshot::copy(&term);
+        let mut prior = Matches::find(&old, &regex);
+        let mut current = prior.ranges.len() - 20;
+        let wanted = old.row_text(old.position(prior.ranges[current].start).0).to_string();
+        for round in 0..5 {
+            for i in 0..3 {
+                print(&mut term, &mut p, &format!("hit new {round} {i}\n"));
+            }
+            let fresh = old.refresh(&term, 50);
+            let (new, refreshed) = old.assemble(fresh);
+            let found = prior.refind(&old, &new, refreshed, &regex);
+            // As the search bar does: the match's row and byte, moved with the rows.
+            let (row, byte) = old.position(prior.ranges[current].start);
+            let Refreshed::Moved(moved) = refreshed else { panic!("rows moved") };
+            current = found.at_or_before(new.offset(row - moved, byte)).unwrap();
+            let (row, _) = new.position(found.ranges[current].start);
+            assert_eq!(new.row_text(row), wanted, "round {round}");
+            (old, prior) = (new, found);
+        }
+    }
+
+    /// A small random number generator, so the test below is the same every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self, below: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % below as u64) as usize
+        }
+    }
+
+    fn random_output(rng: &mut Rng) -> String {
+        const PIECES: [&str; 12] = ["a", "b", "ab", " ", "-", "a b", "漢", "x", "\n", "\n", "aaaa", "b-"];
+        let mut out = String::new();
+        for _ in 0..rng.next(60) {
+            out.push_str(PIECES[rng.next(PIECES.len())]);
+        }
+        match rng.next(20) {
+            // A program moving the cursor up and writing over the screen.
+            0 => out.push_str("\x1b[2Aab"),
+            1 => out.push_str("\x1b[H\x1b[2J"),
+            // `clear`, Scrollback and all.
+            2 => out.push_str("\x1b[3J"),
+            _ => {}
+        }
+        out
+    }
+
+    #[test]
+    fn refinding_matches_a_whole_search_over_random_output() {
+        const PATTERNS: [&str; 24] = [
+            "a", "ab", "b a", r"\bab\b", r"^a", r"b$", r"a+", r"a*", r"(?-m)^a", r"\Aa", r"b\z", r"(?-m)b$", r"a|ab",
+            r"ab|a", r"a(?:b*-)?", r"\w+", "漢a?", r"\B", r"\s", r"b\na", r"(?s)a.b", r"[^-]+", r"^$", r"x\b",
+        ];
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut incremental = 0;
+        for case in 0..60 {
+            let cols = 4 + rng.next(10);
+            let max_history = [5, 20, 200][rng.next(3)];
+            let (mut term, mut p) = term(cols, 2 + rng.next(4), max_history);
+            print(&mut term, &mut p, &random_output(&mut rng).repeat(1 + rng.next(4)));
+            let regexes: Vec<_> = (0..4).map(|_| PATTERNS[rng.next(PATTERNS.len())]).collect();
+            let keep = [2, 5, 1000][rng.next(3)];
+            let mut old = Snapshot::copy(&term);
+            let mut priors: Vec<_> = regexes.iter().map(|r| Matches::find_keeping(&old, &pattern(r), keep)).collect();
+            for round in 0..8 {
+                print(&mut term, &mut p, &random_output(&mut rng));
+                let (new, refreshed) = old.assemble(old.refresh(&term, max_history));
+                for (r, prior) in regexes.iter().zip(&mut priors) {
+                    let regex = pattern(r);
+                    let expected = Matches::find_keeping(&new, &regex, keep);
+                    let context = format!("case {case}, round {round}, {r:?}, {cols} columns, keep {keep}");
+                    if let Some(followed) = prior.follow(&old, &new, refreshed, &regex, keep) {
+                        incremental += 1;
+                        same(&followed, &expected, &context);
+                    }
+                    let found = prior.refind_keeping(&old, &new, refreshed, &regex, keep);
+                    same(&found, &expected, &context);
+                    *prior = found;
+                }
+                old = new;
+            }
+        }
+        println!("{incremental} of {} refreshes searched only the new rows", 60 * 8 * 4);
+        // Most refreshes found the matches from the old ones.
+        assert!(incremental > 800, "{incremental}");
+    }
+
+    /// `cargo test --lib search::tests::bench -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_refinding_after_output_in_a_large_scrollback() {
+        use std::time::{Duration, Instant};
+        fn best(runs: usize, mut f: impl FnMut()) -> Duration {
+            (0..runs)
+                .map(|_| {
+                    let start = Instant::now();
+                    f();
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        }
+        let line = |i: usize| {
+            let level = if i % 997 == 0 { "ERROR" } else { "INFO" };
+            let (minute, second, worker, took) = (i / 60 % 60, i % 60, i % 16, i % 389);
+            format!("2026-12-10T12:{minute:02}:{second:02}Z {level} worker-{worker} GET /api/items/{i} 200 {took}ms\n")
+        };
+        for (label, max_history) in [("growing", 200_000), ("full", 100_000)] {
+            let (mut term, mut p) = term(120, 40, max_history);
+            let mut text = String::new();
+            for i in 0..100_000 {
+                text.push_str(&line(i));
+            }
+            print(&mut term, &mut p, &text);
+            let old = Snapshot::copy(&term);
+            let mut more = String::new();
+            for i in 100_000..100_050 {
+                more.push_str(&line(i));
+            }
+            print(&mut term, &mut p, &more);
+            let (new, refreshed) = old.assemble(old.refresh(&term, max_history));
+            println!("{label}: {} rows, {} MB, {refreshed:?}", new.row_count(), new.text().len() / 1_000_000);
+            for p_text in ["error", r"\d+ms", r"worker-1\b"] {
+                let regex = pattern(p_text);
+                let prior = Matches::find(&old, &regex);
+                let whole = best(5, || drop(Matches::find(&new, &regex)));
+                let refound = best(5, || drop(prior.refind(&old, &new, refreshed, &regex)));
+                same(&prior.refind(&old, &new, refreshed, &regex), &Matches::find(&new, &regex), p_text);
+                println!(
+                    "  {p_text:12} {:>7} matches: whole search {:>8.2?}, new rows only {:>8.2?} ({:.0}x)",
+                    Matches::find(&new, &regex).total,
+                    whole,
+                    refound,
+                    whole.as_secs_f64() / refound.as_secs_f64()
+                );
+            }
+        }
     }
 }

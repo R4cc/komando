@@ -7,8 +7,9 @@
 //! renamed, moved, deleted or uploaded something there) are forgotten at once, so they never
 //! show at all.
 
-use std::collections::HashMap;
 use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
 
 use super::Listing;
 
@@ -21,10 +22,10 @@ const MAX_ENTRIES: usize = 200_000;
 pub struct Listings {
     /// Each folder's last listing, by the path the server listed it as (symlinks and `..`
     /// resolved).
-    folders: HashMap<String, Kept>,
+    folders: FxHashMap<String, Kept>,
     /// Paths a folder was asked for as, where the server listed it as another: a symlink, or
     /// a path with `..` in it.
-    aliases: HashMap<String, String>,
+    aliases: FxHashMap<String, String>,
     /// Goes up with every use, so the folder used longest ago goes first.
     clock: u64,
     /// Items in all kept listings.
@@ -90,16 +91,30 @@ impl Listings {
         if let Some(parent) = super::parent(path) {
             self.changed_in(&parent);
         }
+        if self.folders.is_empty() && self.aliases.is_empty() {
+            return;
+        }
         let resolved = self.resolve(path).to_string();
         let targets: &[&str] = if resolved == path { &[path] } else { &[path, resolved.as_str()] };
+        let mut removed_any = false;
         for &target in targets {
             let prefix = format!("{}/", target.trim_end_matches('/'));
             let below = |folder: &str| folder == target || folder.starts_with(prefix.as_str());
-            let gone: Vec<String> = self.folders.keys().filter(|folder| below(folder)).cloned().collect();
-            for folder in gone {
-                self.forget(&folder);
+            if !self.folders.is_empty() {
+                let gone: Vec<String> = self.folders.keys().filter(|folder| below(folder)).cloned().collect();
+                for folder in gone {
+                    if let Some(old) = self.folders.remove(&folder) {
+                        self.entries -= old.listing.entries.len();
+                        removed_any = true;
+                    }
+                }
             }
-            self.aliases.retain(|asked, _| !below(asked));
+            if !self.aliases.is_empty() {
+                self.aliases.retain(|asked, _| !below(asked));
+            }
+        }
+        if removed_any && !self.aliases.is_empty() {
+            self.aliases.retain(|_, listed| self.folders.contains_key(listed));
         }
     }
 
@@ -107,24 +122,35 @@ impl Listings {
     /// items remain, keeping `keep` (typically the browser's current folder) even if it alone
     /// exceeds the entry budget. Returns whether anything was dropped.
     pub fn trim(&mut self, max_folders: usize, max_entries: usize, keep: Option<&str>) -> bool {
+        if self.folders.len() <= max_folders && self.entries <= max_entries {
+            return false;
+        }
         let keep = keep.map(|path| self.resolve(path).to_string());
+        // Sort evictable candidates once (`O(N log N)`) instead of scanning all folders and
+        // pruning aliases on every single eviction (`O(N^2)`).
+        let mut order: Vec<(u64, String)> = self
+            .folders
+            .iter()
+            .filter(|(path, _)| keep.as_deref() != Some(path.as_str()))
+            .map(|(path, kept)| (kept.used, path.clone()))
+            .collect();
+        order.sort_unstable_by_key(|&(used, _)| used);
         let mut dropped = false;
-        while self.folders.len() > max_folders || self.entries > max_entries {
-            let Some(oldest) = self
-                .folders
-                .iter()
-                .filter(|(path, _)| keep.as_deref() != Some(path.as_str()))
-                .min_by_key(|(_, kept)| kept.used)
-                .map(|(path, _)| path.clone())
-            else {
+        for (_, path) in order {
+            if self.folders.len() <= max_folders && self.entries <= max_entries {
                 break;
-            };
-            self.forget(&oldest);
-            dropped = true;
+            }
+            if let Some(old) = self.folders.remove(&path) {
+                self.entries -= old.listing.entries.len();
+                dropped = true;
+            }
         }
         if dropped {
+            if !self.aliases.is_empty() {
+                self.aliases.retain(|_, listed| self.folders.contains_key(listed));
+                self.aliases.shrink_to_fit();
+            }
             self.folders.shrink_to_fit();
-            self.aliases.shrink_to_fit();
         }
         dropped
     }
@@ -143,7 +169,9 @@ impl Listings {
         if let Some(old) = self.folders.remove(folder) {
             self.entries -= old.listing.entries.len();
         }
-        self.aliases.retain(|_, listed| listed != folder);
+        if !self.aliases.is_empty() {
+            self.aliases.retain(|_, listed| listed != folder);
+        }
     }
 }
 

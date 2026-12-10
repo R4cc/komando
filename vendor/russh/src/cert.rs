@@ -49,14 +49,22 @@ impl PublicKeyOrCertificate {
         match Algorithm::new_certificate_ext(pubkey_algo) {
             Ok(Algorithm::Other(_)) | Err(ssh_key::Error::Encoding(_)) => {
                 // Did not match a known cert algorithm
+                let key = KeyData::decode(&mut reader)?;
+                crate::keys::key::reject_certificate_ca(&key)?;
                 Ok(PublicKeyOrCertificate::PublicKey {
-                    key: KeyData::decode(&mut reader)?.into(),
+                    key: key.into(),
                     hash_alg: Algorithm::new(pubkey_algo)?.hash_alg(),
                 })
             }
-            _ => Ok(PublicKeyOrCertificate::Certificate(Certificate::decode(
-                &mut reader,
-            )?)),
+            _ => {
+                let cert = Certificate::decode(&mut reader)?;
+                if cert.signature_key().is_certificate() {
+                    return Err(ssh_key::Error::CertificateFieldInvalid(
+                        ssh_key::certificate::Field::SignatureKey,
+                    ));
+                }
+                Ok(PublicKeyOrCertificate::Certificate(cert))
+            }
         }
     }
 

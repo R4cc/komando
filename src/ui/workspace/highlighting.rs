@@ -216,7 +216,7 @@ impl Workspace {
             let _ = this.update_entered(cx, |this, _, cx| {
                 let mut imported = vec![];
                 for path in &paths {
-                    match std::fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|t| highlight::parse(&t)) {
+                    match crate::text::read_string_bounded(path, 2 * 1024 * 1024).and_then(|t| highlight::parse(&t)) {
                         Ok(sets) => imported.extend(sets),
                         Err(err) => {
                             this.show_toast(format!("{}: {err:#}", path.display()), cx);

@@ -4372,7 +4372,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "komando"
-version = "0.11.1"
+version = "1.0.0-rc1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -4403,11 +4403,14 @@ dependencies = [
  "ironrdp-tls",
  "ironrdp-tokio",
  "libc",
+ "libloading",
  "log",
  "minisign-verify",
  "rand 0.10.4",
  "raw-window-handle",
  "regex",
+ "regex-automata",
+ "regex-syntax",
  "russh",
  "russh-sftp",
  "rustc-hash 2.1.4",

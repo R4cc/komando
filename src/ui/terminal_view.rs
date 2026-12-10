@@ -208,7 +208,13 @@ pub enum TerminalEvent {
 }
 
 enum ActivePrompt {
-    HostKey { fingerprint: String, algorithm: String, other_types: Vec<String>, reply: Option<oneshot::Sender<bool>> },
+    HostKey {
+        fingerprint: String,
+        algorithm: String,
+        other_types: Vec<String>,
+        expected_cert: bool,
+        reply: Option<oneshot::Sender<bool>>,
+    },
     HostKeyChanged {
         fingerprint: String,
         previous: Option<String>,
@@ -346,9 +352,11 @@ pub struct TerminalView {
     /// Shrinks the Scrollback's rows once a new width has settled (see `compact_after_resize`).
     compaction: Option<Task<()>>,
     compaction_cancel: Option<Arc<AtomicBool>>,
+    /// Trims the rows that scrolled into the Scrollback once output pauses (see
+    /// `trim_after_output`).
+    trimming: Option<Task<()>>,
+    trim_cancel: Option<Arc<AtomicBool>>,
     reflow: Rc<Cell<Reflow>>,
-    width_preparation: Rc<RefCell<WidthPreparation>>,
-    width_task: Option<Task<()>>,
     /// Lines of Scrollback the Session keeps.
     scrollback: usize,
     /// The search bar, while open (Ctrl+Shift+F), and what it last searched for.
@@ -365,56 +373,9 @@ pub struct TerminalView {
 /// edge compacts once at the end rather than every frame.
 const COMPACT_DELAY: Duration = Duration::from_millis(500);
 
-/// Below this size widening is cheap enough to do during layout.
-const PREPARE_WIDTH_HISTORY: usize = 4_096;
-
-#[derive(Default)]
-struct WidthPreparation {
-    pending: Option<PreparingWidth>,
-}
-
-struct PreparingWidth {
-    cols: u16,
-    ready: bool,
-    canceled: Arc<AtomicBool>,
-}
-
-impl Drop for PreparingWidth {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Relaxed);
-    }
-}
-
-impl WidthPreparation {
-    /// A new request cancels work for the previous width. Repeated frames share one worker.
-    fn request(&mut self, cols: u16) -> Option<(u16, Arc<AtomicBool>)> {
-        if self.pending.as_ref().is_some_and(|p| p.cols >= cols) {
-            return None;
-        }
-        // A divider often moves a column per frame. Prepare a small group together so those
-        // frames can share the worker instead of continually canceling and restarting it.
-        let cols = (u32::from(cols).div_ceil(16) * 16).min(u32::from(u16::MAX)) as u16;
-        let canceled = Arc::new(AtomicBool::new(false));
-        self.pending = Some(PreparingWidth { cols, ready: false, canceled: canceled.clone() });
-        Some((cols, canceled))
-    }
-
-    fn ready(&self, cols: u16) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.cols >= cols && p.ready)
-    }
-
-    fn finish(&mut self, canceled: &Arc<AtomicBool>, prepared: bool) {
-        if let Some(pending) = self.pending.as_mut()
-            && Arc::ptr_eq(&pending.canceled, canceled)
-        {
-            if prepared {
-                pending.ready = true;
-            } else {
-                self.pending = None;
-            }
-        }
-    }
-}
+/// How long output must pause before the rows that scrolled into the Scrollback are trimmed, so
+/// a flood of output is trimmed once it stops rather than while it is parsed.
+const TRIM_DELAY: Duration = Duration::from_millis(500);
 
 /// Limit repeated Scrollback reflows during a divider/window drag, while still drawing the
 /// terminal at its existing column count between them. After a reflow, leave as long again
@@ -635,9 +596,9 @@ impl TerminalView {
             flash: None,
             compaction: None,
             compaction_cancel: None,
+            trimming: None,
+            trim_cancel: None,
             reflow: Rc::default(),
-            width_preparation: Rc::default(),
-            width_task: None,
             scrollback,
             search: None,
             last_search: Default::default(),
@@ -754,25 +715,22 @@ impl TerminalView {
         }));
     }
 
-    fn prepare_width(&mut self, from: u16, cols: u16, canceled: Arc<AtomicBool>, cx: &mut Context<Self>) {
-        if canceled.load(Ordering::Relaxed) {
+    /// Once output has paused for `TRIM_DELAY`, trim the rows that scrolled into the Scrollback
+    /// meanwhile, off the UI thread. More output stops a pass under way; the next pause carries
+    /// on where it stopped.
+    fn trim_after_output(&mut self, cx: &mut Context<Self>) {
+        if self.scrollback < crate::session::TRIM_MIN_SCROLLBACK {
             return;
         }
-        // A compaction for the old width would undo the allocations being prepared.
-        if let Some(canceled) = self.compaction_cancel.take() {
+        if let Some(canceled) = self.trim_cancel.take() {
             canceled.store(true, Ordering::Relaxed);
         }
-        self.compaction = None;
+        let canceled = Arc::new(AtomicBool::new(false));
+        self.trim_cancel = Some(canceled.clone());
         let term = self.term.clone();
-        self.width_task = Some(cx.spawn(async move |this, cx| {
-            let stop = canceled.clone();
-            let prepared = cx.background_spawn(async move {
-                crate::session::prepare_width(&term, from as usize, cols as usize, &stop)
-            }).await;
-            let _ = this.update(cx, |view, cx| {
-                view.width_preparation.borrow_mut().finish(&canceled, prepared);
-                cx.notify();
-            });
+        self.trimming = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(TRIM_DELAY).await;
+            cx.background_spawn(async move { crate::session::trim_scrollback(&term, &canceled) }).await;
         }));
     }
 
@@ -924,12 +882,15 @@ impl TerminalView {
 /// start on one line, with line breaks shown as ⏎ and other control characters as their
 /// symbols (␍, ␛): pasted, a carriage return runs what comes before it, so it must show.
 fn clipboard_preview(text: &str) -> (String, String) {
-    let lines = text.lines().count();
-    let summary = if lines > 1 {
+    let lines = pasted_lines(text);
+    let mut summary = if lines > 1 {
         format!("{lines} lines")
     } else {
         crate::ui::widgets::plural(text.chars().count(), "character")
     };
+    if text.chars().skip(200).any(|c| c.is_control() || matches!(c, '\r' | '\n')) {
+        summary.push_str(" (contains control characters)");
+    }
     let symbol = |c: char| match c {
         '\n' => '⏎',
         '\u{7f}' => '␡',
@@ -987,6 +948,17 @@ impl Render for TerminalView {
             }
             None => vec![],
         };
+        let osc8_preview = self
+            .hover_link
+            .as_ref()
+            .filter(|link| link.osc8 && self.clipboard_ask.is_none())
+            .map(|link| {
+                link.url
+                    .chars()
+                    .map(|c| if crate::text::is_bidi_or_control(c) { '\u{fffd}' } else { c })
+                    .take(240)
+                    .collect::<String>()
+            });
         let link_pointer = self.hover_link.is_some() && self.link_key_held(&window.modifiers());
         let watch_ctrl = self.hover_link.is_some();
 
@@ -995,7 +967,6 @@ impl Render for TerminalView {
         let proxy = self.proxy.clone();
         let grid = self.grid.clone();
         let reflow = self.reflow.clone();
-        let width_preparation = self.width_preparation.clone();
         let this = cx.entity().downgrade();
         let this_drag = this.clone();
         let this_hover = this.clone();
@@ -1087,41 +1058,11 @@ impl Render for TerminalView {
                 let rows = ((f32::from(bounds.size.height) / lh).floor() as u16).max(1);
                 let mut new_size = GridSize { cols, rows, cell_width: cw.round() as u16, cell_height: lh as u16 };
                 let old_size = grid.get();
-                // Collapsing the sidebar widens every Scrollback row. Prepare their allocations
-                // in short batches off the UI thread and paint at the old column count meanwhile.
-                let preparing = if let Some(old) = old_size.filter(|old| old.cols < cols)
-                    && term.lock().grid().history_size() >= PREPARE_WIDTH_HISTORY
-                {
-                    let mut preparation = width_preparation.borrow_mut();
-                    if let Some((prepared_cols, canceled)) = preparation.request(cols) {
-                        let this = this.clone();
-                        cx.defer(move |cx| {
-                            let _ = this.update(cx, |view, cx| view.prepare_width(old.cols, prepared_cols, canceled, cx));
-                        });
-                    }
-                    !preparation.ready(cols)
-                } else {
-                    let abandoned = width_preparation.borrow_mut().pending.take().is_some_and(|p| {
-                        !p.ready || old_size.is_some_and(|old| old.cols != p.cols)
-                    });
-                    if abandoned && let Some(old) = old_size {
-                        // A rapid toggle can cancel preparation without changing the grid's
-                        // width. Reclaim its unused capacity once the layout settles anyway.
-                        let this = this.clone();
-                        cx.defer(move |cx| {
-                            let _ = this.update(cx, |view, cx| view.compact_after_resize(old.cols, cx));
-                        });
-                    }
-                    false
-                };
                 // A new width may have to wait (see `Reflow`); a new height never does.
                 let now = Instant::now();
                 let live_resize = crate::platform::live_resize();
                 let wait = old_size.filter(|old| old.cols != new_size.cols).and_then(|_| reflow.get().wait(now, live_resize));
                 if let (Some(_), Some(old)) = (wait, old_size) {
-                    new_size.cols = old.cols;
-                }
-                if preparing && let Some(old) = old_size {
                     new_size.cols = old.cols;
                 }
                 if let Some(wait) = wait
@@ -1393,6 +1334,26 @@ impl Render for TerminalView {
                     .pr(px(pad_right))
                     .py(px(PADDING_Y))
                     .child(surface)
+                    .when_some(osc8_preview, |el, url| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom(px(12.))
+                                .left(px(16.))
+                                .max_w(px(520.))
+                                .px(px(8.))
+                                .py(px(5.))
+                                .rounded(app.corner(6.))
+                                .bg(app.surface)
+                                .border_1()
+                                .border_color(app.border)
+                                .font_family(app.mono_family)
+                                .text_size(px(11.5))
+                                .text_color(app.text_muted)
+                                .truncate()
+                                .child(url),
+                        )
+                    })
                     .when(password_prompt && caps_lock, |el| el.child(
                         div()
                             .absolute()

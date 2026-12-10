@@ -353,7 +353,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(div().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(text_color).child(name))
+            .child(div().min_w_0().truncate().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(text_color).child(name))
             // Narrow, a mark rather than the word, so the name keeps its room.
             .when(default && !wide, |el| {
                 el.child(
@@ -578,7 +578,7 @@ impl Workspace {
                     cx.notify();
                 }))
                 .child(icon_el(tab.icon(), 15., p.text_muted))
-                .child(div().flex_shrink_0().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
+                .child(div().flex_shrink_0().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(label))
                 .child(div().flex_1().min_w_0().truncate().text_right().text_size(px(12.)).text_color(p.text_muted).child(note))
                 .child(icon_el("chevron-right", 14., p.text_faint))
         });

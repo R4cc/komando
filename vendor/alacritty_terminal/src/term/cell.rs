@@ -222,7 +222,21 @@ impl Cell {
     }
 }
 
+/// Komando patch: `Cell::default()`, for the cells a trimmed row doesn't store.
+static BLANK: Cell = Cell {
+    c: ' ',
+    bg: Color::Named(NamedColor::Background),
+    fg: Color::Named(NamedColor::Foreground),
+    flags: Flags::empty(),
+    extra: None,
+};
+
 impl GridCell for Cell {
+    #[inline]
+    fn blank() -> &'static Self {
+        &BLANK
+    }
+
     #[inline]
     fn is_empty(&self) -> bool {
         (self.c == ' ' || self.c == '\t')
@@ -289,11 +303,13 @@ impl LineLength for grid::Row<Cell> {
             return Column(self.len());
         }
 
-        for (index, cell) in self[..].iter().rev().enumerate() {
+        // Komando patch: only the stored cells; the rest are blank.
+        let cells = self.cells();
+        for (index, cell) in cells.iter().rev().enumerate() {
             if cell.c != ' '
                 || cell.extra.as_ref().map(|extra| extra.zerowidth.is_empty()) == Some(false)
             {
-                length = Column(self.len() - index);
+                length = Column(cells.len() - index);
                 break;
             }
         }

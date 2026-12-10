@@ -20,12 +20,11 @@ permissions:
   contents: read
 
 jobs:
-  # Caches saved under one release tag cannot be restored by the next tag. Dispatch on
-  # the default branch so releases can update and reuse one cache, then check out the tag
-  # in the build job. Manual runs on another ref are routed through the same path.
+  # Releases are cut from main. Dispatch on main so release builds always execute the
+  # workflow definition reviewed on main rather than develop, then check out the tag's commit.
   dispatch:
-    if: github.event_name == 'release' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
-    name: Queue build on default branch
+    if: github.event_name == 'release' || github.ref != 'refs/heads/main'
+    name: Queue build on main
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -34,13 +33,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh workflow run release.yml --ref "$DEFAULT_BRANCH" --field "tag=$TAG"
+        run: gh workflow run release.yml --ref main --field "tag=$TAG"
 
   # Checked once, before any of the builds below start.
   version:
-    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Check version
     runs-on: ubuntu-latest
     outputs:
@@ -49,7 +47,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: refs/tags/${{ env.TAG }}
           # All of history, to check below that the tag is on main.
@@ -69,7 +67,10 @@ jobs:
       - name: Read version from tag
         id: version
         run: |
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then echo "::error::Tag '$TAG' is not vMAJOR.MINOR.PATCH"; exit 1; fi
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+|[1-9][0-9]*\.0\.0-rc[1-9][0-9]*)$ ]]; then
+            echo "::error::Tag '$TAG' must be vMAJOR.MINOR.PATCH or vMAJOR.0.0-rcN"
+            exit 1
+          fi
           version=${BASH_REMATCH[1]}
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           if [[ "$cargo" != "$version" ]]; then echo "::error::Tag '$TAG' does not match the version in Cargo.toml ($cargo). Bump Cargo.toml or fix the tag."; exit 1; fi
@@ -89,7 +90,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
@@ -105,7 +106,7 @@ jobs:
       - name: Write notices
         run: ./packaging/third-party-notices.sh THIRD-PARTY-NOTICES.txt
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: third-party-notices
           path: THIRD-PARTY-NOTICES.txt
@@ -133,7 +134,7 @@ jobs:
       # Built into Komando for the daily usage ping (src/usage.rs).
       KOMANDO_APTABASE_APP_KEY: ${{ secrets.APTABASE_APP_KEY }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
@@ -142,15 +143,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Clean build (no shared cargo cache) so release binaries come solely from Cargo.lock.
       - name: Build
         run: cargo build --release --locked --timings
 
       - name: Install WiX
         run: dotnet tool install --global wix --version 5.0.2
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: third-party-notices
 
@@ -173,12 +174,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Couldn't list the files on $env:TAG to check for signatures" }
           foreach ($file in "Komando-$v-x64.msi", "Komando-$v-x64.exe") {
             if ($assets -contains "$file.minisig") { throw "$file is already signed on $env:TAG; delete its .minisig to rebuild it" }
+            $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+            Write-Host "SHA256 $hash  $file"
           }
           gh release upload $env:TAG "Komando-$v-x64.msi" "Komando-$v-x64.exe" --clobber
 
       - name: Save build timings
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-build-timings-${{ inputs.tag }}
           path: target/cargo-timings/*.html
@@ -204,7 +207,7 @@ jobs:
       # Load fontconfig when the app starts instead of linking it, like Wayland and Vulkan.
       RUST_FONTCONFIG_DLOPEN: "on"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
@@ -216,12 +219,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Clean build (no shared cargo cache) so release binaries come solely from Cargo.lock.
       - name: Build
         run: cargo build --release --locked --timings
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: third-party-notices
 
@@ -240,11 +243,12 @@ jobs:
             echo "::error::Komando-$VERSION-linux-x86_64.tar.gz is already signed on $TAG; delete its .minisig to rebuild it"
             exit 1
           fi
+          sha256sum "Komando-$VERSION-linux-x86_64.tar.gz"
           gh release upload "$TAG" "Komando-$VERSION-linux-x86_64.tar.gz" --clobber
 
       - name: Save build timings
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-build-timings-${{ inputs.tag }}-linux
           path: target/cargo-timings/*.html
@@ -269,7 +273,7 @@ jobs:
       # GPUI's Metal shaders are compiled for macOS 12, so the app can't start on anything older.
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
@@ -284,12 +288,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Clean build (no shared cargo cache) so release binaries come solely from Cargo.lock.
       - name: Build
         run: cargo build --release --locked --timings
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: third-party-notices
 
@@ -323,11 +327,12 @@ jobs:
             echo "::error::Komando-$VERSION-macos-arm64.dmg is already signed on $TAG; delete its .minisig to rebuild it"
             exit 1
           fi
+          shasum -a 256 "Komando-$VERSION-macos-arm64.dmg"
           gh release upload "$TAG" "Komando-$VERSION-macos-arm64.dmg" --clobber
 
       - name: Save build timings
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-build-timings-${{ inputs.tag }}-macos
           path: target/cargo-timings/*.html

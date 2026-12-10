@@ -223,7 +223,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(crate::theme::MEDIUM)
                                     .text_color(if shell.hidden { p.text_muted } else { p.text })
                                     .truncate()
                                     .child(name.clone()),

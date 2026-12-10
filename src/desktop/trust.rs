@@ -40,7 +40,7 @@ pub enum Known {
 /// read: treating it as empty would show a changed certificate as a first connection.
 pub fn check(path: &Path, server: &str, fingerprint: &str) -> io::Result<Known> {
     let lines = read_lines(path)?;
-    Ok(match lines.iter().find_map(|line| entry(line).filter(|(name, _)| *name == server)) {
+    Ok(match lines.iter().find_map(|line| entry(line).filter(|(name, _)| name.eq_ignore_ascii_case(server))) {
         Some((_, known)) if known == fingerprint => Known::Trusted,
         Some((_, known)) => Known::Changed { previous: known.to_string() },
         None => Known::New,
@@ -50,18 +50,28 @@ pub fn check(path: &Path, server: &str, fingerprint: &str) -> io::Result<Known> 
 /// The fingerprint trusted for `server`, if one is.
 pub fn trusted(path: &Path, server: &str) -> io::Result<Option<String>> {
     let lines = read_lines(path)?;
-    Ok(lines.iter().find_map(|line| entry(line).filter(|(name, _)| *name == server).map(|(_, known)| known.to_string())))
+    Ok(lines
+        .iter()
+        .find_map(|line| entry(line).filter(|(name, _)| name.eq_ignore_ascii_case(server)).map(|(_, known)| known.to_string())))
 }
 
 /// Trust `fingerprint` for `server`, in place of any certificate it had before. Every other
 /// line is kept byte for byte, also one that isn't valid text.
 pub fn trust(path: &Path, server: &str, fingerprint: &str) -> io::Result<()> {
+    if server.is_empty()
+        || server.chars().any(|c| c.is_whitespace() || c.is_control())
+        || fingerprint.is_empty()
+        || fingerprint.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid certificate trust entry."));
+    }
+    let normalized = server.to_ascii_lowercase();
     let _writer = WRITER.lock().map_err(|_| io::Error::other("The certificate store is unavailable."))?;
     let mut lines: Vec<Vec<u8>> = read_lines(path)?
         .into_iter()
-        .filter(|line| entry(line).is_none_or(|(name, _)| name != server))
+        .filter(|line| entry(line).is_none_or(|(name, _)| !name.eq_ignore_ascii_case(&normalized)))
         .collect();
-    lines.push(format!("{server} {fingerprint}").into_bytes());
+    lines.push(format!("{normalized} {fingerprint}").into_bytes());
     if let Some(dir) = path.parent() {
         crate::model::create_private_dir(dir)?;
     }
@@ -136,5 +146,16 @@ mod tests {
     #[test]
     fn fingerprints_read_like_host_keys() {
         assert_eq!(fingerprint(b""), "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU");
+    }
+
+    #[test]
+    fn host_matching_is_case_insensitive_and_rejects_whitespace_injection() {
+        let dir = std::env::temp_dir().join(format!("komando-rdp-trust-{}", crate::model::new_id()));
+        let path = dir.join(FILE);
+        trust(&path, "WIN01.EXAMPLE:3389", "SHA256:a").unwrap();
+        assert_eq!(check(&path, "win01.example:3389", "SHA256:a").unwrap(), Known::Trusted);
+        assert!(trust(&path, "bad host:3389", "SHA256:a").is_err());
+        assert!(trust(&path, "bad\nhost:3389", "SHA256:a").is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 }

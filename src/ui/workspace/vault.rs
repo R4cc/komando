@@ -314,7 +314,7 @@ impl Workspace {
             .bg(p.brand_soft)
             .cursor_pointer()
             .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(crate::theme::MEDIUM)
             .text_color(p.active_text)
             .hover(move |s| s.bg(p.interactive_surface(p.brand_soft, p.active_text, false)))
             .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
@@ -422,8 +422,8 @@ impl Workspace {
             )
             .child(div().flex_1())
             .child(
-                // Wide enough for every label, so it doesn't change size while it works.
-                crate::ui::widgets::button_enabled(
+                // As wide as its wider label, so it doesn't change size while it works.
+                crate::ui::widgets::stable_button(
                     "unlock",
                     match (creating, state.busy) {
                         (true, false) => "Create vault",
@@ -431,11 +431,11 @@ impl Workspace {
                         (false, false) => "Unlock",
                         (false, true) => "Unlocking…",
                     },
+                    if creating { &["Create vault", "Creating…"] } else { &["Unlock", "Unlocking…"] },
                     ButtonKind::Primary,
                     !state.busy,
                     p,
                 )
-                .min_w(px(110.))
                 .on_click(cx.listener_in(|this, _, window, cx| this.submit_unlock(window, cx))),
             );
 

@@ -1,6 +1,6 @@
 [package]
 name = "komando"
-version = "0.11.1"
+version = "1.0.0-rc1"
 edition = "2024"
 description = "A fast SSH, SFTP, RDP and VNC client."
 license-file = "LICENSE"
@@ -28,6 +28,11 @@ dirs = "7"
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
 regex = "1"
+# The engine under `regex`, used directly by highlighting (src/highlight.rs) to search with caches
+# it owns per thread. `regex` already builds it; this adds no engines of its own.
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta"] }
+# Parses a search pattern to tell whether a match can run across lines (`crate::search`).
+regex-syntax = "0.8"
 futures = "0.3"
 log = "0.4"
 rustc-hash = "2"
@@ -126,6 +131,9 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features =
 xkbcommon = { version = "0.9", default-features = false, features = ["x11", "wayland"] }
 x11rb = { version = "0.14", features = ["allow-unsafe-code"] }
 wayland-client = "0.31"
+# fontconfig's `sans-serif` family, the interface font (src/theme/ui_font.rs), opened at run time
+# like GPUI does. GPUI already depends on it.
+libloading = "0.8"
 
 # Serial Ports: Mark and Space parity on Linux (src/serial.rs), which serialport doesn't set.
 [target.'cfg(unix)'.dependencies]

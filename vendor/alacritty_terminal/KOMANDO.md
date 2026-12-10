@@ -28,7 +28,9 @@ calls `wrapline` at the same points.
 The change touches `src/term/mod.rs` (`Term::input_ascii` in the `Handler` impl, and the test
 module declaration) and adds `src/term/komando_tests.rs`. The second change (below) touches
 `src/grid/mod.rs`, `src/grid/storage.rs` and `src/grid/resize.rs`. New items are marked
-`Komando patch`. The third change covers Windows PTY resource ownership (below).
+`Komando patch`. The third change covers Windows PTY resource ownership (below). Rows that
+store only their used cells (below) touch `src/grid/row.rs`, `src/grid/mod.rs`,
+`src/grid/storage.rs`, `src/grid/tests.rs` and `src/term/cell.rs`.
 Everything else here is the published crate as it is, with `Cargo.lock`, the registry's
 bookkeeping files and the reference test recordings (`tests/ref/`, 46 MB) left out.
 
@@ -204,14 +206,17 @@ median of 8 interleaved runs each:
 
 `src/tty/windows/conpty.rs` now owns the pseudo-console immediately after creation,
 keeps the pipe ends in RAII wrappers, deletes initialized process attribute lists, and
-closes both handles returned by `CreateProcessW`. A failed pseudo-console creation returns
+closes both handles returned by `CreateProcessW`, and loads `conpty.dll` with
+`LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_APPLICATION_DIR)` so CWD and `PATH` are never
+searched. A failed pseudo-console creation returns
 an error instead of panicking. Failed shell launches previously leaked five native handles
 per attempt, and successful launches also retained pipe, process and thread handles.
 
 `src/tty/windows/child.rs` duplicates the borrowed process handle for the exit watcher's
-lifetime. The watcher owns the callback context and cancels its wait synchronously before
-freeing that context and closing its handle, including when the shell is closed before it
-exits. This prevents callback races and releases contexts whose callbacks never run.
+lifetime. The watcher owns the callback context as a raw pointer (`Box::into_raw`, reclaimed
+in `Drop` after `UnregisterWaitEx` completes, avoiding `Box` aliasing UB) and cancels its wait
+synchronously before freeing that context and closing its handle, including when the shell is
+closed before it exits. This prevents callback races and releases contexts whose callbacks never run.
 If the child exits before the event loop registers interest, registration replays the exit
 wakeup; otherwise short-lived shells can keep a session waiting forever despite having
 already exited. A Windows regression test delays registration until after the child exits
@@ -220,6 +225,70 @@ and checks that the session reports its exit and preserves its final output.
 Komando's Windows tests in `src/session/local.rs` check handle counts in an isolated process
 after repeated failed and successful launches, and run cmd and PowerShell through the
 actual session event loop to check final output and exit notification.
+
+## Rows that store only their used cells
+
+Every row used to store all its cells: 24 bytes each, 4.2 KB at 177 columns, whether the line
+held 3 characters or 177. A full Scrollback of 100,000 mixed log lines at 177 columns used
+38% of its cells and took 414 MiB; at 350 columns, 21% and 812 MiB.
+
+`Row` (`src/grid/row.rs`) now has a logical width, `len`, apart from the cells it stores,
+`inner`. The cells past `inner.len()` are blank: `GridCell::blank()`, the cell `Default` makes
+(`Cell`'s is a static, `BLANK`). Reads go by the logical width: `len`, `Index<Column>`, `iter`
+(the `Cells` iterator), `last` and `==` read the cells not stored as blank. Writes store first:
+`IndexMut`, `as_mut_slice_and_occ`, `cells_mut`, `last_mut`, `append`, `reset` and the mutable
+slices extend `inner` to the full width before they write (`store_all`, cold and out of line).
+Read-only slices (`row[..]`) reach only the stored cells; `Row::cells` names that, and
+`LineLength` reads it. Komando's own readers either iterate (`iter`) or read `cells()` and treat
+what is past it as blank.
+
+- `Row::trim` drops a row's blank tail, copying the cells it keeps into an allocation of
+  exactly their size (shrinking in place left the heap's holes behind: the process kept twice
+  the heap). It leaves rows of fewer than 16 blank cells alone, and any tail that isn't the
+  default blank: colored backgrounds, `WRAPLINE`, spacers.
+- `Row::grow` only raises `len`: widening a full Scrollback no longer copies every row into a
+  bigger allocation. A row ending in anything but a default blank (a colored blank tail) has
+  its `occ` raised to its old width first, since `reset` takes every cell past `occ` to match
+  the last one. Komando's `occupied` did this when it reserved the width.
+- `Grid::trim_history(max_rows)` trims up to `max_rows` of the rows that entered the history
+  since the last pass, oldest first, and returns how many are left. The scroll paths only count
+  them (`note_new_history`, an add), so output is parsed as fast as before.
+- `Storage::swap` copies the now five-word `Row` (the size is a compile-time check).
+- Serialized rows read without `len` (the reference test recordings) take their stored width.
+
+Trimming every row as it enters the history would make parsing 5 to 9 times slower: a row
+allocated and freed per line costs 0.5 to 0.8 us, against about 0.26 us to parse the line.
+Komando trims only once output pauses (`trim_scrollback` in `src/session/mod.rs`, run off the
+UI thread 500 ms after the last output, in stretches of 1,024 rows, given up when more output
+arrives). A trimmed row that is recycled has to be stored in full again; Komando's row pool
+builds a new row for it on its worker thread rather than growing it.
+
+Measured with `throughput_scrollback_memory`, dev build on Linux, 100,000 lines and 42 on
+screen:
+
+| | 177 columns | 350 columns |
+|---|---|---|
+| Heap, full | 414 MiB | 812 MiB |
+| Heap, trimmed | 166 MiB | 180 MiB |
+| Process, after trimming settles | 182 MiB | 171 MiB |
+| Trimming, all rows | 121 ms | 241 ms |
+| One column wider, before | 284 ms | 436 ms |
+| One column wider, after (trimmed rows) | 37 ms | 7 ms |
+
+While output keeps coming, rows are full width until it pauses, so a flood peaks as before.
+`throughput_parser_only` (same build, 3 runs interleaved with the unpatched one) parses as fast
+as before: 1,000,000 lines took 0.46 s into a filling 100,000-line Scrollback (0.45 to 0.48 s
+before), 0.26 s once it was full (0.26 to 0.28 s), 0.27 s with 10,000 lines (0.28 s). The same
+lines right after a trimming pass took 0.42 to 0.45 s: the first 100,000 recycle trimmed rows,
+and output parsed faster than the row pool rebuilds them leaves the parser to store them itself.
+Output over SSH (about 100,000 lines a second) leaves the pool time to keep up.
+
+`trimmed_row_reads_as_before` (in `src/grid/tests.rs`) covers a trimmed row's reads, writes,
+resets, growing, shrinking and splitting. `trimmed_history_reads_like_a_full_one` (in
+`src/term/komando_tests.rs`) feeds mixed output to a terminal that trims as it goes and to one
+that doesn't, at widths 13 to 80 with resizes in between, and compares every row. Komando's
+`resizing_keeps_every_cell_the_terminal_would_keep` and `the_grid_is_the_same_with_the_pool`
+compare whole terminals through resizes and recycling.
 
 ## Narrowing rows during divider drags
 
@@ -264,6 +333,8 @@ change by hand where it no longer applies), regenerate the patch with
 this folder), and update `vendor/vte` to the vte version it depends on. Then check
 `Term::input` and `write_at_cursor` for changes `input_ascii` must follow (anything new that
 `input` does for a one-cell character outside insert mode and the DEC charset), check that
-`Storage::initialize` is still the only place new history rows are built, run the tests
+`Storage::initialize` is still the only place new history rows are built, that every new
+way of writing a `Row`'s cells stores them first and every new scroll path into the history
+calls `note_new_history`, run the tests
 above, and compare `throughput_parser_only` before and after. If alacritty_terminal gains a
 batched input path of its own, use that and drop the patch.

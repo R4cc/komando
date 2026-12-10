@@ -585,6 +585,23 @@ fn throughput_parser_only() {
             }
             let secs = start.elapsed().as_secs_f64();
             eprintln!("  already full     : {:.3} s = {:.1} MB/s", secs, data.len() as f64 / 1e6 / secs);
+            // Once more after the rows were trimmed, as when output pauses: a trimmed row
+            // recycled has to be stored in full again.
+            let start = Instant::now();
+            komando::session::trim_scrollback(&term, &std::sync::atomic::AtomicBool::new(false));
+            let trimmed = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            for chunk in &chunks {
+                output.feed(&term, &proxy, chunk);
+                proxy.clear_dirty();
+            }
+            let secs = start.elapsed().as_secs_f64();
+            eprintln!(
+                "  trimmed ({:.0} ms) : {:.3} s = {:.1} MB/s",
+                trimmed * 1e3,
+                secs,
+                data.len() as f64 / 1e6 / secs
+            );
         }
     }
 
@@ -1311,48 +1328,31 @@ fn throughput_lock_holders_with_full_scrollback() {
     }
 }
 
-/// Sidebar collapse adds about 34 terminal columns. Compare the synchronous resize with
-/// preparing allocations on a worker while the UI keeps drawing the old-width terminal.
-/// No timing assertions: CPU speed and memory pressure vary between development hosts.
+/// Sidebar collapse adds about 34 terminal columns: the resize on the UI thread, with a short
+/// and a full Scrollback. No timing assertions: CPU speed and memory pressure vary between
+/// development hosts.
 #[test]
 #[ignore]
-fn throughput_sidebar_width_preparation() {
+fn throughput_sidebar_widen() {
     let size = GridSize { cols: 100, rows: 42, cell_width: 8, cell_height: 18 };
     for history in [1_000, 100_000] {
-        for prepared in [false, true] {
-            let proxy = EventProxy::new(futures::channel::mpsc::unbounded().0);
-            let term = new_term(size, history, proxy.clone());
-            let mut data = Vec::new();
-            for i in 0..history as u64 + 100 {
-                log_line(i, &mut data);
-            }
-            komando::session::ssh::Output::default().feed(&term, &proxy, &data);
-            let start = Instant::now();
-            let mut longest_lock = Duration::ZERO;
-            if prepared {
-                let shared = term.clone();
-                let worker = std::thread::spawn(move || {
-                    komando::session::prepare_width(&shared, 100, 134, &std::sync::atomic::AtomicBool::new(false))
-                });
-                // The same lock used by drawing, held only long enough to inspect the grid.
-                while !worker.is_finished() {
-                    let wait = Instant::now();
-                    assert_eq!(term.lock().columns(), 100);
-                    longest_lock = longest_lock.max(wait.elapsed());
-                    std::thread::yield_now();
-                }
-                assert!(worker.join().unwrap());
-            }
-            let ui_start = Instant::now();
-            komando::session::resize(&mut *term.lock(), GridSize { cols: 134, ..size });
-            let ui_time = ui_start.elapsed();
-            eprintln!(
-                "sidebar width {history} rows prepared={prepared}: UI resize {:.2} ms, longest preparation lock {:.2} ms, total {:.2} ms",
-                ui_time.as_secs_f64() * 1e3,
-                longest_lock.as_secs_f64() * 1e3,
-                start.elapsed().as_secs_f64() * 1e3,
-            );
+        let proxy = EventProxy::new(futures::channel::mpsc::unbounded().0);
+        let term = new_term(size, history, proxy.clone());
+        let mut data = Vec::new();
+        for i in 0..history as u64 + 100 {
+            log_line(i, &mut data);
         }
+        komando::session::ssh::Output::default().feed(&term, &proxy, &data);
+        let start = Instant::now();
+        komando::session::resize(&mut *term.lock(), GridSize { cols: 134, ..size });
+        let resized = start.elapsed();
+        let start = Instant::now();
+        komando::session::compact_rows(&term, 134);
+        eprintln!(
+            "sidebar width {history} rows: UI resize {:.2} ms, compaction (off the UI) {:.2} ms",
+            resized.as_secs_f64() * 1e3,
+            start.elapsed().as_secs_f64() * 1e3,
+        );
     }
 }
 
@@ -1583,6 +1583,47 @@ fn memory_case(scrollback: usize, cols: u16) {
         used as f64 * 100. / (rows * cols as usize) as f64,
         used as f64 / rows as f64,
         mib((used * size_of::<Cell>() + rows * size_of::<Row<Cell>>()) as f64),
+    );
+
+    // Trimmed, as the app does once output pauses.
+    let start = Instant::now();
+    komando::session::trim_scrollback(&term, &std::sync::atomic::AtomicBool::new(false));
+    eprintln!(
+        "  trimmed in {:.0} ms: heap {:.1} MiB = {:.0} bytes/row, process {}, settled {}",
+        start.elapsed().as_secs_f64() * 1e3,
+        mib(heap::live() as f64),
+        heap::live() as f64 / rows as f64,
+        process(),
+        settled(),
+    );
+
+    // As long again: every row recycled, stored in full again as it is reused.
+    let start = Instant::now();
+    let mut more = 0;
+    while more < scrollback {
+        for _ in 0..2_000 {
+            mixed_line(lines, &mut data);
+            lines += 1;
+            more += 1;
+        }
+        output.feed(&term, &proxy, &data);
+        proxy.clear_dirty();
+        data.clear();
+    }
+    eprintln!(
+        "  all rows recycled in {:.2} s: heap {:.1} MiB, process {}",
+        start.elapsed().as_secs_f64(),
+        mib(heap::live() as f64),
+        process(),
+    );
+    let start = Instant::now();
+    komando::session::trim_scrollback(&term, &std::sync::atomic::AtomicBool::new(false));
+    eprintln!(
+        "    trimmed in {:.0} ms: heap {:.1} MiB, process {}, settled {}",
+        start.elapsed().as_secs_f64() * 1e3,
+        mib(heap::live() as f64),
+        process(),
+        settled(),
     );
 
     // One column wider than the rows have ever been, the way the app resizes; then the rows

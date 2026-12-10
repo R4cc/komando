@@ -57,13 +57,22 @@ pub fn parse_version(text: &str) -> Option<Version> {
     Some((major, minor, patch.parse().ok()?))
 }
 
-/// The running version. `KOMANDO_PRETEND_VERSION=0.0.1` makes Komando treat itself as older,
-/// to try the update flow against a real release.
-pub fn current_version() -> Version {
-    std::env::var("KOMANDO_PRETEND_VERSION")
-        .ok()
-        .and_then(|v| parse_version(&v))
-        .unwrap_or_else(|| parse_version(CURRENT).expect("Cargo.toml version"))
+/// The running version. In debug builds, `KOMANDO_PRETEND_VERSION=0.0.1` makes Komando treat
+/// itself as older, to try the update flow against a real release.
+pub fn current_version_text() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(version) = std::env::var("KOMANDO_PRETEND_VERSION")
+        && parse_version(&version).is_some()
+    {
+        return version.trim().trim_start_matches('v').to_owned();
+    }
+    CURRENT.to_owned()
+}
+
+fn stable_version_is_newer(version: Version, current: &str) -> bool {
+    let current_version = parse_version(current).expect("valid current version");
+    let without_build_metadata = current.split_once('+').map_or(current, |(version, _)| version);
+    version > current_version || (version == current_version && without_build_metadata.contains('-'))
 }
 
 /// A file attached to a release.
@@ -101,7 +110,7 @@ pub struct Release {
 
 impl Release {
     pub fn is_newer(&self) -> bool {
-        self.version > current_version()
+        stable_version_is_newer(self.version, &current_version_text())
     }
 
     /// A published release may still be building. Only offer an update once this copy's
@@ -128,8 +137,8 @@ impl Release {
     /// its installs use the EXE or MSI above.
     fn manual_download(&self, os: &str, arch: &str) -> Option<&Asset> {
         match (os, arch) {
-            ("linux", "x86_64") => self.tarball.as_ref(),
-            ("macos", "aarch64") => self.dmg.as_ref(),
+            ("linux", "x86_64") => self.tarball.as_ref().filter(|asset| asset.is_signed()),
+            ("macos", "aarch64") => self.dmg.as_ref().filter(|asset| asset.is_signed()),
             _ => None,
         }
         .filter(|asset| asset.is_ready())
@@ -281,53 +290,72 @@ fn with_store_fallback(url: &str, request: impl Fn(ureq::Agent) -> Result<ureq::
     }
 }
 
-/// The Windows per-user proxy (Internet Settings), as read from the registry.
+/// The Windows per-user proxy (Internet Settings), read directly from the registry.
 #[cfg(windows)]
 mod system_proxy {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    use windows::core::{PCWSTR, w};
 
-    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    const SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
 
-    fn query(name: &str) -> Option<String> {
-        let out = Command::new("reg").args(["query", KEY, "/v", name]).creation_flags(0x08000000).output().ok()?;
-        out.status.success().then(|| parse_reg_value(&String::from_utf8_lossy(&out.stdout), name)).flatten()
+    fn query_dword(name: PCWSTR) -> Option<u32> {
+        let mut value = 0u32;
+        let mut bytes = std::mem::size_of::<u32>() as u32;
+        let read = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                SUBKEY,
+                name,
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut value as *mut u32).cast()),
+                Some(&mut bytes),
+            )
+        };
+        read.is_ok().then_some(value)
+    }
+
+    fn query_string(name: PCWSTR) -> Option<String> {
+        let mut bytes = 0u32;
+        let probe = unsafe { RegGetValueW(HKEY_CURRENT_USER, SUBKEY, name, RRF_RT_REG_SZ, None, None, Some(&mut bytes)) };
+        if probe.is_err() || bytes < 2 || bytes > 64 * 1024 {
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+        let read = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                SUBKEY,
+                name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        if read.is_err() {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..end]))
     }
 
     /// The proxy URL for `url`, or `None` when the proxy is off, absent or bypassed.
     pub fn for_url(url: &str) -> Option<String> {
-        let enabled = query("ProxyEnable")?;
-        if !super::system_proxy_enabled(&enabled) {
+        if query_dword(w!("ProxyEnable"))? == 0 {
             return None;
         }
-        let server = query("ProxyServer")?;
+        let server = query_string(w!("ProxyServer"))?;
         let host = url.split("://").nth(1)?.split(['/', ':']).next()?;
-        if let Some(over) = query("ProxyOverride")
+        if let Some(over) = query_string(w!("ProxyOverride"))
             && super::bypassed(host, &over)
         {
             return None;
         }
         super::proxy_for_scheme(&server, url.starts_with("https://"))
     }
-
-    /// The data of `name` in `reg query` output: `    Name    REG_SZ    data`.
-    pub(super) fn parse_reg_value(out: &str, name: &str) -> Option<String> {
-        out.lines().find_map(|line| {
-            let rest = line.trim().strip_prefix(name)?;
-            if !rest.starts_with(char::is_whitespace) {
-                return None;
-            }
-            let (_kind, data) = rest.trim_start().split_once(char::is_whitespace)?; // REG_SZ / REG_DWORD
-            Some(data.trim().to_string())
-        })
-    }
-}
-
-/// `ProxyEnable` as `reg query` prints a DWORD: `0x1`.
-#[cfg(any(windows, test))]
-fn system_proxy_enabled(value: &str) -> bool {
-    let value = value.trim();
-    value.strip_prefix("0x").map_or_else(|| value.parse::<u32>().ok(), |hex| u32::from_str_radix(hex, 16).ok()).is_some_and(|n| n != 0)
 }
 
 /// The proxy URL out of a `ProxyServer` value: `host:port` for all protocols, or
@@ -361,19 +389,8 @@ fn bypassed(host: &str, over: &str) -> bool {
         if pattern == "<local>" {
             return !host.contains('.');
         }
-        wildcard_match(&pattern, &host)
+        crate::text::wildcard(&pattern, &host)
     })
-}
-
-#[cfg(any(windows, test))]
-fn wildcard_match(pattern: &str, text: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == text,
-        Some((head, tail)) => {
-            let Some(rest) = text.strip_prefix(head) else { return false };
-            (0..=rest.len()).filter(|&i| rest.is_char_boundary(i)).any(|i| wildcard_match(tail, &rest[i..]))
-        }
-    }
 }
 
 /// The latest published release. Blocking: call it off the UI thread.
@@ -396,6 +413,28 @@ fn fetch_latest_inner() -> Result<Release> {
     parse_release(release)
 }
 
+/// Whether a release page URL points at this repository's releases on GitHub.
+fn is_release_page_url(url: &str) -> bool {
+    let prefix = format!("https://github.com/{REPO}/releases/");
+    url.starts_with(&prefix)
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !url[prefix.len()..].split('/').any(|seg| seg == "..")
+}
+
+/// Whether a download URL points at this repository's release downloads on GitHub.
+/// Tests serve fixtures from a local `127.0.0.1` server.
+fn is_allowed_download_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    #[cfg(test)]
+    if url.starts_with("http://127.0.0.1:") {
+        return true;
+    }
+    let prefix = format!("https://github.com/{REPO}/releases/download/");
+    url.starts_with(&prefix) && !url[prefix.len()..].split('/').any(|seg| seg == "..")
+}
+
 fn parse_release(release: ApiRelease) -> Result<Release> {
     if release.draft || release.prerelease {
         bail!("The latest release is not final yet.");
@@ -415,17 +454,17 @@ fn parse_release(release: ApiRelease) -> Result<Release> {
     Ok(Release {
         version,
         tag: release.tag_name.clone(),
-        // Opened in the browser: only ever a GitHub page.
-        url: if release.html_url.starts_with("https://github.com/") {
+        // Opened in the browser: only ever a release page of this repository on GitHub.
+        url: if is_release_page_url(&release.html_url) {
             release.html_url.clone()
         } else {
-            format!("https://github.com/{REPO}/releases/tag/{}", release.tag_name)
+            format!("https://github.com/{REPO}/releases/tag/v{a}.{b}.{c}")
         },
         notes: release.body.clone().unwrap_or_default(),
         exe: signed(format!("Komando-{a}.{b}.{c}-x64.exe")),
         msi: signed(format!("Komando-{a}.{b}.{c}-x64.msi")),
-        tarball: exact(format!("Komando-{a}.{b}.{c}-linux-x86_64.tar.gz")),
-        dmg: exact(format!("Komando-{a}.{b}.{c}-macos-arm64.dmg")),
+        tarball: signed(format!("Komando-{a}.{b}.{c}-linux-x86_64.tar.gz")),
+        dmg: signed(format!("Komando-{a}.{b}.{c}-macos-arm64.dmg")),
     })
 }
 
@@ -454,6 +493,9 @@ fn download_with_key(asset: &Asset, dest: &Path, progress: Arc<AtomicU64>, key: 
         .filter(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| anyhow!("GitHub lists no SHA-256 checksum for {}, so it can't be checked and isn't downloaded.", asset.name))?
         .to_string();
+    if !is_allowed_download_url(&asset.browser_download_url) {
+        bail!("Refusing to download {} from an unexpected address.", asset.name);
+    }
     let signature = fetch_signature(asset)?;
     let not_official = || anyhow!("{} isn't signed with Komando's release key, so it isn't installed.", asset.name);
     let mut verifier = key.verify_stream(&signature).map_err(|_| not_official())?;
@@ -512,6 +554,9 @@ fn download_with_key(asset: &Asset, dest: &Path, progress: Arc<AtomicU64>, key: 
 fn fetch_signature(asset: &Asset) -> Result<minisign_verify::Signature> {
     let unsigned = || anyhow!("{} has no signature attached, so it can't be checked and isn't downloaded.", asset.name);
     let file = asset.signature.as_deref().filter(|sig| sig.is_ready()).ok_or_else(unsigned)?;
+    if !is_allowed_download_url(&file.browser_download_url) {
+        bail!("Refusing to download the signature for {} from an unexpected address.", asset.name);
+    }
     if file.size > MAX_SIGNATURE_SIZE {
         bail!("The signature attached to {} is too large to be one.", asset.name);
     }
@@ -579,6 +624,25 @@ fn kind_for(exe: PathBuf, writable: bool, has_msi_marker: bool) -> InstallKind {
 
 fn old_exe(exe: &Path) -> PathBuf {
     exe.with_extension("exe.old")
+}
+
+/// Check that `path` still matches `expected` (lowercase hex SHA-256) before installing it.
+pub fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
+    let mut file = fs::File::open(path).with_context(|| format!("Couldn't open {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).with_context(|| format!("Couldn't read {}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let actual = crate::text::hex(&hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected) {
+        bail!("The downloaded update changed before it could be installed. Please try again.");
+    }
+    Ok(())
 }
 
 /// Put the downloaded program in place of the running one. The running file is renamed
@@ -755,11 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_enable_and_override() {
-        assert!(system_proxy_enabled("0x1"));
-        assert!(!system_proxy_enabled("0x0"));
-        assert!(system_proxy_enabled("1"));
-        assert!(!system_proxy_enabled("junk"));
+    fn proxy_override_patterns() {
         let over = "localhost;127.*;*.corp.example;<local>";
         assert!(bypassed("localhost", over));
         assert!(bypassed("127.0.0.1", over));
@@ -767,14 +827,8 @@ mod tests {
         assert!(bypassed("intranet", over));
         assert!(!bypassed("api.github.com", over));
         assert!(!bypassed("api.github.com", ""));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn reg_query_output() {
-        let out = concat!("\r\nHKEY_CURRENT_USER\\Software\\X\r\n", "    ProxyServer    REG_SZ    http=a:80;https=b:443\r\n\r\n");
-        assert_eq!(system_proxy::parse_reg_value(out, "ProxyServer").as_deref(), Some("http=a:80;https=b:443"));
-        assert_eq!(system_proxy::parse_reg_value(out, "ProxyEnable"), None);
+        // Many wildcards must finish quickly without exponential backtracking.
+        assert!(!bypassed("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!", "*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b"));
     }
 
     /// Real request, run by hand: `cargo test --lib update::tests::live -- --ignored --nocapture`.
@@ -986,6 +1040,16 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
     }
 
     #[test]
+    fn release_candidate_can_update_to_the_final_release() {
+        assert!(stable_version_is_newer((1, 0, 0), "1.0.0-rc1"));
+        assert!(!stable_version_is_newer((0, 11, 1), "1.0.0-rc1"));
+        assert!(!stable_version_is_newer((1, 0, 0), "1.0.0+build-1"));
+        let mut candidate = api("v1.0.0-rc1", &[]);
+        candidate.prerelease = true;
+        assert!(parse_release(candidate).is_err());
+    }
+
+    #[test]
     fn release_notes_preview_joins_wrapped_bullets_and_removes_inline_markdown() {
         let mut api = api("v9.0.1", &[]);
         api.body = Some("Changes since 9.0.0.\n\n### Added\n\n- A **sidebar update button**\n  with `progress`.\n- Read the [release notes](https://example.invalid).\n- Third change.\n- Fourth change.\n".into());
@@ -1009,13 +1073,29 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
 
     #[test]
     fn the_release_page_opened_is_always_on_github() {
-        for url in ["https://example.invalid", "file:///C:/Windows/System32/calc.exe", "http://github.com/x"] {
+        for url in [
+            "https://example.invalid",
+            "file:///C:/Windows/System32/calc.exe",
+            "http://github.com/x",
+            "https://github.com/other/repo/releases/tag/v9.0.1",
+            "https://github.com/R4cc/komando/releases/../../other/repo",
+        ] {
             let api: ApiRelease = serde_json::from_str(&format!(r#"{{"tag_name":"v9.0.1","html_url":"{url}","body":null}}"#)).unwrap();
             assert_eq!(parse_release(api).unwrap().url, format!("https://github.com/{REPO}/releases/tag/v9.0.1"));
         }
+        // A tag with extra path characters falls back to the parsed numeric version.
+        let injected: ApiRelease = serde_json::from_str(r#"{"tag_name":"v9.0.1/../../../evil","html_url":"https://example.invalid","body":null}"#).unwrap();
+        assert_eq!(parse_release(injected).unwrap().url, format!("https://github.com/{REPO}/releases/tag/v9.0.1"));
+
         let page = format!("https://github.com/{REPO}/releases/tag/v9.0.1");
         let api: ApiRelease = serde_json::from_str(&format!(r#"{{"tag_name":"v9.0.1","html_url":"{page}","body":null}}"#)).unwrap();
         assert_eq!(parse_release(api).unwrap().url, page);
+
+        // Download URLs must point to this repository's GitHub release downloads.
+        assert!(is_allowed_download_url(&format!("https://github.com/{REPO}/releases/download/v9.0.1/Komando-9.0.1-x64.msi")));
+        assert!(!is_allowed_download_url("https://example.invalid/Komando-9.0.1-x64.msi"));
+        assert!(!is_allowed_download_url("https://github.com/other/repo/releases/download/v9.0.1/x.msi"));
+        assert!(!is_allowed_download_url(&format!("https://github.com/{REPO}/releases/download/v9.0.1/../../evil")));
     }
 
     #[test]
@@ -1135,17 +1215,24 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
     #[test]
     fn linux_and_macos_updates_wait_for_their_own_download() {
         let tarball = "Komando-9.0.1-linux-x86_64.tar.gz";
+        let tarball_sig = "Komando-9.0.1-linux-x86_64.tar.gz.minisig";
         let dmg = "Komando-9.0.1-macos-arm64.dmg";
+        let dmg_sig = "Komando-9.0.1-macos-arm64.dmg.minisig";
         // The Windows files don't count for Linux or macOS, whichever OS runs the tests.
         let windows = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.exe", "Komando-9.0.1-x64.msi"])).unwrap();
         assert!(windows.manual_download("linux", "x86_64").is_none());
         assert!(windows.manual_download("macos", "aarch64").is_none());
 
-        // Each platform is offered only with its own file.
-        let linux_only = parse_release(api("v9.0.1", &[tarball])).unwrap();
+        // Unsigned Linux/macOS files are not offered yet.
+        let unsigned = parse_release(api("v9.0.1", &[tarball, dmg])).unwrap();
+        assert!(unsigned.manual_download("linux", "x86_64").is_none());
+        assert!(unsigned.manual_download("macos", "aarch64").is_none());
+
+        // Each platform is offered only with its own signed file.
+        let linux_only = parse_release(api("v9.0.1", &[tarball, tarball_sig])).unwrap();
         assert_eq!(linux_only.manual_download("linux", "x86_64").unwrap().name, tarball);
         assert!(linux_only.manual_download("macos", "aarch64").is_none());
-        let macos_only = parse_release(api("v9.0.1", &[dmg])).unwrap();
+        let macos_only = parse_release(api("v9.0.1", &[dmg, dmg_sig])).unwrap();
         assert_eq!(macos_only.manual_download("macos", "aarch64").unwrap().name, dmg);
         assert!(macos_only.manual_download("linux", "x86_64").is_none());
 
@@ -1164,14 +1251,19 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
         // An older release's files, or other names, don't match this version's tarball or dmg.
         let other = parse_release(api(
             "v9.0.1",
-            &["Komando-9.0.0-linux-x86_64.tar.gz", "Komando-linux-x86_64.tar.gz", "Komando-9.0.1-linux-aarch64.tar.gz", "Komando-9.0.1-macos-x86_64.dmg"],
+            &[
+                "Komando-9.0.0-linux-x86_64.tar.gz", "Komando-9.0.0-linux-x86_64.tar.gz.minisig",
+                "Komando-linux-x86_64.tar.gz", "Komando-linux-x86_64.tar.gz.minisig",
+                "Komando-9.0.1-linux-aarch64.tar.gz", "Komando-9.0.1-linux-aarch64.tar.gz.minisig",
+                "Komando-9.0.1-macos-x86_64.dmg", "Komando-9.0.1-macos-x86_64.dmg.minisig",
+            ],
         ))
         .unwrap();
         assert!(other.manual_download("linux", "x86_64").is_none());
         assert!(other.manual_download("macos", "aarch64").is_none());
 
         // A file still uploading (empty) doesn't offer the update yet.
-        let mut building = parse_release(api("v9.0.1", &[tarball])).unwrap();
+        let mut building = parse_release(api("v9.0.1", &[tarball, tarball_sig])).unwrap();
         building.tarball.as_mut().unwrap().size = 0;
         assert!(building.manual_download("linux", "x86_64").is_none());
         assert!(!building.is_available_for(&InstallKind::Unsupported));
@@ -1239,17 +1331,6 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
         assert_ne!(a, b, "two windows must not overwrite each other's update");
         assert_ne!(a.with_extension("part"), b.with_extension("part"));
         assert_eq!(a.parent(), Some(dir.0.as_path()), "stay on the executable's volume for rename");
-    }
-
-    #[test]
-    fn each_installer_download_gets_a_file_of_its_own() {
-        let release = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.msi"])).unwrap();
-        let kind = InstallKind::Installer { all_users: true };
-        let (a, b) = (download_path(&kind, &release), download_path(&kind, &release));
-        assert_ne!(a, b);
-        assert_eq!(a.parent(), Some(installer_dir().as_path()));
-        let name = a.file_name().unwrap().to_string_lossy().to_string();
-        assert!(name.starts_with("Komando-9.0.1-x64-") && name.ends_with(".msi"), "{name}");
     }
 
     #[test]

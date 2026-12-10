@@ -6,13 +6,13 @@
 # The secret key stays off GitHub. That is what lets the updater tell a real release from files
 # swapped in by someone who took over the repository or its workflows (see src/update.rs).
 #
-# Usage: packaging/sign-release.sh vX.Y.Z
+# Usage: packaging/sign-release.sh vX.Y.Z (or vX.0.0-rcN)
 # Needs minisign (https://jedisct1.github.io/minisign/) and gh, signed in. The secret key is
 # read from $KOMANDO_RELEASE_KEY, by default ~/.minisign/komando-release.key; minisign asks for
 # its password once.
 set -euo pipefail
-if [ $# -ne 1 ] || [[ ! $1 =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-    echo "usage: $0 vX.Y.Z" >&2
+if [ $# -ne 1 ] || [[ ! $1 =~ ^v([0-9]+\.[0-9]+\.[0-9]+|[1-9][0-9]*\.0\.0-rc[1-9][0-9]*)$ ]]; then
+    echo "usage: $0 vX.Y.Z (or vX.0.0-rcN)" >&2
     exit 2
 fi
 tag=$1 version=${BASH_REMATCH[1]}
@@ -30,6 +30,12 @@ trap 'rm -rf "$work"' EXIT
 for file in "${files[@]}"; do
     gh release download "$tag" --repo "$repo" --pattern "$file" --dir "$work"
 done
+
+# Show SHA-256 digests and ask for confirmation before signing with the offline key.
+echo "Downloaded artifacts for $tag:"
+(cd "$work" && (command -v sha256sum >/dev/null && sha256sum "${files[@]}" || shasum -a 256 "${files[@]}"))
+read -r -p "Verify these SHA-256 digests against the release build log, then type 'sign' to continue: " answer
+[ "$answer" = "sign" ] || { echo "Aborted." >&2; exit 1; }
 
 # One password prompt for all four. The trusted comment names each file, which the updater
 # checks, so a signature can't be reused for another file or version.

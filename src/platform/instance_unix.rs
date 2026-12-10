@@ -69,6 +69,10 @@ impl WindowBinding {
         let path = socket_path(dir);
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
         let (sender, receiver) = futures::channel::mpsc::unbounded();
         std::thread::Builder::new().name("instance".into()).spawn(move || {
             for stream in listener.incoming() {

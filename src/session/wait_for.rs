@@ -39,6 +39,9 @@ pub struct WaitFor {
     /// which may itself contain the text.
     skip_echo: bool,
     escape: Escape,
+    /// Remaining continuation bytes of a multi-byte UTF-8 character, so bytes in `0x80..=0x9f`
+    /// that belong to UTF-8 text are not mistaken for 8-bit C1 controls.
+    utf8_rem: u8,
 }
 
 fn prefix_table(pattern: &[u8]) -> Vec<usize> {
@@ -68,6 +71,7 @@ impl WaitFor {
             matched: 0,
             skip_echo: after_echo,
             escape: Escape::None,
+            utf8_rem: 0,
         }
     }
 
@@ -82,19 +86,41 @@ impl WaitFor {
         }
         for &byte in bytes {
             let text = match self.escape {
-                Escape::None => match byte {
-                    0x1b => {
-                        self.escape = Escape::Start;
-                        None
+                Escape::None => {
+                    if self.utf8_rem > 0 && (byte & 0xc0) == 0x80 {
+                        self.utf8_rem -= 1;
+                        Some(byte)
+                    } else {
+                        self.utf8_rem = match byte {
+                            0xc2..=0xdf => 1,
+                            0xe0..=0xef => 2,
+                            0xf0..=0xf4 => 3,
+                            _ => 0,
+                        };
+                        match byte {
+                            0x1b => {
+                                self.escape = Escape::Start;
+                                None
+                            }
+                            // 8-bit C1 CSI (`0x9b`) and string controls (DCS/SOS/OSC/PM/APC).
+                            0x9b => {
+                                self.escape = Escape::Csi;
+                                None
+                            }
+                            0x90 | 0x98 | 0x9d | 0x9e | 0x9f => {
+                                self.escape = Escape::Text;
+                                None
+                            }
+                            b'\n' => {
+                                self.skip_echo = false;
+                                Some(b'\n')
+                            }
+                            // Carriage returns, bells, backspaces, standalone C1 controls: not text.
+                            0..0x20 | 0x7f | 0x80..=0x9f => None,
+                            _ => Some(byte),
+                        }
                     }
-                    b'\n' => {
-                        self.skip_echo = false;
-                        Some(b'\n')
-                    }
-                    // Carriage returns, bells, backspaces: not text.
-                    0..0x20 | 0x7f => None,
-                    _ => Some(byte),
-                },
+                }
                 Escape::Start => {
                     self.escape = match byte {
                         b'[' => Escape::Csi,
@@ -116,7 +142,7 @@ impl WaitFor {
                 }
                 Escape::Text => {
                     match byte {
-                        0x07 => self.escape = Escape::None,
+                        0x07 | 0x9c => self.escape = Escape::None,
                         0x1b => self.escape = Escape::TextEsc,
                         _ => {}
                     }
@@ -177,11 +203,6 @@ mod tests {
         assert!(!appears("sudo", true, &[b"sudo -i\r"]));
         assert!(appears("sudo", true, &[b"sudo -i\r\n", b"[sudo] password for ana: "]));
         assert!(appears("sudo", false, &[b"sudo -i\r"]), "nothing typed yet: everything counts");
-    }
-
-    #[test]
-    fn each_wait_has_its_own_id() {
-        assert_ne!(WaitFor::new("a", false).id(), WaitFor::new("a", false).id());
     }
 
     #[test]

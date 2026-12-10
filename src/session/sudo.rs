@@ -59,7 +59,43 @@ fn prompts() -> &'static [Regex] {
     })
 }
 
-/// Color and cursor sequences, which a prompt may carry but the patterns don't expect.
+/// Strip only visible SGR styling (`\x1b[...m` without conceal/SGR 8). Any other escape
+/// sequence (cursor moves, erases, OSC/DCS, or SGR 8 hidden text) returns `None` so remote
+/// output cannot spoof an invisible or erased sudo prompt.
+fn strip_visible_sgr(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            if bytes.get(i + 1) != Some(&b'[') {
+                return None;
+            }
+            let start = i + 2;
+            let mut j = start;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b';' || bytes[j] == b':') {
+                j += 1;
+            }
+            if bytes.get(j) != Some(&b'm') {
+                return None;
+            }
+            // Reject SGR 8 (conceal/invisible text).
+            let params = &input[start..j];
+            if params.split(';').any(|p| p == "8") {
+                return None;
+            }
+            i = j + 1;
+            continue;
+        }
+        let ch = input[i..].chars().next()?;
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Some(out)
+}
+
+/// Color and cursor sequences, used by tests to measure hint column widths.
+#[cfg(test)]
 fn escapes() -> &'static Regex {
     static ESCAPES: OnceLock<Regex> = OnceLock::new();
     ESCAPES.get_or_init(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap())
@@ -155,10 +191,12 @@ impl SudoPassword {
             return false;
         }
         let line = String::from_utf8_lossy(&self.tail);
-        let line = escapes().replace_all(&line, "");
         // A line redrawn in place: only what follows the last carriage return is on screen.
         let line = line.rsplit('\r').next().unwrap_or_default();
-        prompts().iter().find_map(|p| p.captures(line)).is_some_and(|found| match found.get(1) {
+        let Some(line) = strip_visible_sgr(line) else {
+            return false;
+        };
+        prompts().iter().find_map(|p| p.captures(&line)).is_some_and(|found| match found.get(1) {
             Some(user) => user.as_str().trim() == self.user,
             None => true,
         })
@@ -218,6 +256,10 @@ mod tests {
         assert!(!sudo().output_shown(b"echo '[sudo] password for ana: '\r\nnext line"));
         // The prompt was already answered: the line moved on.
         assert!(!sudo().output_shown(b"[sudo] password for ana: \r\n"));
+        // Concealed (SGR 8) or erased/cursor-moved prompts must never arm Enter.
+        assert!(!sudo().output_shown(b"\x1b[8m[sudo] password for ana: \x1b[0m"));
+        assert!(!sudo().output_shown(b"[sudo] password for ana: \x1b[2K"));
+        assert!(!sudo().output_shown(b"\x1b[1A[sudo] password for ana: "));
     }
 
     #[test]

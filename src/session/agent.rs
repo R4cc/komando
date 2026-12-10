@@ -175,7 +175,7 @@ impl Agent {
         if let Some(binding) = &binding
             && let Err(err) = client.bind_session(binding, true).await
         {
-            log::debug!("{}: no session binding for forwarding: {err}", agent.label());
+            log::warn!("{}: session-bind@openssh.com failed for agent forwarding (continuing without session binding): {err}", agent.label());
         }
         let agent = client.into_inner();
         if let Err(err) = relay_requests(channel.into_stream(), agent).await {

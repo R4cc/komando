@@ -267,7 +267,16 @@ fn take_turn(path: &Path) -> Result<fs::File> {
     Ok(lock)
 }
 
+/// Hard bounds on Argon2id parameters read from `vault.json` so a damaged or tampered file
+/// cannot force gigabytes of allocation or freeze unlock indefinitely.
+const MAX_KDF_MEMORY_KIB: u32 = 1024 * 1024; // 1 GiB
+const MAX_KDF_ITERATIONS: u32 = 64;
+const MAX_KDF_PARALLELISM: u32 = 16;
+
 fn derive_key(password: &str, salt: &[u8], kdf: KdfParams) -> Result<Zeroizing<[u8; 32]>> {
+    if kdf.memory_kib > MAX_KDF_MEMORY_KIB || kdf.iterations > MAX_KDF_ITERATIONS || kdf.parallelism > MAX_KDF_PARALLELISM {
+        bail!("the vault file has unsupported KDF parameters");
+    }
     let params = Params::new(kdf.memory_kib, kdf.iterations, kdf.parallelism, Some(32))
         .map_err(|e| anyhow!("invalid KDF parameters: {e}"))?;
     let mut key = Zeroizing::new([0u8; 32]);
@@ -470,6 +479,19 @@ mod tests {
         assert!(err.to_string().contains("master password was changed"), "{err}");
         let reopened = Vault::unlock(&dir, "battery staple").unwrap();
         assert_eq!(reopened.list().count(), 1);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn excessive_kdf_parameters_are_refused_before_allocating() {
+        let dir = temp_dir();
+        Vault::create(&dir, "correct horse").unwrap();
+        let path = Vault::path_in(&dir);
+        let mut file: VaultFile = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        file.kdf.memory_kib = MAX_KDF_MEMORY_KIB + 1;
+        fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+        let err = Vault::unlock(&dir, "correct horse").err().unwrap();
+        assert!(err.to_string().contains("unsupported KDF parameters"), "{err}");
         fs::remove_dir_all(dir).ok();
     }
 }

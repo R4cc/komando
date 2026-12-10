@@ -541,11 +541,26 @@ impl Ftp {
         if self.features.mlsd {
             // `list_on` left the connection in the folder.
             let lines = self.list_lines(c, &dir).await?;
-            let links: Vec<&String> =
-                lines.iter().filter(|line| parse_list_line(line).is_some_and(|raw| raw.seen == Seen::Link)).collect();
-            if !links.is_empty() {
+            let mut link_names = std::collections::HashSet::new();
+            let mut link_lines: Vec<&String> = Vec::new();
+            for line in &lines {
+                if let Some(parsed) = parse_list_line(line) {
+                    if parsed.seen == Seen::Link {
+                        link_names.insert(parsed.name);
+                        link_lines.push(line);
+                    }
+                } else if line.trim_start().starts_with('l') {
+                    // Fallback for non-standard `ls -l` symlink lines ListParser couldn't parse.
+                    link_lines.push(line);
+                }
+            }
+            if !link_lines.is_empty() {
                 let mut named = String::new();
                 for raw in &mut raws {
+                    if link_names.contains(&raw.name) {
+                        raw.seen = Seen::Link;
+                        continue;
+                    }
                     // A link's name is what comes before " -> " in its LIST line, as far as the
                     // parser can tell; a name that itself holds " -> " is cut short there. So a
                     // name is found in the line instead, followed by the arrow.
@@ -553,7 +568,7 @@ impl Ftp {
                     named.push(' ');
                     named.push_str(&raw.name);
                     named.push_str(" -> ");
-                    if links.iter().any(|line| line.contains(named.as_str())) {
+                    if link_lines.iter().any(|line| line.contains(named.as_str())) {
                         raw.seen = Seen::Link;
                     }
                 }
@@ -709,14 +724,15 @@ impl Ftp {
         let staging = std::env::temp_dir().join(format!("komando-ftp-copy-{}", crate::model::new_id()));
         // Only this user may read what passes through: the temp folder is shared on Linux.
         crate::model::create_private_dir(&staging).map_err(|err| OpError::new(ErrorKind::Other, format!("{err:#}")))?;
+        let guard = super::TempDirGuard::new(staging);
         let progress = Progress::default();
         let result = async {
-            let local = self.download(from, &staging, &progress).await?;
+            let local = self.download(from, guard.path(), &progress).await?;
             let dir = parent(to).unwrap_or_else(|| "/".into());
             self.upload(&local, &dir, file_name(to), replace, &progress).await.map(drop)
         }
         .await;
-        let _ = tokio::fs::remove_dir_all(&staging).await;
+        drop(guard);
         result
     }
 

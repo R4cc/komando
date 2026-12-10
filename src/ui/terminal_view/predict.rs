@@ -293,7 +293,7 @@ impl Default for Predictor {
 
 /// The characters of row `line`.
 fn row_text<T>(term: &Term<T>, line: Line) -> Vec<char> {
-    term.grid()[line][..]
+    term.grid()[line]
         .iter()
         .map(|cell| if cell.c == '\t' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c })
         .collect()
@@ -301,7 +301,7 @@ fn row_text<T>(term: &Term<T>, line: Line) -> Vec<char> {
 
 /// Whether row `line` holds the exact characters in `expected`, without allocating.
 fn row_equals_chars<T>(term: &Term<T>, line: Line, expected: &[char]) -> bool {
-    let cells = &term.grid()[line][..];
+    let cells = &term.grid()[line];
     cells.len() == expected.len()
         && cells.iter().zip(expected).all(|(cell, &want)| {
             let c = if cell.c == '\t' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };

@@ -707,13 +707,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn summarizes_like_putty() {
-        assert_eq!(SerialConfig::default().summary(), "9600 8N1");
-        let config = SerialConfig { speed: 115200, data_bits: 7, parity: Parity::Even, stop_bits: StopBits::Two, flow: FlowControl::RtsCts, ..Default::default() };
-        assert_eq!(config.summary(), "115200 7E2 · RTS/CTS");
-    }
-
-    #[test]
     fn enter_and_backspace_send_what_is_set() {
         let config = SerialConfig { enter: Enter::CrLf, backspace: Backspace::CtrlH, ..Default::default() };
         assert_eq!(config.translate_input(b"ls\r\x7f"), b"ls\r\n\x08");

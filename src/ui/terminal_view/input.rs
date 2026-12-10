@@ -160,7 +160,7 @@ impl TerminalView {
         }
         let text = if self.pointer.paste_single_line { one_line(&text) } else { text };
         let lines = pasted_lines(&text);
-        if self.pointer.confirm_multiline_paste && lines > 1 {
+        if self.pointer.confirm_multiline_paste && (lines > 1 || text.contains(['\r', '\n'])) {
             self.prompt = Some(ActivePrompt::ConfirmPaste { text, lines });
             cx.notify();
         } else {

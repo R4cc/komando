@@ -474,7 +474,7 @@ impl Workspace {
                     .cursor_pointer()
                     .text_size(px(13.))
                     .text_color(if active { p.text } else { p.text_muted })
-                    .when(active, |el| el.bg(p.active).text_color(p.active_text).font_weight(FontWeight::MEDIUM))
+                    .when(active, |el| el.bg(p.active).text_color(p.active_text).font_weight(crate::theme::MEDIUM))
                     .when(!active, |el| el.hover(|st| st.bg(p.hover).text_color(p.hover_text)))
                     .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.open_settings(s, window, cx)))
                     .when(!found, |el| el.opacity(0.7))
@@ -660,7 +660,7 @@ fn label_and_hint(p: AppPalette, label: &str, hint: &str) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(3.))
-        .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label.to_string()))
+        .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(label.to_string()))
         .when(!hint.is_empty(), |el| {
             el.child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(hint.to_string()))
         })

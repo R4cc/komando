@@ -53,7 +53,7 @@ impl Workspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).truncate().child(set.name.clone()))
+                            .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(p.text).truncate().child(set.name.clone()))
                             .child(
                                 div()
                                     .text_size(px(12.))

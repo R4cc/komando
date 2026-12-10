@@ -233,7 +233,7 @@ impl Workspace {
                     .border_1()
                     .border_color(p.brand.opacity(0.45))
                     .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(crate::theme::MEDIUM)
                     .text_color(p.active_text)
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.interactive_surface(p.brand_soft, p.active_text, false)))

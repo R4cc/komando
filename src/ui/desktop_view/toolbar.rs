@@ -266,7 +266,7 @@ impl DesktopView {
                         .gap(px(5.))
                         .rounded(p.corner(6.))
                         .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(crate::theme::MEDIUM)
                         .text_color(fg)
                         // Raised: lighter than the track in both themes (a dark theme's card
                         // surface is darker than its track and would look pressed in).
@@ -400,7 +400,7 @@ impl DesktopView {
                             }])
                             .cursor_pointer()
                             .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(crate::theme::MEDIUM)
                             .text_color(p.text)
                             .child(crate::ui::widgets::icon_el("chevron-down", 14., p.brand))
                             .child("Toolbar")

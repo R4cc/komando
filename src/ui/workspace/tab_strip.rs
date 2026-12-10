@@ -370,7 +370,7 @@ impl Workspace {
             .rounded(p.corner(7.))
             .cursor_pointer()
             .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(crate::theme::MEDIUM)
             .text_color(p.text_muted)
             .map(|el| if open { el.bg(p.active).text_color(p.active_text) } else { el.hover(|s| s.bg(p.hover).text_color(p.text)) })
             .when(!open, |el| el.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)))

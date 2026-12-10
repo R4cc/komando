@@ -44,10 +44,15 @@ russh 0.65.4 asks for `rsa` 0.10 and `pkcs1` 0.8 (their releases) and `ssh-key` 
 of `rsa` 0.10 into one program. So `Cargo.toml` here keeps the versions russh 0.65.1 asked for:
 `rsa` 0.10.0-rc.18, `pkcs1` 0.8.0-rc.4 and `ssh-key` 0.7.0-rc.11. With them three lines in
 `src/keys/format/` use the release candidates' names again (`RsaPrivateKey` for `PrivateKey`
-and `RsaPrivateKeyRef`), as in 0.65.1, and `src/keys/key.rs`'s test of nested certificates
-expects what `ssh-key` 0.7.0-rc.11 does: rc.12 also refuses a certificate whose CA key is a
-certificate, which Komando doesn't get until it can move to rc.12. Every fix in russh's own
-code from 0.65.2 to 0.65.4 is kept.
+and `RsaPrivateKeyRef`), as in 0.65.1. To preserve `ssh-key` 0.7.0-rc.12's `draft-ietf-sshm-cert`
+§2.1.1 check while held on rc.11, `src/keys/key.rs` and `src/cert.rs` explicitly reject any
+certificate whose CA signature key is itself a certificate (`reject_certificate_ca`).
+Every fix in russh's own code from 0.65.2 to 0.65.4 is kept.
+
+`src/keys/known_hosts.rs` also splits entries on arbitrary whitespace, skips comments, `@marker`
+lines, and malformed lines instead of aborting the whole scan, matches hostnames ASCII
+case-insensitively with OpenSSH `*`/`?`/`!` patterns, and exposes `match_known_host_entry` so
+Komando can replace a host's key without deleting sibling hostnames sharing a line.
 
 Once IronRDP depends on the `rsa` release, take russh's own `Cargo.toml` and `src/keys/` again.
 

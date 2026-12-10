@@ -784,7 +784,7 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(title.to_string()))
+                                .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(title.to_string()))
                                 .children(keys.map(|keys| kbd(keys, p))),
                         )
                         .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(about.to_string())),
@@ -843,7 +843,7 @@ fn tour_text(p: AppPalette, label: &str, hint: &str) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(3.))
-        .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label.to_string()))
+        .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(label.to_string()))
         .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(hint.to_string()))
 }
 
@@ -961,7 +961,7 @@ fn desktop_preview(p: AppPalette) -> AnyElement {
             .px(px(10.))
             .rounded(p.corner(6.))
             .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(crate::theme::MEDIUM)
             .text_color(if active { p.active_text } else { p.text_muted })
             .when(active, |el| el.bg(p.brand_soft))
             .child(icon_el(icon, 13., if active { p.active_text } else { p.text_muted }))

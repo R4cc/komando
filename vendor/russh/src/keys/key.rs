@@ -27,6 +27,7 @@ impl PublicKeyExt for PublicKey {
     fn decode(mut bytes: &[u8]) -> Result<PublicKey, Error> {
         check_cert_nesting(bytes)?;
         let key = KeyData::decode(&mut bytes)?;
+        reject_certificate_ca(&key)?;
         Ok(PublicKey::new(key, ""))
     }
 }
@@ -59,10 +60,25 @@ pub(crate) fn check_cert_nesting(blob: &[u8]) -> Result<(), ssh_key::Error> {
     Ok(())
 }
 
+/// Komando patch: enforce draft-ietf-sshm-cert §2.1.1 (a certificate's CA key must not itself
+/// be a certificate) while `ssh-key` is held at 0.7.0-rc.11.
+pub(crate) fn reject_certificate_ca(key: &KeyData) -> Result<(), ssh_key::Error> {
+    if let KeyData::Certificate(cert) = key
+        && cert.signature_key().is_certificate()
+    {
+        return Err(ssh_key::Error::CertificateFieldInvalid(
+            ssh_key::certificate::Field::SignatureKey,
+        ));
+    }
+    Ok(())
+}
+
 /// Parse a public key from a byte slice.
 pub fn parse_public_key(mut p: &[u8]) -> Result<PublicKey, Error> {
     check_cert_nesting(p)?;
-    Ok(ssh_key::public::KeyData::decode(&mut p)?.into())
+    let key = ssh_key::public::KeyData::decode(&mut p)?;
+    reject_certificate_ca(&key)?;
+    Ok(key.into())
 }
 
 /// Obtain a cryptographic-safe random number generator.
@@ -186,8 +202,9 @@ mod test {
 
     #[test]
     fn deeply_nested_certificate_is_rejected() {
-        // Shallow chain is well-formed and still decodes.
-        assert!(super::parse_public_key(&nested_cert(2)).is_ok());
+        // A plain single-level certificate still decodes; nested certificate-as-CA chains are rejected.
+        assert!(super::parse_public_key(&nested_cert(1)).is_ok());
+        assert!(super::parse_public_key(&nested_cert(2)).is_err());
         // One packet's worth of nesting; without the guard this aborts on stack overflow.
         let deep = nested_cert(2848);
         assert!(super::parse_public_key(&deep).is_err());

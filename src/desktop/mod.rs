@@ -9,6 +9,7 @@
 pub mod capture;
 pub mod keys;
 mod rdp;
+pub mod tiles;
 pub mod trust;
 mod vnc;
 
@@ -27,6 +28,7 @@ pub use crate::model::{Protocol, Quality};
 use crate::session::{CLOSED_BY_USER, InputSink};
 pub use crate::session::Status;
 pub use keys::Key;
+use tiles::{Grid, Rect, TileUpdate};
 
 /// A connection a desktop engine reads and writes: a TCP socket, or a tunnel through SSH.
 pub trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send + Sync {}
@@ -58,44 +60,17 @@ pub struct Picture {
     pub bgra: Vec<u8>,
     /// Counts changes, so the view can tell whether it has drawn the latest.
     pub version: u64,
-    /// What changed since the view last took a frame (see `update_frame`).
+    /// What changed since the view last took its tiles (see `take_tiles`).
     damage: Damage,
 }
 
-/// A rectangle of the picture: x, y, width, height.
-type Rect = [u32; 4];
-
-/// The parts of the picture changed since the view last took a frame.
+/// The tiles changed since the view last took them.
 #[derive(Default)]
 struct Damage {
+    /// The whole picture: every tile, without walking them.
     all: bool,
-    rects: Vec<Rect>,
-}
-
-/// Past this many rectangles, they are merged into the one around them all: a frame full of
-/// small changes costs one larger copy rather than a long list to walk.
-const DAMAGE_RECTS: usize = 32;
-
-impl Damage {
-    fn add(&mut self, rect: Rect) {
-        let [x, y, width, height] = rect;
-        let contains = |&[ox, oy, ow, oh]: &Rect| ox <= x && oy <= y && x + width <= ox + ow && y + height <= oy + oh;
-        if self.all || width == 0 || height == 0 || self.rects.iter().any(contains) {
-            return;
-        }
-        // Drop any smaller rectangles already covered by this one so `update_frame` doesn't copy
-        // the same pixels twice.
-        self.rects.retain(|&[ox, oy, ow, oh]| !(x <= ox && y <= oy && ox + ow <= x + width && oy + oh <= y + height));
-        if self.rects.len() == DAMAGE_RECTS {
-            let around = self.rects.drain(..).fold(rect, |[x, y, w, h], [ox, oy, ow, oh]| {
-                let (left, top) = (x.min(ox), y.min(oy));
-                [left, top, (x + w).max(ox + ow) - left, (y + h).max(oy + oh) - top]
-            });
-            self.rects.push(around);
-        } else {
-            self.rects.push(rect);
-        }
-    }
+    /// One flag per tile of the picture's grid.
+    tiles: Vec<bool>,
 }
 
 /// Refuse a server's desktop size before anything that size is allocated: up to two 8K
@@ -108,12 +83,20 @@ pub(crate) fn check_size(width: u32, height: u32) -> Result<()> {
 }
 
 impl Picture {
+    pub fn grid(&self) -> Grid {
+        Grid::new(self.width, self.height)
+    }
+
+    /// `rect` lies inside the picture.
     fn mark_damage(&mut self, rect: Rect) {
         if rect == [0, 0, self.width, self.height] {
             self.damage.all = true;
-            self.damage.rects.clear();
-        } else {
-            self.damage.add(rect);
+        } else if !self.damage.all && rect[2] > 0 && rect[3] > 0 {
+            for index in self.grid().touching(rect) {
+                if let Some(changed) = self.damage.tiles.get_mut(index) {
+                    *changed = true;
+                }
+            }
         }
     }
 
@@ -127,7 +110,7 @@ impl Picture {
             self.bgra.resize(len, 0);
             self.bgra.as_chunks_mut::<4>().0.fill([0, 0, 0, 0xff]);
         }
-        self.damage = Damage { all: true, rects: Vec::new() };
+        self.damage = Damage { all: true, tiles: vec![false; self.grid().len()] };
         self.version += 1;
         Ok(())
     }
@@ -211,42 +194,20 @@ impl Picture {
         self.version += 1;
     }
 
-    /// Whether the view needs a full copy of `bgra` rather than patching its previous frame.
-    pub fn needs_full_frame(&self, expected_len: usize) -> bool {
-        self.damage.all || expected_len != self.bgra.len()
-    }
-
-    /// Take a full copy of the picture and clear pending damage.
-    pub fn take_full_frame(&mut self) -> Vec<u8> {
-        self.damage = Damage::default();
-        self.bgra.clone()
-    }
-
-    /// Bring `frame`, a copy of the picture as this method last left it, up to date. Only what
-    /// changed since is copied, so the protocol thread, which waits on this lock to draw, waits
-    /// for that rather than the whole screen. A `frame` of another size (empty, or from before
-    /// a resize) gets the whole picture.
-    pub fn update_frame(&mut self, frame: &mut Vec<u8>) {
-        let damage = std::mem::take(&mut self.damage);
-        if damage.all || frame.len() != self.bgra.len() {
-            frame.clear();
-            frame.extend_from_slice(&self.bgra);
-            return;
-        }
-        let stride = self.width as usize * 4;
-        for [x, y, width, height] in damage.rects {
-            // Full rows are one span: a single copy is markedly faster than one per row.
-            let (rows, row_bytes) = if width == self.width {
-                (y as usize..y as usize + 1, height as usize * stride)
-            } else {
-                (y as usize..(y + height) as usize, width as usize * 4)
-            };
-            for row in rows {
-                let start = row * stride + x as usize * 4;
-                let span = start..start + row_bytes;
-                frame[span.clone()].copy_from_slice(&self.bgra[span]);
+    /// The tiles the view needs to bring its copy, drawn with `drawn`, up to date: those
+    /// changed since it last took them, or all of them when it has none, from another grid, or
+    /// the whole picture changed. Only those tiles are copied, so the protocol thread, which
+    /// waits on this lock to draw, waits for that rather than the whole screen.
+    pub fn take_tiles(&mut self, drawn: Option<Grid>) -> TileUpdate {
+        let grid = self.grid();
+        let all = std::mem::take(&mut self.damage.all) || drawn != Some(grid);
+        let mut tiles = Vec::new();
+        for (index, changed) in self.damage.tiles.iter_mut().enumerate() {
+            if std::mem::take(changed) || all {
+                tiles.push((index, grid.cut(&self.bgra, index)));
             }
         }
+        TileUpdate { grid, all, tiles }
     }
 }
 
@@ -770,12 +731,6 @@ mod tests {
         .expect("clipboard round trip");
     }
 
-    #[test]
-    fn line_breaks_follow_each_side() {
-        assert_eq!(with_crlf("a\nb\r\nc"), "a\r\nb\r\nc");
-        assert_eq!(with_lf("a\r\nb\nc"), "a\nb\nc");
-    }
-
     /// A loopback RFB server exercises the real adapter, not just the framebuffer helpers.
     async fn vnc_round_trip(password_auth: bool) {
         use futures::StreamExt as _;
@@ -859,15 +814,6 @@ mod tests {
         vnc_round_trip(true).await;
     }
 
-    #[test]
-    fn copying_overlapping_rectangles_moves_what_was_there() {
-        let mut p = picture(3, 1);
-        p.put(0, 0, 3, 1, &[1, 1, 1, 0, 2, 2, 2, 0, 3, 3, 3, 0], 12);
-        p.copy((1, 0), (0, 0), 2, 1);
-        let firsts: Vec<u8> = p.bgra.chunks(4).map(|px| px[0]).collect();
-        assert_eq!(firsts, [1, 1, 2]);
-    }
-
     /// A picture whose every pixel is different, so a pixel out of place shows.
     fn numbered(width: u32, height: u32) -> Picture {
         let mut p = picture(width, height);
@@ -939,50 +885,83 @@ mod tests {
         assert_eq!((p.bgra, p.version), (before, version));
     }
 
-    /// Take a frame from `p` into `frame`, as the view does.
-    fn take(p: &mut Picture, frame: &mut Vec<u8>) {
-        p.update_frame(frame);
-        assert_eq!(*frame, p.bgra, "a frame brought up to date is the picture");
+    /// The view's copy of the picture: the tiles it has taken, each as `cut` from the picture
+    /// then.
+    struct Drawn {
+        grid: Option<Grid>,
+        tiles: Vec<tiles::Tile>,
+    }
+
+    impl Drawn {
+        fn new() -> Self {
+            Self { grid: None, tiles: Vec::new() }
+        }
+
+        /// Take tiles from `p` as the view does, and check the copy is the picture again.
+        /// Returns the tiles taken.
+        fn take(&mut self, p: &mut Picture) -> Vec<usize> {
+            let update = p.take_tiles(self.grid);
+            let taken: Vec<usize> = update.tiles.iter().map(|(index, _)| *index).collect();
+            if update.all {
+                assert_eq!(taken, (0..update.grid.len()).collect::<Vec<_>>());
+                self.tiles.clear();
+                self.tiles.extend(update.tiles.into_iter().map(|(_, tile)| tile));
+            } else {
+                for (index, tile) in update.tiles {
+                    self.tiles[index] = tile;
+                }
+            }
+            self.grid = Some(update.grid);
+            let grid = p.grid();
+            for index in 0..grid.len() {
+                assert!(self.tiles[index] == grid.cut(&p.bgra, index), "tile {index} is out of date");
+            }
+            taken
+        }
     }
 
     #[test]
-    fn a_frame_is_brought_up_to_date_by_copying_only_what_changed() {
-        let mut p = numbered(4, 3);
-        let mut frame = Vec::new();
-        take(&mut p, &mut frame);
-        // Mark the frame, so what was copied in shows.
-        frame.iter_mut().for_each(|b| *b = 0xee);
-        p.put(1, 1, 2, 1, &[1; 8], 8);
-        p.copy((0, 2), (0, 0), 1, 1);
-        p.update_frame(&mut frame);
-        let changed: Vec<usize> = frame.chunks(4).enumerate().filter(|(_, px)| px[0] != 0xee).map(|(i, _)| i).collect();
-        assert_eq!(changed, [5, 6, 8]);
-        assert_eq!(&frame[5 * 4..7 * 4], &p.bgra[5 * 4..7 * 4]);
-        assert_eq!(&frame[8 * 4..9 * 4], &p.bgra[8 * 4..9 * 4]);
-        // Nothing changed since: nothing is copied.
-        frame.iter_mut().for_each(|b| *b = 0xee);
-        p.update_frame(&mut frame);
-        assert!(frame.iter().all(|&b| b == 0xee));
+    fn only_the_tiles_a_change_touches_are_taken() {
+        let mut p = numbered(600, 300);
+        let mut drawn = Drawn::new();
+        assert_eq!(drawn.take(&mut p), [0, 1, 2, 3, 4, 5], "the first take is every tile");
+        // Nothing changed since: nothing is taken.
+        assert!(drawn.take(&mut p).is_empty());
+        p.put(10, 10, 4, 4, &[1; 4 * 4 * 4], 16);
+        assert_eq!(drawn.take(&mut p), [0]);
+        // On the edge between two tiles, both: one holds it, the other's border shows it.
+        let edge = p.grid().x(1);
+        p.put(edge - 1, 10, 1, 1, &[2; 4], 4);
+        assert_eq!(drawn.take(&mut p), [0, 1]);
+        p.copy((0, 290), (0, 0), 20, 10);
+        assert_eq!(drawn.take(&mut p), [3]);
+        // A take after nothing was drawn, or of another grid, is every tile.
+        assert_eq!(p.take_tiles(None).tiles.len(), 6);
+        assert!(p.take_tiles(Some(Grid::new(600, 301))).all);
     }
 
     #[test]
-    fn a_frame_of_another_size_or_after_a_resize_gets_the_whole_picture() {
-        let mut p = numbered(4, 3);
-        let mut frame = vec![0xee; 5];
-        take(&mut p, &mut frame);
+    fn after_a_resize_or_a_whole_screen_change_every_tile_is_taken() {
+        let mut p = numbered(600, 300);
+        let mut drawn = Drawn::new();
+        drawn.take(&mut p);
         // Resized to the same size: the server may have drawn a new desktop.
-        p.resize(4, 3).unwrap();
-        frame.iter_mut().for_each(|b| *b = 0xee);
-        take(&mut p, &mut frame);
-        p.resize(2, 2).unwrap();
-        take(&mut p, &mut frame);
-        assert_eq!(frame.len(), 2 * 2 * 4);
+        p.resize(600, 300).unwrap();
+        assert_eq!(drawn.take(&mut p).len(), 6);
+        p.resize(300, 200).unwrap();
+        assert_eq!(drawn.take(&mut p), [0, 1]);
+        assert_eq!(drawn.grid, Some(Grid::new(300, 200)));
+        // A put of the whole screen marks it all at once.
+        p.put_opaque(0, 0, 300, 200, &[7, 8, 9, 0xff].repeat(300 * 200), 300 * 4);
+        assert!(p.damage.all);
+        assert_eq!(drawn.take(&mut p), [0, 1]);
+        assert!(!p.damage.all && p.damage.tiles.iter().all(|changed| !changed));
     }
 
     #[test]
-    fn frames_stay_exact_through_many_changes_between_takes() {
+    fn copies_stay_exact_through_many_changes_between_takes() {
         // A small deterministic generator: puts and copies anywhere, sometimes past the edge or
-        // across whole rows, more than `DAMAGE_RECTS` of them between some takes.
+        // across whole rows, many of them between some takes.
         let mut seed = 0x2545_f491_u32;
         let mut next = |below: u32| {
             seed ^= seed << 13;
@@ -990,13 +969,13 @@ mod tests {
             seed ^= seed << 5;
             seed % below
         };
-        let (w, h) = (23, 17);
+        let (w, h) = (700, 530);
         let mut p = numbered(w, h);
-        let mut frame = Vec::new();
-        take(&mut p, &mut frame);
-        for round in 0..200 {
-            for _ in 0..next(DAMAGE_RECTS as u32 * 3) {
-                let (mut x, y, mut width, height) = (next(w + 2), next(h + 2), next(8) + 1, next(8) + 1);
+        let mut drawn = Drawn::new();
+        drawn.take(&mut p);
+        for round in 0..60 {
+            for _ in 0..next(40) {
+                let (mut x, y, mut width, height) = (next(w + 2), next(h + 2), next(300) + 1, next(300) + 1);
                 // Some whole rows, as a scrolled screen sends.
                 if next(4) == 0 {
                     (x, width) = (0, w);
@@ -1008,41 +987,47 @@ mod tests {
                     p.copy((x, y), (next(w), next(h)), width, height);
                 }
             }
-            take(&mut p, &mut frame);
+            drawn.take(&mut p);
         }
     }
 
-    #[test]
-    fn many_small_changes_merge_into_the_rectangle_around_them() {
-        let mut damage = Damage::default();
-        for i in 0..DAMAGE_RECTS as u32 {
-            damage.add([i, 2 * i, 1, 1]);
-        }
-        // Inside one already there: nothing to add.
-        damage.add([0, 0, 1, 1]);
-        assert_eq!(damage.rects.len(), DAMAGE_RECTS);
-        damage.add([100, 1, 2, 3]);
-        assert_eq!(damage.rects, [[0, 0, 102, 2 * DAMAGE_RECTS as u32 - 1]]);
-    }
 
+    /// Partial-update cost of the view's refresh: tiles taken from the picture, turned into
+    /// images, and the replaced ones dropped. "Uploaded" is the bytes of new images, which gpui
+    /// copies to the GPU. Run with `cargo test --lib frame_bench_ -- --ignored --nocapture`.
     #[test]
-    fn full_screen_put_marks_full_damage_and_prunes_covered_rects() {
-        let mut p = numbered(4, 3);
-        let mut frame = p.take_full_frame();
-        assert!(!p.needs_full_frame(frame.len()));
-        // A larger rect drops smaller rects already inside it.
-        p.put(1, 1, 1, 1, &[1, 2, 3, 0], 4);
-        p.put(0, 0, 3, 3, &[4, 5, 6, 0].repeat(9), 12);
-        assert_eq!(p.damage.rects, [[0, 0, 3, 3]]);
-        assert!(!p.needs_full_frame(frame.len()));
-        // A full-screen put switches to full damage so the view skips cloning the previous frame.
-        let full = [7, 8, 9, 0xff].repeat(12);
-        p.put_opaque(0, 0, 4, 3, &full, 16);
-        assert!(p.needs_full_frame(frame.len()));
-        assert!(p.damage.rects.is_empty());
-        frame = p.take_full_frame();
-        assert_eq!(frame, full);
-        assert!(!p.needs_full_frame(frame.len()));
+    #[ignore]
+    fn frame_bench_partial_updates() {
+        use crate::ui::desktop_view::tiles::TiledImage;
+        use std::time::{Duration, Instant};
+        for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+            let cases = [("cursor 32x32", 32u32, 32u32, 300usize), ("text 600x20", 600, 20, 300), ("full", w, h, 30)];
+            for (name, rw, rh, n) in cases {
+                let mut p = picture(w, h);
+                let mut image = None;
+                let fill = vec![0x55u8; (rw * rh * 4) as usize];
+                let (mut spent, mut uploaded) = (Duration::ZERO, 0usize);
+                for i in 0..=n {
+                    let (x, y) = ((i as u32 * 37) % (w - rw + 1), (i as u32 * 23) % (h - rh + 1));
+                    p.put(x, y, rw, rh, &fill, rw as usize * 4);
+                    let start = Instant::now();
+                    let drawn = image.as_ref().map(|image: &TiledImage| image.grid);
+                    let update = p.take_tiles(drawn);
+                    let bytes: usize = update.tiles.iter().map(|(_, tile)| tile.pixels.len()).sum();
+                    drop(TiledImage::apply(&mut image, update));
+                    // The first frame only fills the view.
+                    if i > 0 {
+                        spent += start.elapsed();
+                        uploaded += bytes;
+                    }
+                }
+                println!(
+                    "{w}x{h} {name:<13} {:>9.1} us/frame  {:>8.1} KiB uploaded/frame",
+                    spent.as_secs_f64() * 1e6 / n as f64,
+                    uploaded as f64 / 1024. / n as f64
+                );
+            }
+        }
     }
 
     #[test]

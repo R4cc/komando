@@ -37,9 +37,11 @@ Key, passwords) and once it drops; the File Browser fills the pane while it is c
 
 ## Consequences
 
-- A main tab stays while its Session is closed, dimmed: a click opens it. Its × only
-  disconnects it, keeping its output, and shows while it is connected; right-click → Close
-  session discards it. Another Session's × closes it. A Remote Desktop has only its main tab.
+- A main tab stays while its Session is closed, dimmed: a click opens it. Its × shows while it
+  is connected and only disconnects it, keeping its output; right-click → Close session discards
+  it. A Files (or FTP) main tab's × closes it instead: it has no output to keep, and a
+  disconnected one would only linger in the Host's count of Sessions. Another Session's × closes
+  it. A Remote Desktop has only its main tab.
 - **+** opens a type's main tab, or another Session of it while the main one is connected. A
   type the Host doesn't offer opens its settings (a Remote Desktop's own setup dialog, or the
   Sessions page with that type switched on), listed after the types it offers; **Edit

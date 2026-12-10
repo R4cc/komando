@@ -166,7 +166,7 @@ pub(super) fn form_dialog(
             .cursor_pointer()
             .text_size(px(13.))
             .text_color(if active { np.active_text } else { np.text_muted })
-            .when(active, |el| el.bg(np.active).font_weight(FontWeight::MEDIUM))
+            .when(active, |el| el.bg(np.active).font_weight(crate::theme::MEDIUM))
             .when(!active, |el| el.hover(|s| s.bg(np.hover).text_color(np.hover_text)))
             .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
                 pick(this, tab);

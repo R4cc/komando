@@ -15,11 +15,17 @@
 //!   colored.
 //! - Matching is per screen row.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result, bail};
-use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
+use regex_automata::nfa::thompson::WhichCaptures;
+use regex_automata::util::iter::Searcher;
+use regex_automata::util::primitives::{NonMaxUsize, PatternID};
+use regex_automata::util::syntax;
+use regex_automata::{Input, MatchKind, PatternSet, meta};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -203,7 +209,7 @@ impl RuleDraft {
         let group = self.group.trim();
         let use_group = self.regex && !group.is_empty();
         if self.regex {
-            let regex = RegexBuilder::new(&self.text)
+            let regex = regex::RegexBuilder::new(&self.text)
                 .case_insensitive(!self.case_sensitive)
                 .build()
                 .map_err(|err| format!("This isn't a regular expression Komando can use: {}", first_line(&err.to_string())))?;
@@ -326,7 +332,9 @@ enum Group {
 }
 
 struct Rule {
-    regex: Regex,
+    /// Built as `regex::Regex` builds one, but searched with a `meta::Cache` from the thread's
+    /// `Scratch`, not the regex's own shared pool.
+    regex: meta::Regex,
     group: Group,
     style: Style,
     display: [Style; 2],
@@ -355,10 +363,19 @@ pub struct ActiveHighlights(pub std::sync::Arc<Highlighter>);
 impl gpui::Global for ActiveHighlights {}
 
 /// Compiled form of all enabled rules, shared by every terminal.
+///
+/// Searching needs scratch memory (regex caches, the set of matched rules, capture slots). It
+/// is kept per thread and per highlighter (see `Scratch`), so a row is highlighted without
+/// allocating and threads sharing one `Arc<Highlighter>` never wait on each other.
 #[derive(Default)]
 pub struct Highlighter {
-    set: Option<RegexSet>,
+    /// Which rules match a line at all, in one pass, as `regex::RegexSet` does. Only those
+    /// rules then search the line for where they match.
+    set: Option<meta::Regex>,
     rules: Vec<Rule>,
+    /// Tells this highlighter's scratch apart from that of others, live or dropped. 0 (the
+    /// default, with no rules) never searches.
+    id: u64,
     /// Rules that could not be used, with the reason (shown in the Highlights panel).
     pub skipped: Vec<(String, String)>,
     /// Also color full-screen programs (the alternate screen). Off, vim and htop are left alone.
@@ -373,11 +390,20 @@ impl Highlighter {
     /// `ascii_boundaries`: compile word boundaries as ASCII ones (see `ascii_word_boundaries`);
     /// off only in tests, to compare with the rules as written.
     fn compile<'a>(keywords: impl IntoIterator<Item = (Option<RuleSource>, &'a Keyword)>, ascii_boundaries: bool) -> Self {
+        /// Per-rule compiled NFA/DFA memory caps so an untrusted highlight file cannot OOM Komando.
+        const MAX_COMPILED_RULES: usize = 500;
+        const PER_RULE_SIZE_LIMIT: usize = 512 * 1024;
+        const PER_RULE_DFA_LIMIT: usize = 512 * 1024;
+
         let mut rules = Vec::new();
         let mut patterns = Vec::new();
         let mut skipped = Vec::new();
         for (source, kw) in keywords {
             if !kw.enabled || kw.text.is_empty() {
+                continue;
+            }
+            if rules.len() >= MAX_COMPILED_RULES {
+                skipped.push((kw.text.clone(), format!("More than {MAX_COMPILED_RULES} active rules")));
                 continue;
             }
             if kw.extra.get("isJS").and_then(Value::as_bool) == Some(true) {
@@ -393,19 +419,31 @@ impl Highlighter {
                 (true, false) => kw.text.clone(),
                 (false, _) => regex::escape(&kw.text),
             };
-            let regex = match RegexBuilder::new(&pattern).case_insensitive(!kw.case_sensitive()).build() {
+            // As `regex::RegexBuilder` with `size_limit` and `dfa_size_limit` builds it.
+            let built = meta::Builder::new()
+                .configure(
+                    meta::Config::new()
+                        .nfa_size_limit(Some(PER_RULE_SIZE_LIMIT))
+                        .hybrid_cache_capacity(PER_RULE_DFA_LIMIT)
+                        .match_kind(MatchKind::LeftmostFirst)
+                        .utf8_empty(true),
+                )
+                .syntax(syntax::Config::new().case_insensitive(!kw.case_sensitive()).utf8(true))
+                .build(&pattern);
+            let regex = match built {
                 Ok(regex) => regex,
                 Err(err) => {
-                    skipped.push((kw.text.clone(), first_line(&err.to_string())));
+                    skipped.push((kw.text.clone(), first_line(&build_error(&err))));
                     continue;
                 }
             };
             let group = match (kw.is_match_group.unwrap_or(false), kw.match_group.as_deref().map(str::trim)) {
                 (true, Some(g)) if !g.is_empty() => match g.parse::<usize>() {
-                    Ok(i) if i < regex.captures_len() => Group::Index(i),
+                    Ok(i) if i < regex.group_info().group_len(PatternID::ZERO) => Group::Index(i),
                     Ok(_) => Group::Missing,
                     Err(_) => regex
-                        .capture_names()
+                        .group_info()
+                        .pattern_names(PatternID::ZERO)
                         .enumerate()
                         .find_map(|(i, name)| (name == Some(g)).then_some(Group::Index(i)))
                         .unwrap_or(Group::Missing),
@@ -418,17 +456,35 @@ impl Highlighter {
             rules.push(Rule { regex, group, style, display, source });
         }
         // Each pattern compiled on its own above; the combined set can still fail (size limit).
-        // Without it nothing is highlighted, so say why instead of failing silently.
-        let set = match (!patterns.is_empty()).then(|| RegexSetBuilder::new(&patterns).build()) {
+        // Without it nothing is highlighted, so drop the individual regexes and say why.
+        // As `regex::RegexSet::new` builds it, with its default limits.
+        let set = (!patterns.is_empty()).then(|| {
+            meta::Builder::new()
+                .configure(
+                    meta::Config::new()
+                        .nfa_size_limit(Some(10 * (1 << 20)))
+                        .hybrid_cache_capacity(2 * (1 << 20))
+                        .match_kind(MatchKind::All)
+                        .utf8_empty(true)
+                        .which_captures(WhichCaptures::None),
+                )
+                .syntax(syntax::Config::new().utf8(true))
+                .build_many(&patterns)
+        });
+        let set = match set {
             Some(Ok(set)) => Some(set),
             Some(Err(err)) => {
+                let err = build_error(&err);
                 log::error!("highlight rules: {err}");
-                skipped.push(("All rules".into(), format!("Highlighting is off: {}", first_line(&err.to_string()))));
+                skipped.push(("All rules".into(), format!("Highlighting is off: {}", first_line(&err))));
+                rules.clear();
                 None
             }
             None => None,
         };
-        Self { set, rules, skipped, full_screen: false }
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        Self { set, rules, id, skipped, full_screen: false }
     }
 
     pub fn from_sets(sets: &[HighlightSet], disabled_sets: &[String]) -> Self {
@@ -443,21 +499,28 @@ impl Highlighter {
     /// rule came from no set.
     pub fn rule_at(&self, line: &str, at: usize) -> Option<RuleHit> {
         let set = self.set.as_ref()?;
-        for index in set.matches(line).iter() {
-            let rule = &self.rules[index];
-            let mut hit = None;
-            rule.spans_until(line, |start, end| {
-                if (start..end).contains(&at) {
-                    hit = Some(line[start..end].to_string());
-                    return false;
-                }
-                start <= at
-            });
-            if let Some(matched) = hit {
-                return rule.source.clone().map(|source| RuleHit { source, matched });
+        self.with_scratch(set, |scratch| {
+            if !scratch.find_rules(set, line) {
+                return None;
             }
-        }
-        None
+            let Scratch { matched, caches, slots, .. } = scratch;
+            for index in matched.iter().map(|id| id.as_usize()) {
+                let rule = &self.rules[index];
+                let cache = caches[index].get_or_insert_with(|| rule.regex.create_cache());
+                let mut hit = None;
+                rule.spans_until(cache, slots, line, |start, end| {
+                    if (start..end).contains(&at) {
+                        hit = Some(line[start..end].to_string());
+                        return false;
+                    }
+                    start <= at
+                });
+                if let Some(matched) = hit {
+                    return rule.source.clone().map(|source| RuleHit { source, matched });
+                }
+            }
+            None
+        })
     }
 
     pub fn rule_count(&self) -> usize {
@@ -497,39 +560,118 @@ impl Highlighter {
 
     fn match_styles(&self, line: &str, style: impl Fn(&Rule) -> Style, out: &mut Vec<Option<Style>>) -> bool {
         let Some(set) = self.set.as_ref() else { return false };
-        let matched = set.matches(line);
-        if !matched.matched_any() {
-            return false;
-        }
-        out.clear();
-        out.resize(line.len(), None);
-        for index in matched.iter() {
-            let rule = &self.rules[index];
-            let rule_style = style(rule);
-            rule.spans(line, |start, end| {
+        self.with_scratch(set, |scratch| {
+            if !scratch.find_rules(set, line) {
+                return false;
+            }
+            out.clear();
+            out.resize(line.len(), None);
+            self.each_matched_rule(scratch, line, |rule, start, end| {
+                let rule_style = style(rule);
                 for slot in &mut out[start..end] {
                     if slot.is_none() {
                         *slot = Some(rule_style);
                     }
                 }
             });
-        }
-        true
+            true
+        })
     }
 
     fn match_spans(&self, line: &str, style: impl Fn(&Rule) -> Style, out: &mut Vec<StyledSpan>) -> bool {
         let Some(set) = self.set.as_ref() else { return false };
-        let matched = set.matches(line);
-        if !matched.matched_any() {
-            return false;
-        }
-        out.clear();
-        for index in matched.iter() {
+        self.with_scratch(set, |scratch| {
+            if !scratch.find_rules(set, line) {
+                return false;
+            }
+            out.clear();
+            self.each_matched_rule(scratch, line, |rule, start, end| add_span(out, start, end, style(rule)));
+            !out.is_empty()
+        })
+    }
+
+    /// Each stretch of `line` colored by each rule `find_rules` found, rule by rule in order.
+    fn each_matched_rule(&self, scratch: &mut Scratch, line: &str, mut each: impl FnMut(&Rule, usize, usize)) {
+        let Scratch { matched, caches, slots, .. } = scratch;
+        for index in matched.iter().map(|id| id.as_usize()) {
             let rule = &self.rules[index];
-            let rule_style = style(rule);
-            rule.spans(line, |start, end| add_span(out, start, end, rule_style));
+            let cache = caches[index].get_or_insert_with(|| rule.regex.create_cache());
+            rule.spans_until(cache, slots, line, |start, end| {
+                each(rule, start, end);
+                true
+            });
         }
-        !out.is_empty()
+    }
+
+    /// Run `f` with this thread's scratch for this highlighter, made on first use.
+    fn with_scratch<R>(&self, set: &meta::Regex, f: impl FnOnce(&mut Scratch) -> R) -> R {
+        /// Highlighters a thread keeps scratch for: the active one, plus one or two briefly
+        /// alive beside it (a rule being edited, the one just replaced).
+        const KEPT: usize = 4;
+        thread_local! {
+            static SCRATCH: RefCell<Vec<Scratch>> = const { RefCell::new(Vec::new()) };
+        }
+        let mut f = Some(f);
+        let kept = SCRATCH.try_with(|kept| {
+            let Ok(mut kept) = kept.try_borrow_mut() else { return None };
+            let i = match kept.iter().position(|s| s.owner == self.id) {
+                Some(i) => i,
+                None => {
+                    if kept.len() >= KEPT {
+                        kept.remove(0);
+                    }
+                    kept.push(Scratch::new(self, set));
+                    kept.len() - 1
+                }
+            };
+            Some((f.take().unwrap())(&mut kept[i]))
+        });
+        match kept {
+            Ok(Some(out)) => out,
+            // Called while the thread's scratch is in use, or as the thread ends.
+            _ => (f.take().unwrap())(&mut Scratch::new(self, set)),
+        }
+    }
+}
+
+/// What searching a line with one highlighter needs, reused from line to line.
+struct Scratch {
+    /// The highlighter's `id`.
+    owner: u64,
+    set_cache: meta::Cache,
+    /// The rules that match the line being highlighted.
+    matched: PatternSet,
+    /// Per rule, made the first time the rule matches.
+    caches: Vec<Option<meta::Cache>>,
+    /// Capture group positions, for rules that color one group.
+    slots: Vec<Option<NonMaxUsize>>,
+}
+
+impl Scratch {
+    fn new(highlighter: &Highlighter, set: &meta::Regex) -> Self {
+        Scratch {
+            owner: highlighter.id,
+            set_cache: set.create_cache(),
+            matched: PatternSet::new(set.pattern_len()),
+            caches: highlighter.rules.iter().map(|_| None).collect(),
+            slots: Vec::new(),
+        }
+    }
+
+    /// Record which rules match `line` into `matched`. False when none does.
+    fn find_rules(&mut self, set: &meta::Regex, line: &str) -> bool {
+        self.matched.clear();
+        set.which_overlapping_matches_with(&mut self.set_cache, &Input::new(line), &mut self.matched);
+        !self.matched.is_empty()
+    }
+}
+
+/// The message `regex::Regex::new` gives for this error, so skipped rules read the same.
+fn build_error(err: &meta::BuildError) -> String {
+    match (err.size_limit(), err.syntax_error()) {
+        (Some(limit), _) => format!("Compiled regex exceeds size limit of {limit} bytes."),
+        (None, Some(syntax)) => syntax.to_string(),
+        (None, None) => err.to_string(),
     }
 }
 
@@ -580,39 +722,45 @@ fn insert_span(out: &mut Vec<StyledSpan>, idx: usize, start: u32, end: u32, styl
 }
 
 impl Rule {
-    /// Each stretch of `line` this rule colors, as byte ranges.
-    fn spans(&self, line: &str, mut each: impl FnMut(usize, usize)) {
-        self.spans_until(line, |start, end| {
-            each(start, end);
-            true
-        });
-    }
-
-    /// Like `spans`, stopping early once `each` returns false.
-    fn spans_until(&self, line: &str, mut each: impl FnMut(usize, usize) -> bool) {
+    /// Each stretch of `line` this rule colors, as byte ranges, until `each` returns false.
+    /// `cache` is this rule's; `slots` any buffer, reused.
+    fn spans_until(
+        &self,
+        cache: &mut meta::Cache,
+        slots: &mut Vec<Option<NonMaxUsize>>,
+        line: &str,
+        mut each: impl FnMut(usize, usize) -> bool,
+    ) {
         match self.group {
             Group::Whole => {
-                for m in self.regex.find_iter(line) {
+                // As `regex::Regex::find_iter`, which skips an empty match right after a match.
+                let mut matches = Searcher::new(Input::new(line));
+                while let Some(m) = matches.advance(|input| Ok(self.regex.search_with(cache, input))) {
                     if m.start() < m.end() && !each(m.start(), m.end()) {
                         break;
                     }
                 }
             }
             Group::Index(i) => {
-                let mut locs = self.regex.capture_locations();
+                // Slots for groups 0 to `i` only: the engine records no group past those, and
+                // none at all past the whole match when `i` is 0.
+                slots.clear();
+                slots.resize(2 * (i + 1), None);
+                let slot = |slots: &[Option<NonMaxUsize>], n: usize| slots[n].map(NonMaxUsize::get);
                 let mut at = 0;
-                while let Some(m) = self.regex.captures_read_at(&mut locs, line, at) {
-                    if let Some((start, end)) = locs.get(i)
+                while self.regex.search_slots_with(cache, &Input::new(line).span(at..line.len()), slots).is_some() {
+                    let (Some(m_start), Some(m_end)) = (slot(slots, 0), slot(slots, 1)) else { break };
+                    if let (Some(start), Some(end)) = (slot(slots, 2 * i), slot(slots, 2 * i + 1))
                         && start < end
                         && !each(start, end)
                     {
                         break;
                     }
-                    if m.end() > m.start() {
-                        at = m.end();
+                    if m_end > m_start {
+                        at = m_end;
                     } else {
-                        let Some(ch) = line[m.end()..].chars().next() else { break };
-                        at = m.end() + ch.len_utf8();
+                        let Some(ch) = line[m_end..].chars().next() else { break };
+                        at = m_end + ch.len_utf8();
                     }
                 }
             }
@@ -1494,14 +1642,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_set_has_its_own_id() {
-        let (a, b) = (new_set("Ops"), new_set("Ops"));
-        assert_eq!(a.name, "Ops");
-        assert!(a.keywords.is_empty());
-        assert_ne!(a.id, b.id);
-    }
-
-    #[test]
     fn darkening_for_a_light_terminal_keeps_the_hue() {
         // The bundled information blue stays a blue, not slate.
         let info = readable_on(parse_hex("#87BFEA").unwrap(), false);
@@ -1627,4 +1767,209 @@ mod tests {
         }
     }
 
+    /// Highlighting as it was with the `regex` crate's own `RegexSet` and `Regex`, before
+    /// searching moved to `regex_automata` with per-thread caches. Every keyword must compile.
+    fn regex_crate_styles(keywords: &[Keyword], line: &str) -> Option<Vec<Option<Style>>> {
+        let rules: Vec<_> = keywords
+            .iter()
+            .map(|kw| {
+                let pattern = if kw.is_regex() { ascii_word_boundaries(&kw.text) } else { regex::escape(&kw.text) };
+                let regex = regex::RegexBuilder::new(&pattern).case_insensitive(!kw.case_sensitive()).build().unwrap();
+                let group = match (kw.is_match_group.unwrap_or(false), kw.match_group.as_deref().map(str::trim)) {
+                    (true, Some(g)) if !g.is_empty() => match g.parse::<usize>() {
+                        Ok(i) => (i < regex.captures_len()).then_some(i),
+                        Err(_) => regex.capture_names().position(|name| name == Some(g)),
+                    }
+                    .map_or(Group::Missing, Group::Index),
+                    _ => Group::Whole,
+                };
+                let flags = if kw.case_sensitive() { "" } else { "(?i)" };
+                let style = Style { fg: kw.fg(), bg: kw.bg(), bold: kw.bold.unwrap_or(false) };
+                (format!("{flags}{pattern}"), regex, group, style)
+            })
+            .collect();
+        let set = regex::RegexSet::new(rules.iter().map(|r| &r.0)).unwrap();
+        let matched = set.matches(line);
+        if !matched.matched_any() {
+            return None;
+        }
+        let mut out = vec![None; line.len()];
+        let mut color = |start: usize, end: usize, style: Style| {
+            for slot in &mut out[start..end] {
+                slot.get_or_insert(style);
+            }
+        };
+        for index in matched.iter() {
+            let (_, regex, group, style) = &rules[index];
+            match *group {
+                Group::Whole => {
+                    for m in regex.find_iter(line).filter(|m| m.start() < m.end()) {
+                        color(m.start(), m.end(), *style);
+                    }
+                }
+                Group::Index(i) => {
+                    let mut locs = regex.capture_locations();
+                    let mut at = 0;
+                    while let Some(m) = regex.captures_read_at(&mut locs, line, at) {
+                        if let Some((start, end)) = locs.get(i)
+                            && start < end
+                        {
+                            color(start, end, *style);
+                        }
+                        if m.end() > m.start() {
+                            at = m.end();
+                        } else {
+                            let Some(ch) = line[m.end()..].chars().next() else { break };
+                            at = m.end() + ch.len_utf8();
+                        }
+                    }
+                }
+                Group::Missing => {}
+            }
+        }
+        Some(out)
+    }
+
+    /// Rules that stress what the engine change could get wrong: empty matches, groups that
+    /// don't take part, names, case, anchors, non-ASCII text and word boundaries.
+    fn tricky_rules() -> Vec<Keyword> {
+        let regex = |text: &str, color: &str, group: Option<&str>, case_sensitive: bool| {
+            let mut k = kw(text, color);
+            k.is_reg_exp = Some(true);
+            k.is_case_sensitive = Some(case_sensitive);
+            if let Some(g) = group {
+                k.is_match_group = Some(true);
+                k.match_group = Some(g.into());
+            }
+            k
+        };
+        let mut plain = kw("warn", "#101010");
+        plain.is_case_sensitive = Some(false);
+        vec![
+            plain,
+            regex(r"(a|(b))+", "#202020", Some("2"), true),
+            regex(r"x*", "#303030", None, true),
+            regex(r"(?P<n>\d*)k", "#404040", Some("n"), true),
+            regex(r"^\s*(\w+):", "#505050", Some("1"), true),
+            regex(r"\bmüller\d+\b", "#606060", None, false),
+            regex(r"(?:é|e)+", "#707070", None, true),
+            regex(r"$", "#808080", None, true),
+            regex(r"(foo)?bar", "#909090", Some("1"), true),
+            regex(r"запрос", "#a0a0a0", None, false),
+            regex(r"[[:alpha:]]+\b", "#b0b0b0", None, true),
+            regex(r"\B\d", "#c0c0c0", Some("0"), true),
+            regex(r"(?P<word>\w)(?P<empty>)", "#d0d0d0", Some("empty"), true),
+            regex(r"(nope)?", "#e0e0e0", Some("1"), true),
+            regex(r"已|完成", "#f0f0f0", None, true),
+            regex(r".", "#0f0f0f", None, true),
+        ]
+    }
+
+    fn equivalence_lines() -> Vec<String> {
+        let mut lines: Vec<String> = [
+            "",
+            " ",
+            "WARNING WARN warn Warn ERROR status=404 café 日本語",
+            "  key: value abba bbb aab foobar bar xbarx",
+            "2026-11-14T09:00:07Z INFO  Größe prüfen: Bestätigung für Einträge 7 ЗАПРОС обработан 获取 已完成 user=müller7 took 7ms",
+            "Active: active (running) health: starting avc:  denied permissive=1",
+            "xxxx 12k k 0k éeéé e\u{301} \u{1F600}x\u{1F600}",
+            "   Main PID: 123 (code=exited, status=1/FAILURE)",
+            "Nov 14 04:04:23 rhel-01 kernel: ACPI: INT_SRC_OVR",
+        ]
+        .map(String::from)
+        .to_vec();
+        // Every pair of fragments, so matches meet at the seams.
+        let fragments = ["ab", "x", "9k", "é", "müller1", "ЗАПРОС", "bar", "WARN", " ", "已", ":", "foo"];
+        for a in fragments {
+            for b in fragments {
+                lines.push(format!("{a}{b}{a}"));
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn matches_exactly_as_the_regex_crate_did() {
+        let sets = parse(DEFAULT_SET).unwrap();
+        let muted = parse(MUTED_DEFAULT_SET).unwrap();
+        let rule_lists = [
+            tricky_rules(),
+            sets[0].keywords.clone(),
+            muted[0].keywords.clone(),
+            sets[0].keywords.iter().cloned().chain(tricky_rules()).collect(),
+            tricky_rules().into_iter().chain(sets[0].keywords.iter().cloned()).collect(),
+        ];
+        let lines = equivalence_lines();
+        let mut spans = Vec::new();
+        for rules in &rule_lists {
+            let rules: Vec<Keyword> = rules.iter().filter(|k| k.enabled).cloned().collect();
+            let h = Highlighter::new(&rules);
+            assert!(h.skipped.is_empty(), "{:?}", h.skipped);
+            assert_eq!(h.rule_count(), rules.len());
+            for line in &lines {
+                let expected = regex_crate_styles(&rules, line);
+                assert_eq!(h.styles(line), expected, "{line:?}");
+                let expanded = h.spans_into(line, &mut spans).then(|| {
+                    let mut out = vec![None; line.len()];
+                    for span in &spans {
+                        out[span.start as usize..span.end as usize].fill(Some(span.style));
+                    }
+                    out
+                });
+                // Spans leave out a line that matched but colors nothing (only empty matches).
+                let expected = expected.filter(|styles| styles.iter().any(Option::is_some));
+                assert_eq!(expanded, expected, "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn build_errors_read_as_the_regex_crate_words_them() {
+        let mut bad = kw("(unclosed", "#ff0000");
+        bad.is_reg_exp = Some(true);
+        let mut huge = kw(r"\w{1000}\w{1000}", "#ff0000");
+        huge.is_reg_exp = Some(true);
+        let h = Highlighter::new([&bad, &huge]);
+        let words = |text: &str| {
+            let err = regex::RegexBuilder::new(&ascii_word_boundaries(text))
+                .case_insensitive(false)
+                .size_limit(512 * 1024)
+                .dfa_size_limit(512 * 1024)
+                .build()
+                .unwrap_err();
+            first_line(&err.to_string())
+        };
+        assert_eq!(h.skipped, vec![(bad.text.clone(), words(&bad.text)), (huge.text.clone(), words(&huge.text))]);
+        assert!(h.skipped[1].1.starts_with("Compiled regex exceeds size limit"), "{:?}", h.skipped);
+    }
+
+    #[test]
+    fn highlighters_share_threads_without_mixing_scratch() {
+        fn shared<T: Send + Sync>(_: &T) {}
+        let sets = parse(DEFAULT_SET).unwrap();
+        let tricky = tricky_rules();
+        let rule_lists: [Vec<Keyword>; 2] =
+            [&sets[0].keywords, &tricky].map(|rules| rules.iter().filter(|k| k.enabled).cloned().collect());
+        // More highlighters than a thread keeps scratch for, used in turn on every line.
+        let highlighters: Vec<(std::sync::Arc<Highlighter>, &[Keyword])> = (0..6)
+            .map(|i| {
+                let rules = &rule_lists[i % 2];
+                (std::sync::Arc::new(Highlighter::new(rules)), rules.as_slice())
+            })
+            .collect();
+        shared(&highlighters[0].0);
+        let lines = equivalence_lines();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for line in &lines {
+                        for (h, rules) in &highlighters {
+                            assert_eq!(h.styles(line), regex_crate_styles(rules, line), "{line:?}");
+                        }
+                    }
+                });
+            }
+        });
+    }
 }

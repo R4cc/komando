@@ -55,7 +55,8 @@ pub(super) fn selection_html<T: alacritty_terminal::event::EventListener>(
         let to = if last || range.is_block { range.end.column.0 } else { last_column };
         let cells = &grid[Line(line)];
         let row = rows.last_mut().expect("a row");
-        for cell in &cells[..][from..=to.min(last_column)] {
+        // Every cell, the blank ones a Scrollback row doesn't store included.
+        for cell in cells.iter().take(to.min(last_column) + 1).skip(from) {
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }

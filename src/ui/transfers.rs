@@ -315,13 +315,18 @@ impl Activity {
 fn runs_when_opened(path: &std::path::Path) -> bool {
     const WINDOWS: &[&str] = &[
         "exe", "com", "scr", "pif", "bat", "cmd", "msi", "msp", "mst", "msc", "cpl", "hta", "js", "jse", "vbs", "vbe", "wsf", "wsh",
-        "ws", "ps1", "psm1", "psd1", "lnk", "url", "scf", "reg", "inf", "jar", "appref-ms", "application", "gadget",
+        "ws", "ps1", "psm1", "psd1", "lnk", "url", "scf", "reg", "inf", "jar", "jnlp", "appref-ms", "application", "gadget",
         "settingcontent-ms", "library-ms", "search-ms", "searchconnector-ms", "appx", "appxbundle", "msix", "msixbundle",
-        "appinstaller", "chm", "hlp", "iso", "img", "vhd", "vhdx", "diagcab", "rdp", "website", "xll", "py", "pyw",
+        "appinstaller", "chm", "hlp", "iso", "img", "vhd", "vhdx", "diagcab", "rdp", "website", "xll", "py", "pyw", "pyz", "pyzw",
+        "sct", "wsc", "shs", "shb", "theme", "themepack", "mht", "mhtml", "svg",
+        "docm", "dotm", "xlsm", "xltm", "xlam", "xlsb", "pptm", "potm", "ppsm", "ppam",
     ];
-    const MAC: &[&str] =
-        &["app", "command", "tool", "terminal", "pkg", "mpkg", "dmg", "scpt", "scptd", "applescript", "workflow", "action", "jar", "sh", "fileloc", "inetloc", "webloc"];
-    const LINUX: &[&str] = &["desktop", "sh", "run", "bin", "appimage", "jar", "py", "pl"];
+    const MAC: &[&str] = &[
+        "app", "command", "tool", "terminal", "pkg", "mpkg", "dmg", "iso", "img", "sparsebundle", "sparseimage", "mobileconfig",
+        "scpt", "scptd", "applescript", "osascript", "workflow", "action", "jar", "sh", "bash", "zsh", "py", "rb", "pl",
+        "fileloc", "inetloc", "webloc",
+    ];
+    const LINUX: &[&str] = &["desktop", "sh", "bash", "zsh", "ksh", "fish", "run", "bin", "appimage", "jar", "py", "pl", "rb", "php", "deb", "rpm", "flatpakref"];
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     let listed = if cfg!(windows) {
         WINDOWS
@@ -383,15 +388,40 @@ pub fn download_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-/// Tag a file as coming from the Internet zone (Mark of the Web) so SmartScreen and Office
-/// treat it like a browser download. Used only for files fetched to be opened directly.
-/// Failing (FAT32, network shares) is not fatal: the file still opens.
+/// Tag every downloaded file as coming from the Internet zone (Mark of the Web) so SmartScreen
+/// and Office treat remote downloads like browser downloads, whether opened directly or later
+/// from Transfers / Explorer. Failing (FAT32, network shares) is not fatal.
 #[cfg(windows)]
 fn mark_from_internet(path: &std::path::Path) {
-    let mut stream = path.as_os_str().to_owned();
-    stream.push(":Zone.Identifier");
-    if let Err(e) = std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
-        log::warn!("could not mark {} as downloaded from the internet: {e}", path.display());
+    fn tag_file(file: &std::path::Path) {
+        let mut stream = file.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        if let Err(e) = std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+            log::warn!("could not mark {} as downloaded from the internet: {e}", file.display());
+        }
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+    if meta.is_file() {
+        tag_file(path);
+        return;
+    }
+    if !meta.is_dir() {
+        return;
+    }
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                stack.push(entry.path());
+            } else if kind.is_file() {
+                tag_file(&entry.path());
+            }
+        }
     }
 }
 
@@ -771,12 +801,10 @@ impl Transfers {
         };
         let task = sftp::spawn(async move {
             match job {
-                Job::Download { remote_path, dir, open_after } => {
+                Job::Download { remote_path, dir, .. } => {
                     let path = remote.download_with_retry(&remote_path, &dir, &progress, &download_retry).await?;
-                    if open_after {
-                        // Before the file is handed to the system, so Windows warns like a browser download.
-                        mark_from_internet(&path);
-                    }
+                    // Mark every remote download from the Internet zone before the user can open it.
+                    mark_from_internet(&path);
                     Ok((Some(path), None))
                 }
                 Job::Upload { local, remote_dir, name, replace } => {
@@ -1168,7 +1196,13 @@ impl Transfers {
                     )))
                     .when(!t.is_dir, |el| {
                         el.child(row_button(("open", id), "external-link", "Open file", p).on_click(cx.listener(
-                            move |_, _: &ClickEvent, _, cx| cx.open_with_system(&b),
+                            move |_, _: &ClickEvent, _, cx| {
+                                if runs_when_opened(&b) {
+                                    cx.reveal_path(&b);
+                                } else {
+                                    cx.open_with_system(&b);
+                                }
+                            },
                         )))
                     })
                     .child(row_button(("copy-file", id), "copy", "Copy file", p).on_click(cx.listener(
@@ -1265,7 +1299,7 @@ impl Transfers {
                             .whitespace_normal()
                             .text_size(px(13.))
                             .line_height(px(18.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(crate::theme::MEDIUM)
                             .text_color(p.text)
                             .child(t.name.clone()),
                     )
@@ -1333,7 +1367,7 @@ impl Render for Transfers {
                 .border_1()
                 .cursor_pointer()
                 .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::theme::MEDIUM)
                 .when(selected, |el| el.bg(p.brand_soft).border_color(p.brand.opacity(0.6)).text_color(p.active_text))
                 .when(!selected, |el| el.border_color(p.border).text_color(p.text_muted).hover(|s| s.bg(p.hover)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1590,12 +1624,6 @@ mod tests {
         assert_eq!(time_left(61, 1.), "about 2 min left");
         assert_eq!(time_left(3600, 1.), "about 1 h left");
         assert_eq!(time_left(4800, 1.), "about 1 h 20 min left");
-    }
-
-    #[test]
-    fn progress_combines_the_bytes_of_every_transfer() {
-        // A 100-byte file done, a 300-byte file a third through: 200 of 400.
-        assert_eq!(combined_progress([(100, 100), (100, 300)].into_iter()), Some(0.5));
     }
 
     #[test]

@@ -345,26 +345,32 @@ impl Workspace {
         // Removing a rule can't be undone, so it takes a second click.
         let delete = editing.then(|| {
             let confirming = form.confirm_delete.is_some();
-            button("hl-rule-delete", if confirming { "Click again to delete" } else { "Delete rule" }, if confirming { ButtonKind::Danger } else { ButtonKind::Ghost }, p)
-                // As wide as its longer label, so arming it doesn't move what's beside it.
-                .min_w(px(160.))
-                // Red even before the second click: it is the one thing here that can't be undone.
-                .when(!confirming, |el| el.text_color(p.danger))
-                .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
-                    let Some(confirm) = this.rule_form().map(|form| form.confirm_delete) else { return };
-                    match confirm {
-                        // The second click of a double-click doesn't count as the confirmation.
-                        Some(at) if at.elapsed() < Duration::from_millis(500) => {}
-                        Some(_) => this.delete_highlight_rule(window, cx),
-                        None => {
-                            if let Some(form) = this.rule_form() {
-                                form.confirm_delete = Some(Instant::now());
-                            }
-                            cx.notify();
+            // As wide as its longer label, so arming it doesn't move what's beside it.
+            crate::ui::widgets::stable_button(
+                "hl-rule-delete",
+                if confirming { "Click again to delete" } else { "Delete rule" },
+                &["Delete rule", "Click again to delete"],
+                if confirming { ButtonKind::Danger } else { ButtonKind::Ghost },
+                true,
+                p,
+            )
+            // Red even before the second click: it is the one thing here that can't be undone.
+            .when(!confirming, |el| el.text_color(p.danger))
+            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| {
+                let Some(confirm) = this.rule_form().map(|form| form.confirm_delete) else { return };
+                match confirm {
+                    // The second click of a double-click doesn't count as the confirmation.
+                    Some(at) if at.elapsed() < Duration::from_millis(500) => {}
+                    Some(_) => this.delete_highlight_rule(window, cx),
+                    None => {
+                        if let Some(form) = this.rule_form() {
+                            form.confirm_delete = Some(Instant::now());
                         }
+                        cx.notify();
                     }
-                }))
-                .into_any_element()
+                }
+            }))
+            .into_any_element()
         });
         let save = button("hl-rule-save", if editing { "Save" } else { "Add rule" }, ButtonKind::Primary, p)
             .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.save_rule(window, cx)));
@@ -714,7 +720,7 @@ fn rule_row(label: &'static str, control: AnyElement, p: AppPalette) -> AnyEleme
                 // On the first line of the control beside it (a 28-32px control).
                 .pt(px(6.))
                 .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::theme::MEDIUM)
                 .text_color(p.text)
                 .child(label),
         )

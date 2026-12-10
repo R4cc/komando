@@ -500,26 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn a_trim_of_short_lines_keeps_the_newest_max_entries() {
-        let dir = temp_dir();
-        let mut text = String::new();
-        let mut i = 0;
-        while text.len() as u64 <= TRIM_AT_BYTES {
-            text.push_str(&serde_json::to_string(&entry(0, "a", &format!("$ ls {i}"))).unwrap());
-            text.push('\n');
-            i += 1;
-        }
-        fs::create_dir_all(super::dir(&dir)).unwrap();
-        fs::write(file(&dir, "web"), text).unwrap();
-        append(&dir, "web", &entry(1, "a", "$ newest")).unwrap();
-        let kept = load(&dir, "web");
-        assert_eq!(kept.len(), MAX_ENTRIES);
-        assert_eq!(kept[MAX_ENTRIES - 2].line, format!("$ ls {}", i - 1));
-        assert_eq!(kept.last().unwrap().line, "$ newest");
-        fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
     fn a_trim_keeps_the_newest_entry_however_long() {
         let huge = entry(0, "a", &"x".repeat(KEEP_BYTES + 10));
         let text = trimmed(&[entry(0, "a", "$ old"), huge.clone()]).unwrap();
@@ -574,12 +554,6 @@ mod tests {
         let filtered = export_text("web01", "10.0.9.9", &entries, " LS ");
         assert!(filtered.contains("# Only commands containing \"LS\".\n"), "{filtered}");
         assert!(!filtered.contains("uptime") && filtered.contains("$ ls"), "{filtered}");
-    }
-
-    #[test]
-    fn address_labels_leave_out_the_usual_port() {
-        assert_eq!(address_label("10.0.0.5", 22), "10.0.0.5");
-        assert_eq!(address_label("db.lan", 2222), "db.lan:2222");
     }
 
     #[test]

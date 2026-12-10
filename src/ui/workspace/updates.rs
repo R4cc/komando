@@ -175,7 +175,10 @@ impl Workspace {
         let task = cx.background_spawn(async move {
             let sha256 = update::download(&asset, &dest, progress)?;
             match &kind {
-                InstallKind::Portable { exe } => update::replace_exe(exe, &dest)?,
+                InstallKind::Portable { exe } => {
+                    update::verify_sha256(&dest, &sha256)?;
+                    update::replace_exe(exe, &dest)?;
+                }
                 InstallKind::Installer { all_users } => update::run_installer(&dest, &sha256, *all_users, &data_dir)?,
                 InstallKind::Unsupported => anyhow::bail!(update::MANUAL_UPDATE),
             }
@@ -320,11 +323,10 @@ impl Workspace {
     }
 
     fn render_update_tooltip(&self, p: AppPalette) -> AnyElement {
-        let (major, minor, patch) = update::current_version();
         let (title, detail, action, release) = match &self.update {
             UpdateState::Available(release) => (
                 format!("Komando {} is available", release.version_text()),
-                format!("You have {major}.{minor}.{patch}"),
+                format!("You have {}", update::current_version_text()),
                 if opens_release_page() {
                     "Click to open the release page."
                 } else {
@@ -374,7 +376,7 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .child(div().text_color(p.text).font_weight(FontWeight::MEDIUM).child("What's new"))
+                            .child(div().text_color(p.text).font_weight(crate::theme::MEDIUM).child("What's new"))
                             .children(notes.into_iter().map(|note| {
                                 div()
                                     .flex()
@@ -441,10 +443,9 @@ impl Workspace {
                         .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.confirm_update(cx)))
                         .into_any_element()
                 };
-                let (a, b, c) = update::current_version();
                 (
                     format!("Version {} is available", release.version_text()),
-                    format!("You have {a}.{b}.{c}. {how}"),
+                    format!("You have {}. {how}", update::current_version_text()),
                     p.text_muted,
                     control,
                 )
@@ -497,7 +498,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
+                    .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(label))
                     // Tabular: the download's "12.3 of 45.6 MB" ticks in place.
                     .child(crate::ui::widgets::tabular(div()).text_size(px(12.)).line_height(px(17.)).text_color(hint_color).child(hint))
                     .when_some(notes, |el, url| {
@@ -531,7 +532,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child("Check automatically"))
+                    .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child("Check automatically"))
                     .child(
                         div()
                             .text_size(px(12.))
