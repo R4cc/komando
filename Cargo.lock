@@ -4409,6 +4409,7 @@ dependencies = [
  "rand 0.10.4",
  "raw-window-handle",
  "regex",
+ "regex-automata",
  "russh",
  "russh-sftp",
  "rustc-hash 2.1.4",

@@ -28,6 +28,9 @@ dirs = "7"
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"
 regex = "1"
+# The engine under `regex`, used directly by highlighting (src/highlight.rs) to search with caches
+# it owns per thread. `regex` already builds it; this adds no engines of its own.
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta"] }
 futures = "0.3"
 log = "0.4"
 rustc-hash = "2"
