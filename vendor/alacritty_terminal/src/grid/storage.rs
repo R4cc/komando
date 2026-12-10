@@ -67,11 +67,13 @@ pub struct Storage<T> {
 pub(crate) struct Recycled<T> {
     fresh: Vec<Row<T>>,
     used: Vec<Row<T>>,
+    /// Lines to skip calling `exchange` after the row source had no fresh rows ready.
+    backoff: u16,
 }
 
 impl<T> Default for Recycled<T> {
     fn default() -> Self {
-        Self { fresh: Vec::new(), used: Vec::new() }
+        Self { fresh: Vec::new(), used: Vec::new(), backoff: 0 }
     }
 }
 
@@ -318,22 +320,58 @@ impl<T> Storage<T> {
     #[inline]
     pub(crate) fn recycle(&mut self, line: Line, columns: usize) -> bool {
         if self.inner.len() >= RECYCLE_MIN_ROWS && self.row_source.is_some() {
-            self.swap_recycled(line, columns)
+            let index = self.compute_index(line);
+            self.recycle_index(index, columns)
         } else {
             false
         }
     }
 
-    /// Komando patch: the swap of `recycle`. Kept out of line, like `Row::prefetch`, so it
-    /// doesn't weigh on the inlining of the scroll it's called from.
-    #[inline(never)]
-    fn swap_recycled(&mut self, line: Line, columns: usize) -> bool {
-        // Blank rows from before a resize are of the old width: given back for new ones.
-        if self.recycled.fresh.last().is_none_or(|row| row.len() != columns) {
-            self.exchange(columns);
+    /// Komando patch: fast-path inlined pop+swap for a pre-computed ring `index`; only
+    /// falls back to the cold exchange path when `fresh` is empty or the width changed.
+    #[inline(always)]
+    pub(crate) fn recycle_index(&mut self, index: usize, columns: usize) -> bool {
+        if self.inner.len() >= RECYCLE_MIN_ROWS && self.row_source.is_some() {
+            if let Some(mut row) = self.recycled.fresh.pop() {
+                if row.len() == columns {
+                    mem::swap(&mut self.inner[index], &mut row);
+                    self.recycled.used.push(row);
+                    return true;
+                }
+                self.recycled.fresh.push(row);
+            }
+            self.swap_recycled_slow(index, columns)
+        } else {
+            false
         }
-        let Some(mut row) = self.recycled.fresh.pop() else { return false };
-        let index = self.compute_index(line);
+    }
+
+    /// Komando patch: direct access to the bottom visible row (`Line(visible_lines - 1)` is
+    /// always at `self.zero`).
+    #[inline(always)]
+    pub(crate) fn bottom_row_mut(&mut self) -> &mut Row<T> {
+        &mut self.inner[self.zero]
+    }
+
+    /// Komando patch: recycle the bottom visible row (`self.zero`) without `compute_index`.
+    #[inline(always)]
+    pub(crate) fn recycle_bottom(&mut self, columns: usize) -> bool {
+        self.recycle_index(self.zero, columns)
+    }
+
+    /// Komando patch: cold path of `recycle_index` when `fresh` needs refilling from the pool.
+    #[cold]
+    #[inline(never)]
+    fn swap_recycled_slow(&mut self, index: usize, columns: usize) -> bool {
+        if self.recycled.backoff > 0 {
+            self.recycled.backoff -= 1;
+            return false;
+        }
+        self.exchange(columns);
+        let Some(mut row) = self.recycled.fresh.pop() else {
+            self.recycled.backoff = 64;
+            return false;
+        };
         mem::swap(&mut self.inner[index], &mut row);
         self.recycled.used.push(row);
         true
@@ -344,7 +382,7 @@ impl<T> Storage<T> {
     #[inline(never)]
     fn exchange(&mut self, columns: usize) {
         let Some((source, _)) = &self.row_source else { return };
-        let Recycled { fresh, used } = &mut self.recycled;
+        let Recycled { fresh, used, .. } = &mut self.recycled;
         used.append(fresh);
         source.exchange(columns, used, fresh);
         // A source that keeps the rows it was given would have them pile up here.

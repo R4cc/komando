@@ -194,7 +194,6 @@ dependencies = [
  "regex-automata",
  "rustix",
  "rustix-openpty",
- "serde",
  "signal-hook",
  "unicode-width",
  "vte",
@@ -4383,6 +4382,7 @@ dependencies = [
  "chrono",
  "clipboard-win",
  "dirs 7.0.0",
+ "flate2",
  "futures",
  "gpui-component",
  "gpui-kit-assets",
@@ -9117,7 +9117,6 @@ dependencies = [
  "cursor-icon",
  "log",
  "memchr",
- "serde",
 ]
 
 [[package]]

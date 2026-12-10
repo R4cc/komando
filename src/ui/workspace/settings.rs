@@ -114,7 +114,8 @@ impl SettingsSection {
 
 fn logo() -> &'static crate::ui::artwork::Artwork {
     static LOGO: OnceLock<crate::ui::artwork::Artwork> = OnceLock::new();
-    LOGO.get_or_init(|| crate::ui::artwork::Artwork::png(include_bytes!("../../../assets/icon.png"), 0., 0.))
+    // 512 px copy of assets/icon.png: plenty sharp at 72 px even at 4x scale, half the bytes.
+    LOGO.get_or_init(|| crate::ui::artwork::Artwork::png(include_bytes!("../../../packaging/linux/komando.png"), 0., 0.))
 }
 
 impl Workspace {

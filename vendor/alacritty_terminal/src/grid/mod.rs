@@ -202,12 +202,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         };
     }
 
-    fn increase_scroll_limit(&mut self, count: usize) {
+    fn increase_scroll_limit(&mut self, count: usize) -> bool {
         let count = min(count, self.max_scroll_limit - self.history_size());
         if count != 0 {
             self.raw.initialize(count, self.columns);
             // Komando patch: new history pushes out the oldest hidden rows.
             self.trim_hidden();
+            true
+        } else {
+            false
         }
     }
 
@@ -320,6 +323,95 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    /// Komando patch: single-line full-screen scroll for `Term::process_ground`.
+    /// Returns `true` when the new bottom row's cells are guaranteed to have default
+    /// foreground, background, flags, `' '` and `extra: None`.
+    #[inline(always)]
+    pub(crate) fn scroll_up_one_fast<D>(&mut self) -> bool
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
+        if self.display_offset != 0 {
+            self.display_offset = min(self.display_offset + 1, self.max_scroll_limit);
+        }
+        let grew = self.increase_scroll_limit(1);
+        self.raw.rotate_up_one();
+        let bottom = Line(self.lines as i32 - 1);
+        let default_disc = T::default().discriminant();
+        let default_bg = self.cursor.template.discriminant() == default_disc;
+        if grew {
+            // Fresh blank row from `initialize` (skip recycling while scrollback is still
+            // filling); still reset if `shrink_lines` left an old row in the spare slot or
+            // the cursor template has a non-default background.
+            let row = &mut self.raw[bottom];
+            let last = row.len() - 1;
+            if !default_bg || row.occ != 0 || row[Column(last)].discriminant() != default_disc {
+                row.reset(&self.cursor.template);
+            }
+            return default_bg;
+        }
+        let recycled_blank = self.raw.recycle(bottom, self.columns);
+        self.raw.prefetch_next_recycled();
+        if !recycled_blank || !default_bg {
+            self.raw[bottom].reset(&self.cursor.template);
+        }
+        default_bg
+    }
+
+    /// Komando patch: single-line full-screen scroll with lazy tail reset for
+    /// `Term::process_ground` when `col == 0`.
+    ///
+    /// Returns `(row_ptr, default_tail, dirty_occ)`: `row_ptr` points to the new bottom row's
+    /// cells; cells in `0..dirty_occ` still hold the previous line's contents and will be
+    /// overwritten or cleared by the caller before leaving the row or returning from
+    /// `process_ground`; cells in `dirty_occ..columns` are guaranteed to be default blank cells
+    /// when `default_tail` is `true`.
+    #[inline(always)]
+    pub(crate) fn scroll_up_one_lazy<D>(&mut self) -> (*mut T, bool, usize)
+    where
+        T: ResetDiscriminant<D>,
+        D: PartialEq,
+    {
+        if self.display_offset != 0 {
+            self.display_offset = min(self.display_offset + 1, self.max_scroll_limit);
+        }
+        let grew = self.increase_scroll_limit(1);
+        self.raw.rotate_up_one();
+        let default_disc = T::default().discriminant();
+        let default_bg = self.cursor.template.discriminant() == default_disc;
+        if grew {
+            let row = self.raw.bottom_row_mut();
+            let last = row.len() - 1;
+            if default_bg && row[Column(last)].discriminant() == default_disc {
+                let dirty = row.occ;
+                row.occ = 0;
+                return (row.as_mut_slice_and_occ().0.as_mut_ptr(), true, dirty);
+            }
+            row.reset(&self.cursor.template);
+            return (row.as_mut_slice_and_occ().0.as_mut_ptr(), default_bg, 0);
+        }
+        let recycled_blank = self.raw.recycle_bottom(self.columns);
+        self.raw.prefetch_next_recycled();
+        let row = self.raw.bottom_row_mut();
+        if recycled_blank {
+            if !default_bg {
+                row.reset(&self.cursor.template);
+            }
+            return (row.as_mut_slice_and_occ().0.as_mut_ptr(), default_bg, 0);
+        }
+        if default_bg {
+            let last = row.len() - 1;
+            if row[Column(last)].discriminant() == default_disc {
+                let dirty = row.occ;
+                row.occ = 0;
+                return (row.as_mut_slice_and_occ().0.as_mut_ptr(), true, dirty);
+            }
+        }
+        row.reset(&self.cursor.template);
+        (row.as_mut_slice_and_occ().0.as_mut_ptr(), default_bg, 0)
+    }
+
     /// Move lines at the bottom toward the top.
     ///
     /// This is the performance-sensitive part of scrolling.
@@ -333,9 +425,21 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             if self.display_offset != 0 {
                 self.display_offset = min(self.display_offset + 1, self.max_scroll_limit);
             }
-            self.increase_scroll_limit(1);
+            let grew = self.increase_scroll_limit(1);
             self.raw.rotate_up_one();
             let bottom = Line(self.lines as i32 - 1);
+            if grew {
+                let default_disc = T::default().discriminant();
+                let row = &mut self.raw[bottom];
+                let last = row.len() - 1;
+                if self.cursor.template.discriminant() != default_disc
+                    || row.occ != 0
+                    || row[Column(last)].discriminant() != default_disc
+                {
+                    row.reset(&self.cursor.template);
+                }
+                return;
+            }
             // Komando patch: blank row in place of the recycled one, cleared ahead elsewhere.
             let recycled_blank = self.raw.recycle(bottom, self.columns);
             self.raw.prefetch_next_recycled();

@@ -52,31 +52,36 @@ use crate::ui::workspace::{
     },
 };
 
-pub const FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/CascadiaMono-Bold.ttf"),
-    include_bytes!("../assets/fonts/Geist-Regular.ttf"),
-    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
-    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/Geist-Bold.ttf"),
-    include_bytes!("../assets/fonts/themes/dmsans/DMSans[opsz,wght].ttf"),
-    include_bytes!("../assets/fonts/themes/firacode/FiraCode[wght].ttf"),
-    include_bytes!("../assets/fonts/themes/geistmono/GeistMono[wght].ttf"),
-    include_bytes!("../assets/fonts/themes/ibmplexmono/IBMPlexMono-Bold.ttf"),
-    include_bytes!("../assets/fonts/themes/ibmplexmono/IBMPlexMono-Medium.ttf"),
-    include_bytes!("../assets/fonts/themes/ibmplexmono/IBMPlexMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/themes/ibmplexmono/IBMPlexMono-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/themes/inter/Inter[opsz,wght].ttf"),
-    include_bytes!("../assets/fonts/themes/jetbrainsmono/JetBrainsMono[wght].ttf"),
-    include_bytes!("../assets/fonts/themes/outfit/Outfit[wght].ttf"),
-    include_bytes!("../assets/fonts/themes/plusjakartasans/PlusJakartaSans[wght].ttf"),
-];
+/// Bundled fonts, deflate-compressed at build time in `build.rs` to keep the binary compact.
+static COMPRESSED_FONTS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fonts.bin"));
+
+/// Inflate the bundled fonts for GPUI's text system (called once at startup).
+pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
+    use std::io::Read as _;
+    let mut cursor = COMPRESSED_FONTS;
+    let take_u32 = |buf: &mut &[u8]| -> usize {
+        let (head, rest) = buf.split_at(4);
+        *buf = rest;
+        u32::from_le_bytes(head.try_into().expect("u32")) as usize
+    };
+    let count = take_u32(&mut cursor);
+    let mut fonts = Vec::with_capacity(count);
+    for _ in 0..count {
+        let raw_len = take_u32(&mut cursor);
+        let comp_len = take_u32(&mut cursor);
+        let (comp, rest) = cursor.split_at(comp_len);
+        cursor = rest;
+        let mut raw = Vec::with_capacity(raw_len);
+        flate2::read::DeflateDecoder::new(comp).read_to_end(&mut raw).expect("bundled font");
+        debug_assert_eq!(raw.len(), raw_len);
+        fonts.push(Cow::Owned(raw));
+    }
+    fonts
+}
 
 /// Fonts, component library and key bindings. Shared by the app and the screenshot tool.
 pub fn init(cx: &mut App) {
-    cx.text_system()
-        .add_fonts(FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect())
-        .expect("bundled fonts");
+    cx.text_system().add_fonts(bundled_fonts()).expect("bundled fonts");
     perf::startup("fonts added");
     gpui_component::init(cx);
     perf::startup("component library ready");
@@ -369,6 +374,17 @@ mod tests {
         }
         for icon in ["key-round", "file-key", "eye", "eye-off", "copy", "trash", "lock"] {
             assert!(super::Assets.load(&format!("icons/{icon}.svg")).unwrap().is_some(), "{icon}, used by Settings → Vault");
+        }
+    }
+
+    #[test]
+    fn bundled_fonts_inflate_to_valid_truetype_files() {
+        let fonts = super::bundled_fonts();
+        assert_eq!(fonts.len(), 17);
+        for font in &fonts {
+            assert!(font.len() > 10_000, "unexpectedly small font: {} bytes", font.len());
+            // TrueType sfnt signature: 0x00010000 or "OTTO".
+            assert!(font.starts_with(&[0, 1, 0, 0]) || font.starts_with(b"OTTO"));
         }
     }
 }

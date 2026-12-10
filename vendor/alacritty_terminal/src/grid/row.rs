@@ -146,7 +146,7 @@ impl<T> Row<T> {
     }
 
     /// Komando patch: prefetch the start of a fresh blank row where upcoming text will land.
-    #[inline(never)]
+    #[inline]
     pub fn prefetch_write(&self) {
         #[cfg(target_arch = "x86_64")]
         {
@@ -156,7 +156,7 @@ impl<T> Row<T> {
                 return;
             }
             let base = self.inner.as_ptr().cast::<i8>();
-            let limit = bytes.min(256);
+            let limit = bytes.min(512);
             let mut offset = 0;
             // SAFETY: prefetching never faults, and every address is inside the row's cells.
             unsafe {
@@ -176,6 +176,13 @@ impl<T> Row<T> {
     #[inline]
     pub fn len(&self) -> usize {
         self.inner.len()
+    }
+
+    /// Komando patch: direct access to the cell slice and occupancy counter for
+    /// `Term::process_ground`, avoiding per-run `occ` updates and bounds checks.
+    #[inline(always)]
+    pub(crate) fn as_mut_slice_and_occ(&mut self) -> (&mut [T], &mut usize) {
+        (&mut self.inner, &mut self.occ)
     }
 
     #[inline]

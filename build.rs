@@ -1,6 +1,106 @@
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+/// Bundled font files, compressed into `$OUT_DIR/fonts.bin` at build time and inflated once at
+/// startup (see `crate::bundled_fonts`). Keeping them compressed cuts ~2.2 MiB off the binary on
+/// disk while leaving the source `.ttf` files untouched.
+const FONT_PATHS: &[&str] = &[
+    "assets/fonts/CascadiaMono-Regular.ttf",
+    "assets/fonts/CascadiaMono-Bold.ttf",
+    "assets/fonts/Geist-Regular.ttf",
+    "assets/fonts/Geist-Medium.ttf",
+    "assets/fonts/Geist-SemiBold.ttf",
+    "assets/fonts/Geist-Bold.ttf",
+    "assets/fonts/themes/dmsans/DMSans[opsz,wght].ttf",
+    "assets/fonts/themes/firacode/FiraCode[wght].ttf",
+    "assets/fonts/themes/geistmono/GeistMono[wght].ttf",
+    "assets/fonts/themes/ibmplexmono/IBMPlexMono-Bold.ttf",
+    "assets/fonts/themes/ibmplexmono/IBMPlexMono-Medium.ttf",
+    "assets/fonts/themes/ibmplexmono/IBMPlexMono-Regular.ttf",
+    "assets/fonts/themes/ibmplexmono/IBMPlexMono-SemiBold.ttf",
+    "assets/fonts/themes/inter/Inter[opsz,wght].ttf",
+    "assets/fonts/themes/jetbrainsmono/JetBrainsMono[wght].ttf",
+    "assets/fonts/themes/outfit/Outfit[wght].ttf",
+    "assets/fonts/themes/plusjakartasans/PlusJakartaSans[wght].ttf",
+];
+
+fn deflate(bytes: &[u8], level: flate2::Compression) -> Vec<u8> {
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), level);
+    encoder.write_all(bytes).expect("compressing bundled asset");
+    encoder.finish().expect("finishing compressed bundled asset")
+}
+
+/// Write `bytes` to `path` only when the contents differ, avoiding unnecessary rebuilds.
+fn write_if_changed(path: &Path, bytes: &[u8]) {
+    if std::fs::read(path).ok().as_deref() != Some(bytes) {
+        std::fs::write(path, bytes).unwrap_or_else(|e| panic!("writing {}: {e}", path.display()));
+    }
+}
+
+fn pack_fonts(out_dir: &Path, level: flate2::Compression) {
+    let mut pack = Vec::new();
+    pack.extend_from_slice(&(FONT_PATHS.len() as u32).to_le_bytes());
+    for path in FONT_PATHS {
+        println!("cargo:rerun-if-changed={path}");
+        let raw = std::fs::read(path).unwrap_or_else(|e| panic!("reading {path}: {e}"));
+        let comp = deflate(&raw, level);
+        pack.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        pack.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        pack.extend_from_slice(&comp);
+    }
+    write_if_changed(&out_dir.join("fonts.bin"), &pack);
+}
+
+fn pack_devicons(out_dir: &Path, level: flate2::Compression) {
+    let dir = Path::new("assets/devicon");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
+        .expect("reading assets/devicon")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("svg") {
+                return None;
+            }
+            let stem = path.file_stem()?.to_str()?.to_string();
+            Some((stem, path))
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut blob = Vec::new();
+    let mut index = String::from(
+        "static DEVICON_BLOB: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/devicon.bin\"));\n\
+         static DEVICON_INDEX: &[(&str, u32, u32, u32)] = &[\n",
+    );
+    for (stem, path) in &files {
+        println!("cargo:rerun-if-changed=assets/devicon/{stem}.svg");
+        let raw = std::fs::read(path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+        let comp = deflate(&raw, level);
+        let offset = u32::try_from(blob.len()).expect("devicon pack fits in u32");
+        let comp_len = u32::try_from(comp.len()).expect("devicon entry fits in u32");
+        let raw_len = u32::try_from(raw.len()).expect("devicon svg fits in u32");
+        blob.extend_from_slice(&comp);
+        index.push_str(&format!("    ({stem:?}, {offset}, {comp_len}, {raw_len}),\n"));
+    }
+    index.push_str("];\n");
+
+    write_if_changed(&out_dir.join("devicon.bin"), &blob);
+    write_if_changed(&out_dir.join("devicon_index.rs"), index.as_bytes());
+}
+
 // Embed the app icon as resource #1, which Explorer, shortcuts, the window and the
 // notification area use.
 fn main() {
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    // Best compression for release binaries; fast compression in dev/CI so rebuilds stay snappy.
+    let level = if std::env::var("PROFILE").as_deref() == Ok("release") {
+        flate2::Compression::best()
+    } else {
+        flate2::Compression::fast()
+    };
+    pack_fonts(&out_dir, level);
+    pack_devicons(&out_dir, level);
+
     // Komando's UI runs on the main thread, which Windows gives 1 MiB of stack unless the
     // executable asks for more. Laying out a deep window can need more than that, and running
     // out ends the process without a panic or a line in the log. Zed asks for 8 MiB too.

@@ -430,6 +430,9 @@ fn client_config(
         keepalive_interval: Some(keepalive_interval),
         keepalive_max,
         window_size: window,
+        // russh defaults to 100 queued channel messages (~3.2 MiB at 32 KiB packets), which caps
+        // Komando's 8 MiB SSH window on high-bandwidth links and causes unnecessary backpressure.
+        channel_buffer_size: 256,
         preferred: russh::Preferred {
             kex: std::borrow::Cow::Borrowed(KEX),
             cipher: std::borrow::Cow::Borrowed(ciphers()),
@@ -1959,11 +1962,11 @@ fn drain_queued_resizes(
 
 /// The most output collected when several messages are already waiting. Parsing releases
 /// the terminal lock between smaller pieces (see `PARSE_CHUNK`).
-const BATCH: usize = 256 * 1024;
+const BATCH: usize = 512 * 1024;
 
 /// Bound ordinary parsing's lock hold without giving up network batching. The parser keeps
 /// UTF-8, escape sequence and synchronized-update state across pieces.
-const PARSE_CHUNK: usize = 32 * 1024;
+const PARSE_CHUNK: usize = 128 * 1024;
 
 /// The output with line breaks before the server's first visible output left out, while
 /// `at_start`. Network gear (Cisco IOS, for one) starts a session with empty lines before its

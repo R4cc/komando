@@ -26,6 +26,7 @@ use aes::{Aes128, Aes192, Aes256};
 #[cfg(feature = "aws-lc-rs")]
 use aws_lc_rs::aead::{AES_128_GCM as ALGORITHM_AES_128_GCM, AES_256_GCM as ALGORITHM_AES_256_GCM};
 use byteorder::{BigEndian, ByteOrder};
+use bytes::{Buf, Bytes, BytesMut};
 use block::CtrWrapper;
 use ctr::Ctr128BE;
 use delegate::delegate;
@@ -336,13 +337,26 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
         }
     }
 
-    buffer.buffer.resize(buffer.len + 4, 0);
-    trace!("read_exact {:?}", buffer.len + 4);
-
+    let target = buffer.len + 4;
     let l = cipher.packet_length_to_read_for_block_length();
-
-    #[allow(clippy::indexing_slicing)] // length checked
-    stream.read_exact(&mut buffer.buffer[l..]).await?;
+    // Komando patch: read directly into uninitialized spare capacity via `read_buf`
+    // instead of zero-filling the entire packet (`resize(..., 0)`) before overwriting it.
+    if buffer.buffer.len() < target {
+        buffer.buffer.reserve(target - buffer.buffer.len());
+        let mut limited = stream.take((target - buffer.buffer.len()) as u64);
+        while buffer.buffer.len() < target {
+            if limited.read_buf(&mut buffer.buffer).await? == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "early eof",
+                )
+                .into());
+            }
+        }
+    } else if buffer.buffer.len() > target {
+        buffer.buffer.truncate(target);
+    }
+    let _ = l;
 
     trace!("read_exact done");
     let seqn = buffer.seqn.0;
@@ -366,6 +380,75 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
     buffer.buffer.resize(plaintext_end + 4, 0);
 
     Ok(plaintext_end + 4)
+}
+
+/// Komando patch: read and decrypt one SSH packet into a reusable `BytesMut` slab and
+/// return the decrypted payload (past the 5-byte length + padding_length header) as
+/// zero-copy `Bytes`, or `None` when the decrypted packet is shorter than 5 bytes.
+pub(crate) async fn read_bytes<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    slab: &mut BytesMut,
+    seqn: &mut Wrapping<u32>,
+    bytes_read: &mut usize,
+    cipher: &mut (dyn OpeningKey + Send),
+) -> Result<Option<Bytes>, Error> {
+    let probe_len = cipher.packet_length_to_read_for_block_length();
+    debug_assert!(probe_len <= 16);
+    let mut probe = [0u8; 16];
+    #[allow(clippy::indexing_slicing)]
+    let len = &mut probe[..probe_len];
+
+    stream.read_exact(len).await?;
+    let cur_seqn = seqn.0;
+    let decrypted_len = cipher.decrypt_packet_length(cur_seqn, len);
+    let packet_len = BigEndian::read_u32(&decrypted_len) as usize;
+
+    if packet_len > MAXIMUM_PACKET_LEN {
+        return Err(Error::PacketSize(packet_len));
+    }
+    if packet_len + PACKET_LENGTH_LEN + cipher.tag_len() < probe_len {
+        return Err(Error::PacketSize(packet_len));
+    }
+
+    let target = packet_len + cipher.tag_len() + PACKET_LENGTH_LEN;
+    slab.clear();
+    if slab.capacity() < target {
+        slab.reserve(target.max(256 * 1024));
+    }
+    slab.extend_from_slice(len);
+    if slab.len() < target {
+        let mut limited = stream.take((target - slab.len()) as u64);
+        while slab.len() < target {
+            if limited.read_buf(slab).await? == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "early eof",
+                )
+                .into());
+            }
+        }
+    }
+
+    #[allow(clippy::indexing_slicing)]
+    let plaintext = cipher.open(cur_seqn, &mut slab[..target])?;
+    let padding_length = *plaintext.first().unwrap_or(&0) as usize;
+    let plaintext_end = plaintext
+        .len()
+        .checked_sub(padding_length)
+        .ok_or(Error::IndexOutOfBounds)?;
+    let payload_len = plaintext_end.saturating_sub(PADDING_LENGTH_LEN);
+
+    *seqn += Wrapping(1);
+    *bytes_read = bytes_read.saturating_add(payload_len);
+
+    let total_len = plaintext_end + PACKET_LENGTH_LEN;
+    slab.truncate(total_len);
+    let mut packet = slab.split();
+    if packet.len() < 5 {
+        return Ok(None);
+    }
+    packet.advance(5);
+    Ok(Some(packet.freeze()))
 }
 
 pub(crate) const PACKET_LENGTH_LEN: usize = 4;

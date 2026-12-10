@@ -49,6 +49,24 @@ All notable changes to Komando are listed here. The format follows
   - SFTP and FTP uploads overlap local folder scanning with remote target checks; SFTP also warms
     up its transfer channel in parallel and avoids a redundant permission round trip when
     replacing a file, and FTP creates uploaded folder levels in parallel.
+- **Smaller app and installers on disk.**
+  - Release binaries optimize for size (`opt-level = "s"`, full LTO, single codegen unit) while
+    keeping terminal parsing, crypto, compression and remote desktop decoding at maximum speed.
+  - Bundled fonts and Devicon brand artwork are deflate-compressed at build time and inflated on
+    demand, and the About page embeds the 512 px icon instead of the 1024 px source, cutting
+    ~4 MB of uncompressed data out of the executable.
+  - Installers and archives use stronger compression across all platforms: LZX (`high`) for the
+    Windows MSI, LZMA (`ULMO`) for the macOS disk image, and maximum gzip level for the Linux
+    tarball.
+- **Higher SSH output throughput.**
+  - Terminal parsing now handles printable ASCII, simple SGR color sequences, line breaks, and
+    common Latin, Cyrillic and CJK UTF-8 runs in one fused fast path with lazy row tail resets,
+    up to 3x faster during heavy log output.
+  - Scrollback growth no longer triggers row recycling while filling, and row recycling inlines
+    bottom-row swaps with larger transient worker batches.
+  - The SSH transport buffers TCP reads, decrypts incoming packets into a reusable zero-copy slab,
+    batches buffered packets, avoids per-packet timer-wheel churn, and raises the channel queue to
+    match the 8 MiB receive window.
 
 ## [0.11.0] - 2026-12-09
 

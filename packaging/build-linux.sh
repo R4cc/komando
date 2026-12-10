@@ -27,5 +27,5 @@ install -m644 "$root/packaging/linux/komando.png" "$dir/komando.png"
 
 # Same inputs, same bytes: sorted entries, root ownership, a fixed mtime and no gzip timestamp.
 tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner \
-    --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "komando-$version" | gzip -n > "$out"
+    --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "komando-$version" | gzip -9 -n > "$out"
 echo "Wrote $out"

@@ -25,9 +25,7 @@ use crate::theme::TerminalPalette;
 pub(super) fn text_system() -> gpui::WindowTextSystem {
     let platform = Arc::new(gpui_wgpu::CosmicTextSystem::new("Cascadia Mono"));
     let text_system = Arc::new(gpui::TextSystem::new(platform));
-    text_system
-        .add_fonts(crate::FONTS.iter().map(|bytes| std::borrow::Cow::Borrowed(*bytes)).collect())
-        .expect("bundled fonts");
+    text_system.add_fonts(crate::bundled_fonts()).expect("bundled fonts");
     gpui::WindowTextSystem::new(text_system)
 }
 
