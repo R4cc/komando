@@ -67,6 +67,18 @@ All notable changes to Komando are listed here. The format follows
   - The SSH transport buffers TCP reads, decrypts incoming packets into a reusable zero-copy slab,
     batches buffered packets, avoids per-packet timer-wheel churn, and raises the channel queue to
     match the 8 MiB receive window.
+- **Faster startup and smoother performance on slower PCs.**
+  - Startup only decompresses and registers the 7 core UI and default terminal fonts; the 10 extra
+    bundled fonts load lazily when selected or when opening the font picker.
+  - Configuration, library, highlights, tabs, favorites, serial settings and remembered vault
+    unlock preload on a helper thread in parallel with window/GPU initialization, while highlight
+    rule regex compilation runs in the background so it never delays the first window frame.
+  - Stale installer and export directory cleanups, initial serial-port probing, Windows
+    notification hooks and Windows tray subclassing (when minimize-to-tray is off) are deferred
+    past first paint, keeping delay-loaded DLLs (`comctl32.dll`, `setupapi.dll`) off startup.
+  - Restoring many saved tabs opens them in small batches across frames so the window stays
+    responsive, and sidebar rendering caches shell/serial snapshots and login-shell lookups instead
+    of re-statting and cloning them on every frame.
 
 ## [0.11.0] - 2026-12-09
 

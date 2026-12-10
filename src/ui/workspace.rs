@@ -537,6 +537,7 @@ pub struct Workspace {
     highlights_read_only: Option<crate::model::Held>,
     /// Rules that could not be compiled, with the reason.
     highlight_skipped: Vec<(String, String)>,
+    highlights_generation: u64,
     highlights_expanded: Option<String>,
     /// Updates from GitHub (sidebar footer and Settings → About).
     update: UpdateState,
@@ -658,11 +659,25 @@ impl Drop for Workspace {
 /// What a Workspace starts from: its settings, Hosts and Highlight Rules, read from the data
 /// folder, with the rules compiled. `crate::run` loads it before opening the window, so this
 /// work runs while the graphics driver is still starting rather than after it.
+enum PendingHighlights {
+    Ready(highlighting::CompiledHighlights),
+    Pending(futures::channel::oneshot::Receiver<highlighting::CompiledHighlights>),
+}
+
+/// Vault unlock state preloaded on the startup thread so Windows DPAPI and vault disk I/O
+/// overlap with GPUI platform initialization rather than stalling the UI thread.
+struct VaultStartup {
+    restored: anyhow::Result<Option<(Vault, SystemTime)>>,
+    exists: bool,
+}
+
+/// Data read from `data_dir` before the first window opens. Split out of `Workspace::new` so this
+/// work runs while the graphics driver is still starting rather than after it.
 pub struct Loaded {
     settings: Settings,
     library: Library,
     highlights: Vec<HighlightSet>,
-    compiled_highlights: highlighting::CompiledHighlights,
+    compiled_highlights: PendingHighlights,
     // Data files that couldn't be read, each kept aside so the next save doesn't replace it.
     settings_unreadable: Option<Unreadable>,
     library_unreadable: Option<Unreadable>,
@@ -675,12 +690,52 @@ pub struct Loaded {
     favorites_unreadable: Option<Unreadable>,
     serial: serial_ports::SerialPorts,
     serial_unreadable: Option<Unreadable>,
+    vault_startup: Option<VaultStartup>,
 }
 
 impl Loaded {
+    /// Load everything synchronously (used by tests and screenshot tooling).
     pub fn load(data_dir: &Path) -> Self {
+        Self::load_inner(data_dir, false)
+    }
+
+    /// Load for app startup: kicks off highlight regex compilation on a background thread as
+    /// soon as `highlights.json` is read and preloads remembered vault unlock + existence.
+    pub(crate) fn load_for_startup(data_dir: &Path) -> Self {
+        Self::load_inner(data_dir, true)
+    }
+
+    /// Configured terminal font family (empty means the default bundled Cascadia Mono).
+    pub(crate) fn font_family(&self) -> &str {
+        &self.settings.font_family
+    }
+
+    fn load_inner(data_dir: &Path, background_startup: bool) -> Self {
         let (settings, settings_unreadable) = Settings::load(data_dir);
         crate::perf::startup("settings loaded");
+        let (highlights, highlights_unreadable) = highlight::load(data_dir);
+        crate::perf::startup("highlights loaded");
+        let compiled_highlights = if background_startup {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            let sets_bg = highlights.clone();
+            let settings_bg = settings.clone();
+            match std::thread::Builder::new().name("compile-highlights".into()).spawn(move || {
+                let compiled = highlighting::compile_highlights(&sets_bg, &settings_bg);
+                crate::perf::startup("highlights compiled");
+                let _ = tx.send(compiled);
+            }) {
+                Ok(_) => PendingHighlights::Pending(rx),
+                Err(_) => {
+                    let compiled = highlighting::compile_highlights(&highlights, &settings);
+                    crate::perf::startup("highlights compiled");
+                    PendingHighlights::Ready(compiled)
+                }
+            }
+        } else {
+            let compiled = highlighting::compile_highlights(&highlights, &settings);
+            crate::perf::startup("highlights compiled");
+            PendingHighlights::Ready(compiled)
+        };
         // A fresh install has no Projects; the detected local shells stand alone.
         // What the file holds once loaded (a file that couldn't be read was moved aside), read
         // without another window saving it in between.
@@ -692,13 +747,14 @@ impl Loaded {
                 load()
             });
         crate::perf::startup("library loaded");
-        let (highlights, highlights_unreadable) = highlight::load(data_dir);
-        crate::perf::startup("highlights loaded");
-        let compiled_highlights = highlighting::compile_highlights(&highlights, &settings);
-        crate::perf::startup("highlights compiled");
         let tabs = settings.restore_tabs.then(|| crate::model::OpenTabs::load(data_dir));
         let (favorite_folders, favorites_unreadable) = crate::favorites::Favorites::load(data_dir);
         let (serial, serial_unreadable) = serial_ports::SerialPorts::load(data_dir);
+        let vault_startup = background_startup.then(|| {
+            let restored = Vault::restore_unlock(data_dir, settings.auto_lock_minutes, SystemTime::now());
+            let exists = Vault::exists(data_dir);
+            VaultStartup { restored, exists }
+        });
         Self {
             settings,
             library,
@@ -713,6 +769,7 @@ impl Loaded {
             favorites_unreadable,
             serial,
             serial_unreadable,
+            vault_startup,
         }
     }
 
@@ -763,6 +820,7 @@ impl Workspace {
             favorites_unreadable,
             serial,
             serial_unreadable,
+            vault_startup,
         } = loaded;
         let transfers = cx.new(Transfers::new);
         let favorites = cx.new(|_| {
@@ -821,6 +879,7 @@ impl Workspace {
             highlights,
             highlights_read_only: highlights_unreadable.as_ref().and_then(|u| u.in_place.clone()),
             highlight_skipped: vec![],
+            highlights_generation: 0,
             highlights_expanded: None,
             confirm_delete_set: settings::ConfirmTwice::default(),
             blur_slider: None,
@@ -865,9 +924,29 @@ impl Workspace {
             _subscriptions: vec![transfers_sub, transfers_ticks],
         };
         crate::perf::startup("workspace built");
-        this.apply_appearance(window, cx);
+        this.apply_initial_appearance(window, cx);
         crate::perf::startup("appearance applied");
-        this.install_highlights(compiled_highlights, cx);
+        match compiled_highlights {
+            PendingHighlights::Ready(compiled) => this.install_initial_highlights(compiled, cx),
+            PendingHighlights::Pending(mut rx) => match rx.try_recv() {
+                Ok(Some(compiled)) => this.install_initial_highlights(compiled, cx),
+                _ => {
+                    // Window opens immediately with no highlight regex wait; once the background
+                    // thread finishes, install the compiled rules and repaint open terminals.
+                    cx.set_global(ActiveHighlights::default());
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(compiled) = rx.await {
+                            let _ = this.update(cx, |this, cx| {
+                                if this.highlights_generation == 0 {
+                                    this.install_highlights(compiled, cx);
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                }
+            },
+        }
         // The first window, and what every window's events go through first.
         this.sessions.set_current(window.window_handle().window_id());
         this.w._subscriptions = this.window_subscriptions(window, cx);
@@ -877,7 +956,14 @@ impl Workspace {
         // An unexpired timed unlock can survive a restart on this Windows account.
         // Until-restart and one-use unlocks never restore a saved key.
         let minutes = this.settings.auto_lock_minutes;
-        match Vault::restore_unlock(&this.data_dir, minutes, SystemTime::now()) {
+        let (restored, vault_exists) = match vault_startup {
+            Some(preloaded) => (preloaded.restored, preloaded.exists),
+            None => (
+                Vault::restore_unlock(&this.data_dir, minutes, SystemTime::now()),
+                Vault::exists(&this.data_dir),
+            ),
+        };
+        match restored {
             Ok(Some((vault, activity))) => {
                 this.vault = Some(vault);
                 this.last_activity = activity;
@@ -892,9 +978,11 @@ impl Workspace {
                 Err(err) => log::error!("startup unlock: {err:#}"),
             }
         }
-        this.vault_exists = Vault::exists(&this.data_dir);
+        this.vault_exists = vault_exists;
         this.start_auto_lock(cx);
-        this.start_notifications(window, cx);
+        // Defer notification subclass registration past first paint so delay-loaded `comctl32.dll`
+        // does not stall initial window creation on Windows.
+        cx.defer_entered(window, |this, window, cx| this.start_notifications(window, cx));
         this.watch_close_to_tray(window, cx);
         // One toast holds them all, should several files be unreadable.
         let unreadable: Vec<String> = [library_unreadable, settings_unreadable, highlights_unreadable, favorites_unreadable, serial_unreadable]

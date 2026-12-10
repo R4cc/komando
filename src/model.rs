@@ -2086,15 +2086,21 @@ pub fn default_shells() -> Vec<LocalShell> {
     }
     #[cfg(not(windows))]
     {
-        let program = unix_shell(std::env::var_os("SHELL"));
-        let name = Path::new(&program)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "shell".into());
-        // macOS terminals start a login shell, which reads ~/.zprofile (Homebrew's PATH is
-        // set there); apps opened from Finder don't inherit a terminal's environment.
-        let args = if cfg!(target_os = "macos") { vec!["-l".into()] } else { Vec::new() };
-        vec![LocalShell { name, program, args, ..LocalShell::default() }]
+        // Cache the probed login shell once per process so sidebar renders don't `stat()`
+        // `$SHELL` on every frame.
+        static DEFAULT_UNIX_SHELL: std::sync::OnceLock<LocalShell> = std::sync::OnceLock::new();
+        let shell = DEFAULT_UNIX_SHELL.get_or_init(|| {
+            let program = unix_shell(std::env::var_os("SHELL"));
+            let name = Path::new(&program)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "shell".into());
+            // macOS terminals start a login shell, which reads ~/.zprofile (Homebrew's PATH is
+            // set there); apps opened from Finder don't inherit a terminal's environment.
+            let args = if cfg!(target_os = "macos") { vec!["-l".into()] } else { Vec::new() };
+            LocalShell { name, program, args, ..LocalShell::default() }
+        });
+        vec![shell.clone()]
     }
 }
 

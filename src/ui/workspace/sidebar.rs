@@ -6,14 +6,17 @@ impl Workspace {
     /// The sidebar's rows, in order. Kept small (indices) so working it out on every frame is
     /// cheap; only the rows in view are built into elements.
     pub(super) fn sidebar_rows(&self) -> Vec<SidebarRow> {
-        let hosts = self.library.host_indices();
-        let mut rows = vec![];
         let shells = self.sidebar_shells();
-        for index in 0..shells.len() {
+        let ports = self.serial_items().len();
+        self.sidebar_rows_for(shells.len(), ports)
+    }
+
+    fn sidebar_rows_for(&self, shells: usize, ports: usize) -> Vec<SidebarRow> {
+        let mut rows = Vec::with_capacity(shells + ports + self.library.projects.len() + 2);
+        for index in 0..shells {
             rows.push(SidebarRow::Shell { index });
         }
         // Only while a port is plugged in, saved or open (ADR 0021).
-        let ports = self.serial_items().len();
         if ports > 0 {
             rows.push(SidebarRow::SerialHeader);
             rows.extend((0..ports).map(|index| SidebarRow::Serial { index }));
@@ -21,16 +24,25 @@ impl Workspace {
         rows.push(SidebarRow::ProjectsHeader);
         if self.library.projects.is_empty() {
             rows.push(SidebarRow::NoProjects);
+            return rows;
         }
+        let has_expanded_hosts = self
+            .library
+            .projects
+            .iter()
+            .any(|p| !p.hosts.is_empty() && !self.settings.collapsed_projects.contains(&p.id));
+        let hosts = has_expanded_hosts.then(|| self.library.host_indices());
         for (pi, project) in self.library.projects.iter().enumerate() {
             rows.push(SidebarRow::Project { index: pi });
             if self.settings.collapsed_projects.contains(&project.id) {
                 continue;
             }
             let start = rows.len();
-            for id in &project.hosts {
-                let Some(&host) = hosts.get(id.as_str()) else { continue };
-                rows.push(SidebarRow::Host { project: pi, host });
+            if let Some(hosts) = &hosts {
+                for id in &project.hosts {
+                    let Some(&host) = hosts.get(id.as_str()) else { continue };
+                    rows.push(SidebarRow::Host { project: pi, host });
+                }
             }
             for shell in 0..project.shells.len() {
                 rows.push(SidebarRow::ProjectShell { project: pi, shell });
@@ -47,7 +59,7 @@ impl Workspace {
         let p = cx.global::<Appearance>().app.navigation();
         let Some(row) = self.w.sidebar_rows.get(ix).cloned() else { return div().into_any_element() };
         let element = match row {
-            SidebarRow::Shell { index, .. } => match self.sidebar_shells().get(index).cloned() {
+            SidebarRow::Shell { index, .. } => match self.w.sidebar_shells.get(index).cloned() {
                 Some(shell) => div()
                     .flex()
                     .flex_col()
@@ -86,8 +98,8 @@ impl Workspace {
                 .items_center()
                 .child(section_label("Serial", p))
                 .into_any_element(),
-            SidebarRow::Serial { index } => match self.serial_items().get(index).cloned() {
-                Some(port) => self.render_item(&SidebarItem::Serial(Arc::new(port)), p.brand, 8., p, cx),
+            SidebarRow::Serial { index } => match self.w.sidebar_serial.get(index).cloned() {
+                Some(port) => self.render_item(&SidebarItem::Serial(port), p.brand, 8., p, cx),
                 None => div().into_any_element(),
             },
             SidebarRow::NoProjects => {
@@ -370,7 +382,14 @@ impl Workspace {
         self.w.sidebar_width_px = width;
         // Only the rows in view are built (hundreds of hosts would otherwise cost milliseconds
         // on every frame). Row heights are measured once and kept until the rows change.
-        let rows = crate::perf::time("sidebar rows", || self.sidebar_rows());
+        let (shells, serial, rows) = crate::perf::time("sidebar rows", || {
+            let shells = self.sidebar_shells();
+            let serial: Vec<Arc<serial_ports::SerialItem>> = self.serial_items().into_iter().map(Arc::new).collect();
+            let rows = self.sidebar_rows_for(shells.len(), serial.len());
+            (shells, serial, rows)
+        });
+        self.w.sidebar_shells = shells;
+        self.w.sidebar_serial = serial;
         if rows != self.w.sidebar_rows {
             // Replace only the rows that changed. A reset would scroll the list to the top
             // whenever a Session opens or closes.

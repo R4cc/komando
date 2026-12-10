@@ -91,12 +91,18 @@ impl Workspace {
     /// `first_window_bounds`), and the others open where they were. Tabs are shared by every
     /// window, so all of them open here, then each window shows the one it showed. Hosts that
     /// sign in from the Vault wait for it to be unlocked, as when opened from the sidebar.
+    ///
+    /// When more than two tabs are restored, batches of two are opened across frames so a slow
+    /// PC stays responsive and paints the window instead of stalling while spawning many shells.
     pub(super) fn restore_tabs(
         &mut self,
         saved: (OpenTabs, Option<Unreadable>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        const RESTORE_BATCH: usize = 2;
+        const RESTORE_YIELD: Duration = Duration::from_millis(16);
+
         let (saved, unreadable) = saved;
         if let Some(unreadable) = unreadable {
             self.show_toast(unreadable.message, cx);
@@ -108,45 +114,99 @@ impl Workspace {
             }
         }
         let items = self.sidebar_items();
+        let total = saved.tabs.len();
         let mut missing = 0;
         // The Session each tab reopened as, and what waits for the Vault to open it.
-        let mut opened: Vec<Option<usize>> = Vec::with_capacity(saved.tabs.len());
-        let mut waiting: Vec<Option<(String, String, Protocol)>> = Vec::with_capacity(saved.tabs.len());
-        for tab in &saved.tabs {
-            let (key, protocol) = match tab {
-                SavedTab::Host { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Ssh),
-                SavedTab::Files { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Sftp),
-                SavedTab::Telnet { project, host } => {
-                    (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Telnet)
-                }
-                SavedTab::Ftp { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Ftp),
-                SavedTab::Shell { project, shell } => (ItemKey::Shell { project: project.clone(), name: shell.clone() }, Protocol::Ssh),
-            };
-            let (sessions, pending) = (self.sessions.len(), self.pending.len());
-            match items.iter().find(|item| item.key() == key).cloned() {
-                None => missing += 1,
-                // What it was, whatever the Host opens with now.
-                Some(SidebarItem::Host { project, host }) => match protocol {
-                    Protocol::Sftp => self.open_files(&project.id, &host.id, window, cx),
-                    Protocol::Telnet => self.open_telnet(&project.id, &host.id, window, cx),
-                    Protocol::Ftp => self.open_ftp(&project.id, &host.id, window, cx),
-                    _ => self.open_host(&project.id, &host.id, window, cx),
-                },
-                Some(SidebarItem::Shell { project, shell }) => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),
-                // Never saved (see `Sessions::tabs`).
-                Some(SidebarItem::Serial(_)) => {}
-            }
-            // Not yet open when waiting for the Vault.
-            let session = (self.sessions.len() > sessions).then(|| self.sessions.iter().last().map(|s| s.id())).flatten();
-            let waits = match self.pending.last().filter(|_| self.pending.len() > pending) {
-                Some((_, Pending::Open { project_id, host_id, protocol, .. })) => {
-                    Some((project_id.clone(), host_id.clone(), *protocol))
-                }
-                _ => None,
-            };
-            opened.push(session);
-            waiting.push(waits);
+        let mut opened: Vec<Option<usize>> = Vec::with_capacity(total);
+        let mut waiting: Vec<Option<(String, String, Protocol)>> = Vec::with_capacity(total);
+        let initial = total.min(RESTORE_BATCH);
+        for tab in &saved.tabs[..initial] {
+            self.restore_one_tab(tab, &items, &mut missing, &mut opened, &mut waiting, window, cx);
         }
+        if total <= RESTORE_BATCH {
+            self.finish_restore_tabs(saved, opened, waiting, missing, window, cx);
+            return;
+        }
+        // Show progress right away, then open the remaining tabs in small batches.
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut next = initial;
+            while next < total {
+                cx.background_executor().timer(RESTORE_YIELD).await;
+                let end = (next + RESTORE_BATCH).min(total);
+                let ok = this.update_entered(cx, |this, window, cx| {
+                    for tab in &saved.tabs[next..end] {
+                        this.restore_one_tab(tab, &items, &mut missing, &mut opened, &mut waiting, window, cx);
+                    }
+                    if end == total {
+                        this.finish_restore_tabs(saved.clone(), opened.clone(), waiting.clone(), missing, window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                });
+                if ok.is_err() {
+                    return;
+                }
+                next = end;
+            }
+        })
+        .detach();
+    }
+
+    fn restore_one_tab(
+        &mut self,
+        tab: &SavedTab,
+        items: &[SidebarItem],
+        missing: &mut usize,
+        opened: &mut Vec<Option<usize>>,
+        waiting: &mut Vec<Option<(String, String, Protocol)>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (key, protocol) = match tab {
+            SavedTab::Host { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Ssh),
+            SavedTab::Files { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Sftp),
+            SavedTab::Telnet { project, host } => {
+                (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Telnet)
+            }
+            SavedTab::Ftp { project, host } => (ItemKey::Host { project: project.clone(), host: host.clone() }, Protocol::Ftp),
+            SavedTab::Shell { project, shell } => (ItemKey::Shell { project: project.clone(), name: shell.clone() }, Protocol::Ssh),
+        };
+        let (sessions, pending) = (self.sessions.len(), self.pending.len());
+        match items.iter().find(|item| item.key() == key).cloned() {
+            None => *missing += 1,
+            // What it was, whatever the Host opens with now.
+            Some(SidebarItem::Host { project, host }) => match protocol {
+                Protocol::Sftp => self.open_files(&project.id, &host.id, window, cx),
+                Protocol::Telnet => self.open_telnet(&project.id, &host.id, window, cx),
+                Protocol::Ftp => self.open_ftp(&project.id, &host.id, window, cx),
+                _ => self.open_host(&project.id, &host.id, window, cx),
+            },
+            Some(SidebarItem::Shell { project, shell }) => self.open_local(project.map(|p| p.id.clone()), shell, window, cx),
+            // Never saved (see `Sessions::tabs`).
+            Some(SidebarItem::Serial(_)) => {}
+        }
+        // Not yet open when waiting for the Vault.
+        let session = (self.sessions.len() > sessions).then(|| self.sessions.iter().last().map(|s| s.id())).flatten();
+        let waits = match self.pending.last().filter(|_| self.pending.len() > pending) {
+            Some((_, Pending::Open { project_id, host_id, protocol, .. })) => {
+                Some((project_id.clone(), host_id.clone(), *protocol))
+            }
+            _ => None,
+        };
+        opened.push(session);
+        waiting.push(waits);
+    }
+
+    fn finish_restore_tabs(
+        &mut self,
+        saved: OpenTabs,
+        opened: Vec<Option<usize>>,
+        waiting: Vec<Option<(String, String, Protocol)>>,
+        missing: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut windows = saved.windows.iter();
         match windows.next() {
             Some(first) => self.show_saved(first, &opened, window, cx),

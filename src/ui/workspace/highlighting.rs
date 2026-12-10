@@ -90,15 +90,26 @@ impl Workspace {
     }
 
     pub(super) fn apply_highlights(&mut self, cx: &mut Context<Self>) {
+        self.highlights_generation = self.highlights_generation.wrapping_add(1);
         let compiled = compile_highlights(&self.highlights, &self.settings);
         self.install_highlights(compiled, cx);
     }
 
     /// Makes `compiled` the Highlight Rules every terminal uses.
     pub(super) fn install_highlights(&mut self, compiled: CompiledHighlights, cx: &mut Context<Self>) {
+        self.install_highlights_inner(compiled, true, cx);
+    }
+
+    pub(super) fn install_initial_highlights(&mut self, compiled: CompiledHighlights, cx: &mut Context<Self>) {
+        self.install_highlights_inner(compiled, false, cx);
+    }
+
+    fn install_highlights_inner(&mut self, compiled: CompiledHighlights, refresh: bool, cx: &mut Context<Self>) {
         self.highlight_skipped = compiled.skipped;
         cx.set_global(ActiveHighlights(Arc::new(compiled.highlighter)));
-        cx.refresh_windows();
+        if refresh {
+            cx.refresh_windows();
+        }
     }
 
     /// Save the highlights and apply them; `false` (the user told why) if they weren't saved.

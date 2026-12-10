@@ -758,8 +758,17 @@ pub fn load(dir: &Path) -> (Vec<HighlightSet>, Option<Unreadable>) {
             Ok((_, Ok(mut sets))) => {
                 // Compare the whole set, not just its id: toggles, renames, imported fields
                 // and edited rules all belong to the user and must survive an update.
-                if let (Ok(legacy), Ok(muted), Ok(bundled)) =
-                    (parse(LEGACY_DEFAULT_SET), parse(MUTED_DEFAULT_SET), parse(DEFAULT_SET))
+                // Fast-path past parsing the three bundled JSONs (~42 KiB) when no saved set
+                // can match the legacy ("ADJUSTED") or muted (#E2B365) default sets.
+                const DEFAULT_SET_ID: &str = "bd7f1935-5cd8-4330-a95a-f9088c85e282";
+                let may_upgrade = sets.iter().any(|s| {
+                    s.id == DEFAULT_SET_ID
+                        && (s.name == "ADJUSTED"
+                            || s.keywords.iter().any(|k| k.foreground_color.as_deref() == Some("#E2B365")))
+                });
+                if may_upgrade
+                    && let (Ok(legacy), Ok(muted), Ok(bundled)) =
+                        (parse(LEGACY_DEFAULT_SET), parse(MUTED_DEFAULT_SET), parse(DEFAULT_SET))
                 {
                     for set in &mut sets {
                         if legacy.first() == Some(set) || muted.first() == Some(set) {

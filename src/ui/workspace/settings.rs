@@ -250,6 +250,7 @@ impl Workspace {
                 // Typing opens the installed fonts that match; Enter takes the one picked.
                 if matches!(event, InputEvent::Change | InputEvent::Focus) {
                     if this.font_names.is_none() {
+                        crate::ensure_all_bundled_fonts(cx);
                         let mut names = window.text_system().all_font_names();
                         names.retain(|n| !n.starts_with('.'));
                         names.sort_by_key(|n| n.to_lowercase());

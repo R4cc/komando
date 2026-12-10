@@ -44,6 +44,10 @@ pub(super) struct WindowState {
     /// The sidebar list (virtual: only rows in view are built) and the rows it was built for.
     pub sidebar_list: ListState,
     pub sidebar_rows: Vec<SidebarRow>,
+    /// Snapshot of standalone shells and serial items for the current sidebar frame so each
+    /// visible row indexes into it in O(1) instead of recomputing per row.
+    pub sidebar_shells: Vec<LocalShell>,
+    pub sidebar_serial: Vec<Arc<serial_ports::SerialItem>>,
     /// The sidebar is near its narrowest: rows offer fewer buttons on hover.
     pub sidebar_compact: bool,
     /// The sidebar's width as last drawn, for what fits in its rows.
@@ -116,6 +120,8 @@ impl WindowState {
             page: Page::Sessions,
             sidebar_list: ListState::new(0, ListAlignment::Top, px(240.)),
             sidebar_rows: vec![],
+            sidebar_shells: vec![],
+            sidebar_serial: vec![],
             sidebar_compact: false,
             sidebar_width_px: SIDEBAR_WIDTH,
             nav: nav::NavState::new(cx),
