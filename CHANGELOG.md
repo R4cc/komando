@@ -80,6 +80,10 @@ All notable changes to Komando are listed here. The format follows
     responsive, and sidebar rendering caches shell/serial snapshots and login-shell lookups instead
     of re-statting and cloning them on every frame.
 
+### Security
+
+- Updated dependencies.
+
 ## [0.11.0] - 2026-12-09
 
 ### Added

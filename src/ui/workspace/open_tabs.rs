@@ -153,6 +153,7 @@ impl Workspace {
         .detach();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn restore_one_tab(
         &mut self,
         tab: &SavedTab,
