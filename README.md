@@ -1,7 +1,7 @@
 # Komando
 
-Komando is an SSH terminal, file transfer client, serial
-console and remote desktop all in one window. Servers are sorted into
+Komando is an all-in-one SSH terminal, file transfer client, serial
+console and remote desktop client built with GPUI and Rust. Servers are sorted into
 color-coded projects, so you can clearly distinguish between a production shell and a development one.
 
 - **Fast.** Launching the app takes ~150 ms. A million log lines print in just over 0.20 s; That's:
