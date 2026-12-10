@@ -23,7 +23,10 @@ impl SymbolIcon {
 }
 
 pub fn find_symbol(id: &str) -> Option<&'static SymbolIcon> {
-    SYMBOLS.iter().find(|icon| icon.id == id)
+    if !id.starts_with("simpleicons:") && !id.starts_with("tabler:") {
+        return None;
+    }
+    SYMBOLS.binary_search_by_key(&id, |icon| icon.id).ok().map(|i| &SYMBOLS[i])
 }
 
 pub struct BrandIcon {
@@ -53,6 +56,9 @@ impl BrandIcon {
 }
 
 pub fn find(id: &str) -> Option<&'static BrandIcon> {
+    if !id.starts_with("devicon:") {
+        return None;
+    }
     ICONS.binary_search_by_key(&id, |icon| icon.id).ok().map(|i| &ICONS[i])
 }
 
@@ -77,6 +83,9 @@ pub static APP_LOGOS: [AppLogo; 2] = [
 ];
 
 pub fn find_app(id: &str) -> Option<&'static AppLogo> {
+    if !id.starts_with("app:") {
+        return None;
+    }
     APP_LOGOS.iter().find(|logo| logo.id == id)
 }
 

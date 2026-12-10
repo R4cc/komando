@@ -297,19 +297,25 @@ struct LineCache {
 const CACHE_LINES: usize = 8192;
 
 impl LineCache {
+    /// Start a new generation once `lines` reaches `CACHE_LINES`, reusing the older map's
+    /// backing table instead of reallocating and never discarding `old` mid-frame.
+    fn age(&mut self) {
+        if self.lines.len() >= CACHE_LINES {
+            std::mem::swap(&mut self.lines, &mut self.old);
+            self.lines.clear();
+        }
+    }
+
     fn get(&mut self, hash: u64) -> Option<Rc<[Run]>> {
         if let Some(runs) = self.lines.get(&hash) {
             return Some(runs.clone());
         }
         let runs = self.old.remove(&hash)?;
-        self.insert(hash, runs.clone());
+        self.lines.insert(hash, runs.clone());
         Some(runs)
     }
 
     fn insert(&mut self, hash: u64, runs: Rc<[Run]>) {
-        if self.lines.len() >= CACHE_LINES {
-            self.old = std::mem::take(&mut self.lines);
-        }
         self.lines.insert(hash, runs);
     }
 }
@@ -699,6 +705,7 @@ fn collect<T>(
         cache.old.clear();
         cache.key = Some((highlighter.clone(), palette.clone(), *colors));
     }
+    cache.age();
 
     // Match the whole row: forwarded logs can put INFO near the start and an error much
     // later. Keep column positions in the cache and compress them only when drawing.
@@ -864,18 +871,24 @@ fn finish(
             Pending::Empty => continue,
             Pending::Ready(runs) => runs,
             Pending::New { hash, cells: range } => {
-                let runs = line_runs_into(
-                    &cells[range],
-                    palette,
-                    plain_alpha,
-                    plain_fg,
-                    highlighter,
-                    &mut text_buf,
-                    &mut spans_buf,
-                    &mut runs_buf,
-                );
-                cache.insert(hash, runs.clone());
-                runs
+                // Identical lines appearing multiple times in one frame all miss in `collect`;
+                // check the cache first so regex highlighting runs only once per distinct line.
+                if let Some(runs) = cache.get(hash) {
+                    runs
+                } else {
+                    let runs = line_runs_into(
+                        &cells[range],
+                        palette,
+                        plain_alpha,
+                        plain_fg,
+                        highlighter,
+                        &mut text_buf,
+                        &mut spans_buf,
+                        &mut runs_buf,
+                    );
+                    cache.insert(hash, runs.clone());
+                    runs
+                }
             }
         };
         let y = origin_y + i as f32 * LINE_H;

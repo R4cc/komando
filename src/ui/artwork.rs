@@ -2,22 +2,20 @@
 
 use gpui::{IntoElement, Styled, StyledImage, px};
 use image::GenericImageView as _;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
-/// Keep source artwork intact; cache display-sized images as the window moves between monitors.
+/// Keep compressed PNG source intact and decode only when resampling a new display scale,
+/// avoiding permanent uncompressed RGBA storage for every static artwork asset.
 pub struct Artwork {
-    source: image::RgbaImage,
+    source: &'static [u8],
     inset: f32,
     radius: f32,
-    sizes: Mutex<HashMap<u32, Arc<gpui::Image>>>,
+    sizes: Mutex<Vec<(u32, Arc<gpui::Image>)>>,
 }
 
 impl Artwork {
-    pub fn png(bytes: &[u8], inset: f32, radius: f32) -> Self {
-        Self { source: decode(bytes), inset, radius, sizes: Mutex::new(HashMap::new()) }
+    pub fn png(bytes: &'static [u8], inset: f32, radius: f32) -> Self {
+        Self { source: bytes, inset, radius, sizes: Mutex::new(Vec::new()) }
     }
 
     pub fn element(&'static self, size: f32) -> impl IntoElement {
@@ -25,17 +23,20 @@ impl Artwork {
     }
 
     fn image(&self, side: u32) -> Arc<gpui::Image> {
-        self.sizes
-            .lock()
-            .expect("artwork cache")
-            .entry(side)
-            .or_insert_with(|| {
-                let pixels = resample(&self.source, side, self.inset, self.radius);
-                let mut png = std::io::Cursor::new(Vec::new());
-                pixels.write_to(&mut png, image::ImageFormat::Png).expect("encode artwork");
-                Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.into_inner()))
-            })
-            .clone()
+        let mut sizes = self.sizes.lock().expect("artwork cache");
+        if let Some((_, image)) = sizes.iter().find(|(s, _)| *s == side) {
+            return image.clone();
+        }
+        let decoded = decode(self.source);
+        let pixels = resample(&decoded, side, self.inset, self.radius);
+        let mut png = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut png, image::ImageFormat::Png).expect("encode artwork");
+        let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.into_inner()));
+        if sizes.len() >= 8 {
+            sizes.remove(0);
+        }
+        sizes.push((side, image.clone()));
+        image
     }
 }
 

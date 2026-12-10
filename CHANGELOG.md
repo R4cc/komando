@@ -6,6 +6,19 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster, leaner internal caches.**
+  - Terminal views now share one highlight-rule cache on the UI thread (alongside the shared
+    shaped-glyph cache) and promote generational hits without reallocating keys.
+  - The minimap ages its line cache once per frame by swapping and reusing its hash table instead
+    of reallocating mid-frame, and deduplicates repeated lines within a single paint.
+  - The SFTP/FTP folder listing cache uses `FxHashMap`, trims in a single sorted pass instead of
+    repeated linear scans, and skips alias pruning when no aliases exist.
+  - Interface icons cache formatted Lucide SVG paths and short-circuit non-prefixed lookups;
+    scaled raster artwork decodes from compressed PNG bytes on demand instead of keeping
+    uncompressed RGBA copies in memory.
+
 ## [0.11.1] - 2026-12-10
 
 ### Changed

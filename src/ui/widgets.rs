@@ -448,28 +448,52 @@ impl gpui::RenderOnce for ShellArtwork {
     }
 }
 
+/// Cached `"icons/{name}.svg"` asset paths so repeated Lucide icon renders don't allocate a
+/// formatted `SharedString` on every frame.
+fn lucide_icon_path(name: &str) -> SharedString {
+    use std::cell::RefCell;
+    use rustc_hash::FxHashMap;
+    thread_local! {
+        static PATHS: RefCell<FxHashMap<Box<str>, SharedString>> = RefCell::new(FxHashMap::default());
+    }
+    PATHS.with(|paths| {
+        let mut map = paths.borrow_mut();
+        if let Some(path) = map.get(name) {
+            return path.clone();
+        }
+        let path = SharedString::from(format!("icons/{name}.svg"));
+        if map.len() < 512 {
+            map.insert(name.into(), path.clone());
+        }
+        path
+    })
+}
+
 /// Whether an icon name is full-color artwork rather than a Lucide icon drawn in one color.
 pub fn is_artwork(name: &str) -> bool {
-    name.starts_with("shell:") || crate::icons::find(name).is_some() || crate::icons::find_app(name).is_some()
+    name.as_bytes().contains(&b':')
+        && (name.starts_with("shell:") || crate::icons::find(name).is_some() || crate::icons::find_app(name).is_some())
 }
 
 /// A Lucide icon by name (e.g. "server"), drawn in `color`. `shell:` and `devicon:` IDs
 /// preserve their full-color artwork instead.
 pub fn icon_el(name: &str, size: f32, color: Hsla) -> AnyElement {
-    if let Some(icon) = crate::icons::find_symbol(name) {
-        return svg().data(icon.svg).size(px(size)).flex_shrink_0().text_color(color).into_any_element();
-    }
-    if let Some(logo) = crate::icons::find_app(name) {
-        return gpui::img(logo.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();
-    }
-    if let Some(icon) = crate::icons::find(name) {
-        return gpui::img(icon.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();
-    }
-    if let Some(frames) = shell_frames(name) {
-        return ShellArtwork { frames, size }.into_any_element();
+    if name.as_bytes().contains(&b':') {
+        if let Some(icon) = crate::icons::find_symbol(name) {
+            return svg().data(icon.svg).size(px(size)).flex_shrink_0().text_color(color).into_any_element();
+        }
+        if let Some(logo) = crate::icons::find_app(name) {
+            return gpui::img(logo.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();
+        }
+        if let Some(icon) = crate::icons::find(name) {
+            return gpui::img(icon.image()).size(px(size)).object_fit(gpui::ObjectFit::Contain).flex_shrink_0().into_any_element();
+        }
+        if let Some(frames) = shell_frames(name) {
+            return ShellArtwork { frames, size }.into_any_element();
+        }
     }
     svg()
-        .path(SharedString::from(format!("icons/{name}.svg")))
+        .path(lucide_icon_path(name))
         .size(px(size))
         .flex_shrink_0()
         .text_color(color)

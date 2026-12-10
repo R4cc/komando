@@ -719,15 +719,15 @@ fn scrolling_reuses_highlights_and_keeps_the_cache_bounded() {
         g.feed(format!("line {i} ERROR 日本 e\u{301}\r\n"));
     }
     g.frame("first paint");
-    let scans = g.cache.highlights.scans;
+    let scans = g.cache.highlights.borrow().scans;
     for i in 30..1230 {
-        let before = g.cache.highlights.scans;
+        let before = g.cache.highlights.borrow().scans;
         g.feed(format!("line {i} ERROR 日本 e\u{301}\r\n"));
         assert_eq!(g.frame("one new line, other rows moved"), 10);
-        assert!(g.cache.highlights.scans - before <= 2, "moved rows ran the rules again");
-        assert!(g.cache.highlights.rows.len() <= 2 * (super::HIGHLIGHT_GENERATION + 10));
+        assert!(g.cache.highlights.borrow().scans - before <= 2, "moved rows ran the rules again");
+        assert!(g.cache.highlights.borrow().rows.len() <= 2 * (super::HIGHLIGHT_GENERATION + 10));
     }
-    assert!(g.cache.highlights.scans > scans, "new output still runs the rules");
+    assert!(g.cache.highlights.borrow().scans > scans, "new output still runs the rules");
 }
 
 #[test]
@@ -794,7 +794,7 @@ fn bench_grid_frames_while_output_scrolls() {
                 i += 1;
             }
             if !cached {
-                g.cache.highlights = Default::default();
+                *g.cache.highlights.borrow_mut() = Default::default();
             }
             let Grid { term, font, origin, scale, palette, highlighter, focused, cursor_visible, cache, .. } = &mut g;
             let look = GridLook {
@@ -875,14 +875,22 @@ fn scrolling_to_the_top_stops_above_what_a_clear_hid() {
 fn shared_glyph_cache_reuses_shaped_glyphs_across_views() {
     let mut a = Grid::new(20, 3);
     let mut b = Grid::new(20, 3);
+    // In the app, every TerminalView shares the global `ActiveHighlights` `Arc`.
+    b.highlighter = a.highlighter.clone();
     a.cache = GridCache::with_shared_glyphs();
     b.cache = GridCache::with_shared_glyphs();
     assert!(std::rc::Rc::ptr_eq(&a.cache.glyphs, &b.cache.glyphs));
-    a.feed("hello");
+    assert!(std::rc::Rc::ptr_eq(&a.cache.highlights, &b.cache.highlights));
+    a.feed("hello ERROR");
     assert_eq!(a.frame("first view"), 3);
     let cached = a.cache.glyphs.borrow().len();
+    let scans_after_a = a.cache.highlights.borrow().scans;
     assert!(cached > 0);
-    // Releasing buffers on a hidden view keeps the shared glyph cache warm for other views.
+    // Second view with identical content reuses the shared highlight cache without re-scanning.
+    b.feed("hello ERROR");
+    assert_eq!(b.frame("second view"), 3);
+    assert_eq!(b.cache.highlights.borrow().scans, scans_after_a);
+    // Releasing buffers on a hidden view keeps the shared caches warm for other views.
     a.cache.release_buffers();
     assert!(a.cache.rows.is_empty() && a.cache.rows.capacity() == 0);
     assert_eq!(b.cache.glyphs.borrow().len(), cached);

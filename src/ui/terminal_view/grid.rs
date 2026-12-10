@@ -96,8 +96,8 @@ struct RowScratch {
 pub(super) use crate::highlight::StyledSpan;
 
 /// Row texts a generation of the highlight cache grows to before it ages (see `Generations`):
-/// a few screens.
-pub(super) const HIGHLIGHT_GENERATION: usize = 512;
+/// several screens, shared across terminal views.
+pub(super) const HIGHLIGHT_GENERATION: usize = 1024;
 
 /// What the highlight rules make of a row's text, worked out once per text. Output scrolling
 /// the screen damages every row, so each frame lays out every row again; without this, every
@@ -128,12 +128,13 @@ impl HighlightCache {
     pub(super) fn spans(&mut self, text: &str, work_out: impl FnOnce() -> Box<[StyledSpan]>) -> &[StyledSpan] {
         let Generations { current, previous } = &mut self.rows;
         if !current.contains_key(text) {
-            let spans = previous.remove(text).unwrap_or_else(|| {
+            // Promote existing `Box<str>` key from `previous` without reallocating it.
+            let (key, spans) = previous.remove_entry(text).unwrap_or_else(|| {
                 self.scans += 1;
                 let spans = work_out();
-                (!spans.is_empty()).then(|| Rc::from(spans.as_ref()))
+                (text.into(), (!spans.is_empty()).then(|| Rc::from(spans.as_ref())))
             });
-            current.insert(text.into(), spans);
+            current.insert(key, spans);
         }
         current[text].as_deref().unwrap_or(&[])
     }
@@ -149,12 +150,13 @@ impl HighlightCache {
         if let Some(spans) = current.get(text) {
             return spans.clone();
         }
-        let spans = previous.remove(text).unwrap_or_else(|| {
+        // Promote existing `Box<str>` key from `previous` without reallocating it.
+        let (key, spans) = previous.remove_entry(text).unwrap_or_else(|| {
             #[cfg(test)]
             { self.scans += 1; }
-            work_out(buf).then(|| Rc::from(buf.as_slice()))
+            (text.into(), work_out(buf).then(|| Rc::from(buf.as_slice())))
         });
-        current.insert(text.into(), spans.clone());
+        current.insert(key, spans.clone());
         spans
     }
 }
@@ -865,6 +867,10 @@ thread_local! {
     /// same global terminal font (`Appearance`), so keeping one cache avoids duplicating up to
     /// several megabytes of shaped glyphs per open session.
     static SHARED_GLYPHS: Rc<RefCell<GlyphCache>> = Rc::new(RefCell::new(GlyphCache::default()));
+    /// Highlight cache shared by every `TerminalView` on the UI thread: all views share the
+    /// same global `ActiveHighlights` and dark/light background mode, avoiding duplicate per-tab
+    /// caches and warming hits across split panes and tab switches.
+    static SHARED_HIGHLIGHTS: Rc<RefCell<HighlightCache>> = Rc::new(RefCell::new(HighlightCache::default()));
 }
 
 /// What the grid keeps from one frame to the next: the rows laid out, and buffers reused.
@@ -878,7 +884,7 @@ thread_local! {
 /// and `cell` already assume).
 pub(super) struct GridCache {
     pub(super) glyphs: Rc<RefCell<GlyphCache>>,
-    pub(super) highlights: HighlightCache,
+    pub(super) highlights: Rc<RefCell<HighlightCache>>,
     pub(super) snapshot: Snapshot,
     scratch: RowScratch,
     /// The rows of the view, laid out.
@@ -898,15 +904,18 @@ pub(super) struct GridCache {
 
 impl Default for GridCache {
     fn default() -> Self {
-        Self::with_glyphs(Rc::new(RefCell::new(GlyphCache::default())))
+        Self::with_caches(
+            Rc::new(RefCell::new(GlyphCache::default())),
+            Rc::new(RefCell::new(HighlightCache::default())),
+        )
     }
 }
 
 impl GridCache {
-    fn with_glyphs(glyphs: Rc<RefCell<GlyphCache>>) -> Self {
+    fn with_caches(glyphs: Rc<RefCell<GlyphCache>>, highlights: Rc<RefCell<HighlightCache>>) -> Self {
         Self {
             glyphs,
-            highlights: HighlightCache::default(),
+            highlights,
             snapshot: Snapshot::default(),
             scratch: RowScratch::default(),
             rows: Vec::new(),
@@ -919,16 +928,15 @@ impl GridCache {
         }
     }
 
-    /// A grid cache backed by the UI thread's shared glyph cache.
+    /// A grid cache backed by the UI thread's shared glyph and highlight caches.
     pub(super) fn with_shared_glyphs() -> Self {
-        Self::with_glyphs(SHARED_GLYPHS.with(Rc::clone))
+        Self::with_caches(SHARED_GLYPHS.with(Rc::clone), SHARED_HIGHLIGHTS.with(Rc::clone))
     }
 
-    /// Drop the laid-out rows, snapshot, scratch, and highlight cache while the terminal is not
-    /// displayed in any window. The shared glyph cache stays warm; the next frame lays out
+    /// Drop the laid-out rows, snapshot, and scratch buffers while the terminal is not displayed
+    /// in any window. The shared glyph and highlight caches stay warm; the next frame lays out
     /// every visible row from the terminal grid.
     pub(super) fn release_buffers(&mut self) {
-        self.highlights = HighlightCache::default();
         self.snapshot = Snapshot::default();
         self.scratch = RowScratch::default();
         self.rows = Vec::new();
@@ -1165,6 +1173,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         focused: look.focused,
     };
     let mut glyphs = glyphs.borrow_mut();
+    let mut highlights = highlights.borrow_mut();
     glyphs.prepare(&font.family, font.size, [font.fonts[0].weight, font.fonts[1].weight]);
     if let Some(highlighter) = highlight {
         highlights.prepare(highlighter, look.palette.dark);
@@ -1179,7 +1188,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
             input,
             &ctx,
             &mut glyphs,
-            highlights,
+            &mut highlights,
             paint,
             scratch,
         );
@@ -1361,8 +1370,11 @@ impl GlyphCache {
         self.long_key.extend_from_slice(extra);
         let Generations { current, previous } = &mut self.long;
         if !current.contains_key(self.long_key.as_slice()) {
-            let glyphs = previous.remove(self.long_key.as_slice()).unwrap_or_else(|| CachedGlyphs::from_boxed(shape(&text())));
-            current.insert(self.long_key.as_slice().into(), glyphs);
+            // Promote existing `Box<[char]>` key from `previous` without reallocating it.
+            let (key, glyphs) = previous
+                .remove_entry(self.long_key.as_slice())
+                .unwrap_or_else(|| (self.long_key.as_slice().into(), CachedGlyphs::from_boxed(shape(&text()))));
+            current.insert(key, glyphs);
         }
         current[self.long_key.as_slice()].as_slice()
     }
