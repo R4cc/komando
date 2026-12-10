@@ -49,6 +49,10 @@ const LINE_H: f32 = 2.;
 /// Maximum width of one character; wide terminal rows shrink to fit the strip.
 const CHAR_W: f32 = 1.;
 const PAD_X: f32 = 8.;
+/// Minimum interval between minimap rebuilds while live output is flooding at the bottom.
+/// Scrolling, resizing, theme/rule changes, and the first output after idle rebuild immediately;
+/// a trailing timer catches up once a flood pauses.
+const FLOOD_REFRESH: Duration = Duration::from_millis(120);
 /// How long an open overlay waits after the pointer leaves it before it fades, so a pointer
 /// that slips off for a moment (or lets go of the slider just past its edge) doesn't lose it.
 pub const HIDE_DELAY: Duration = Duration::from_millis(700);
@@ -291,6 +295,9 @@ struct LineCache {
     text_buf: String,
     spans_buf: Vec<highlight::StyledSpan>,
     runs_buf: Vec<Run>,
+    /// Resolved `Rgb -> Hsla` colors for the current theme/palette, keyed by packed `0xRRGGBB`,
+    /// avoiding repeated conversion across hundreds of lines that share a handful of ANSI colors.
+    hsla_cache: FxHashMap<u32, Hsla>,
 }
 
 /// Lines kept in a cache generation before it becomes the old one; a few screens' worth.
@@ -306,9 +313,29 @@ impl LineCache {
         }
     }
 
+    /// Read-only lookup used while holding `term.lock()` so `collect` never mutates or rehashes
+    /// maps under the lock. Returns `(runs, from_old)`.
+    fn peek(&self, hash: u64) -> Option<(Rc<[Run]>, bool)> {
+        if let Some(runs) = self.lines.get(&hash) {
+            return Some((runs.clone(), false));
+        }
+        if self.old.is_empty() {
+            return None;
+        }
+        self.old.get(&hash).map(|runs| (runs.clone(), true))
+    }
+
+    fn promote(&mut self, hash: u64, runs: Rc<[Run]>) {
+        self.old.remove(&hash);
+        self.lines.insert(hash, runs);
+    }
+
     fn get(&mut self, hash: u64) -> Option<Rc<[Run]>> {
         if let Some(runs) = self.lines.get(&hash) {
             return Some(runs.clone());
+        }
+        if self.old.is_empty() {
+            return None;
         }
         let runs = self.old.remove(&hash)?;
         self.lines.insert(hash, runs.clone());
@@ -325,6 +352,8 @@ impl LineCache {
 enum Pending {
     Empty,
     Ready(Rc<[Run]>),
+    /// Hit in `old` under the lock; promoted into `lines` in `finish` after unlocking.
+    Promote { hash: u64, runs: Rc<[Run]> },
     New { hash: u64, cells: std::ops::Range<usize> },
 }
 
@@ -359,6 +388,21 @@ struct StripKey {
     sized_for: Option<usize>,
 }
 
+impl StripKey {
+    /// Whether `other` differs from `self` only because new live output arrived at the bottom
+    /// (same viewport size, theme, rules, and not scrolled or cleared), so the rebuild can be
+    /// paced during a flood.
+    fn can_defer_flood(&self, other: &Self) -> bool {
+        self.offset == 0
+            && other.offset == 0
+            && other.history >= self.history
+            && self.bounds == other.bounds
+            && self.palette == other.palette
+            && Arc::ptr_eq(&self.highlighter, &other.highlighter)
+            && (self.screen, self.columns) == (other.screen, other.columns)
+    }
+}
+
 impl PartialEq for StripKey {
     fn eq(&self, other: &Self) -> bool {
         self.output == other.output
@@ -381,6 +425,10 @@ pub struct MinimapState {
     cache: RefCell<LineCache>,
     /// Batches of output the terminal has taken (see `output`).
     output: Cell<u64>,
+    /// When `strip` was last built, for pacing flood rebuilds.
+    built_at: Cell<Option<Instant>>,
+    /// A trailing timer is already waiting to repaint once `FLOOD_REFRESH` elapses.
+    refresh_scheduled: Cell<bool>,
     /// The strip at the last paint, and what it was worked out from. Repaints that change
     /// nothing on it (the cursor blinking, a selection, the pointer moving) reuse it rather
     /// than read every line on it again under the terminal lock.
@@ -417,6 +465,7 @@ impl MinimapState {
     /// hidden. Rebuilt lazily on the next paint.
     pub fn release_caches(&self) {
         self.strip.borrow_mut().take();
+        self.built_at.set(None);
         *self.cache.borrow_mut() = LineCache::default();
     }
 
@@ -703,6 +752,7 @@ fn collect<T>(
     if !same {
         cache.lines.clear();
         cache.old.clear();
+        cache.hsla_cache.clear();
         cache.key = Some((highlighter.clone(), palette.clone(), *colors));
     }
     cache.age();
@@ -727,12 +777,13 @@ fn collect<T>(
     for abs in start..end {
         let row = &grid[Line(abs as i32 - history as i32)][..];
         // Identify the line by its raw cells: characters, colors as the terminal stores them
-        // and the flags that change how they show. Cheap enough for every line at every
-        // repaint; the colors are only resolved and the rules only run when it's new.
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        // and the flags that change how they show. Two independent accumulators cut the serial
+        // multiply latency in half; cache promotions happen in `finish` after unlocking.
+        let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h2: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut last_content: Option<usize> = None;
         for (col, cell) in row.iter().enumerate() {
-            if cell.c == ' ' && !cell.flags.intersects(Flags::INVERSE) && !has_background(cell.bg) {
+            if cell.c == ' ' && !has_background(cell.bg) && !cell.flags.intersects(Flags::INVERSE) {
                 continue;
             }
             last_content = Some(col);
@@ -742,16 +793,19 @@ fn collect<T>(
                 Color::Named(n) => 1 << 24 | n as u64,
                 Color::Indexed(i) => 2 << 24 | i as u64,
             };
-            for word in [col as u64 | (cell.c as u64) << 16 | flags << 40, color(cell.fg) | color(cell.bg) << 26] {
-                hash = (hash ^ word).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
-            }
+            let w1 = col as u64 | (cell.c as u64) << 16 | flags << 40;
+            let w2 = color(cell.fg) | color(cell.bg) << 26;
+            h1 = (h1 ^ w1).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
+            h2 = (h2 ^ w2).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(17);
         }
         let Some(last_col) = last_content else {
             lines.push(Pending::Empty);
             continue;
         };
-        match cache.get(hash) {
-            Some(runs) => lines.push(Pending::Ready(runs)),
+        let hash = h1 ^ h2.rotate_left(31);
+        match cache.peek(hash) {
+            Some((runs, false)) => lines.push(Pending::Ready(runs)),
+            Some((runs, true)) => lines.push(Pending::Promote { hash, runs }),
             None => {
                 let from = cells.len();
                 for (col, cell) in row[..=last_col].iter().enumerate() {
@@ -808,6 +862,7 @@ fn collect<T>(
 /// The strip for `bounds`: the last one while nothing it shows has changed, or else worked
 /// out again (`collect` under the terminal lock, `finish` after it). `marks` gives the search
 /// marks' quads under the same lock.
+#[cfg(test)]
 fn layout_strip<T>(
     term: &FairMutex<Term<T>>,
     state: &MinimapState,
@@ -817,6 +872,24 @@ fn layout_strip<T>(
     sized_for: Option<usize>,
     marks: impl FnOnce(&Term<T>, &Geometry) -> Quads,
 ) -> (Rc<Strip>, Quads) {
+    let (strip, found, _) = layout_strip_paced(term, state, palette, highlighter, bounds, sized_for, None, marks);
+    (strip, found)
+}
+
+/// Like `layout_strip`, but when `now` is `Some` and only new live output arrived at the bottom
+/// within `FLOOD_REFRESH`, reuses the previous strip and returns how long to wait before a
+/// trailing catch-up repaint.
+#[allow(clippy::too_many_arguments)]
+fn layout_strip_paced<T>(
+    term: &FairMutex<Term<T>>,
+    state: &MinimapState,
+    palette: &TerminalPalette,
+    highlighter: &Arc<Highlighter>,
+    bounds: Bounds<Pixels>,
+    sized_for: Option<usize>,
+    now: Option<Instant>,
+    marks: impl FnOnce(&Term<T>, &Geometry) -> Quads,
+) -> (Rc<Strip>, Quads, Option<Duration>) {
     let term = term.lock();
     let grid = term.grid();
     let key = StripKey {
@@ -830,10 +903,18 @@ fn layout_strip<T>(
         columns: grid.columns(),
         sized_for,
     };
-    let kept = state.strip.borrow().as_ref().filter(|(shown, _)| *shown == key).map(|(_, strip)| strip.clone());
-    if let Some(strip) = kept {
+    let reused = state.strip.borrow().as_ref().and_then(|(shown, strip)| {
+        if *shown == key {
+            return Some((strip.clone(), None));
+        }
+        let now = now?;
+        let built = state.built_at.get()?;
+        let elapsed = now.saturating_duration_since(built);
+        (elapsed < FLOOD_REFRESH && shown.can_defer_flood(&key)).then(|| (strip.clone(), Some(FLOOD_REFRESH - elapsed)))
+    });
+    if let Some((strip, defer)) = reused {
         let found = marks(&term, &strip.geometry);
-        return (strip, found);
+        return (strip, found, defer);
     }
     let mut cache = state.cache.borrow_mut();
     let collected = crate::perf::time("minimap layout", || collect(&term, &mut cache, palette, highlighter, bounds, sized_for));
@@ -843,7 +924,8 @@ fn layout_strip<T>(
         crate::perf::time("minimap runs", || finish(collected, &mut cache, palette, highlighter, bounds));
     let strip = Rc::new(Strip { geometry, rects, slider });
     *state.strip.borrow_mut() = Some((key, strip.clone()));
-    (strip, found)
+    state.built_at.set(now);
+    (strip, found, None)
 }
 
 /// The rest of `layout`, with the terminal unlocked: the runs of new lines, then a rectangle
@@ -859,6 +941,7 @@ fn finish(
     let mut text_buf = std::mem::take(&mut cache.text_buf);
     let mut spans_buf = std::mem::take(&mut cache.spans_buf);
     let mut runs_buf = std::mem::take(&mut cache.runs_buf);
+    let mut hsla_cache = std::mem::take(&mut cache.hsla_cache);
     let plain_alpha = if palette.dark { 0.3 } else { 0.25 };
     let mut plain_fg = rgb_to_hsla(palette.foreground);
     plain_fg.a *= plain_alpha;
@@ -870,6 +953,10 @@ fn finish(
         let runs = match line {
             Pending::Empty => continue,
             Pending::Ready(runs) => runs,
+            Pending::Promote { hash, runs } => {
+                cache.promote(hash, runs.clone());
+                runs
+            }
             Pending::New { hash, cells: range } => {
                 // Identical lines appearing multiple times in one frame all miss in `collect`;
                 // check the cache first so regex highlighting runs only once per distinct line.
@@ -885,6 +972,7 @@ fn finish(
                         &mut text_buf,
                         &mut spans_buf,
                         &mut runs_buf,
+                        &mut hsla_cache,
                     );
                     cache.insert(hash, runs.clone());
                     runs
@@ -912,11 +1000,15 @@ fn finish(
         }
     }
     cells.clear();
+    if hsla_cache.len() > 256 {
+        hsla_cache.clear();
+    }
     cache.lines_buf = lines;
     cache.cells_buf = cells;
     cache.text_buf = text_buf;
     cache.spans_buf = spans_buf;
     cache.runs_buf = runs_buf;
+    cache.hsla_cache = hsla_cache;
     (geometry, rects, slider)
 }
 
@@ -926,7 +1018,17 @@ fn line_runs(cells: &[(usize, char, Rgb)], palette: &TerminalPalette, highlighte
     let plain_alpha = if palette.dark { 0.3 } else { 0.25 };
     let mut plain_fg = rgb_to_hsla(palette.foreground);
     plain_fg.a *= plain_alpha;
-    line_runs_into(&cells, palette, plain_alpha, plain_fg, highlighter, &mut String::new(), &mut Vec::new(), &mut Vec::new())
+    line_runs_into(
+        &cells,
+        palette,
+        plain_alpha,
+        plain_fg,
+        highlighter,
+        &mut String::new(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut FxHashMap::default(),
+    )
 }
 
 /// The colored runs of one line: Highlight Rules applied, plain text faint and colored text
@@ -942,6 +1044,7 @@ fn line_runs_into(
     text: &mut String,
     spans_buf: &mut Vec<highlight::StyledSpan>,
     runs: &mut Vec<Run>,
+    hsla_cache: &mut FxHashMap<u32, Hsla>,
 ) -> Rc<[Run]> {
     let has_spans = if highlighter.rule_count() > 0 {
         text.clear();
@@ -956,25 +1059,22 @@ fn line_runs_into(
     let spans = if has_spans { spans_buf.as_slice() } else { &[] };
     runs.clear();
     let mut run: Option<(u16, u16, Rgb, u8)> = None;
-    let mut last_hsla: Option<(Rgb, Hsla)> = None;
     let mut max_attention = 0u8;
     let flush = |run: &mut Option<(u16, u16, Rgb, u8)>,
                  runs: &mut Vec<Run>,
-                 last_hsla: &mut Option<(Rgb, Hsla)>,
+                 hsla_cache: &mut FxHashMap<u32, Hsla>,
                  max_attention: &mut u8| {
         if let Some((from, to, color, attention)) = run.take() {
             let c = if color == palette.foreground {
                 plain_fg
-            } else if let Some((prev, hsla)) = *last_hsla
-                && prev == color
-            {
-                hsla
             } else {
-                let mut hsla = rgb_to_hsla(color);
-                // A theme's ordinary foreground can be tinted without being a highlight.
-                hsla.a *= if hsla.s < 0.2 { plain_alpha } else { 0.95 };
-                *last_hsla = Some((color, hsla));
-                hsla
+                let packed = (u32::from(color.r) << 16) | (u32::from(color.g) << 8) | u32::from(color.b);
+                *hsla_cache.entry(packed).or_insert_with(|| {
+                    let mut hsla = rgb_to_hsla(color);
+                    // A theme's ordinary foreground can be tinted without being a highlight.
+                    hsla.a *= if hsla.s < 0.2 { plain_alpha } else { 0.95 };
+                    hsla
+                })
             };
             if attention > *max_attention {
                 *max_attention = attention;
@@ -999,7 +1099,7 @@ fn line_runs_into(
             None
         };
         if ch.is_whitespace() {
-            flush(&mut run, runs, &mut last_hsla, &mut max_attention);
+            flush(&mut run, runs, hsla_cache, &mut max_attention);
             continue;
         }
         let (color, attention) = match rule.and_then(|r| r.fg) {
@@ -1023,12 +1123,12 @@ fn line_runs_into(
         match &mut run {
             Some((_, to, c, a)) if *c == color && *a == attention && *to == col => *to = col + 1,
             _ => {
-                flush(&mut run, runs, &mut last_hsla, &mut max_attention);
+                flush(&mut run, runs, hsla_cache, &mut max_attention);
                 run = Some((col, col + 1, color, attention));
             }
         }
     }
-    flush(&mut run, runs, &mut last_hsla, &mut max_attention);
+    flush(&mut run, runs, hsla_cache, &mut max_attention);
     if max_attention > 0 {
         runs.sort_by_key(|r| r.attention);
     }
@@ -1069,6 +1169,7 @@ fn slider_color(app: &AppPalette, hovered: bool, dragging: bool) -> Hsla {
 }
 
 /// The lines in miniature and the slider.
+#[allow(clippy::too_many_arguments)]
 fn strip(
     term: SharedTerm,
     state: Rc<MinimapState>,
@@ -1077,31 +1178,55 @@ fn strip(
     highlighter: Arc<Highlighter>,
     marks: Option<SearchMarks>,
     sized_for: usize,
+    view: gpui::WeakEntity<TerminalView>,
 ) -> impl IntoElement {
     let paint_state = state.clone();
     canvas(
-        move |bounds, _window, _cx| {
-            let (strip, found) = layout_strip(&term, &state, &palette, &highlighter, bounds, Some(sized_for), |term, geometry| {
-                marks.map(|marks| match_quads(term, geometry, bounds, &marks, &app)).unwrap_or_default()
-            });
+        move |bounds, _window, cx| {
+            let (strip, found, defer_for) = layout_strip_paced(
+                &term,
+                &state,
+                &palette,
+                &highlighter,
+                bounds,
+                Some(sized_for),
+                Some(Instant::now()),
+                |term, geometry| marks.map(|marks| match_quads(term, geometry, bounds, &marks, &app)).unwrap_or_default(),
+            );
             state.geometry.set(strip.geometry);
+            if let Some(wait) = defer_for
+                && !state.refresh_scheduled.replace(true)
+            {
+                let refresh_state = state.clone();
+                let view = view.clone();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(wait).await;
+                    refresh_state.refresh_scheduled.set(false);
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
             (strip, found)
         },
-        move |_bounds, (strip, found), window, _cx| {
-            if let Some(slider) = strip.slider {
-                // Float inside the strip like the other scroll thumbs. Keep the original
-                // geometry for dragging, including when a long log makes the thumb tiny.
-                let thumb = slider.inset(px(2.).min(slider.size.height / 4.));
-                let radius = px(6.).min(thumb.size.height / 2.);
-                window.paint_quad(
-                    fill(thumb, slider_color(&app, paint_state.hovered.get(), paint_state.dragging()))
-                        .corner_radii(radius),
-                );
-            }
-            for &(bounds, color) in strip.rects.iter().chain(&found) {
-                window.paint_quad(fill(bounds, color));
-            }
-        },
+        move |bounds, (strip, found), window, _cx| crate::perf::time("minimap paint", || {
+            // One layer for the whole strip: up to thousands of line quads share one draw order
+            // instead of each being inserted into the scene on its own.
+            window.paint_layer(bounds, |window| {
+                if let Some(slider) = strip.slider {
+                    // Float inside the strip like the other scroll thumbs. Keep the original
+                    // geometry for dragging, including when a long log makes the thumb tiny.
+                    let thumb = slider.inset(px(2.).min(slider.size.height / 4.));
+                    let radius = px(6.).min(thumb.size.height / 2.);
+                    window.paint_quad(
+                        fill(thumb, slider_color(&app, paint_state.hovered.get(), paint_state.dragging()))
+                            .corner_radii(radius),
+                    );
+                }
+                for &(bounds, color) in strip.rects.iter().chain(&found) {
+                    window.paint_quad(fill(bounds, color));
+                }
+            });
+        }),
     )
     .size_full()
 }
@@ -1169,6 +1294,7 @@ pub fn beside(
         state.hovered.set(false);
         return column.into_any_element();
     };
+    let view = cx.entity().downgrade();
     controls(column, state.clone(), cx)
         .child(
             div()
@@ -1176,7 +1302,7 @@ pub fn beside(
                 .h(px(lines as f32 * LINE_H + PAD_Y * 2.))
                 .max_h_full()
                 .py(px(PAD_Y))
-                .child(strip(term, state, palette, app, highlighter, marks, lines)),
+                .child(strip(term, state, palette, app, highlighter, marks, lines, view)),
         )
         .into_any_element()
 }
@@ -1224,7 +1350,8 @@ pub fn over(
         .rounded_bl(app.corner(10.))
         .rounded_tr(app.corner(crate::ui::widgets::ISLAND_RADIUS - 1.))
         .opacity(opacity);
-    Some(controls(card, state.clone(), cx).child(strip(term, state, palette, app, highlighter, marks, lines)).into_any_element())
+    let view = cx.entity().downgrade();
+    Some(controls(card, state.clone(), cx).child(strip(term, state, palette, app, highlighter, marks, lines, view)).into_any_element())
 }
 
 /// A thin scroll thumb in the terminal's right padding: where you are in the Scrollback, and
@@ -1621,6 +1748,67 @@ mod tests {
         rules = bundled_rules();
         assert!(!repaint(&term, &state, &palette, &rules, bounds), "Highlight Rules back");
         assert!(repaint(&term, &state, &palette, &rules, bounds), "nothing changed");
+    }
+
+    #[test]
+    fn flood_rebuilds_are_paced_while_interactions_rebuild_immediately() {
+        let term = FairMutex::new(busy_log(2_000));
+        let state = MinimapState::default();
+        let mut palette = TerminalPalette::dark();
+        let rules = bundled_rules();
+        let mut bounds = strip();
+        let mut parser: Processor = Processor::new();
+        let t0 = Instant::now();
+
+        let (first, _, defer) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t0), |_, _| Quads::new());
+        assert_eq!(defer, None, "initial build is immediate");
+
+        // Output right away during a flood reuses the cached strip and asks for a trailing refresh.
+        parser.advance(&mut *term.lock(), b"\x1b[31mERROR\x1b[0m flood line 1\r\n");
+        state.output();
+        let t1 = t0 + Duration::from_millis(20);
+        let (paced, _, defer) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t1), |_, _| Quads::new());
+        assert!(Rc::ptr_eq(&first, &paced), "flood frame within FLOOD_REFRESH reuses strip");
+        assert_eq!(defer, Some(FLOOD_REFRESH - Duration::from_millis(20)));
+
+        // Once FLOOD_REFRESH elapses, the minimap catches up immediately.
+        let t2 = t0 + FLOOD_REFRESH;
+        let (caught_up, _, defer) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t2), |_, _| Quads::new());
+        assert!(!Rc::ptr_eq(&first, &caught_up), "rebuilds once FLOOD_REFRESH elapses");
+        assert_eq!(defer, None);
+
+        // User interactions (scroll, resize, theme change, clear history) never wait for pacing.
+        let t3 = t2 + Duration::from_millis(10);
+        term.lock().scroll_display(Scroll::Delta(50));
+        let (scrolled, _, defer) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t3), |_, _| Quads::new());
+        assert!(!Rc::ptr_eq(&caught_up, &scrolled), "scrolling bypasses flood pacing");
+        assert_eq!(defer, None);
+
+        term.lock().scroll_display(Scroll::Bottom);
+        let (bottom, _, _) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t3), |_, _| Quads::new());
+        bounds.size.height = px(500.);
+        let (resized, _, defer) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t3), |_, _| Quads::new());
+        assert!(!Rc::ptr_eq(&bottom, &resized), "resizing bypasses flood pacing");
+        assert_eq!(defer, None);
+
+        palette.foreground = Rgb { r: 90, g: 200, b: 90 };
+        let (rethemed, _, defer) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t3), |_, _| Quads::new());
+        assert!(!Rc::ptr_eq(&resized, &rethemed), "theme change bypasses flood pacing");
+        assert_eq!(defer, None);
+
+        term.lock().grid_mut().clear_history();
+        state.output();
+        let (cleared, _, defer) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t3), |_, _| Quads::new());
+        assert!(!Rc::ptr_eq(&rethemed, &cleared), "clearing scrollback bypasses flood pacing");
+        assert_eq!(defer, None);
     }
 
     /// Compare the existing per-line cache with reuse of the whole strip on idle repaints.
