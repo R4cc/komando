@@ -13,6 +13,22 @@ All notable changes to Komando are listed here. The format follows
 - Monospace text in the interface now uses Cascadia Mono, the terminal's default font, instead
   of JetBrains Mono. JetBrains Mono is no longer bundled, which makes the app smaller and its
   startup a little faster; it remains available as a terminal font when installed on the system.
+- **Lower memory use and smoother performance across terminals, search, and remote desktops.**
+  - Long Scrollbacks use far less memory once output pauses (typically cutting a full 100,000-line
+    Scrollback by more than half), and widening a window or dragging the sidebar or Files divider
+    no longer pauses to grow every Scrollback row.
+  - The minimap paces its rebuilds during fast output floods and batches its drawing into one layer,
+    keeping scrolling, resizing, and theme changes immediate while taking far less work off the UI
+    thread.
+  - Background sessions streaming output no longer drive full-rate window redraws while the active
+    session is idle; the sidebar's activity ring now steps at a low rate and pauses when the sidebar
+    is hidden or reduced motion is enabled.
+  - Live Scrollback Search scans only newly arrived lines as output streams in instead of rescanning
+    the entire Scrollback on every update.
+  - Terminal highlight rules search with per-thread reusable caches and no per-row allocations.
+  - Remote Desktop sessions (RDP and VNC) now draw in tiles, so small screen changes such as a
+    blinking cursor or typed text copy and upload only the touched tiles instead of the entire
+    screen.
 - **Faster, leaner internal caches.**
   - Terminal views now share one highlight-rule cache on the UI thread (alongside the shared
     shaped-glyph cache) and promote generational hits without reallocating keys.
