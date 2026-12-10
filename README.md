@@ -88,10 +88,28 @@ its name. Hosts and vault are kept in
 ### Logs
 
 - Built-in highlighting rules cover Linux and service logs; [add your own](docs/highlights.md).
-- The minimap beside the terminal shows the whole scrollback, small and color-coded.
-- The command rail on the left of the terminal marks every command you ran, so you can jump back
-  to one through thousands of lines of output.
 - Search all of the output with text or regular expressions.
+
+#### Minimap
+
+<img src="assets/screenshot-minimap.png" width="560" alt="A journalctl log in Komando with a burst of red ERROR lines, and the minimap on the right showing the whole scrollback with the same burst marked in red under its slider">
+
+The minimap runs down the right edge of the terminal and shows the whole scrollback at once, each
+line in its highlight color. Errors show up red and warnings orange, so after a long `journalctl`
+or `tail` you can see where things went wrong before you read a line. Click a spot or drag the
+slider to jump there. Search matches are marked on it too.
+
+#### Command rail
+
+<img src="assets/screenshot-command-rail.png" width="640" alt="The command rail on the left edge of the terminal, with a mark for each command and a card showing the hovered command, free -m, with its prompt and time">
+
+Every command you enter gets a mark on the rail at the left edge of the terminal. Hover a mark to
+see the command and when you ran it, and click it to scroll back to where it started. The arrows
+at the ends take you to the top or bottom of the scrollback.
+
+Say you pull an hour of logs with `journalctl`, then check `df -h` and `free -m`, and want to
+look at the journal again. Instead of scrolling up through hundreds of lines looking for the
+prompt, click its mark. You can turn the rail off in **Settings → Terminal**.
 
 ### Serial and Telnet
 
