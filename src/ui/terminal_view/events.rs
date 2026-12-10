@@ -36,6 +36,7 @@ impl TerminalView {
                 }
                 self.search_output(cx);
                 self.check_predictions(cx);
+                self.trim_after_output(cx);
                 cx.notify();
             }
             SessionEvent::Title(title) => {

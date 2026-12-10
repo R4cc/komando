@@ -508,7 +508,8 @@ impl Snapshot {
             let input = need_input.then(|| input_row(term, line, typing)).flatten();
             let row_selection = selection.filter(|s| line >= s.start.line && line <= s.end.line);
             let start = self.cells.len();
-            let cells = &grid[line][..];
+            // Every cell, the blank ones a Scrollback row doesn't store included.
+            let cells = &grid[line];
             self.cells.reserve(cols);
             for (col, cell) in cells.iter().enumerate() {
                 if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
@@ -667,7 +668,7 @@ pub(super) fn link_at<T>(term: &Term<T>, at: GridPoint) -> Option<TermLink> {
     let mut prev_colon = false;
     let mut has_scheme = false;
     'scan: for line in first.0..=last.0 {
-        for cell in &grid[Line(line)][..] {
+        for cell in grid[Line(line)].iter() {
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
@@ -688,7 +689,7 @@ pub(super) fn link_at<T>(term: &Term<T>, at: GridPoint) -> Option<TermLink> {
     let mut byte = None;
     for line in first.0..=last.0 {
         let line = Line(line);
-        for (col, cell) in grid[line][..].iter().enumerate() {
+        for (col, cell) in grid[line].iter().enumerate() {
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
@@ -709,7 +710,7 @@ pub(super) fn link_at<T>(term: &Term<T>, at: GridPoint) -> Option<TermLink> {
     let mut pos = 0usize;
     'spans: for line in first.0..=last.0 {
         let line = Line(line);
-        for (col, cell) in grid[line][..].iter().enumerate() {
+        for (col, cell) in grid[line].iter().enumerate() {
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }

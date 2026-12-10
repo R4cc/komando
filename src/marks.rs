@@ -339,7 +339,8 @@ pub fn prompt_end(line: &str) -> Option<usize> {
 
 /// Whether `row` contains a recognizable prompt (see `prompt_end`), without allocating a `String`.
 pub fn row_has_prompt(row: &Row<Cell>) -> bool {
-    let cells = &row[..];
+    // The cells a row doesn't store are blank.
+    let cells = row.cells();
     cells.iter().enumerate().any(|(i, cell)| {
         matches!(cell.c, '$' | '#' | '>' | '%' | '❯' | '»')
             && cells.get(i + 1).is_none_or(|next| next.c == ' ')

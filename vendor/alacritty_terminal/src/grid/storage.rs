@@ -77,7 +77,7 @@ impl<T> Default for Recycled<T> {
     }
 }
 
-impl<T: PartialEq> PartialEq for Storage<T> {
+impl<T: super::GridCell + PartialEq> PartialEq for Storage<T> {
     fn eq(&self, other: &Self) -> bool {
         // Both storage buffers need to be truncated and zeroed.
         assert_eq!(self.zero, 0);
@@ -250,7 +250,8 @@ impl<T> Storage<T> {
     /// instructions. This implementation achieves the swap in only 8 movups
     /// instructions.
     pub fn swap(&mut self, a: Line, b: Line) {
-        debug_assert_eq!(mem::size_of::<Row<T>>(), mem::size_of::<usize>() * 4);
+        // Komando patch: `Row` has a third field, its length, so it is five qwords now.
+        const { assert!(mem::size_of::<Row<T>>() == mem::size_of::<usize>() * 5) };
 
         let a = self.compute_index(a);
         let b = self.compute_index(b);
@@ -266,7 +267,7 @@ impl<T> Storage<T> {
             //
             // The optimizer unrolls this loop and vectorizes it.
             let mut tmp: MaybeUninit<usize>;
-            for i in 0..4 {
+            for i in 0..5 {
                 tmp = *a_ptr.offset(i);
                 *a_ptr.offset(i) = *b_ptr.offset(i);
                 *b_ptr.offset(i) = tmp;
@@ -482,6 +483,10 @@ mod tests {
     impl GridCell for char {
         fn is_empty(&self) -> bool {
             *self == ' ' || *self == '\t'
+        }
+
+        fn blank() -> &'static Self {
+            &'\0'
         }
 
         fn reset(&mut self, template: &Self) {

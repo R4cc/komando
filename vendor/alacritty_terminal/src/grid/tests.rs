@@ -3,10 +3,15 @@
 use super::*;
 
 use crate::term::cell::Cell;
+use crate::vte::ansi::{Color, NamedColor};
 
 impl GridCell for usize {
     fn is_empty(&self) -> bool {
         *self == 0
+    }
+
+    fn blank() -> &'static Self {
+        &0
     }
 
     fn reset(&mut self, template: &Self) {
@@ -387,4 +392,82 @@ fn wrap_cell(c: char) -> Cell {
     let mut cell = cell(c);
     cell.flags.insert(Flags::WRAPLINE);
     cell
+}
+
+/// Komando patch: a trimmed row stores its cells up to its blank end and reads as before.
+#[test]
+fn trimmed_row_reads_as_before() {
+    let mut row = Row::<Cell>::new(40);
+    for (column, c) in "hello".chars().enumerate() {
+        row[Column(column)].c = c;
+    }
+    let full = row.clone();
+    assert!(row.trim());
+    assert!(row.is_trimmed());
+    assert_eq!(row.cells().len(), 5);
+    assert_eq!(row.capacity(), 5);
+    assert_eq!(row.len(), 40);
+    assert_eq!(row, full);
+    assert_eq!(row[Column(4)].c, 'o');
+    assert_eq!(row[Column(39)], Cell::default());
+    assert!(row.iter().eq(full.iter()));
+    assert!(row.iter().rev().eq(full.iter().rev()));
+    assert_eq!(row.iter().len(), 40);
+    assert_eq!(row.last(), Some(&Cell::default()));
+
+    // Writing stores every cell again.
+    let mut written = row.clone();
+    written[Column(30)].c = 'x';
+    assert!(!written.is_trimmed());
+    assert_eq!(written.cells().len(), 40);
+    assert_eq!(written[Column(4)].c, 'o');
+    assert_eq!(written[Column(30)].c, 'x');
+
+    // So does a reset, to any background.
+    let mut reset = row.clone();
+    let mut template = Cell::default();
+    template.bg = Color::Named(NamedColor::Red);
+    reset.reset(&template);
+    assert_eq!(reset.cells().len(), 40);
+    assert!(reset.iter().all(|cell| cell.bg == template.bg && cell.c == ' '));
+
+    // Growing doesn't store the new cells; shrinking past the stored ones keeps them.
+    let mut grown = row.clone();
+    grown.grow(80);
+    assert_eq!((grown.len(), grown.cells().len()), (80, 5));
+    assert_eq!(grown.shrink(3).map(|cells| cells.len()), Some(2));
+    assert_eq!((grown.len(), grown.cells().len()), (3, 3));
+    // A colored blank tail grown and then reset to the default background clears entirely.
+    let mut tail = Row::<Cell>::new(10);
+    tail.reset(&template);
+    tail[Column(0)].c = 'x';
+    tail.grow(20);
+    tail.reset(&Cell::default());
+    assert!(tail.iter().all(|cell| *cell == Cell::default()));
+    let mut narrowed = row.clone();
+    assert_eq!(narrowed.shrink(20), None);
+    assert_eq!((narrowed.len(), narrowed.cells().len()), (20, 5));
+
+    // Splitting off more cells than it stores hands out blank ones too.
+    let mut split = row.clone();
+    let front = split.front_split_off(10);
+    assert_eq!(front.len(), 10);
+    assert_eq!(front[..5].iter().map(|cell| cell.c).collect::<String>(), "hello");
+    assert!(front[5..].iter().all(|cell| *cell == Cell::default()));
+    assert_eq!((split.len(), split.cells().len()), (30, 0));
+    split.append_front(front);
+    assert_eq!(split, full);
+
+    // Too few blank cells, a wrapping row and a colored end aren't worth or able to trim.
+    let mut short = Row::<Cell>::new(20);
+    for column in 0..10 {
+        short[Column(column)].c = 'a';
+    }
+    assert!(!short.trim());
+    let mut wraps = full.clone();
+    wraps[Column(39)].flags.insert(Flags::WRAPLINE);
+    assert!(!wraps.trim());
+    let mut colored = full.clone();
+    colored.reset(&template);
+    assert!(!colored.trim());
 }

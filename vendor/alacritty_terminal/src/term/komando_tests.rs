@@ -392,3 +392,74 @@ fn fast_utf8_ranges_match_unicode_width() {
         assert_eq!(ch.width(), Some(2), "U+{cp:04X} ({ch:?}) width mismatch");
     }
 }
+
+/// Komando patch: a terminal that trims its history rows (see `Row::trim`) reads exactly like
+/// one that doesn't, through random output that fills and recycles the history, and resizes
+/// that rewrap it, narrower and wider.
+#[test]
+fn trimmed_history_reads_like_a_full_one() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    for case in 0..9 {
+        let mut columns = [13, 40, 80][case % 3];
+        let mut lines = [1, 3, 8][case / 3 % 3];
+        let size = TermSize::new(columns, lines);
+        let config = || Config { scrolling_history: 4_096, ..Config::default() };
+        let mut trimmed = Term::new(config(), &size, VoidListener);
+        let mut full = Term::new(config(), &size, VoidListener);
+        let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
+        let mut was_trimmed = 0;
+        for round in 0..4 {
+            let mut bytes = Vec::new();
+            // Mostly lines of text, some colored, some wrapping, with random escapes between.
+            for i in 0..5_000 {
+                // Back to the primary screen and a full scroll region now and then: only that
+                // scrolls into the history.
+                if i % 100 == 0 {
+                    bytes.extend_from_slice(b"\x1b[?1049l\x1b[r\x1b[0m");
+                }
+                match rng.below(8) {
+                    0 => token(&mut rng, columns, lines, &mut bytes),
+                    1 => bytes.extend_from_slice(b"\x1b[44mblue\x1b[K\x1b[0m\r\n"),
+                    2 => bytes.extend_from_slice(format!("{}\r\n", "w".repeat(rng.below(3 * columns))).as_bytes()),
+                    _ => bytes.extend_from_slice(format!("line {i} {}\r\n", "x".repeat(rng.below(columns))).as_bytes()),
+                }
+            }
+            // `ESC c` clears the history: leave it out, so it fills.
+            let bytes: Vec<u8> = String::from_utf8_lossy(&bytes).replace("\x1bc", "").into_bytes();
+            // Trimmed between pieces of output, some of the rows only, as output pauses would.
+            for chunk in bytes.chunks(1 + rng.below(4_000)) {
+                parsers[0].advance(&mut trimmed, chunk);
+                parsers[1].advance(&mut full, chunk);
+                trimmed.grid.trim_history(rng.below(3_000));
+            }
+            let context = format!("case {case} ({columns}x{lines}), round {round}");
+            assert_reads_the_same(&trimmed, &full, &context);
+            let grid = &trimmed.grid;
+            was_trimmed += (1..=grid.history_size() as i32).filter(|&l| grid[Line(-l)].is_trimmed()).count();
+
+            columns = [columns + 1, columns / 2 + 2, columns * 2, columns - 1][round];
+            lines = [lines, lines + 2, lines.max(2) - 1, lines][round];
+            trimmed.resize(TermSize::new(columns, lines));
+            full.resize(TermSize::new(columns, lines));
+            assert_reads_the_same(&trimmed, &full, &format!("{context}, resized to {columns}x{lines}"));
+        }
+        // 13 columns leave too few blank cells to trim (`TRIM_MIN_CELLS`).
+        assert!(case % 3 == 0 || was_trimmed > 0, "case {case}: no row was trimmed");
+    }
+}
+
+fn assert_reads_the_same(a: &Term<VoidListener>, b: &Term<VoidListener>, context: &str) {
+    let (a, b) = (&a.grid, &b.grid);
+    assert_eq!(a.cursor, b.cursor, "cursor: {context}");
+    assert_eq!(a.total_lines(), b.total_lines(), "lines: {context}");
+    for line in a.topmost_line().0..=a.bottommost_line().0 {
+        let (row_a, row_b) = (&a[Line(line)], &b[Line(line)]);
+        assert_eq!(row_a.len(), row_b.len(), "line {line} length: {context}");
+        assert!(row_a.iter().eq(row_b.iter()), "line {line}: {context}");
+        assert!(
+            (0..a.columns()).all(|column| row_a[Column(column)] == row_b[Column(column)]),
+            "line {line} by column: {context}"
+        );
+        assert_eq!(row_a, row_b, "line {line}: {context}");
+    }
+}

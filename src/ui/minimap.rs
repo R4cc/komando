@@ -588,7 +588,7 @@ fn content_lines<T>(term: &Term<T>) -> usize {
     let grid = term.grid();
     let mut used = grid.cursor.point.line.0.max(0) as usize + 1;
     for row in (used..grid.screen_lines()).rev() {
-        if grid[Line(row as i32)][..].iter().any(|cell| cell.c != ' ') {
+        if grid[Line(row as i32)].cells().iter().any(|cell| cell.c != ' ') {
             used = row + 1;
             break;
         }
@@ -775,7 +775,8 @@ fn collect<T>(
         palette.resolve(Color::Named(NamedColor::Background), colors),
     );
     for abs in start..end {
-        let row = &grid[Line(abs as i32 - history as i32)][..];
+        // The cells a row doesn't store are blank, and so drawn as nothing.
+        let row = grid[Line(abs as i32 - history as i32)].cells();
         // Identify the line by its raw cells: characters, colors as the terminal stores them
         // and the flags that change how they show. Two independent accumulators cut the serial
         // multiply latency in half; cache promotions happen in `finish` after unlocking.

@@ -514,7 +514,8 @@ pub struct Fresh {
 /// without the spacer after a wide character or before one that didn't fit at the line's end.
 fn text_cells(row: &Row<Cell>) -> impl Iterator<Item = (usize, &Cell)> {
     let len = row.line_length().0;
-    row[..][..len]
+    // The text ends before the cells a row doesn't store, which are blank.
+    row.cells()[..len]
         .iter()
         .enumerate()
         .filter(|(_, cell)| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
@@ -531,7 +532,7 @@ fn push_row(row: &Row<Cell>, out: &mut String) -> bool {
     if len == 0 {
         return false;
     }
-    let cells = &row[..][..len];
+    let cells = &row.cells()[..len];
     out.reserve(len);
     for cell in cells {
         if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -549,7 +550,9 @@ fn push_row(row: &Row<Cell>, out: &mut String) -> bool {
 
 /// Whether a row of the grid holds `text`, stopping at the first difference.
 pub fn row_equals(row: &Row<Cell>, text: &str) -> bool {
-    let cells = &row[..];
+    // A row's text ends before the cells it doesn't store (see `text_cells`), so a text that
+    // goes on past them doesn't match.
+    let cells = row.cells();
     if text.is_empty() {
         let len = row.line_length().0;
         return cells[..len]

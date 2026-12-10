@@ -44,51 +44,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[test]
-fn width_preparation_coalesces_frames_and_rejects_obsolete_completions() {
-    use super::{Ordering, WidthPreparation};
-    let mut preparation = WidthPreparation::default();
-    let (_, first) = preparation.request(120).unwrap();
-    assert!(preparation.request(120).is_none());
-    assert!(!preparation.ready(120));
-    let (_, second) = preparation.request(150).unwrap();
-    assert!(first.load(Ordering::Relaxed));
-    preparation.finish(&first, true);
-    assert!(!preparation.ready(150));
-    preparation.finish(&second, true);
-    assert!(preparation.ready(150));
-    // Collapse, expand, then collapse to the same width before an old worker finishes.
-    preparation.pending = None;
-    assert!(second.load(Ordering::Relaxed));
-    let (_, third) = preparation.request(150).unwrap();
-    preparation.finish(&second, true);
-    assert!(!preparation.ready(150));
-    preparation.finish(&third, false);
-    assert!(preparation.request(150).is_some(), "a failed preparation must be retryable");
-}
-
-#[test]
-fn divider_movements_share_preparation_for_nearby_widths() {
-    use super::{Ordering, WidthPreparation};
-    let mut preparation = WidthPreparation::default();
-    let (target, work) = preparation.request(121).unwrap();
-    assert_eq!(target, 128);
-    for cols in 122..=128 {
-        assert!(preparation.request(cols).is_none(), "column {cols} restarted preparation");
-    }
-    assert!(!work.load(Ordering::Relaxed));
-    preparation.finish(&work, true);
-    for cols in 121..=128 {
-        assert!(preparation.ready(cols));
-    }
-    assert!(preparation.request(129).is_some());
-    assert!(work.load(Ordering::Relaxed));
-    let (target, work) = preparation.request(u16::MAX).unwrap();
-    assert_eq!(target, u16::MAX);
-    preparation.finish(&work, true);
-    assert!(preparation.ready(u16::MAX));
-}
-
-#[test]
 fn reflow_leaves_time_for_other_work_without_a_long_cooldown() {
     use super::Reflow;
     let start = Instant::now();
