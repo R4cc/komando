@@ -14,8 +14,33 @@ try {
     # The installer waited in a folder other programs can write to: check it is still the
     # file Komando downloaded and verified before Windows Installer (perhaps elevated) runs it.
     # It stays open, shared for reading only, until Windows Installer is done: nothing can
-    # change, replace or rename it between this check and the install.
+    # change, replace or rename it between this check and the install. Resolve the canonical
+    # path directly from the open handle so an NTFS directory junction on the original path
+    # cannot be re-targeted during UAC elevation.
     $msiLock = [IO.File]::Open($env:KOMANDO_UPDATE_MSI, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    Add-Type -Namespace KomandoUpdate -Name Native -MemberDefinition @'
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint GetFinalPathNameByHandleW(
+            Microsoft.Win32.SafeHandles.SafeFileHandle hFile,
+            System.Text.StringBuilder lpszFilePath,
+            uint cchFilePath,
+            uint dwFlags);
+'@
+    $pathBuf = New-Object System.Text.StringBuilder 32768
+    $pathLen = [KomandoUpdate.Native]::GetFinalPathNameByHandleW($msiLock.SafeFileHandle, $pathBuf, $pathBuf.Capacity, 0)
+    if ($pathLen -eq 0 -or $pathLen -ge $pathBuf.Capacity) {
+        throw 'Could not verify the installer path. Please try the update again.'
+    }
+    $resolvedMsi = $pathBuf.ToString()
+    if ($resolvedMsi.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Refusing to run an installer from a network location.'
+    }
+    if ($resolvedMsi.StartsWith('\\?\')) {
+        $resolvedMsi = $resolvedMsi.Substring(4)
+    }
+    if ($resolvedMsi -notmatch '^[A-Za-z]:\\') {
+        throw 'Could not verify the installer path. Please try the update again.'
+    }
     $sha256 = [Security.Cryptography.SHA256]::Create()
     try {
         $digest = [BitConverter]::ToString($sha256.ComputeHash($msiLock)).Replace('-', '')
@@ -25,7 +50,7 @@ try {
     if ($digest -ne $env:KOMANDO_UPDATE_SHA256) {
         throw 'The downloaded installer was changed before it could run. Please try the update again.'
     }
-    $arguments = @('/i', ('"{0}"' -f $env:KOMANDO_UPDATE_MSI), '/passive', '/norestart', 'KOMANDO_UPDATING=1')
+    $arguments = @('/i', ('"{0}"' -f $resolvedMsi), '/passive', '/norestart', 'KOMANDO_UPDATING=1')
     $options = @{
         FilePath = (Join-Path $env:SystemRoot 'System32\msiexec.exe')
         Wait = $true

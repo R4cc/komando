@@ -41,6 +41,35 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Control characters, Unicode bidirectional formatting characters (which can visually disguise
+/// commands or filenames), and Unicode line/paragraph separators.
+pub fn is_bidi_or_control(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// Read at most `max_bytes` from `path`, refusing larger files before allocating them.
+pub fn read_bounded(path: &std::path::Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "not a regular file");
+    anyhow::ensure!(meta.len() <= max_bytes, "file is larger than {} MiB", max_bytes / (1024 * 1024));
+    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= max_bytes, "file is larger than {} MiB", max_bytes / (1024 * 1024));
+    Ok(bytes)
+}
+
+/// Read at most `max_bytes` of UTF-8 text from `path`.
+pub fn read_string_bounded(path: &std::path::Path, max_bytes: u64) -> anyhow::Result<String> {
+    let bytes = read_bounded(path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("file is not valid UTF-8"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::wildcard;

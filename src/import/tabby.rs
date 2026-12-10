@@ -9,6 +9,7 @@
 //! (lists are replaced, not joined). With "Encrypt config file" on, Tabby stores the whole
 //! configuration encrypted under `vault`; it can't be read without Tabby's vault passphrase.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -76,9 +77,10 @@ pub fn config_in(path: &Path) -> Result<PathBuf> {
     bail!("There is no {CONFIG_FILE} in {}.", path.display())
 }
 
-/// Read Tabby's configuration. `is_icon` tells whether a Lucide icon of that name exists.
+/// Read Tabby's configuration (capped at 16 MiB). `is_icon` tells whether a Lucide icon of that name exists.
 pub fn read(path: &Path, is_icon: &dyn Fn(&str) -> bool) -> Result<Found> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("Couldn't read {}", path.display()))?;
+    let text = crate::text::read_string_bounded(path, 16 * 1024 * 1024)
+        .with_context(|| format!("Couldn't read {}", path.display()))?;
     parse(&text, is_icon)
 }
 
@@ -281,8 +283,8 @@ fn login_script(user: &Value, builtin: &Value) -> Result<Option<Vec<StartupComma
         if command.answers_password() {
             return Err(not("types a password"));
         }
-        // Typed as is: a line break or escape inside one would run more than the review shows.
-        if command.command.chars().chain(command.wait_for.iter().flat_map(|w| w.chars())).any(char::is_control) {
+        // Typed as is: a line break, escape or BiDi control inside one could disguise what runs.
+        if command.command.chars().chain(command.wait_for.iter().flat_map(|w| w.chars())).any(crate::text::is_bidi_or_control) {
             return Err(not("has a step with control characters"));
         }
         commands.push(command);
@@ -291,40 +293,59 @@ fn login_script(user: &Value, builtin: &Value) -> Result<Option<Vec<StartupComma
 }
 
 /// Groups in tree order (parents first, children right after, otherwise as listed), each with
-/// its name and the names of the groups it sits in: "Atlas / Production".
-fn group_order(groups: &[&Map<String, Value>]) -> Vec<(String, String)> {
-    let id_of = |g: &Map<String, Value>| text_of(g.get("id")).unwrap_or("").to_string();
-    let parent_of = |g: &Map<String, Value>| {
-        text_of(g.get("parentGroupId")).filter(|p| groups.iter().any(|o| text_of(o.get("id")) == Some(*p))).map(str::to_string)
+/// its name and the names of the groups it sits in: "Atlas / Production". Iterative so deep
+/// parent chains cannot overflow the call stack.
+fn group_order<'a>(groups: &[&'a Map<String, Value>]) -> Vec<(String, String)> {
+    let mut by_id: HashMap<&'a str, &'a Map<String, Value>> = HashMap::with_capacity(groups.len());
+    for &group in groups {
+        if let Some(id) = text_of(group.get("id")).filter(|id| !id.is_empty()) {
+            by_id.entry(id).or_insert(group);
+        }
+    }
+    let parent_of = |g: &'a Map<String, Value>| -> Option<&'a str> {
+        text_of(g.get("parentGroupId")).filter(|p| by_id.contains_key(*p))
     };
-    let mut ordered: Vec<(String, String)> = vec![];
-    fn visit(
-        id: &str,
-        path: &str,
-        groups: &[&Map<String, Value>],
-        parent_of: &dyn Fn(&Map<String, Value>) -> Option<String>,
-        ordered: &mut Vec<(String, String)>,
-    ) {
-        // A group listed twice, or a loop of parents, is visited once.
-        if ordered.iter().any(|(seen, _)| seen == id) || ordered.len() > groups.len() {
+    let mut children: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    for &group in groups {
+        if let (Some(id), Some(parent)) = (text_of(group.get("id")).filter(|id| !id.is_empty()), parent_of(group)) {
+            children.entry(parent).or_default().push(id);
+        }
+    }
+    let mut ordered: Vec<(String, String)> = Vec::with_capacity(by_id.len());
+    let mut seen: HashSet<&'a str> = HashSet::with_capacity(by_id.len());
+    let mut visit = |start_id: &'a str| {
+        if start_id.is_empty() || seen.contains(start_id) {
             return;
         }
-        let Some(group) = groups.iter().find(|g| text_of(g.get("id")) == Some(id)) else { return };
-        let name = text_of(group.get("name")).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(id);
-        let path = if path.is_empty() { name.to_string() } else { format!("{path} / {name}") };
-        ordered.push((id.to_string(), path.clone()));
-        for child in groups.iter().filter(|g| parent_of(g).as_deref() == Some(id)) {
-            visit(text_of(child.get("id")).unwrap_or(""), &path, groups, parent_of, ordered);
+        let mut stack: Vec<(&'a str, String)> = vec![(start_id, String::new())];
+        while let Some((id, parent_path)) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(&group) = by_id.get(id) else { continue };
+            let name = text_of(group.get("name")).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(id);
+            let path = if parent_path.is_empty() { name.to_string() } else { format!("{parent_path} / {name}") };
+            ordered.push((id.to_string(), path.clone()));
+            if let Some(kids) = children.get(id) {
+                for &child_id in kids.iter().rev() {
+                    if !seen.contains(child_id) {
+                        stack.push((child_id, path.clone()));
+                    }
+                }
+            }
+        }
+    };
+    for &group in groups.iter().filter(|&&g| parent_of(g).is_none()) {
+        if let Some(id) = text_of(group.get("id")) {
+            visit(id);
         }
     }
-    for group in groups.iter().filter(|g| parent_of(g).is_none()) {
-        visit(&id_of(group), "", groups, &parent_of, &mut ordered);
-    }
     // Groups only reachable through a loop of parents.
-    for group in groups {
-        visit(&id_of(group), "", groups, &parent_of, &mut ordered);
+    for &group in groups {
+        if let Some(id) = text_of(group.get("id")) {
+            visit(id);
+        }
     }
-    ordered.retain(|(id, _)| !id.is_empty());
     ordered
 }
 

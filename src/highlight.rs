@@ -373,11 +373,20 @@ impl Highlighter {
     /// `ascii_boundaries`: compile word boundaries as ASCII ones (see `ascii_word_boundaries`);
     /// off only in tests, to compare with the rules as written.
     fn compile<'a>(keywords: impl IntoIterator<Item = (Option<RuleSource>, &'a Keyword)>, ascii_boundaries: bool) -> Self {
+        /// Per-rule compiled NFA/DFA memory caps so an untrusted highlight file cannot OOM Komando.
+        const MAX_COMPILED_RULES: usize = 500;
+        const PER_RULE_SIZE_LIMIT: usize = 512 * 1024;
+        const PER_RULE_DFA_LIMIT: usize = 512 * 1024;
+
         let mut rules = Vec::new();
         let mut patterns = Vec::new();
         let mut skipped = Vec::new();
         for (source, kw) in keywords {
             if !kw.enabled || kw.text.is_empty() {
+                continue;
+            }
+            if rules.len() >= MAX_COMPILED_RULES {
+                skipped.push((kw.text.clone(), format!("More than {MAX_COMPILED_RULES} active rules")));
                 continue;
             }
             if kw.extra.get("isJS").and_then(Value::as_bool) == Some(true) {
@@ -393,7 +402,12 @@ impl Highlighter {
                 (true, false) => kw.text.clone(),
                 (false, _) => regex::escape(&kw.text),
             };
-            let regex = match RegexBuilder::new(&pattern).case_insensitive(!kw.case_sensitive()).build() {
+            let regex = match RegexBuilder::new(&pattern)
+                .case_insensitive(!kw.case_sensitive())
+                .size_limit(PER_RULE_SIZE_LIMIT)
+                .dfa_size_limit(PER_RULE_DFA_LIMIT)
+                .build()
+            {
                 Ok(regex) => regex,
                 Err(err) => {
                     skipped.push((kw.text.clone(), first_line(&err.to_string())));
@@ -418,12 +432,13 @@ impl Highlighter {
             rules.push(Rule { regex, group, style, display, source });
         }
         // Each pattern compiled on its own above; the combined set can still fail (size limit).
-        // Without it nothing is highlighted, so say why instead of failing silently.
+        // Without it nothing is highlighted, so drop the individual regexes and say why.
         let set = match (!patterns.is_empty()).then(|| RegexSetBuilder::new(&patterns).build()) {
             Some(Ok(set)) => Some(set),
             Some(Err(err)) => {
                 log::error!("highlight rules: {err}");
                 skipped.push(("All rules".into(), format!("Highlighting is off: {}", first_line(&err.to_string()))));
+                rules.clear();
                 None
             }
             None => None,

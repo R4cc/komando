@@ -19,6 +19,7 @@ use ironrdp_cliprdr::pdu::{
     FormatDataResponse, LockDataId, OwnedFormatDataResponse,
 };
 use ironrdp_svc::SvcMessage;
+use zeroize::Zeroizing;
 
 /// What the channel told Komando while the server's messages were processed.
 #[derive(Debug, PartialEq)]
@@ -39,6 +40,8 @@ type Notes = Arc<Mutex<Vec<Note>>>;
 // Keep our queue below IronRDP's limit, where it reports a synchronous failure instead
 // of sending a request. A server that stops answering cannot grow the queue indefinitely.
 const MAX_PENDING_TEXT_REQUESTS: usize = 32;
+/// Maximum incoming clipboard payload accepted from a remote RDP server (4 MiB).
+const MAX_CLIPBOARD_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Default)]
 struct Backend {
@@ -86,7 +89,8 @@ impl CliprdrBackend for Backend {
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
-        self.note(Note::Arrived((!response.is_error()).then(|| response.data().to_vec())));
+        let data = response.data();
+        self.note(Note::Arrived((!response.is_error() && data.len() <= MAX_CLIPBOARD_BYTES).then(|| data.to_vec())));
     }
 
     // Never asked for: Komando offers no files.
@@ -101,8 +105,8 @@ pub(super) struct Clipboard {
     notes: Notes,
     /// Whether text goes either way (the desktop's Share clipboard option).
     sharing: bool,
-    /// This PC's text on offer to the desktop, with CRLF line breaks.
-    local: Option<String>,
+    /// This PC's text on offer to the desktop, with CRLF line breaks (zeroized on withdraw/drop).
+    local: Option<Zeroizing<String>>,
     /// Replies arrive in request order. Disabling sharing invalidates pending replies.
     asked: VecDeque<Option<ClipboardFormatId>>,
     /// The offer changed while the initial format list was awaiting acknowledgement.
@@ -119,13 +123,13 @@ impl Clipboard {
         })
     }
 
-    /// This PC's clipboard holds `text`: offer it. Before the channel is ready it waits for
-    /// the server's first request (`Note::Announce`).
+    /// This PC's clipboard holds `text`: offer it. An empty string withdraws any current offer.
+    /// Before the channel is ready it waits for the server's first request (`Note::Announce`).
     pub(super) fn offer(&mut self, channel: &mut CliprdrClient, text: String) -> Vec<SvcMessage> {
         if !self.sharing {
             return vec![];
         }
-        self.local = Some(super::super::with_crlf(&text));
+        self.local = if text.is_empty() { None } else { Some(Zeroizing::new(super::super::with_crlf(&text))) };
         self.update_offer(channel)
     }
 
@@ -171,7 +175,7 @@ impl Clipboard {
                 Note::Wanted(format) => {
                     let response = match (&self.local, format) {
                         (Some(text), ClipboardFormatId::CF_UNICODETEXT) if self.sharing => {
-                            OwnedFormatDataResponse::new_unicode_string(text)
+                            OwnedFormatDataResponse::new_unicode_string(text.as_str())
                         }
                         // Not what was offered, or no longer shared.
                         _ => OwnedFormatDataResponse::new_error(),

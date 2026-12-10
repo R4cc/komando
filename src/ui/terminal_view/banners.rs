@@ -422,18 +422,25 @@ impl TerminalView {
                     p,
                 ),
             ),
-            ActivePrompt::ConfirmPaste { lines, .. } => card(
-                &format!("Paste {lines} lines?"),
-                text("Each line may run as a separate command on this machine.".into()),
-                vec![
-                    button("pp-cancel", "Cancel", ButtonKind::Ghost, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
-                        .into_any_element(),
-                    button("pp-ok", "Paste", ButtonKind::Primary, p)
-                        .on_click(cx.listener(|this, _, window, cx| this.confirm_paste(window, cx)))
-                        .into_any_element(),
-                ],
-            ),
+            ActivePrompt::ConfirmPaste { lines, .. } => {
+                let (title, body) = if *lines > 1 {
+                    (format!("Paste {lines} lines?"), "Each line may run as a separate command on this machine.")
+                } else {
+                    ("Paste text ending with a line break?".into(), "The trailing line break may run this command immediately on this machine.")
+                };
+                card(
+                    &title,
+                    text(body.into()),
+                    vec![
+                        button("pp-cancel", "Cancel", ButtonKind::Ghost, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
+                            .into_any_element(),
+                        button("pp-ok", "Paste", ButtonKind::Primary, p)
+                            .on_click(cx.listener(|this, _, window, cx| this.confirm_paste(window, cx)))
+                            .into_any_element(),
+                    ],
+                )
+            }
         };
         Some(element)
     }

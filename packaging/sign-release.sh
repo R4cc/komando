@@ -31,6 +31,12 @@ for file in "${files[@]}"; do
     gh release download "$tag" --repo "$repo" --pattern "$file" --dir "$work"
 done
 
+# Show SHA-256 digests and ask for confirmation before signing with the offline key.
+echo "Downloaded artifacts for $tag:"
+(cd "$work" && (command -v sha256sum >/dev/null && sha256sum "${files[@]}" || shasum -a 256 "${files[@]}"))
+read -r -p "Verify these SHA-256 digests against the release build log, then type 'sign' to continue: " answer
+[ "$answer" = "sign" ] || { echo "Aborted." >&2; exit 1; }
+
 # One password prompt for all four. The trusted comment names each file, which the updater
 # checks, so a signature can't be reused for another file or version.
 (cd "$work" && minisign -S -s "$key" -m "${files[@]}")

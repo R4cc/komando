@@ -152,6 +152,9 @@ pub struct DesktopView {
     /// A Vault password or key on this PC's clipboard, kept from the desktop until its toolbar
     /// button shares it: "password" or "key".
     withheld: Option<&'static str>,
+    /// Hash of a Vault secret explicitly shared with this desktop, so we withdraw it when
+    /// Settings → Vault clears the local clipboard after 30 seconds.
+    shared_secret: Option<[u8; 32]>,
     _window_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -235,11 +238,21 @@ impl DesktopView {
             toolbar_out: false,
             clipboard_seen: None,
             withheld: None,
+            shared_secret: None,
             _window_subscriptions: vec![],
             _subscriptions: vec![],
         };
-        // The copied secret was cleared or replaced: the button that shares it may go.
+        // The copied secret was cleared or replaced: the button that shares it may go, and any
+        // desktop that had it explicitly shared withdraws its clipboard offer too.
         let secret = cx.observe_global::<CopiedSecret>(|this, cx| {
+            if let Some(hash) = this.shared_secret {
+                let still_active = cx.try_global::<CopiedSecret>().and_then(|s| s.0).is_some_and(|(h, _)| h == hash);
+                if !still_active {
+                    this.shared_secret = None;
+                    this.clipboard_seen = None;
+                    this.send(DesktopInput::Clipboard(String::new()));
+                }
+            }
             if this.withheld.is_some() {
                 let text = cx.read_from_clipboard().and_then(|item| item.text());
                 this.withheld = text.and_then(|text| CopiedSecret::kind_of(&text, cx));
@@ -616,9 +629,15 @@ impl DesktopView {
         if self.options.shares_clipboard() && self.accepts_input() {
             let text = cx.read_from_clipboard().and_then(|item| item.text()).filter(|text| !text.is_empty());
             if let Some(text) = text.filter(|text| self.clipboard_seen.as_ref() != Some(text)) {
-                match CopiedSecret::kind_of(&text, cx).filter(|_| !secret) {
-                    Some(kind) => self.withheld = Some(kind),
+                match CopiedSecret::kind_of(&text, cx) {
+                    Some(kind) if !secret => self.withheld = Some(kind),
+                    Some(_) => {
+                        self.shared_secret = Some(CopiedSecret::hash(&text));
+                        self.send(DesktopInput::Clipboard(text.clone()));
+                        self.clipboard_seen = Some(text);
+                    }
                     None => {
+                        self.shared_secret = None;
                         self.send(DesktopInput::Clipboard(text.clone()));
                         self.clipboard_seen = Some(text);
                     }

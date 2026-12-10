@@ -489,9 +489,11 @@ const COMPRESS_FROM: Duration = Duration::from_millis(30);
 /// third or less, so it arrives sooner and costs less on a metered link.
 pub(crate) fn compression_for(mode: crate::model::SshCompression, setup: Duration) -> &'static [russh::compression::Name] {
     use crate::model::SshCompression;
-    use russh::compression::{NONE, ZLIB, ZLIB_LEGACY};
-    const PLAIN: &[russh::compression::Name] = &[NONE, ZLIB_LEGACY, ZLIB];
-    const COMPRESSED: &[russh::compression::Name] = &[ZLIB_LEGACY, ZLIB, NONE];
+    use russh::compression::{NONE, ZLIB_LEGACY};
+    // Never offer pre-auth `zlib` (`ZLIB`): `ZLIB_LEGACY` (`zlib@openssh.com`) starts only after
+    // authentication, and `Off` offers only `none`.
+    const PLAIN: &[russh::compression::Name] = &[NONE];
+    const COMPRESSED: &[russh::compression::Name] = &[ZLIB_LEGACY, NONE];
     match mode {
         SshCompression::Off => PLAIN,
         SshCompression::On => COMPRESSED,
@@ -2668,10 +2670,10 @@ mod tests {
     fn compression_is_asked_for_on_slow_links_or_when_switched_on() {
         use super::{client_config, compression_for};
         use crate::model::SshCompression;
-        use russh::compression::{NONE, ZLIB, ZLIB_LEGACY};
+        use russh::compression::{NONE, ZLIB_LEGACY};
         let ms = Duration::from_millis;
-        let plain = [NONE, ZLIB_LEGACY, ZLIB];
-        let compressed = [ZLIB_LEGACY, ZLIB, NONE];
+        let plain: &[russh::compression::Name] = &[NONE];
+        let compressed: &[russh::compression::Name] = &[ZLIB_LEGACY, NONE];
         for (mode, setup, wanted) in [
             (SshCompression::Off, ms(1), plain),
             (SshCompression::Off, ms(400), plain),
@@ -2685,7 +2687,7 @@ mod tests {
             assert_eq!(compression_for(mode, setup), wanted, "{mode:?} after {setup:?}");
             // What the hop's connection offers the server, in that order.
             let config = client_config(WINDOW, false, false, compression_for(mode, setup));
-            assert_eq!(&config.preferred.compression[..], &wanted[..], "{mode:?} after {setup:?}");
+            assert_eq!(&config.preferred.compression[..], wanted, "{mode:?} after {setup:?}");
         }
     }
 

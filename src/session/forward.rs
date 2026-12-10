@@ -364,16 +364,29 @@ async fn socks_handshake(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> 
         return Err(Some(SocksRefusal::NoMethod));
     }
     stream.write_all(&[5, 0]).await.map_err(gone)?;
-    let [_, command, _, kind] = read_array::<4>(stream).await.map_err(gone)?;
+    let [req_version, command, reserved, kind] = read_array::<4>(stream).await.map_err(gone)?;
+    if req_version != 5 {
+        return Err(Some(SocksRefusal::NotSocks5 { version: req_version }));
+    }
+    if reserved != 0 {
+        return Err(None);
+    }
     let host = match kind {
         1 => Ipv4Addr::from(read_array::<4>(stream).await.map_err(gone)?).to_string(),
         4 => Ipv6Addr::from(read_array::<16>(stream).await.map_err(gone)?).to_string(),
         3 => {
             let [len] = read_array::<1>(stream).await.map_err(gone)?;
+            if len == 0 {
+                return Err(None);
+            }
             let mut name = [0u8; 256];
             let name = &mut name[..len as usize];
             stream.read_exact(name).await.map_err(gone)?;
-            String::from_utf8_lossy(name).into_owned()
+            let host = std::str::from_utf8(name).map_err(|_| None)?;
+            if host.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                return Err(None);
+            }
+            host.to_string()
         }
         other => return Err(Some(SocksRefusal::AddressType(other))),
     };

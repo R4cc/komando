@@ -23,7 +23,7 @@ pub fn spawn(shell: &LocalShell, size: GridSize, term: SharedTerm, proxy: EventP
     }
 
     #[cfg(windows)]
-    let program = quote_windows_program(&shell.program);
+    let program = quote_windows_program(&resolve_windows_program(&shell.program))?;
     #[cfg(not(windows))]
     let program = shell.program.clone();
 
@@ -84,17 +84,49 @@ fn utf8_locale(apple_locale: &str, exists: impl Fn(&str) -> bool) -> String {
     if valid && exists(&name) { name } else { "en_US.UTF-8".into() }
 }
 
+/// Resolve well-known bare Windows shell names to `%SystemRoot%\System32\...` so
+/// `CreateProcessW` cannot pick up a planted binary in the executable folder or CWD.
+#[cfg(windows)]
+fn resolve_windows_program(program: &str) -> String {
+    let trimmed = program.trim();
+    if trimmed.contains(['\\', '/', ':']) {
+        return program.to_string();
+    }
+    let Some(root) = std::env::var_os("SystemRoot") else { return program.to_string() };
+    let rel = match trimmed.to_ascii_lowercase().as_str() {
+        "cmd.exe" | "cmd" => Some(r"System32\cmd.exe"),
+        "powershell.exe" | "powershell" => Some(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        "wsl.exe" | "wsl" => Some(r"System32\wsl.exe"),
+        _ => None,
+    };
+    match rel.map(|r| std::path::PathBuf::from(root).join(r)).filter(|p| p.is_file()) {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => program.to_string(),
+    }
+}
+
 /// alacritty_terminal joins the program and its arguments into one command line for
 /// CreateProcessW without quoting the program, so a path with spaces (`C:\Program Files\...`)
-/// is split at the first space. Quote it unless it is quoted already or has no spaces.
-#[cfg(windows)]
-fn quote_windows_program(program: &str) -> String {
-    let quoted = program.len() >= 2 && program.starts_with('"') && program.ends_with('"');
-    if quoted || !program.contains(char::is_whitespace) {
-        program.to_string()
-    } else {
-        format!("\"{program}\"")
+/// is split at the first space. Reject embedded quotes or control characters so a malformed
+/// shell path cannot inject extra arguments into `CreateProcessW`.
+#[cfg(any(windows, test))]
+fn quote_windows_program(program: &str) -> Result<String> {
+    let inner = program.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(program);
+    anyhow::ensure!(
+        !inner.is_empty() && !inner.contains('"') && !inner.chars().any(|c| c.is_control()),
+        "The shell program path contains invalid characters."
+    );
+    if !inner.contains(char::is_whitespace) {
+        return Ok(inner.to_string());
     }
+    // Backslashes right before the closing quote would escape it under CommandLineToArgvW.
+    let trailing = inner.chars().rev().take_while(|&c| c == '\\').count();
+    let mut quoted = String::with_capacity(inner.len() + trailing + 2);
+    quoted.push('"');
+    quoted.push_str(inner);
+    quoted.extend(std::iter::repeat_n('\\', trailing));
+    quoted.push('"');
+    Ok(quoted)
 }
 
 #[cfg(test)]
@@ -110,6 +142,18 @@ mod locale_tests {
         assert_eq!(utf8_locale("en_DE", exists), "en_US.UTF-8");
         assert_eq!(utf8_locale("", exists), "en_US.UTF-8");
         assert_eq!(utf8_locale("../x", exists), "en_US.UTF-8");
+    }
+
+    #[test]
+    fn windows_program_quoting_rejects_injection_and_escapes_trailing_backslashes() {
+        use super::quote_windows_program;
+        assert_eq!(quote_windows_program("powershell.exe").unwrap(), "powershell.exe");
+        assert_eq!(quote_windows_program(r"C:\Program Files\pwsh.exe").unwrap(), r#""C:\Program Files\pwsh.exe""#);
+        assert_eq!(quote_windows_program(r#""C:\Program Files\pwsh.exe""#).unwrap(), r#""C:\Program Files\pwsh.exe""#);
+        assert_eq!(quote_windows_program(r"C:\My Dir\").unwrap(), r#""C:\My Dir\\""#);
+        assert!(quote_windows_program(r#""cmd.exe" /c calc.exe""#).is_err());
+        assert!(quote_windows_program("cmd.exe\r\ncalc.exe").is_err());
+        assert!(quote_windows_program("").is_err());
     }
 }
 
@@ -261,15 +305,17 @@ mod tests {
     #[test]
     fn quotes_program_paths_with_spaces() {
         assert_eq!(
-            quote_windows_program(r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            quote_windows_program(r"C:\Program Files\PowerShell\7\pwsh.exe").unwrap(),
             r#""C:\Program Files\PowerShell\7\pwsh.exe""#
         );
+        assert!(quote_windows_program(r#""cmd.exe" /c calc.exe""#).is_err());
+        assert!(quote_windows_program("cmd.exe\r\ncalc.exe").is_err());
     }
 
     #[test]
     fn leaves_plain_and_already_quoted_programs_alone() {
-        assert_eq!(quote_windows_program("powershell.exe"), "powershell.exe");
-        assert_eq!(quote_windows_program(r"C:\Windows\System32\cmd.exe"), r"C:\Windows\System32\cmd.exe");
-        assert_eq!(quote_windows_program(r#""C:\Program Files\pwsh.exe""#), r#""C:\Program Files\pwsh.exe""#);
+        assert_eq!(quote_windows_program("powershell.exe").unwrap(), "powershell.exe");
+        assert_eq!(quote_windows_program(r"C:\Windows\System32\cmd.exe").unwrap(), r"C:\Windows\System32\cmd.exe");
+        assert_eq!(quote_windows_program(r#""C:\Program Files\pwsh.exe""#).unwrap(), r#""C:\Program Files\pwsh.exe""#);
     }
 }

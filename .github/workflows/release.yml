@@ -20,12 +20,11 @@ permissions:
   contents: read
 
 jobs:
-  # Caches saved under one release tag cannot be restored by the next tag. Dispatch on
-  # the default branch so releases can update and reuse one cache, then check out the tag
-  # in the build job. Manual runs on another ref are routed through the same path.
+  # Releases are cut from main. Dispatch on main so release builds always execute the
+  # workflow definition reviewed on main rather than develop, then check out the tag's commit.
   dispatch:
-    if: github.event_name == 'release' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
-    name: Queue build on default branch
+    if: github.event_name == 'release' || github.ref != 'refs/heads/main'
+    name: Queue build on main
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -34,13 +33,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh workflow run release.yml --ref "$DEFAULT_BRANCH" --field "tag=$TAG"
+        run: gh workflow run release.yml --ref main --field "tag=$TAG"
 
   # Checked once, before any of the builds below start.
   version:
-    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     name: Check version
     runs-on: ubuntu-latest
     outputs:
@@ -142,8 +140,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Clean build (no shared cargo cache) so release binaries come solely from Cargo.lock.
       - name: Build
         run: cargo build --release --locked --timings
 
@@ -173,6 +171,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Couldn't list the files on $env:TAG to check for signatures" }
           foreach ($file in "Komando-$v-x64.msi", "Komando-$v-x64.exe") {
             if ($assets -contains "$file.minisig") { throw "$file is already signed on $env:TAG; delete its .minisig to rebuild it" }
+            $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+            Write-Host "SHA256 $hash  $file"
           }
           gh release upload $env:TAG "Komando-$v-x64.msi" "Komando-$v-x64.exe" --clobber
 
@@ -216,8 +216,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Clean build (no shared cargo cache) so release binaries come solely from Cargo.lock.
       - name: Build
         run: cargo build --release --locked --timings
 
@@ -240,6 +240,7 @@ jobs:
             echo "::error::Komando-$VERSION-linux-x86_64.tar.gz is already signed on $TAG; delete its .minisig to rebuild it"
             exit 1
           fi
+          sha256sum "Komando-$VERSION-linux-x86_64.tar.gz"
           gh release upload "$TAG" "Komando-$VERSION-linux-x86_64.tar.gz" --clobber
 
       - name: Save build timings
@@ -284,8 +285,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # Clean build (no shared cargo cache) so release binaries come solely from Cargo.lock.
       - name: Build
         run: cargo build --release --locked --timings
 
@@ -323,6 +324,7 @@ jobs:
             echo "::error::Komando-$VERSION-macos-arm64.dmg is already signed on $TAG; delete its .minisig to rebuild it"
             exit 1
           fi
+          shasum -a 256 "Komando-$VERSION-macos-arm64.dmg"
           gh release upload "$TAG" "Komando-$VERSION-macos-arm64.dmg" --clobber
 
       - name: Save build timings

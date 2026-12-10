@@ -709,14 +709,15 @@ impl Ftp {
         let staging = std::env::temp_dir().join(format!("komando-ftp-copy-{}", crate::model::new_id()));
         // Only this user may read what passes through: the temp folder is shared on Linux.
         crate::model::create_private_dir(&staging).map_err(|err| OpError::new(ErrorKind::Other, format!("{err:#}")))?;
+        let guard = super::TempDirGuard::new(staging);
         let progress = Progress::default();
         let result = async {
-            let local = self.download(from, &staging, &progress).await?;
+            let local = self.download(from, guard.path(), &progress).await?;
             let dir = parent(to).unwrap_or_else(|| "/".into());
             self.upload(&local, &dir, file_name(to), replace, &progress).await.map(drop)
         }
         .await;
-        let _ = tokio::fs::remove_dir_all(&staging).await;
+        drop(guard);
         result
     }
 

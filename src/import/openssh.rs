@@ -28,6 +28,10 @@ pub const GROUP: &str = "SSH config";
 
 /// How deep `Include` and `ProxyJump` are followed, as a guard against loops.
 const MAX_DEPTH: usize = 16;
+/// Cumulative limits across all `Include` reads in one config (blocks DAG include bombs).
+const MAX_INCLUDE_READS: usize = 128;
+const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_EXPANDED_LINES: usize = 50_000;
 
 /// `~/.ssh`, where the configuration lives and relative `Include`s start.
 pub fn ssh_dir() -> Option<PathBuf> {
@@ -42,11 +46,20 @@ pub fn find_config() -> Option<PathBuf> {
 /// Read the configuration at `path` and the files it includes. Relative `Include`s start in
 /// `~/.ssh`, as they do for `ssh`, or next to `path` when there is no home folder.
 pub fn read(path: &Path) -> Result<Found> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let base = ssh_dir().unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
+    let text = crate::text::read_string_bounded(path, MAX_FILE_BYTES)
+        .with_context(|| format!("reading {}", path.display()))?;
+    let path_id = identity(path);
+    let own_ssh = ssh_dir().filter(|dir| path_id.starts_with(identity(dir)));
+    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let (base, restrict_to) = match own_ssh {
+        Some(dir) => (dir, None),
+        // An untrusted file picked outside ~/.ssh may only include siblings inside its own folder.
+        None => (parent.clone(), Some(identity(&parent))),
+    };
     let home = dirs::home_dir();
     let mut includes = Includes::new(&base, home.as_deref());
-    includes.chain.push(identity(path));
+    includes.restrict_to = restrict_to;
+    includes.chain.push(path_id);
     let mut lines = vec![];
     expand(&text, &mut includes, 0, None, &mut lines);
     let mut found = found(&lines);
@@ -61,8 +74,14 @@ pub fn read(path: &Path) -> Result<Found> {
 struct Includes<'a> {
     base: &'a Path,
     home: Option<&'a Path>,
+    /// When set, `Include` targets must canonicalize inside this directory.
+    restrict_to: Option<PathBuf>,
     /// The files being read, outermost first, as `identity` gives them.
     chain: Vec<PathBuf>,
+    /// Total included files read so far across the entire expansion.
+    reads: usize,
+    /// Stopped reading further includes after hitting the cumulative budget.
+    truncated: bool,
     /// Included files left out: they loop back, or aren't regular files.
     looped: Vec<PathBuf>,
     not_files: Vec<PathBuf>,
@@ -70,7 +89,7 @@ struct Includes<'a> {
 
 impl<'a> Includes<'a> {
     fn new(base: &'a Path, home: Option<&'a Path>) -> Self {
-        Self { base, home, chain: vec![], looped: vec![], not_files: vec![] }
+        Self { base, home, restrict_to: None, chain: vec![], reads: 0, truncated: false, looped: vec![], not_files: vec![] }
     }
 
     /// Notes for the review on what was left out.
@@ -86,6 +105,9 @@ impl<'a> Includes<'a> {
             notes.push(format!("{} is left out: it isn't a file.", list(std::slice::from_ref(one))));
         } else if !self.not_files.is_empty() {
             notes.push(format!("{} are left out: they aren't files.", list(&self.not_files)));
+        }
+        if self.truncated {
+            notes.push("Some Include files were left out because the configuration exceeded Komando's size limit.".into());
         }
         notes
     }
@@ -151,6 +173,10 @@ fn parse_line(raw: &str) -> Option<Line> {
 fn expand(text: &str, includes: &mut Includes, depth: usize, outer: Option<&Line>, out: &mut Vec<Line>) {
     let mut block: Option<Line> = outer.cloned();
     for line in text.lines().filter_map(parse_line) {
+        if out.len() >= MAX_EXPANDED_LINES {
+            includes.truncated = true;
+            break;
+        }
         match line.key.as_str() {
             "host" | "match" => {
                 block = Some(line.clone());
@@ -160,6 +186,15 @@ fn expand(text: &str, includes: &mut Includes, depth: usize, outer: Option<&Line
                 let start = out.len();
                 for pattern in &line.args {
                     for file in include_files(pattern, includes.base, includes.home) {
+                        if includes.reads >= MAX_INCLUDE_READS || out.len() >= MAX_EXPANDED_LINES {
+                            includes.truncated = true;
+                            break;
+                        }
+                        if let Some(root) = &includes.restrict_to
+                            && !identity(&file).starts_with(root)
+                        {
+                            continue;
+                        }
                         let Ok(meta) = std::fs::metadata(&file) else { continue };
                         // A device or pipe (`/dev/zero`, `/dev/stdin`) would never end.
                         if !meta.is_file() {
@@ -175,7 +210,8 @@ fn expand(text: &str, includes: &mut Includes, depth: usize, outer: Option<&Line
                             }
                             continue;
                         }
-                        if let Ok(text) = std::fs::read_to_string(&file) {
+                        includes.reads += 1;
+                        if let Ok(text) = crate::text::read_string_bounded(&file, MAX_FILE_BYTES) {
                             includes.chain.push(id);
                             expand(&text, includes, depth + 1, block.as_ref(), out);
                             includes.chain.pop();
@@ -196,9 +232,25 @@ fn expand(text: &str, includes: &mut Includes, depth: usize, outer: Option<&Line
     }
 }
 
+/// Reject UNC/device paths (which would trigger Windows SMB/NTLMv2 auth) and `..` traversal.
+fn is_safe_include_pattern(pattern: &str) -> bool {
+    if pattern.is_empty()
+        || pattern.starts_with(r"\\")
+        || pattern.starts_with("//")
+        || pattern.starts_with(r"\??\")
+        || pattern.chars().any(char::is_control)
+    {
+        return false;
+    }
+    !Path::new(pattern).components().any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
 /// The files an `Include` names: `~` is the home folder, a relative path starts in `base`,
 /// and `*` or `?` in the file name match files in that folder, in name order.
 fn include_files(pattern: &str, base: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    if !is_safe_include_pattern(pattern) {
+        return vec![];
+    }
     let path = match (pattern.strip_prefix("~/").or_else(|| pattern.strip_prefix("~\\")), home) {
         (Some(rest), Some(home)) => home.join(rest),
         _ if Path::new(pattern).is_absolute() => PathBuf::from(pattern),
@@ -1013,6 +1065,27 @@ Host bastion
         expand("Include /dev/zero /dev/null\nHost web\n  HostName web.lan\n", &mut includes, 0, None, &mut lines);
         assert_eq!(found(&lines).groups[0].hosts[0].address, "web.lan");
         assert_eq!(includes.not_files, [PathBuf::from("/dev/zero"), PathBuf::from("/dev/null")]);
+    }
+
+    #[test]
+    fn unc_traversal_and_dag_include_bombs_are_blocked() {
+        assert!(!is_safe_include_pattern(r"\\attacker.example\share\cfg"));
+        assert!(!is_safe_include_pattern("//attacker.example/share/cfg"));
+        assert!(!is_safe_include_pattern("../secret"));
+        assert!(!is_safe_include_pattern("sub/../../secret"));
+        assert!(is_safe_include_pattern("conf.d/*.conf"));
+
+        // A diamond DAG of 10 levels (4^10 = 1,048,576 paths) must stop at MAX_INCLUDE_READS.
+        let dir = std::env::temp_dir().join(format!("komando-ssh-dag-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..10 {
+            let next = format!("f{}", i + 1);
+            std::fs::write(dir.join(format!("f{i}")), format!("Include {next} {next} {next} {next}\n")).unwrap();
+        }
+        std::fs::write(dir.join("f10"), "Host leaf\n  HostName leaf.lan\n").unwrap();
+        let found = read(&dir.join("f0")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(found.notes.iter().any(|n| n.contains("size limit")), "{:?}", found.notes);
     }
 
     /// Fuzzed: SSH configs with their Includes, in a folder of their own. Paths stay relative

@@ -924,12 +924,15 @@ impl TerminalView {
 /// start on one line, with line breaks shown as ⏎ and other control characters as their
 /// symbols (␍, ␛): pasted, a carriage return runs what comes before it, so it must show.
 fn clipboard_preview(text: &str) -> (String, String) {
-    let lines = text.lines().count();
-    let summary = if lines > 1 {
+    let lines = pasted_lines(text);
+    let mut summary = if lines > 1 {
         format!("{lines} lines")
     } else {
         crate::ui::widgets::plural(text.chars().count(), "character")
     };
+    if text.chars().skip(200).any(|c| c.is_control() || matches!(c, '\r' | '\n')) {
+        summary.push_str(" (contains control characters)");
+    }
     let symbol = |c: char| match c {
         '\n' => '⏎',
         '\u{7f}' => '␡',

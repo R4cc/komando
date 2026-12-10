@@ -881,9 +881,16 @@ fn comes_over(host: &FoundHost) -> Vec<(String, String)> {
     over
 }
 
-/// A new project's Jump Hosts, Port Forwards and Startup Commands from the file, for the review.
+/// A new project's Jump Hosts, Port Forwards, Startup Commands and Agent Forwarding from the file, for the review.
 fn project_defaults(group: &FoundGroup) -> Vec<(String, String)> {
-    routes_and_commands(Some(&group.jump_hosts), Some(&group.port_forwards), Some(&group.startup_commands))
+    let mut over = routes_and_commands(Some(&group.jump_hosts), Some(&group.port_forwards), Some(&group.startup_commands));
+    if group.forward_agent {
+        over.push((
+            "Agent forwarding".into(),
+            "On: root on hosts in this project can use your SSH agent's keys while you're connected".into(),
+        ));
+    }
+    over
 }
 
 fn routes_and_commands(

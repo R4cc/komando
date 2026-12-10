@@ -13,9 +13,9 @@ unmaintained = "workspace"
 # Each entry says why it doesn't affect Komando. Look again when the crate or its users change.
 ignore = [
     # rsa: timing side channel in private-key operations (the Marvin attack), with no fixed
-    # release. Komando's own use of a private RSA key is signing an SSH sign-in: one signature
-    # per connection, too few and too noisy to measure across a network.
-    { id = "RUSTSEC-2023-0071", reason = "no fix upstream; one RSA signature per SSH sign-in leaks too little to exploit" },
+    # release. Used client-side for SSH sign-in (one signature per connection) and pulled in
+    # by IronRDP's CredSSP/NLA stack (picky/sspi/winscard), never as a server decryption oracle.
+    { id = "RUSTSEC-2023-0071", reason = "no fix upstream; client-side only (SSH sign-in and IronRDP CredSSP), not a decryption oracle" },
     # chrono is unmaintained. Komando uses it for local timestamps (logs, history, marks);
     # gpui-component uses it too, so replacing ours alone would not drop it from the tree.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained notice, no known vulnerability; gpui-component depends on it too" },

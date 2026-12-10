@@ -421,7 +421,9 @@ fn show(event: VncEvent, link: &Link, converter: &Converter, scratch: &mut Vec<u
         VncEvent::Copy(to, from) => {
             link.draw(|p| p.copy((to.x.into(), to.y.into()), (from.x.into(), from.y.into()), to.width.into(), to.height.into()))
         }
-        VncEvent::Text(text) if sharing => link.send(DesktopEvent::Clipboard(super::for_this_pc(&text))),
+        VncEvent::Text(text) if sharing && text.len() <= MAX_CLIPBOARD => {
+            link.send(DesktopEvent::Clipboard(super::for_this_pc(&text)))
+        }
         VncEvent::Error(reason) => return Ok(Some(format!("The connection ended: {reason}"))),
         // Not asked for (Tight, cursor shapes), or not shared (the server's clipboard).
         _ => {}
