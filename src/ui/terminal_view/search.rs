@@ -40,6 +40,9 @@ pub(super) struct SearchBar {
     /// The text searched (see `crate::search::Snapshot`).
     snapshot: Option<Arc<Snapshot>>,
     matches: Arc<Matches>,
+    /// The query `matches` were found for: as output arrives, only the new rows are searched
+    /// for it again.
+    searched: Option<Query>,
     /// Index into `matches.ranges` of the match stepped to.
     current: Option<usize>,
     /// Output that arrived (or grid changes), counted; and the count the copy includes. They
@@ -119,6 +122,7 @@ impl TerminalView {
                     error: None,
                     snapshot: None,
                     matches: Arc::default(),
+                    searched: None,
                     current: None,
                     seen: 1,
                     copied: 0,
@@ -220,6 +224,7 @@ impl TerminalView {
             result => {
                 bar.error = result.err();
                 bar.matches = Arc::default();
+                bar.searched = None;
                 bar.current = None;
                 bar.generation += 1;
                 bar.running = false;
@@ -233,6 +238,8 @@ impl TerminalView {
         let generation = bar.generation;
         let anchor = bar.current_position();
         let old = bar.snapshot.clone();
+        // The matches in `old`, when they were found for this query.
+        let prior = (bar.searched.as_ref() == Some(&query)).then(|| bar.matches.clone());
         // A search that replaces one still copying copies again: that copy is thrown away.
         let copy = bar.stale() || old.is_none();
         let seen = bar.seen;
@@ -240,24 +247,27 @@ impl TerminalView {
         let max_history = self.scrollback;
         let started = Instant::now();
         let work = cx.background_spawn(async move {
-            let (snapshot, refreshed) = match old {
-                Some(old) if !copy => (old, Refreshed::Moved(0)),
-                old => {
-                    let old = old.unwrap_or_default();
-                    // Only the copying holds the terminal; building and searching don't.
-                    let fresh = crate::perf::time("search copy", || old.refresh(&*term.lock(), max_history));
-                    let (snapshot, refreshed) = old.assemble(fresh);
-                    (Arc::new(snapshot), refreshed)
-                }
+            let old = old.unwrap_or_default();
+            let (snapshot, refreshed) = if copy {
+                // Only the copying holds the terminal; building and searching don't.
+                let fresh = crate::perf::time("search copy", || old.refresh(&*term.lock(), max_history));
+                let (snapshot, refreshed) = old.assemble(fresh);
+                (Arc::new(snapshot), refreshed)
+            } else {
+                (old.clone(), Refreshed::Moved(0))
             };
-            let matches = crate::perf::time("search match", || Matches::find(&snapshot, &regex));
+            let matches = crate::perf::time("search match", || match prior {
+                Some(prior) => prior.refind(&old, &snapshot, refreshed, &regex),
+                None => Matches::find(&snapshot, &regex),
+            });
             (snapshot, refreshed, matches)
         });
         cx.spawn(async move |this, cx| {
             let (snapshot, refreshed, matches) = work.await;
             let _ = this.update(cx, |this, cx| {
                 let copied = copy.then_some(seen);
-                this.search_done(generation, reason, anchor, copied, snapshot, refreshed, matches, started.elapsed(), cx);
+                let found = (snapshot, refreshed, matches, query);
+                this.search_done(generation, reason, anchor, copied, found, started.elapsed(), cx);
             });
         })
         .detach();
@@ -270,9 +280,7 @@ impl TerminalView {
         reason: Reason,
         anchor: Option<(usize, usize)>,
         copied: Option<u64>,
-        snapshot: Arc<Snapshot>,
-        refreshed: Refreshed,
-        matches: Matches,
+        (snapshot, refreshed, matches, query): (Arc<Snapshot>, Refreshed, Matches, Query),
         took: Duration,
         cx: &mut Context<Self>,
     ) {
@@ -291,6 +299,7 @@ impl TerminalView {
         bar.refresh_wait = (took * 4).max(REFRESH_MIN);
         bar.snapshot = Some(snapshot);
         bar.matches = Arc::new(matches);
+        bar.searched = Some(query);
         bar.current = current;
         if let Some(copied) = copied {
             bar.copied = copied;
