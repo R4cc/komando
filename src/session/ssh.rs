@@ -2932,7 +2932,10 @@ mod tests {
             let (stream, handshake) =
                 super::connect_addrs(vec![closed, good], Duration::from_secs(5), "test").await.unwrap();
             assert_eq!(stream.peer_addr().unwrap(), good);
-            assert!(started.elapsed() < Duration::from_secs(1), "fast failure should not wait out the stagger");
+            // Windows retries a refused connection for about 2 s before failing it, so there the
+            // bound only checks that the failure, not the 5 s stagger, started the next attempt.
+            let bound = if cfg!(windows) { Duration::from_secs(4) } else { Duration::from_secs(1) };
+            assert!(started.elapsed() < bound, "fast failure should not wait out the stagger");
             assert!(handshake < Duration::from_secs(1));
         });
     }
