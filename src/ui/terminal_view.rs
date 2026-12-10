@@ -208,7 +208,13 @@ pub enum TerminalEvent {
 }
 
 enum ActivePrompt {
-    HostKey { fingerprint: String, algorithm: String, other_types: Vec<String>, reply: Option<oneshot::Sender<bool>> },
+    HostKey {
+        fingerprint: String,
+        algorithm: String,
+        other_types: Vec<String>,
+        expected_cert: bool,
+        reply: Option<oneshot::Sender<bool>>,
+    },
     HostKeyChanged {
         fingerprint: String,
         previous: Option<String>,
@@ -990,6 +996,17 @@ impl Render for TerminalView {
             }
             None => vec![],
         };
+        let osc8_preview = self
+            .hover_link
+            .as_ref()
+            .filter(|link| link.osc8 && self.clipboard_ask.is_none())
+            .map(|link| {
+                link.url
+                    .chars()
+                    .map(|c| if crate::text::is_bidi_or_control(c) { '\u{fffd}' } else { c })
+                    .take(240)
+                    .collect::<String>()
+            });
         let link_pointer = self.hover_link.is_some() && self.link_key_held(&window.modifiers());
         let watch_ctrl = self.hover_link.is_some();
 
@@ -1396,6 +1413,26 @@ impl Render for TerminalView {
                     .pr(px(pad_right))
                     .py(px(PADDING_Y))
                     .child(surface)
+                    .when_some(osc8_preview, |el, url| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .bottom(px(12.))
+                                .left(px(16.))
+                                .max_w(px(520.))
+                                .px(px(8.))
+                                .py(px(5.))
+                                .rounded(app.corner(6.))
+                                .bg(app.surface)
+                                .border_1()
+                                .border_color(app.border)
+                                .font_family(app.mono_family)
+                                .text_size(px(11.5))
+                                .text_color(app.text_muted)
+                                .truncate()
+                                .child(url),
+                        )
+                    })
                     .when(password_prompt && caps_lock, |el| el.child(
                         div()
                             .absolute()

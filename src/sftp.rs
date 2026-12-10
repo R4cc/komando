@@ -1038,6 +1038,10 @@ pub struct Sftp {
     slots: tokio::sync::Semaphore,
     /// Opened by the first transfer. Cache a refusal so later transfers use `sftp` directly.
     paced: Arc<tokio::sync::OnceCell<Option<PacedChannel>>>,
+    /// Whether the remote SSH exec shell quotes single-quoted arguments with POSIX/fish rules.
+    /// Probed lazily once so `cp`/`mv`/`rm` never run with POSIX quoting on Windows `cmd.exe`,
+    /// PowerShell, or `csh`/`tcsh`.
+    posix_shell: tokio::sync::OnceCell<bool>,
 }
 
 /// A second SFTP channel, for transfers whose reads and writes are paced by [`flow::Flow`].
@@ -1513,12 +1517,36 @@ impl Sftp {
             budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
             slots: tokio::sync::Semaphore::new(PARALLEL),
             paced: Arc::default(),
+            posix_shell: tokio::sync::OnceCell::new(),
         })
     }
 
     /// Run a command on the server (for what SFTP can't do: copying).
     pub async fn exec(&self, command: &str) -> Result<ExecOutput, OpError> {
         Self::exec_on(&self.handle, command).await
+    }
+
+    /// Whether the remote exec shell handles POSIX/fish single-quoted arguments literally
+    /// (without expanding `$HOME` or `!` history, and without leaving literal quotes as `cmd.exe` does).
+    async fn is_posix_shell(&self) -> bool {
+        *self
+            .posix_shell
+            .get_or_init(|| async {
+                match self.exec("printf '%s' 'a$HOME!b'").await {
+                    Ok(out) => out.code == Some(0) && out.stdout == "a$HOME!b",
+                    Err(_) => false,
+                }
+            })
+            .await
+    }
+
+    /// Run a POSIX-quoted command only when the remote shell is verified POSIX/fish-compatible
+    /// and none of the paths contain newlines or NULs.
+    async fn exec_posix(&self, paths: &[&str], command: &str) -> Result<ExecOutput, OpError> {
+        if paths.iter().any(|p| p.contains(['\r', '\n', '\0'])) || !self.is_posix_shell().await {
+            return Err(OpError::new(ErrorKind::Unsupported, "The server doesn't run POSIX shell commands"));
+        }
+        self.exec(command).await
     }
 
     async fn exec_on(handle: &Handle<Client>, command: &str) -> Result<ExecOutput, OpError> {
@@ -1635,9 +1663,9 @@ impl Sftp {
                 let err = OpError::from(err);
                 // Across file systems the server can't rename; `mv` copies instead.
                 if err.kind == ErrorKind::Other {
-                    let out = match self.exec(&format!("mv -- {} {}", shell_quote(from), shell_quote(to))).await {
+                    let out = match self.exec_posix(&[from, to], &format!("mv -- {} {}", shell_quote(from), shell_quote(to))).await {
                         Ok(out) => out,
-                        // No commands here: the rename's own error says more.
+                        // No POSIX shell here: the rename's own error says more.
                         Err(exec) if exec.kind == ErrorKind::Unsupported => return Err(err.at(from)),
                         Err(exec) => return Err(exec),
                     };
@@ -1778,7 +1806,7 @@ impl Sftp {
             Err(err) if err.kind == ErrorKind::NotFound => return,
             Err(err) => err,
         };
-        if let Ok(out) = self.exec(&format!("rm -rf -- {}", shell_quote(partial))).await
+        if let Ok(out) = self.exec_posix(&[partial], &format!("rm -rf -- {}", shell_quote(partial))).await
             && out.code == Some(0)
         {
             return;
@@ -1788,7 +1816,7 @@ impl Sftp {
 
     /// Copy to `to`, where nothing is: with `cp` on the server, or through this connection.
     async fn copy_new(&self, from: &str, to: &str) -> Result<(), OpError> {
-        match self.exec(&format!("cp -Rp -- {} {}", shell_quote(from), shell_quote(to))).await {
+        match self.exec_posix(&[from, to], &format!("cp -Rp -- {} {}", shell_quote(from), shell_quote(to))).await {
             Ok(out) if out.code == Some(0) => Ok(()),
             // No cp on the server.
             Ok(out) if out.code == Some(127) => self.copy_tree(from, to).await,

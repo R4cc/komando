@@ -84,19 +84,26 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
     let mut matches = vec![];
     while f.read_line(&mut buffer)? > 0 {
         {
-            if buffer.as_bytes().first() == Some(&b'#') {
+            // Komando patch: tolerate arbitrary whitespace/tabs, skip comments/@markers, and
+            // skip unparseable lines instead of aborting the whole known_hosts scan.
+            let trimmed = buffer.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('@') {
                 buffer.clear();
+                line += 1;
                 continue;
             }
             debug!("line = {buffer:?}");
-            let mut s = buffer.split(' ');
+            let mut s = trimmed.split_whitespace();
             let hosts = s.next();
             let _ = s.next();
             let key = s.next();
             if let (Some(h), Some(k)) = (hosts, key) {
                 debug!("{h:?} {k:?}");
                 if match_hostname(&host_port, h) {
-                    matches.push((line, parse_public_key_base64(k)?));
+                    match parse_public_key_base64(k) {
+                        Ok(parsed) => matches.push((line, parsed)),
+                        Err(err) => log::warn!("Skipping malformed known_hosts entry on line {line}: {err}"),
+                    }
                 }
             }
         }
@@ -106,8 +113,43 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
     Ok(matches)
 }
 
+// Komando patch: check whether a single comma-separated host token (plain, case-insensitive,
+// or OpenSSH `|1|...` hashed) matches `host:port`. Used when replacing a host's key without
+// clobbering sibling hostnames on the same line.
+pub fn match_known_host_entry(host: &str, port: u16, entry: &str) -> bool {
+    let host_port = if port == 22 {
+        Cow::Borrowed(host)
+    } else {
+        Cow::Owned(format!("[{host}]:{port}"))
+    };
+    let host_lower = host_port.to_ascii_lowercase();
+    if entry.starts_with("|1|") {
+        let mut parts = entry.split('|').skip(2);
+        let Some(Ok(salt)) = parts.next().map(|p| BASE64_MIME.decode(p.as_bytes())) else {
+            return false;
+        };
+        let Some(Ok(hash)) = parts.next().map(|p| BASE64_MIME.decode(p.as_bytes())) else {
+            return false;
+        };
+        let hash_matches = |candidate: &str| {
+            Hmac::<Sha1>::new_from_slice(&salt)
+                .is_ok_and(|hmac| hmac.chain_update(candidate).verify_slice(&hash).is_ok())
+        };
+        hash_matches(&host_port) || (host_lower != host_port.as_ref() && hash_matches(&host_lower))
+    } else {
+        entry.eq_ignore_ascii_case(&host_port)
+    }
+}
+
+// Komando patch: case-insensitive ASCII matching, OpenSSH `*`/`?`/`!` patterns, and
+// case-insensitive hashed host matching.
 fn match_hostname(host: &str, pattern: &str) -> bool {
+    let host_lower = host.to_ascii_lowercase();
+    let mut matched = false;
     for entry in pattern.split(',') {
+        if entry.is_empty() {
+            continue;
+        }
         if entry.starts_with("|1|") {
             let mut parts = entry.split('|').skip(2);
             let Some(Ok(salt)) = parts.next().map(|p| BASE64_MIME.decode(p.as_bytes())) else {
@@ -116,16 +158,44 @@ fn match_hostname(host: &str, pattern: &str) -> bool {
             let Some(Ok(hash)) = parts.next().map(|p| BASE64_MIME.decode(p.as_bytes())) else {
                 continue;
             };
-            if let Ok(hmac) = Hmac::<Sha1>::new_from_slice(&salt)
-                && hmac.chain_update(host).verify_slice(&hash).is_ok()
-            {
-                return true;
+            let hash_matches = |candidate: &str| {
+                Hmac::<Sha1>::new_from_slice(&salt)
+                    .is_ok_and(|hmac| hmac.chain_update(candidate).verify_slice(&hash).is_ok())
+            };
+            if hash_matches(host) || (host_lower != host && hash_matches(&host_lower)) {
+                matched = true;
             }
-        } else if host == entry {
-            return true;
+        } else if let Some(negated) = entry.strip_prefix('!') {
+            if wildcard_match(&negated.to_ascii_lowercase(), &host_lower) {
+                return false;
+            }
+        } else if wildcard_match(&entry.to_ascii_lowercase(), &host_lower) {
+            matched = true;
         }
     }
-    false
+    matched
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, ti));
+            pi += 1;
+        } else if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if let Some((sp, st)) = star {
+            pi = sp + 1;
+            ti = st + 1;
+            star = Some((sp, st + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
 }
 
 /// Record a host's public key into the user's known_hosts file.

@@ -160,8 +160,8 @@ impl TerminalView {
 
     fn show_prompt(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = Some(match prompt {
-            Prompt::HostKey { fingerprint, algorithm, other_types, reply } => {
-                ActivePrompt::HostKey { fingerprint, algorithm, other_types, reply: Some(reply) }
+            Prompt::HostKey { fingerprint, algorithm, other_types, expected_cert, reply } => {
+                ActivePrompt::HostKey { fingerprint, algorithm, other_types, expected_cert, reply: Some(reply) }
             }
             Prompt::HostKeyChanged { fingerprint, previous, algorithm, openssh, reply } => {
                 ActivePrompt::HostKeyChanged { fingerprint, previous, algorithm, openssh, reply: Some(reply) }
@@ -266,14 +266,15 @@ impl TerminalView {
         if self.startup.next_waits() && self.startup.watching.is_some() {
             return;
         }
-        // Never as the answer to a password question, which may follow the text waited for too.
-        let cursor_line = {
+        // Never as the answer to a password question or while a full-screen program is active.
+        let (cursor_line, alt_screen) = {
             let term = self.term.lock();
             let grid = term.grid();
             let row = &grid[grid.cursor.point.line];
-            (0..term.columns()).map(|c| row[Column(c)].c).collect::<String>()
+            let line = (0..term.columns()).map(|c| row[Column(c)].c).collect::<String>();
+            (line, term.mode().contains(TermMode::ALT_SCREEN))
         };
-        if asks_for_password(&cursor_line) {
+        if alt_screen || asks_for_password(&cursor_line) {
             self.startup.paused = true;
             return;
         }

@@ -204,14 +204,17 @@ median of 8 interleaved runs each:
 
 `src/tty/windows/conpty.rs` now owns the pseudo-console immediately after creation,
 keeps the pipe ends in RAII wrappers, deletes initialized process attribute lists, and
-closes both handles returned by `CreateProcessW`. A failed pseudo-console creation returns
+closes both handles returned by `CreateProcessW`, and loads `conpty.dll` with
+`LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_APPLICATION_DIR)` so CWD and `PATH` are never
+searched. A failed pseudo-console creation returns
 an error instead of panicking. Failed shell launches previously leaked five native handles
 per attempt, and successful launches also retained pipe, process and thread handles.
 
 `src/tty/windows/child.rs` duplicates the borrowed process handle for the exit watcher's
-lifetime. The watcher owns the callback context and cancels its wait synchronously before
-freeing that context and closing its handle, including when the shell is closed before it
-exits. This prevents callback races and releases contexts whose callbacks never run.
+lifetime. The watcher owns the callback context as a raw pointer (`Box::into_raw`, reclaimed
+in `Drop` after `UnregisterWaitEx` completes, avoiding `Box` aliasing UB) and cancels its wait
+synchronously before freeing that context and closing its handle, including when the shell is
+closed before it exits. This prevents callback races and releases contexts whose callbacks never run.
 If the child exits before the event loop registers interest, registration replays the exit
 wakeup; otherwise short-lived shells can keep a session waiting forever despite having
 already exited. A Windows regression test delays registration until after the child exits

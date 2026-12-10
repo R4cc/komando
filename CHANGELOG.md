@@ -60,12 +60,20 @@ All notable changes to Komando are listed here. The format follows
   - Shared Vault secrets on Remote Desktops are withdrawn from the remote clipboard when the 30-second
     local clipboard timer clears them, and incoming RDP/VNC clipboard payloads are size-capped.
   - Single-line pastes ending with a line break now trigger paste confirmation, OSC 52 clipboard
-    previews flag carriage returns and hidden control characters beyond the preview window, and OSC 8
-    links reject control characters and whitespace.
+    previews flag carriage returns and hidden control characters beyond the preview window, OSC 8
+    links reject control characters and whitespace and display a bottom-left destination preview on
+    hover, and sudo password hints ignore concealed (SGR 8) or cursor-manipulated prompts.
+  - Startup commands now pause when a full-screen application (alternate screen) is active, and
+    `Wait for` skips 8-bit C1 escape controls cleanly.
   - SSH connections no longer offer pre-authentication `zlib` compression (and `Off` offers only
-    `none`), SOCKS5 forwarding validates request headers and domain names, certificate trust entries
-    match case-insensitively while rejecting whitespace, and the Unix single-instance socket enforces
-    `0600` permissions.
+    `none`), warn when a `@cert-authority`-covered host presents an unsigned plain host key,
+    reject nested SSH certificate-as-CA chains, handle arbitrary whitespace/wildcards/case and
+    multi-host lines cleanly in `known_hosts`, and verify a POSIX shell before running remote SFTP
+    `cp`/`mv`/`rm` commands (falling back to pure SFTP copy on Windows/non-POSIX servers).
+  - SOCKS5 forwarding validates request headers and domain names, certificate trust entries match
+    case-insensitively while rejecting whitespace, FTP recursive delete improves symlink detection,
+    Windows `conpty.dll` loads strictly from the application directory, and the Unix single-instance
+    socket enforces `0600` permissions.
 
 ## [0.11.1] - 2026-12-10
 

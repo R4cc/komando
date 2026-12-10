@@ -47,7 +47,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: refs/tags/${{ env.TAG }}
           # All of history, to check below that the tag is on main.
@@ -87,7 +87,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
@@ -103,7 +103,7 @@ jobs:
       - name: Write notices
         run: ./packaging/third-party-notices.sh THIRD-PARTY-NOTICES.txt
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: third-party-notices
           path: THIRD-PARTY-NOTICES.txt
@@ -131,7 +131,7 @@ jobs:
       # Built into Komando for the daily usage ping (src/usage.rs).
       KOMANDO_APTABASE_APP_KEY: ${{ secrets.APTABASE_APP_KEY }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
@@ -148,7 +148,7 @@ jobs:
       - name: Install WiX
         run: dotnet tool install --global wix --version 5.0.2
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: third-party-notices
 
@@ -178,7 +178,7 @@ jobs:
 
       - name: Save build timings
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-build-timings-${{ inputs.tag }}
           path: target/cargo-timings/*.html
@@ -204,7 +204,7 @@ jobs:
       # Load fontconfig when the app starts instead of linking it, like Wayland and Vulkan.
       RUST_FONTCONFIG_DLOPEN: "on"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
@@ -221,7 +221,7 @@ jobs:
       - name: Build
         run: cargo build --release --locked --timings
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: third-party-notices
 
@@ -245,7 +245,7 @@ jobs:
 
       - name: Save build timings
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-build-timings-${{ inputs.tag }}-linux
           path: target/cargo-timings/*.html
@@ -270,7 +270,7 @@ jobs:
       # GPUI's Metal shaders are compiled for macOS 12, so the app can't start on anything older.
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.version.outputs.commit }}
           # Nothing here uses git after checkout: leave no token in .git/config for later steps.
@@ -290,7 +290,7 @@ jobs:
       - name: Build
         run: cargo build --release --locked --timings
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: third-party-notices
 
@@ -329,7 +329,7 @@ jobs:
 
       - name: Save build timings
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-build-timings-${{ inputs.tag }}-macos
           path: target/cargo-timings/*.html

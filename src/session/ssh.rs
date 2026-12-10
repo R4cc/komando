@@ -1008,7 +1008,10 @@ impl client::Handler for Client {
             .collect();
         other_types.sort();
         other_types.dedup();
-        if other_types.is_empty() {
+        let expected_cert = !self.authorities.is_empty();
+        if expected_cert {
+            self.log.line(LogKind::Warn, "A certificate authority is trusted for this host, yet it presented an unsigned host key: waiting for you to decide");
+        } else if other_types.is_empty() {
             self.log.line(LogKind::Warn, "First connection to this host: waiting for you to trust its key");
         } else {
             self.log.line(LogKind::Warn, "This host presented a key of a type not trusted before: waiting for you to decide");
@@ -1018,6 +1021,7 @@ impl client::Handler for Client {
             fingerprint,
             algorithm: key.algorithm().to_string(),
             other_types,
+            expected_cert,
             reply,
         }));
         self.clock.pause();
@@ -1068,12 +1072,29 @@ fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::
     };
     let mut kept = String::with_capacity(existing.len());
     for line in existing.lines() {
-        let hosts = line.split_whitespace().next().unwrap_or("");
-        if !hosts.starts_with('#') && hosts.split(',').any(|entry| entry == host_port) {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('@') {
+            kept.push_str(line);
+            kept.push('\n');
             continue;
         }
-        kept.push_str(line);
-        kept.push('\n');
+        let split_at = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+        let hosts = &trimmed[..split_at];
+        let rest = &trimmed[split_at..];
+        let remaining: Vec<&str> = hosts
+            .split(',')
+            .filter(|entry| !russh::keys::known_hosts::match_known_host_entry(host, port, entry))
+            .collect();
+        if remaining.len() == hosts.split(',').count() {
+            // Line did not match this host: keep it byte-for-byte.
+            kept.push_str(line);
+            kept.push('\n');
+        } else if !remaining.is_empty() {
+            // Preserve sibling hostnames sharing this known_hosts line.
+            kept.push_str(&remaining.join(","));
+            kept.push_str(rest);
+            kept.push('\n');
+        }
     }
     // The old key out and the new one in, in one write: stopped halfway, the host would look
     // new on the next connection and its first-connection question would be asked again.

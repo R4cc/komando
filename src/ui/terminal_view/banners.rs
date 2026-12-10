@@ -302,7 +302,7 @@ impl TerminalView {
         let text = |s: String| dialog_text(s, p);
         let mono = |s: String| dialog_mono(s, p);
         let element = match prompt {
-            ActivePrompt::HostKey { fingerprint, algorithm, other_types, .. } => card(
+            ActivePrompt::HostKey { fingerprint, algorithm, other_types, expected_cert, .. } => card(
                 &match &hop_name {
                     Some(name) => format!("Trust {name}?"),
                     None => "Trust this server?".to_string(),
@@ -311,7 +311,11 @@ impl TerminalView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(text(if other_types.is_empty() {
+                    .child(text(if *expected_cert {
+                        format!(
+                            "A certificate authority is trusted for this host, yet the server presented an unsigned {algorithm} key instead of a certificate. That can happen on a server without a certificate, but it can also mean someone is intercepting the connection. Check this fingerprint with the server before trusting it."
+                        )
+                    } else if other_types.is_empty() {
                         format!("First connection to this host. Check that this {algorithm} key fingerprint matches the server before trusting it.")
                     } else {
                         format!(

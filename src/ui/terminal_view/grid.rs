@@ -623,6 +623,8 @@ fn input_row<T>(term: &Term<T>, line: Line, typing: Option<Line>) -> Option<Inpu
 pub(super) struct TermLink {
     pub(super) url: String,
     pub(super) spans: Vec<(Line, Range<usize>)>,
+    /// True when a program set the target URI via OSC 8 (whose destination can differ from the visible text).
+    pub(super) osc8: bool,
 }
 
 /// Rows of a wrapped line read to find a link in it, either way from the pointer.
@@ -649,7 +651,7 @@ pub(super) fn link_at<T>(term: &Term<T>, at: GridPoint) -> Option<TermLink> {
         while end < cols && same(end) {
             end += 1;
         }
-        return Some(TermLink { url: link.uri().trim().to_string(), spans: vec![(at.line, start..end)] });
+        return Some(TermLink { url: link.uri().trim().to_string(), spans: vec![(at.line, start..end)], osc8: true });
     }
     let wraps = |line: Line| grid[line][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
     let mut first = at.line;
@@ -731,7 +733,7 @@ pub(super) fn link_at<T>(term: &Term<T>, at: GridPoint) -> Option<TermLink> {
             }
         }
     }
-    Some(TermLink { url: text[range].to_string(), spans })
+    Some(TermLink { url: text[range].to_string(), spans, osc8: false })
 }
 
 /// The highlight rule coloring the cell at `at`, read the way rows are drawn (`layout_row`).
