@@ -14,13 +14,12 @@ Komando is an all-in-one SSH terminal, file transfer client, serial console and 
 
 - Connects over SSH, SFTP, FTP and FTPS, Telnet, serial, RDP and VNC, with jump hosts and port
   forwarding.
-- Projects get their own color and icon, and set a default user, jump hosts and startup commands
+- Projects can be customized via color and icon, set a default user, jump hosts and startup commands
   for their hosts.
-- Passwords and keys stay in a vault behind a master password, or come from an SSH agent or a
+- Passwords and keys are saved to a vault that's locked via a master password. Alternativly it can be configured to be retrieved from an SSH agent or a
   password manager.
-- Custom highlighting rules, a minimap of the whole scrollback and a fast search make the
-  important parts of a log easy to find.
-- Imports hosts from `~/.ssh/config`, Tabby and MobaXterm.
+- Custom highlighting rules, a minimap of the entire scrollback and a fast search make outputs easily searchable and make identifying errors much easier at a glance.
+- Import hosts from `~/.ssh/config`, Tabby and MobaXterm.
 - Runs on Windows, Linux and macOS.
 
 <img src="assets/screenshot-dark.png" alt="Komando in dark mode with a discovered USB serial port and color-coded projects in the sidebar, highlighted SSH logs, and a scrollback minimap">
@@ -38,8 +37,8 @@ file from **Assets**:
 
 | System | File | Then |
 |---|---|---|
-| Windows | `Komando-<version>-x64.msi` | Run it. No admin rights needed, and later versions install from inside the app. |
-| Windows, portable | `Komando-<version>-x64.exe` | Run it. Nothing gets installed. |
+| Windows | `Komando-<version>-x64.msi` | Recommended way of installing. |
+| Windows, portable | `Komando-<version>-x64.exe` | Portable executable |
 | Linux x86_64 | `Komando-<version>-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`. |
 | macOS 12+, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
 
@@ -49,10 +48,10 @@ file from **Assets**:
 
 ## Getting started
 
-1. Start Komando. The welcome tour shows the basics.
-2. Enter a name and the server's address, then click **Add host**.
+1. Start Komando. The first time you are presented with a welcome tour to show you the basics.
+2. Add a host, enter its address, then click **Add host**.
 3. Click the host to connect. Komando asks for the host's user name and password. Tick
-   **Remember for this host** to keep the password in the vault.
+   **Remember for this host** to save the password in the vault.
 
 To sign in with a key or an SSH agent instead, open the host's **Sign-in** tab. For a remote
 desktop, right-click the host and choose **Set up RDP…** or **Set up VNC…**
@@ -92,24 +91,24 @@ its name. Hosts and vault are kept in
 
 #### Minimap
 
+The minimap is displayed at the right edge of the terminal and shows the whole scrollback at once, each
+line in its highlight color. Errors show up red and warnings orange, so after a long log output it's clear where errors are located before reading a single line. Clicking a spot or
+dragging the slider jumps there. Search matches are marked on it too.
+
 <img src="assets/screenshot-minimap.png" width="560" alt="A journalctl log in Komando with a burst of red ERROR lines, and the minimap on the right showing the whole scrollback with the same burst marked in red under its slider">
 
-The minimap runs down the right edge of the terminal and shows the whole scrollback at once, each
-line in its highlight color. Errors show up red and warnings orange, so after a long `journalctl`
-or `tail` it's clear where things went wrong before reading a single line. Clicking a spot or
-dragging the slider jumps there. Search matches are marked on it too.
+The minimap was inspired by the same function in VS Code.
 
 #### Command rail
 
+Every entered command gets a mark on the rail at the left side of the terminal. Hovering a mark
+shows the command and when it ran, and clicking it scrolls back to where it started. It also allows you to quickly jump to the top or bottom of the scrollback.
+
+Main benefits this introduces are with long sessions, where a large file was printed to the terminal. The command rail helps you jump to a specific part of a previously executed command. The rail can be turned off in **Settings → Terminal**.
+
 <img src="assets/screenshot-command-rail.png" width="640" alt="The command rail on the left edge of the terminal, with a mark for each command and a card showing the hovered command, free -m, with its prompt and time">
 
-Every entered command gets a mark on the rail at the left edge of the terminal. Hovering a mark
-shows the command and when it ran, and clicking it scrolls back to where it started. The arrows at
-the ends go to the top or bottom of the scrollback.
-
-For example: after pulling an hour of logs with `journalctl` and then checking `df -h` and
-`free -m`, getting back to the journal takes one click on its mark instead of scrolling up through
-hundreds of lines looking for the prompt. The rail can be turned off in **Settings → Terminal**.
+It was inspired by the same functionality that a lot of AI coding harnesses have to jump to previous prompts. 
 
 ### Serial and Telnet
 
