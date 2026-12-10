@@ -379,7 +379,7 @@ impl Workspace {
 
     /// One of the shown item's tabs. A main tab stays while its Session is closed, dimmed: a
     /// click opens it. × closes another Session, and disconnects a live main one, keeping its
-    /// output. Ctrl+click opens another of its kind; a right-click has the Session's menu.
+    /// output; a live main Files or FTP one it closes, as there is no output to keep. Ctrl+click opens another of its kind; a right-click has the Session's menu.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_tab(
         &self, at: StripAt, item: &ItemKey, tab: sessions::Tab, compact: bool, place: TabPlace, p: AppPalette, cx: &mut Context<Self>,
@@ -432,9 +432,12 @@ impl Workspace {
         };
         // What sits on the selected tab's fill is drawn in the selection's colors.
         let tp = if active { p.highlighted() } else { p };
-        // × on another Session, and on a main one while it is connected.
+        // × on another Session, and on a main one while it is connected. A main terminal's
+        // only disconnects, keeping its output; Files and FTP have none to keep, so theirs closes.
+        let files = session.is_some_and(|s| matches!(s.kind(), SessionKind::Files { .. } | SessionKind::Ftp { .. }));
         let close = match (main, live) {
             (false, _) => Some((EndRequest::Close, "Close")),
+            (true, true) if files => Some((EndRequest::Close, "Close")),
             (true, true) => Some((EndRequest::Disconnect, "Disconnect")),
             (true, false) => None,
         };

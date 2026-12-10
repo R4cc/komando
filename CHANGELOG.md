@@ -21,6 +21,8 @@ All notable changes to Komando are listed here. The format follows
 
 ### Fixed
 
+- Closing a Host's Files or FTP tab with × now closes the session instead of only disconnecting it, so
+  the sidebar no longer counts it.
 - The command rail's arrows to scroll to the top and back to the bottom are now visible.
 
 ## [0.11.1] - 2026-12-10
