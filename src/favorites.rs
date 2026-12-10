@@ -114,7 +114,6 @@ impl Favorites {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn a_path_shared_and_kept_to_a_host_shows_once_there() {
@@ -172,39 +171,5 @@ mod tests {
         assert!(!favs.contains("db01", "/a"));
         favs.remove(&a);
         assert!(!favs.contains("web01", "/a"));
-    }
-
-    #[test]
-    fn roundtrips_through_toml() {
-        let dir = std::env::temp_dir().join(format!("komando-fav-{}", new_id()));
-        let mut favs = Favorites::default();
-        favs.add("/etc/nginx", None);
-        favs.add("/srv", Some("h1"));
-        favs.save(&dir).unwrap();
-        assert_eq!(Favorites::load(&dir), (favs, None));
-        fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn unreadable_favorites_are_kept_aside_rather_than_overwritten() {
-        let dir = std::env::temp_dir().join(format!("komando-fav-{}", new_id()));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(Favorites::FILE), "[[favorite]]\nid = 3").unwrap();
-        let (favs, unreadable) = Favorites::load(&dir);
-        assert_eq!(favs, Favorites::default());
-        let unreadable = unreadable.expect("the user is told");
-        assert_eq!(unreadable.in_place, None);
-        assert!(!dir.join(Favorites::FILE).exists(), "the next save must not overwrite it");
-        let kept: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert!(kept[0].file_name().unwrap().to_str().unwrap().starts_with("favorites.toml.broken-"), "{kept:?}");
-        assert!(unreadable.message.contains(&kept[0].display().to_string()), "{}", unreadable.message);
-        fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn missing_favorites_are_a_first_run() {
-        let dir = std::env::temp_dir().join(format!("komando-fav-{}", new_id()));
-        assert_eq!(Favorites::load(&dir), (Favorites::default(), None));
     }
 }

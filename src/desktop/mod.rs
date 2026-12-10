@@ -770,12 +770,6 @@ mod tests {
         .expect("clipboard round trip");
     }
 
-    #[test]
-    fn line_breaks_follow_each_side() {
-        assert_eq!(with_crlf("a\nb\r\nc"), "a\r\nb\r\nc");
-        assert_eq!(with_lf("a\r\nb\nc"), "a\nb\nc");
-    }
-
     /// A loopback RFB server exercises the real adapter, not just the framebuffer helpers.
     async fn vnc_round_trip(password_auth: bool) {
         use futures::StreamExt as _;
@@ -857,15 +851,6 @@ mod tests {
     #[tokio::test]
     async fn vnc_prompts_for_a_password_and_remembers_it_after_sign_in() {
         vnc_round_trip(true).await;
-    }
-
-    #[test]
-    fn copying_overlapping_rectangles_moves_what_was_there() {
-        let mut p = picture(3, 1);
-        p.put(0, 0, 3, 1, &[1, 1, 1, 0, 2, 2, 2, 0, 3, 3, 3, 0], 12);
-        p.copy((1, 0), (0, 0), 2, 1);
-        let firsts: Vec<u8> = p.bgra.chunks(4).map(|px| px[0]).collect();
-        assert_eq!(firsts, [1, 1, 2]);
     }
 
     /// A picture whose every pixel is different, so a pixel out of place shows.

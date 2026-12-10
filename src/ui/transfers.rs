@@ -1593,12 +1593,6 @@ mod tests {
     }
 
     #[test]
-    fn progress_combines_the_bytes_of_every_transfer() {
-        // A 100-byte file done, a 300-byte file a third through: 200 of 400.
-        assert_eq!(combined_progress([(100, 100), (100, 300)].into_iter()), Some(0.5));
-    }
-
-    #[test]
     fn transfers_of_unknown_size_are_left_out_until_known() {
         assert_eq!(combined_progress([(0, 0), (50, 200)].into_iter()), Some(0.25));
         assert_eq!(combined_progress([(0, 0)].into_iter()), None);

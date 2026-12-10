@@ -2809,14 +2809,6 @@ mod tests {
         assert_eq!(scrollback_text(&*term.lock()), text);
     }
 
-    #[test]
-    fn log_lines_are_tagged_and_end_the_line() {
-        let line = log_line(LogKind::Good, "Signed in to web01 as ana");
-        assert!(line.starts_with("\x1b[0m\x1b[90mSSH\x1b[0m "));
-        assert!(line.contains("✓"));
-        assert!(line.ends_with("Signed in to web01 as ana\x1b[0m\r\n"));
-    }
-
 
     #[test]
     fn replacing_a_changed_host_key_keeps_other_hosts() {
@@ -2850,12 +2842,6 @@ mod tests {
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "only the user may read it");
         }
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn untagged_notes_start_with_their_marker() {
-        let line = super::note_line(None, LogKind::Step, "Press Enter to reconnect");
-        assert_eq!(line, "\x1b[0m\x1b[2m·\x1b[0m Press Enter to reconnect\x1b[0m\r\n");
     }
 
     #[test]

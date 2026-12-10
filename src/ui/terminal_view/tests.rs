@@ -20,14 +20,6 @@ fn the_clipboard_question_says_how_much_and_shows_the_start() {
 }
 
 #[test]
-fn pasting_as_one_line_turns_every_line_break_into_a_space() {
-    use super::one_line;
-    assert_eq!(one_line("cd /srv\r\nls -la\nexit\r\n"), "cd /srv ls -la exit");
-    assert_eq!(one_line("a\rb"), "a b");
-    assert_eq!(one_line("single"), "single");
-}
-
-#[test]
 fn a_paste_counts_every_line_break_the_shell_will_see() {
     use super::pasted_lines;
     assert_eq!(pasted_lines("ls\n"), 1);

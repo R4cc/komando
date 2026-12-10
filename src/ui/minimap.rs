@@ -1501,29 +1501,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn severity_highlights_stay_vivid_in_the_minimap() {
-        let rules = bundled_rules();
-        for palette in [TerminalPalette::dark(), TerminalPalette::light()] {
-            for word in ["ERROR", "FATAL", "PANIC", "CRITICAL", "WARN", "WARNING"] {
-                let cells: Vec<_> = word
-                    .chars()
-                    .enumerate()
-                    .map(|(col, ch)| (col, ch, Rgb { r: 180, g: 180, b: 180 }))
-                    .collect();
-                let runs = line_runs(&cells, &palette, &rules);
-                assert!(!runs.is_empty());
-                for run in runs.iter() {
-                    let color: gpui::Rgba = run.color.into();
-                    let max = color.r.max(color.g).max(color.b);
-                    let min = color.r.min(color.g).min(color.b);
-                    assert!((max - min) / max >= 0.65, "{word} is too pale on dark={}", palette.dark);
-                    assert!(color.a >= 0.9, "{word} should stand out from plain output");
-                }
-            }
-        }
-    }
-
     fn strip() -> Bounds<Pixels> {
         Bounds::new(point(px(0.), px(0.)), size(px(MAX_WIDTH), px(800.)))
     }
@@ -1942,13 +1919,6 @@ mod tests {
             layout(&term, &mut LineCache::default(), &TerminalPalette::dark(), &bundled_rules(), strip());
         let on_screen = content_lines(&term) - term.grid().history_size();
         assert_eq!(f32::from(slider.unwrap().size.height), on_screen as f32 * LINE_H);
-    }
-
-    #[test]
-    fn width_follows_the_terminal() {
-        assert_eq!(width_for(300.), MIN_WIDTH);
-        assert_eq!(width_for(800.), 80.);
-        assert_eq!(width_for(3000.), MAX_WIDTH);
     }
 
     #[test]

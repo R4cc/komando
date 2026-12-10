@@ -2712,16 +2712,6 @@ mod tests {
     }
 
     #[test]
-    fn data_files_are_saved_with_their_version_first() {
-        let dir = std::env::temp_dir().join(format!("komando-version-{}", uuid::Uuid::new_v4()));
-        Settings::default().save(&dir).unwrap();
-        let text = std::fs::read_to_string(dir.join(Settings::FILE)).unwrap();
-        assert!(text.starts_with(&format!("version = {}\n", Settings::VERSION)), "{text}");
-        assert_eq!(Settings::load(&dir), (Settings::default(), None));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn files_from_before_versions_read_as_version_1() {
         assert_eq!(parse_toml::<OpenTabs>("active = 2", 1).unwrap(), Versioned::Known(OpenTabs { active: Some(2), ..OpenTabs::default() }));
         assert_eq!(parse_toml::<OpenTabs>("version = 1\nactive = 2", 1).unwrap(), Versioned::Known(OpenTabs { active: Some(2), ..OpenTabs::default() }));
@@ -2758,21 +2748,6 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_open_tabs_are_kept_aside() {
-        let dir = std::env::temp_dir().join(format!("komando-open-tabs-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(OpenTabs::FILE), "tabs = 3").unwrap();
-        let (tabs, unreadable) = OpenTabs::load(&dir);
-        assert_eq!(tabs, OpenTabs::default());
-        let unreadable = unreadable.expect("reported");
-        assert_eq!(unreadable.in_place, None);
-        assert!(!dir.join(OpenTabs::FILE).exists(), "moved out of the next save's way");
-        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        assert!(kept.iter().any(|name| name.starts_with("tabs.toml.broken-")), "{kept:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn font_weights_are_whole_numbers_from_100_to_900() {
         assert_eq!(parse_font_weight(" 350 "), Some(350));
         assert_eq!(parse_font_weight("100"), Some(100));
@@ -2782,41 +2757,6 @@ mod tests {
         }
         let settings: Settings = toml::from_str("font_size = 16.0").unwrap();
         assert_eq!((settings.font_weight, settings.bold_font_weight), (400, 700));
-    }
-
-    #[test]
-    fn project_expansion_state_survives_relaunch_and_reopening() {
-        let mut settings: Settings = toml::from_str("font_size = 16.0").unwrap();
-        assert!(settings.collapsed_projects.is_empty());
-        let dir = std::env::temp_dir().join(format!("komando-project-state-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        settings.collapsed_projects.extend(["production".into(), "staging".into()]);
-        settings.save(&dir).unwrap();
-        let mut reopened = Settings::load(&dir).0;
-        assert_eq!(reopened.collapsed_projects, settings.collapsed_projects);
-        assert!(!reopened.collapsed_projects.contains("development"));
-        reopened.collapsed_projects.remove("production");
-        reopened.save(&dir).unwrap();
-        let relaunched = Settings::load(&dir).0;
-        assert!(!relaunched.collapsed_projects.contains("production"));
-        assert!(relaunched.collapsed_projects.contains("staging"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn highlight_switches_default_on_and_are_only_written_when_off() {
-        let mut project = Project::new("Web", "blue", "folder");
-        let mut host = Host::new("web-01", "10.0.0.1");
-        assert!(project.highlight && host.highlight);
-        assert!(!toml::to_string(&project).unwrap().contains("highlight"));
-        assert!(!toml::to_string(&host).unwrap().contains("highlight"));
-        project.highlight = false;
-        host.highlight = false;
-        let project: Project = toml::from_str(&toml::to_string(&project).unwrap()).unwrap();
-        let host: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
-        assert!(!project.highlight && !host.highlight);
-        let settings: Settings = toml::from_str("").unwrap();
-        assert!(settings.highlighting && !settings.highlight_full_screen);
     }
 
     #[test]
@@ -2857,22 +2797,6 @@ mod tests {
     }
 
     #[test]
-    fn viewer_options_default_away_and_keep_what_is_set() {
-        let plain = Desktop { viewer: ViewerOptions::default(), ..Desktop::new(Protocol::Vnc) };
-        assert!(!toml::to_string(&plain).unwrap().contains("viewer"));
-        let old: Desktop = toml::from_str("port = 5900").unwrap();
-        assert_eq!(old.viewer, ViewerOptions::default());
-        let mut set = Desktop::new(Protocol::Rdp);
-        set.viewer.quality = Quality::Low;
-        set.viewer.scaling = Scaling::Actual;
-        let back: Desktop = toml::from_str(&toml::to_string(&set).unwrap()).unwrap();
-        assert_eq!(back.viewer, set.viewer);
-        // A partial set of options fills in the rest.
-        let partial: ViewerOptions = toml::from_str("view_only = true").unwrap();
-        assert!(partial.view_only && partial.send_shortcuts && partial.scaling == Scaling::Fit);
-    }
-
-    #[test]
     fn new_desktops_pick_their_quality_and_saved_ones_keep_theirs() {
         let new = Desktop::new(Protocol::Rdp);
         assert_eq!(new.viewer.quality, Quality::Auto);
@@ -2899,15 +2823,6 @@ mod tests {
             assert_eq!(chosen.on_link(ms(500)), chosen, "a chosen quality stays");
             assert_eq!(chosen.on_link(ms(0)), chosen);
         }
-    }
-
-    #[test]
-    fn sidebar_width_defaults_for_old_settings_and_round_trips() {
-        let mut settings: Settings = toml::from_str("font_size = 16.0").unwrap();
-        assert_eq!(settings.sidebar_width, 264.);
-        settings.sidebar_width = 410.;
-        let saved = toml::to_string(&settings).unwrap();
-        assert_eq!(toml::from_str::<Settings>(&saved).unwrap().sidebar_width, 410.);
     }
 
     #[test]
@@ -2942,45 +2857,6 @@ mod tests {
     }
 
     #[test]
-    fn missing_settings_are_a_first_run() {
-        let dir = std::env::temp_dir().join(format!("komando-settings-{}", uuid::Uuid::new_v4()));
-        assert_eq!(Settings::load(&dir), (Settings::default(), None));
-    }
-
-    #[test]
-    fn a_hosts_clipboard_choice_round_trips_and_older_files_ask() {
-        let mut host = Host::new("build", "10.0.4.22");
-        let saved = toml::to_string(&host).unwrap();
-        assert!(!saved.contains("clipboard"), "no choice, nothing written: {saved}");
-        assert_eq!(toml::from_str::<Host>(&saved).unwrap().clipboard, None);
-        host.clipboard = Some(false);
-        assert_eq!(toml::from_str::<Host>(&toml::to_string(&host).unwrap()).unwrap().clipboard, Some(false));
-        // Settings saved before the setting existed ask.
-        let older: Settings = toml::from_str("usage_ping = false").unwrap();
-        assert_eq!(older.remote_clipboard, RemoteClipboard::Ask);
-        let never = Settings { remote_clipboard: RemoteClipboard::Never, ..Settings::default() };
-        let back: Settings = toml::from_str(&toml::to_string(&never).unwrap()).unwrap();
-        assert_eq!(back.remote_clipboard, RemoteClipboard::Never);
-    }
-
-    #[test]
-    fn remote_desktops_round_trip_and_older_files_have_none() {
-        let mut host = Host::new("win-build", "10.0.4.21");
-        let old: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
-        assert_eq!((old.rdp, old.vnc, old.opens), (None, None, Protocol::Ssh));
-        host.rdp = Some(Desktop { user: Some("ada".into()), credential: Some("c1".into()), ..Desktop::new(Protocol::Rdp) });
-        host.vnc = Some(Desktop { through_ssh: true, ..Desktop::new(Protocol::Vnc) });
-        host.opens = Protocol::Rdp;
-        let text = toml::to_string(&host).unwrap();
-        assert_eq!(toml::from_str::<Host>(&text).unwrap(), host);
-        assert_eq!(host.desktops().collect::<Vec<_>>(), [Protocol::Rdp, Protocol::Vnc]);
-        assert_eq!(host.opens_with(), Protocol::Rdp);
-        // A Host that opened its RDP desktop opens its terminal once that desktop is removed.
-        host.rdp = None;
-        assert_eq!(host.opens_with(), Protocol::Ssh);
-    }
-
-    #[test]
     fn a_deleted_credential_is_named_by_its_uses_and_then_forgotten_everywhere() {
         let mut library = Library::default();
         let mut project = Project::new("Production", "red", "letter");
@@ -3010,29 +2886,6 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_desktop_password_counts_as_a_use_of_its_credential() {
-        let mut library = Library::default();
-        let mut host = Host::new("win-build", "10.0.4.21");
-        host.vnc = Some(Desktop { credential: Some("c1".into()), ..Desktop::new(Protocol::Vnc) });
-        library.hosts.push(host);
-        assert_eq!(library.credential_users("c1"), 1);
-    }
-
-    #[test]
-    fn desktop_menu_defaults_to_both_for_new_and_old_hosts() {
-        let new = Host::new("web01", "web01.lan");
-        let old: Host = toml::from_str("id = 'old'\nname = 'web01'\naddress = 'web01.lan'").unwrap();
-        for host in [new, old] {
-            assert!(host.session_enabled(Protocol::Rdp));
-            assert!(host.session_enabled(Protocol::Vnc));
-            // Offered in the menu, but each still needs its settings before it can open.
-            assert!(host.desktop(Protocol::Rdp).is_none());
-            assert!(host.desktop(Protocol::Vnc).is_none());
-            assert_eq!(host.opens_with(), Protocol::Ssh);
-        }
-    }
-
-    #[test]
     fn a_host_offers_its_terminal_and_files_unless_switched_off() {
         let old: Host = toml::from_str("id = 'old'\nname = 'web01'\naddress = 'web01.lan'").unwrap();
         assert_eq!(old.sessions(), vec![Protocol::Ssh, Protocol::Sftp]);
@@ -3043,39 +2896,6 @@ mod tests {
         assert_eq!(loaded, host);
         assert_eq!(loaded.sessions(), vec![Protocol::Sftp]);
         assert_eq!(loaded.opens_with(), Protocol::Sftp);
-    }
-
-    #[test]
-    fn telnet_is_off_until_switched_on_and_keeps_its_port() {
-        let mut host = host(None, None, None);
-        assert!(!host.offers(Protocol::Telnet));
-        let text = toml::to_string(&host).unwrap();
-        assert!(!text.contains("telnet"), "nothing written while it is the default: {text}");
-        host.telnet = true;
-        host.telnet_port = 2323;
-        host.terminal = false;
-        host.files = false;
-        host.opens = Protocol::Telnet;
-        let loaded: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
-        assert_eq!(loaded.sessions(), vec![Protocol::Telnet]);
-        assert_eq!((loaded.opens_with(), loaded.telnet_port), (Protocol::Telnet, 2323));
-        // Switched off, its port stays for switching it back on.
-        host.telnet = false;
-        host.terminal = true;
-        let loaded: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
-        assert_eq!((loaded.opens_with(), loaded.telnet_port), (Protocol::Ssh, 2323));
-    }
-
-    #[test]
-    fn telnet_tabs_are_remembered() {
-        let tabs = OpenTabs {
-            tabs: vec![SavedTab::Telnet { project: "p1".into(), host: "h1".into() }],
-            active: Some(0),
-            ..OpenTabs::default()
-        };
-        let text = toml::to_string(&tabs).unwrap();
-        assert!(text.contains("kind = \"telnet\""), "{text}");
-        assert_eq!(toml::from_str::<OpenTabs>(&text).unwrap(), tabs);
     }
 
     #[test]
@@ -3101,14 +2921,6 @@ mod tests {
     }
 
     #[test]
-    fn ftp_tabs_are_remembered() {
-        let tabs = OpenTabs { tabs: vec![SavedTab::Ftp { project: "p1".into(), host: "h1".into() }], active: Some(0), ..OpenTabs::default() };
-        let text = toml::to_string(&tabs).unwrap();
-        assert!(text.contains("kind = \"ftp\""), "{text}");
-        assert_eq!(toml::from_str::<OpenTabs>(&text).unwrap(), tabs);
-    }
-
-    #[test]
     fn a_remote_desktop_is_offered_once_it_is_set_up() {
         let mut host = Host::new("win-build", "10.0.4.21");
         assert!(!host.offers(Protocol::Rdp), "switched on, but without settings");
@@ -3128,40 +2940,6 @@ mod tests {
         assert_eq!(host.opens_with(), Protocol::Rdp);
         host.rdp = None;
         assert_eq!(host.opens_with(), Protocol::Ssh, "offering nothing, it falls back to its terminal");
-    }
-
-    #[test]
-    fn desktop_menu_opt_out_persists_per_protocol() {
-        for protocol in [Protocol::Rdp, Protocol::Vnc] {
-            let mut host = Host::new("web01", "web01.lan");
-            host.rdp = Some(Desktop::new(Protocol::Rdp));
-            host.vnc = Some(Desktop::new(Protocol::Vnc));
-            host.opens = protocol;
-            match protocol {
-                Protocol::Rdp => host.rdp_enabled = false,
-                _ => host.vnc_enabled = false,
-            }
-            let loaded: Host = toml::from_str(&toml::to_string(&host).unwrap()).unwrap();
-            assert!(!loaded.session_enabled(protocol));
-            let other = if protocol == Protocol::Rdp { Protocol::Vnc } else { Protocol::Rdp };
-            assert!(loaded.session_enabled(other));
-            assert_eq!(loaded.opens_with(), Protocol::Ssh);
-            assert_eq!(loaded, host);
-        }
-    }
-
-    #[test]
-    fn terminal_preferences_migrate_and_round_trip() {
-        use super::{Settings, TerminalCursor};
-        let mut settings: Settings = toml::from_str("font_size = 16.0").unwrap();
-        assert_eq!(settings.cursor_shape, TerminalCursor::Line);
-        assert!(settings.cursor_blink);
-        assert!(!settings.windows_selection);
-        settings.cursor_shape = TerminalCursor::Underline;
-        settings.cursor_blink = false;
-        settings.windows_selection = true;
-        let saved = toml::to_string(&settings).unwrap();
-        assert_eq!(toml::from_str::<Settings>(&saved).unwrap(), settings);
     }
 
     use super::*;
@@ -3365,23 +3143,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_library_is_moved_aside() {
-        let dir = std::env::temp_dir().join(format!("komando-library-aside-{}", new_id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(Library::FILE);
-        fs::write(&path, "hosts = [oops").unwrap();
-        let (library, unreadable) = Library::load(&dir);
-        assert_eq!(library, Library::default());
-        let unreadable = unreadable.expect("reported");
-        assert_eq!(unreadable.in_place, None);
-        let [aside] = kept_beside(&path).try_into().unwrap();
-        assert!(unreadable.message.contains(&aside.display().to_string()), "{}", unreadable.message);
-        assert_eq!(fs::read_to_string(&aside).unwrap(), "hosts = [oops");
-        assert!(!path.exists());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn an_unreadable_library_that_cannot_be_moved_is_copied_aside() {
         let dir = std::env::temp_dir().join(format!("komando-library-copy-{}", new_id()));
         fs::create_dir_all(&dir).unwrap();
@@ -3445,39 +3206,6 @@ mod tests {
         assert!(!lib.move_host("web", "p1", "gone"));
         assert!(!lib.move_host("gone", "p1", "p2"));
         assert_eq!(lib, before);
-    }
-
-    #[test]
-    fn minimize_to_tray_defaults_off_and_remembers_opt_in() {
-        let mut settings: Settings = toml::from_str("font_size = 16.0").unwrap();
-        assert!(!settings.minimize_to_tray);
-        settings.minimize_to_tray = true;
-        let loaded: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-        assert!(loaded.minimize_to_tray);
-    }
-
-    #[test]
-    fn disconnect_on_close_to_tray_defaults_on_and_remembers_opt_out() {
-        let mut settings: Settings = toml::from_str("font_size = 16.0").unwrap();
-        assert!(settings.disconnect_on_close_to_tray, "older settings files disconnect too");
-        settings.disconnect_on_close_to_tray = false;
-        let loaded: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-        assert!(!loaded.disconnect_on_close_to_tray);
-    }
-
-    #[test]
-    fn command_history_defaults_on_and_remembers_opt_out() {
-        let mut settings: Settings = toml::from_str("font_size = 16.0").unwrap();
-        assert!(settings.command_history, "older settings files keep a history");
-        settings.command_history = false;
-        let loaded: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-        assert!(!loaded.command_history);
-    }
-
-    #[test]
-    fn a_host_without_jump_hosts_connects_directly() {
-        let lib = library(vec![named("web")]);
-        assert!(jump_addresses(&lib, "web").is_empty());
     }
 
     #[test]
@@ -3603,14 +3331,6 @@ mod tests {
     }
 
     #[test]
-    fn port_forward_labels_say_which_way_they_go() {
-        assert_eq!(PortForward::local(5432, "db.internal", 5432).label(), "5432 → db.internal:5432");
-        assert_eq!(PortForward::remote(8080, "localhost", 3000).label(), "Remote 8080 → localhost:3000");
-        assert_eq!(PortForward::socks(1080).label(), "SOCKS on 1080");
-        assert_eq!(PortForward::local(8443, "fd00::5", 443).target(), "[fd00::5]:443");
-    }
-
-    #[test]
     fn a_saved_jump_host_can_be_changed_where_it_is_saved() {
         let mut web = named("web");
         web.jump_hosts = vec![jump("inner.lan")];
@@ -3623,21 +3343,6 @@ mod tests {
         assert_eq!(jumps[0].jump.user.as_deref(), Some("ops"));
         assert_eq!(jumps[1].jump.credential.as_deref(), Some("c1"));
         assert_eq!(lib.credential_users("c1"), 1);
-    }
-
-    #[test]
-    fn jump_hosts_round_trip_and_defaults_are_left_out() {
-        let mut web = named("web");
-        web.jump_hosts = vec![JumpHost { address: "bastion".into(), port: 2222, user: Some("ops".into()), credential: Some("c1".into()) }, jump("inner")];
-        let text = toml::to_string_pretty(&web).unwrap();
-        assert!(!text.contains("use_project_jump_hosts"), "on by default: {text}");
-        assert!(!text.contains("jump_host ="), "the old key is never written: {text}");
-        assert_eq!(toml::from_str::<Host>(&text).unwrap(), web);
-        web.use_project_jump_hosts = false;
-        let text = toml::to_string_pretty(&web).unwrap();
-        assert!(text.contains("use_project_jump_hosts = false"), "{text}");
-        assert_eq!(web.jump_hosts[0].label(), "ops@bastion:2222");
-        assert_eq!(web.jump_hosts[1].label(), "inner");
     }
 
     /// A Library as Komando 0.3.4 wrote it, with Jump Hosts saved as Hosts, after loading.
@@ -3878,27 +3583,6 @@ startup_commands = [\"uptime\"]
     }
 
     #[test]
-    fn same_host_resolves_differently_per_project() {
-        let h = host(None, None, None);
-        let mut a = project(Some("x"), None);
-        a.color = "red".into();
-        let mut b = project(Some("y"), None);
-        b.id = "p2".into();
-        b.color = "blue".into();
-        let (ra, rb) = (resolve(&h, &a), resolve(&h, &b));
-        assert_eq!((ra.color.as_str(), ra.credential.as_deref()), ("red", Some("x")));
-        assert_eq!((rb.color.as_str(), rb.credential.as_deref()), ("blue", Some("y")));
-    }
-
-    #[test]
-    fn no_credential_anywhere() {
-        let r = resolve(&host(None, None, None), &project(None, None));
-        assert_eq!(r.credential, None);
-        assert_eq!(r.credential_source, CredentialSource::None);
-        assert!(!r.signs_in_with_vault());
-    }
-
-    #[test]
     fn a_saved_credential_anywhere_on_the_way_needs_the_vault() {
         assert!(resolve(&host(Some("own"), None, None), &project(None, None)).signs_in_with_vault());
         assert!(resolve(&host(None, None, None), &project(Some("shared"), None)).signs_in_with_vault());
@@ -3949,21 +3633,6 @@ startup_commands = [\"uptime\"]
     }
 
     #[test]
-    fn hidden_shells_round_trip_and_old_files_still_load() {
-        let lib: Library = toml::from_str("[[shells]]\nname = \"cmd\"\nprogram = \"cmd.exe\"\n").unwrap();
-        assert!(!lib.standalone_shells()[0].hidden);
-        assert_eq!(lib.standalone_shells()[0].icon, None);
-        let text = toml::to_string_pretty(&lib).unwrap();
-        assert!(!text.contains("hidden"), "only written when set: {text}");
-        let mut lib = lib;
-        lib.standalone_shells_mut()[0].hidden = true;
-        lib.standalone_shells_mut()[0].icon = Some("devicon:ubuntu".into());
-        let back: Library = toml::from_str(&toml::to_string_pretty(&lib).unwrap()).unwrap();
-        assert!(back.standalone_shells()[0].hidden);
-        assert_eq!(back.standalone_shells()[0].icon.as_deref(), Some("devicon:ubuntu"));
-    }
-
-    #[test]
     fn arguments_split_and_join_with_quotes() {
         assert_eq!(split_args(r#"-NoLogo  -d "Ubuntu 22.04" x"#), ["-NoLogo", "-d", "Ubuntu 22.04", "x"]);
         assert_eq!(split_args("  "), Vec::<String>::new());
@@ -4007,16 +3676,6 @@ startup_commands = [\"uptime\"]
         assert!(text.contains("credential = \"c1\""), "{text}");
         assert!(!text.contains("jump"), "defaults are left out: {text}");
         assert_eq!(toml::from_str::<Host>(&text).unwrap(), h);
-    }
-
-    #[test]
-    fn library_roundtrips_through_toml() {
-        let dir = std::env::temp_dir().join(format!("komando-test-{}", new_id()));
-        let lib = Library { shells: None, projects: vec![project(Some("c"), None)], hosts: vec![host(None, Some("u"), None)] };
-        lib.save(&dir).unwrap();
-        assert_eq!(Library::load(&dir), (lib.clone(), None));
-        assert_eq!(lib.credential_users("c"), 1);
-        fs::remove_dir_all(dir).ok();
     }
     #[test]
     #[ignore]

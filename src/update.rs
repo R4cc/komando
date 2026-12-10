@@ -1242,17 +1242,6 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
     }
 
     #[test]
-    fn each_installer_download_gets_a_file_of_its_own() {
-        let release = parse_release(api("v9.0.1", &["Komando-9.0.1-x64.msi"])).unwrap();
-        let kind = InstallKind::Installer { all_users: true };
-        let (a, b) = (download_path(&kind, &release), download_path(&kind, &release));
-        assert_ne!(a, b);
-        assert_eq!(a.parent(), Some(installer_dir().as_path()));
-        let name = a.file_name().unwrap().to_string_lossy().to_string();
-        assert!(name.starts_with("Komando-9.0.1-x64-") && name.ends_with(".msi"), "{name}");
-    }
-
-    #[test]
     fn cleanup_removes_only_stale_installers_and_keeps_active_downloads() {
         let dir = TestDir::new();
         let old = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);

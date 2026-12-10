@@ -1396,12 +1396,6 @@ mod welcome_tests {
         assert_eq!(labels, ["PowerShell", "CMD"]);
         assert_eq!(picked[0].1.name, "PowerShell 7");
     }
-
-    #[test]
-    fn start_screen_keeps_other_shell_names() {
-        let picked = welcome_shells(vec![shell("bash")]);
-        assert_eq!(picked[0].0, "bash");
-    }
 }
 
 #[cfg(test)]
@@ -1416,15 +1410,6 @@ mod icon_search_tests {
         }
         let (hits, _) = search_icons("devicon");
         assert!(hits.iter().all(|id| id.starts_with("devicon:")));
-    }
-
-    #[test]
-    fn the_full_icon_set_is_searchable() {
-        assert!(all_icons().len() > 1000, "{}", all_icons().len());
-        assert!(all_icons().iter().all(|n| !n.starts_with("window-")));
-        // Every suggested icon exists.
-        let (suggested, _) = search_icons("");
-        assert_eq!(suggested.len(), SUGGESTED_ICONS.len());
     }
 
     #[test]

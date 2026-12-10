@@ -1,27 +1,24 @@
 # Komando
 
-Komando is an all-in-one SSH terminal, file transfer client, serial
-console and remote desktop client built with GPUI and Rust. Servers are sorted into
-color-coded projects, so you can clearly distinguish between a production shell and a development one.
+Komando is an SSH terminal, file transfer client, serial console and remote desktop client in one app,
+built with GPUI and Rust. Servers are sorted into color-coded projects, so a production shell doesn't
+look like a development one.
 
-- **Fast.** Launching the app takes ~150 ms. A million log lines print in just over 0.20 s; That's:
-    -  **7.05x faster** than Windows Terminal (1.41 s)
-    -  **205x faster** than MobaXterm (41 s)
-    -  **3.5x faster** than Tabby (705 ms)
-- **Light.** 36.5 MB of memory with ten open SSH sessions. That's:
-    - **3.6x less** than Windows Terminal (132 MB)
-    - **3.8x less** than MobaXterm (140 MB) and
-    - **10.5x less** than Tabby (384 MB).
-- **Supported Protocols.** SSH, SFTP, FTP and FTPS, Telnet, serial, RDP and VNC, with jump hosts and port
+It opens in about 150 ms and prints a million log lines in just over 0.20 s: 7.05x faster than
+Windows Terminal (1.41 s), 205x faster than MobaXterm (41 s) and 3.5x faster than Tabby (705 ms).
+Ten open SSH sessions take 36.5 MB of memory, 3.6x less than Windows Terminal (132 MB), 3.8x less
+than MobaXterm (140 MB) and 10.5x less than Tabby (384 MB).
+
+- Connects over SSH, SFTP, FTP and FTPS, Telnet, serial, RDP and VNC, with jump hosts and port
   forwarding.
-- **Projects.** They can be customized using colors and icons, a default user, jump hosts and startup
-  commands that its hosts inherit.
-- **Encrypted vault.** SSH Passwords and keys are either kept under a master password, or come from an
-  SSH agent or password manager.
-- **Log reading.** Enhanced spotting of important log entries using customizable syntax highlighting, a "minimap" on the right side that shows the whole color-coded scrollback,
-  and an incredibly fast search.
-- **Imports** Support for host imports from `~/.ssh/config`, Tabby and MobaXterm.
-- **Multiplatform** Windows, Linux and macOS.
+- Projects get their own color and icon, and set a default user, jump hosts and startup commands
+  for their hosts.
+- Passwords and keys stay in a vault behind a master password, or come from an SSH agent or a
+  password manager.
+- Highlighting rules you can change, a minimap of the whole scrollback and a fast search help you
+  find what matters in a log.
+- Imports hosts from `~/.ssh/config`, Tabby and MobaXterm.
+- Runs on Windows, Linux and macOS.
 
 <img src="assets/screenshot-dark.png" alt="Komando in dark mode with a discovered USB serial port and color-coded projects in the sidebar, highlighted SSH logs, and a scrollback minimap">
 
@@ -38,20 +35,20 @@ file from **Assets**:
 
 | System | File | Then |
 |---|---|---|
-| **Windows** | `Komando-<version>-x64.msi` | Run it. No admin rights needed, and later versions install from inside the app. |
-| **Windows**, portable | `Komando-<version>-x64.exe` | Run it. Nothing gets installed. |
-| **Linux** x86_64 | `Komando-<version>-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`. |
-| **macOS 12+**, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
+| Windows | `Komando-<version>-x64.msi` | Run it. No admin rights needed, and later versions install from inside the app. |
+| Windows, portable | `Komando-<version>-x64.exe` | Run it. Nothing gets installed. |
+| Linux x86_64 | `Komando-<version>-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`. |
+| macOS 12+, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
 
-> **Komando isn't code-signed yet**, so Windows SmartScreen and macOS warn on first launch. The
+> Komando isn't code-signed yet, so Windows SmartScreen and macOS warn on first launch. The
 > [install guide](docs/install.md) shows how to get past that, how to verify a download's
 > signature, what Linux needs (glibc 2.35 or later) and how to uninstall.
 
 ## Getting started
 
-1. **Start Komando.** The onboarding explains the basic behavior of the application.
-2. **Adding a host.** Enter a name and the server's address, then click **Add host**. 
-3. **Click the host to connect.** Komando asks for the hosts user name and password. Tick
+1. Start Komando. The welcome tour shows you around.
+2. Enter a name and the server's address, then click **Add host**.
+3. Click the host to connect. Komando asks for the host's user name and password. Tick
    **Remember for this host** to keep the password in the vault.
 
 To sign in with a key or an SSH agent instead, open the host's **Sign-in** tab. For a remote
@@ -68,58 +65,59 @@ its name. Hosts and vault are kept in
 
 ### Projects and hosts
 
-- **Shared defaults.** Set the user, credential, jump hosts and startup commands once for a
-  project. Hosts use them unless they are excluded and set their own.
-- **Jump hosts and forwarding.** Allows servers to stay reachable behind a bastion. Local, remote and SOCKS forwards
-  open with the session.
-- **Startup commands** such as `cd /srv/app`, `sudo -i` or `tmux attach` ran once the shell is
+- Set the user, credential, jump hosts and startup commands once for a project. Hosts use them
+  unless they set their own.
+- Jump hosts reach servers behind a bastion. Local, remote and SOCKS forwards open with the session.
+- Startup commands such as `cd /srv/app`, `sudo -i` or `tmux attach` run once the shell is
   connected.
-- **Tabs per host.** Terminal, files, Telnet, FTP and remote desktops tabs for the connected host are accessible from the title bar.
-- **Sharing.** A project can be exported as a `.komando` file which allows other Komando users to import them. Passwords and keys are not included for security reasons.
+- The title bar has a tab for each part of the connected host: terminal, files, Telnet, FTP and
+  remote desktop.
+- Export a project as a `.komando` file to share it with other Komando users. Passwords and keys
+  are left out.
 
 ### Files
 
 <img src="assets/screenshot-sftp.png" alt="Komando's dark-mode Files tab with deployment folders, sizes, dates and permissions, alongside the sidebar and its discovered USB serial port">
 
-- **Drag and drop** files and whole folders from a file manager to upload them.
-- **Favorite folders** like `/var/log` for quick access.
+- Drag files and whole folders in from a file manager to upload them.
+- Keep folders like `/var/log` as favorites to open them in one click.
 
 ### Logs
 
-- **Highlighting.** Built-in rules cover
-  Linux and service logs; [add your own](docs/highlights.md).
-- **Minimap** The minimap shows the entire scrollback in a miniature and color-coded sidebar .
-- **Command rail** The command rail is displayed on the left of the terminal and allows the user to quickly navigate to past commands. This is helpful when the scrollback has thousands of lines and you want to navigate back to the last command you entered. 
-- **Search** with text or regular expressions across all of the output.
+- Built-in highlighting rules cover Linux and service logs; [add your own](docs/highlights.md).
+- The minimap beside the terminal shows the whole scrollback, small and color-coded.
+- The command rail on the left of the terminal marks every command you ran, so you can jump back
+  to one through thousands of lines of output.
+- Search all of the output with text or regular expressions.
 
 ### Serial and Telnet
 
-- **Plug in a console cable** and its port shows up in the sidebar. Komando remembers each
-  cable's settings, even when Windows gives it a different COM number.
-- **PuTTY's serial options**, plus **Send break** and a speed switch in the port's right-click
-  menu. Saved ports reconnect when you plug the cable back in.
-- **Telnet** for devices without SSH, as a tab of the host.
+- Plug in a console cable and its port shows up in the sidebar. Komando remembers each cable's
+  settings, even when Windows gives it a different COM number.
+- PuTTY's serial options, plus **Send break** and a speed switch in the port's right-click menu.
+  Saved ports reconnect when you plug the cable back in.
+- Telnet for devices without SSH, as a tab of the host.
 
 ### Remote desktops
 
-- **RDP and VNC** as tabs of their host, directly or tunneled through SSH.
-- **Clipboard** shared for plain text in both directions.
-- **RDP certificates** are checked before any credentials are sent.
+- RDP and VNC open as tabs of their host, directly or tunneled through SSH.
+- Plain text copied on either side can be pasted on the other.
+- RDP certificates are checked before any credentials are sent.
 
 See [what's supported](docs/remote-desktop.md#whats-supported).
 
 ### Security
 
-- **Vault** encrypted with Argon2id and XChaCha20-Poly1305. It locks itself after a time you
+- The vault is encrypted with Argon2id and XChaCha20-Poly1305. It locks itself after a time you
   choose, and your sessions stay connected.
-- **Host keys checked.** New servers ask for your trust, changed keys are blocked, and your
-  OpenSSH `known_hosts` is honored.
-- **Keys and agents.** OpenSSH and PuTTY `.ppk` keys, `ssh-agent`, Pageant, 1Password, Bitwarden,
-  KeePassXC, Secretive and YubiKeys.
-- **Sudo without retyping.** After a password sign-in, press Enter at the `sudo` prompt and
-  Komando types the password for you.
+- New servers ask for your trust, changed host keys are blocked, and your OpenSSH `known_hosts`
+  is honored.
+- Sign in with OpenSSH and PuTTY `.ppk` keys, `ssh-agent`, Pageant, 1Password, Bitwarden,
+  KeePassXC, Secretive or a YubiKey.
+- After a password sign-in, press Enter at the `sudo` prompt and Komando types the password for
+  you.
 
-**[All features](docs/features.md)** · [Keyboard shortcuts](docs/keyboard.md)
+[All features](docs/features.md) · [Keyboard shortcuts](docs/keyboard.md)
 
 ---
 
@@ -170,17 +168,18 @@ survive it.
 <summary><b>Does Komando send anything over the internet?</b></summary>
 <br>
 
-Besides your own connections, two things, and you can switch off both:
+Besides your own connections, two things, and you can switch off both.
 
-- **Update checks**, on by default. Komando asks GitHub for the latest release a few seconds after
-  it starts. Nothing is installed without asking. Switch it off in **Settings → About**.
-- **Usage statistics**, off until you agree. Komando asks once, after the welcome tour. If you
-  agree, release builds send one anonymous event a day to [Aptabase](https://aptabase.com) with
-  the Komando version, the operating system's name, the time and a random ID that changes with
-  every event. No hosts, addresses, commands or user names. Aptabase works out a rough location
-  (country and region) from your IP address and doesn't keep the address. Builds without an
-  Aptabase key, such as your own, never send anything. Switch it off in
-  **Settings → Security & privacy**.
+Update checks are on by default. Komando asks GitHub for the latest release a few seconds after
+it starts, and installs nothing without asking. Switch them off in **Settings → About**.
+
+Usage statistics are off until you agree. Komando asks once, after the welcome tour. If you
+agree, release builds send one anonymous event a day to [Aptabase](https://aptabase.com) with
+the Komando version, the operating system's name, the time and a random ID that changes with
+every event. No hosts, addresses, commands or user names. Aptabase works out a rough location
+(country and region) from your IP address and doesn't keep the address. Builds without an
+Aptabase key, such as your own, never send anything. Switch them off in
+**Settings → Security & privacy**.
 
 [Privacy](docs/privacy.md) has the details.
 
@@ -198,13 +197,13 @@ updates, the tray icon, notifications, WSL shells and a few more are Windows-onl
 
 ## Help and feedback
 
-- **Questions, bugs and ideas:** [open an issue](https://github.com/R4cc/komando/issues/new). For
-  a bug, include your Komando version (Settings → About), your operating system and the steps
-  that cause it.
-- **What changed:** the [changelog](CHANGELOG.md) covers every release.
-- **Contributing:** open an issue to talk about a change before you start on it.
-  [docs/development.md](docs/development.md) explains how to build, test and release. Terms used
-  in the code are in [GLOSSARY.md](GLOSSARY.md), and design decisions in [docs/adr](docs/adr).
+For questions, bugs and ideas, [open an issue](https://github.com/R4cc/komando/issues/new). With a
+bug, include your Komando version (Settings → About), your operating system and the steps that
+cause it. The [changelog](CHANGELOG.md) covers every release.
+
+To contribute, open an issue to talk about a change before you start on it.
+[docs/development.md](docs/development.md) explains how to build, test and release. Terms used in
+the code are in [GLOSSARY.md](GLOSSARY.md), and design decisions in [docs/adr](docs/adr).
 
 ## License
 

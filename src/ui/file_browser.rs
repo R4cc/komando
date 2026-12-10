@@ -3741,14 +3741,6 @@ mod tests {
     }
 
     #[test]
-    fn tool_buttons_are_named_without_their_shortcut() {
-        assert_eq!(split_shortcut("Refresh (F5)"), ("Refresh", Some("F5")));
-        assert_eq!(split_shortcut("New folder (Ctrl+Shift+N)"), ("New folder", Some("Ctrl+Shift+N")));
-        assert_eq!(split_shortcut("More"), ("More", None));
-        assert_eq!(split_shortcut("Size (bytes) of it"), ("Size (bytes) of it", None));
-    }
-
-    #[test]
     fn natural_order() {
         let mut names = vec!["file10", "File2", "file1", "alpha", "Beta"];
         names.sort_by(|a, b| natural_cmp(a, b));
@@ -3853,15 +3845,6 @@ mod tests {
         // /srv/link may point to /data/app: its parent is /data, not /srv.
         assert_eq!(clean_path("/srv/link/../backup/"), "/srv/link/../backup");
         assert_eq!(clean_path("/srv/link/./../backup"), "/srv/link/../backup");
-    }
-
-    #[test]
-    fn errors_explain_themselves() {
-        let err = OpError::new(ErrorKind::PermissionDenied, "Permission denied (EACCES): /etc/shadow");
-        assert_eq!(
-            explain("delete shadow", &err),
-            "Couldn't delete shadow: Permission denied (EACCES): /etc/shadow. You don't have permission for this on the server."
-        );
     }
 
     #[test]

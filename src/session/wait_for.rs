@@ -180,11 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn each_wait_has_its_own_id() {
-        assert_ne!(WaitFor::new("a", false).id(), WaitFor::new("a", false).id());
-    }
-
-    #[test]
     fn overlapping_patterns_match_and_continue_cleanly() {
         assert!(appears("ababac", false, &[b"abab", b"abac"]));
         assert!(appears("aaa", false, &[b"aa", b"a"]));

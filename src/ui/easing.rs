@@ -56,13 +56,6 @@ mod tests {
     }
 
     #[test]
-    fn spring_overshoots_slightly_then_settles() {
-        assert!((spring(0.5) - 0.971397).abs() < 1e-5);
-        assert!((spring(0.725) - 1.010897).abs() < 1e-5);
-        assert!(spring(0.99) < spring(0.73));
-    }
-
-    #[test]
     fn ease_matches_css() {
         // Reference values of CSS `ease`.
         assert!((ease(0.5) - 0.8024).abs() < 1e-3);

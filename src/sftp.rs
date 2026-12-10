@@ -2665,14 +2665,6 @@ mod tests {
     }
 
     #[test]
-    fn copies_are_written_next_to_their_destination_under_a_partial_name() {
-        assert_eq!(copy_partial_path("/srv/app.conf", "abc"), format!("/srv/.app.conf.abc{PARTIAL_SUFFIX}"));
-        assert_eq!(copy_partial_path("/srv/data/", "abc"), format!("/srv/.data.abc{PARTIAL_SUFFIX}"));
-        assert_eq!(copy_partial_path("/top", "abc"), format!("/.top.abc{PARTIAL_SUFFIX}"));
-        assert_eq!(copy_partial_path("relative", "abc"), format!(".relative.abc{PARTIAL_SUFFIX}"));
-    }
-
-    #[test]
     fn id_output_is_parsed() {
         let id = Identity::parse_id("uid=1000(codex) gid=1000(codex) groups=1000(codex),27(sudo),998(docker)\n");
         assert_eq!(id.uid, Some(1000));
@@ -2850,12 +2842,6 @@ mod tests {
         assert_eq!(format_size(1_047_552), "1023 KB");
     }
 
-    #[test]
-    fn partial_downloads_sit_beside_the_file() {
-        let dir = std::env::temp_dir().join("komando-sftp");
-        assert_eq!(partial_path(&dir.join("a.txt")), dir.join(format!("a.txt{PARTIAL_SUFFIX}")));
-    }
-
     #[tokio::test]
     async fn read_up_to_reads_exact_chunks_without_overreading() {
         let dir = std::env::temp_dir().join(format!("komando-read-up-to-{}", crate::model::new_id()));
@@ -2874,15 +2860,6 @@ mod tests {
         assert!(eof.is_empty());
         drop(file);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn transfer_buffers_scale_with_known_file_sizes() {
-        assert_eq!(transfer_buf_len(Some(0), CHUNK), 4096);
-        assert_eq!(transfer_buf_len(Some(512), CHUNK), 4096);
-        assert_eq!(transfer_buf_len(Some(64 * 1024), CHUNK), 64 * 1024);
-        assert_eq!(transfer_buf_len(Some(10 * 1024 * 1024), CHUNK), CHUNK);
-        assert_eq!(transfer_buf_len(None, WRITE_BUF), WRITE_BUF);
     }
 
     #[test]

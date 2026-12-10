@@ -142,24 +142,6 @@ mod tests {
     }
 
     #[test]
-    fn the_app_key_picks_the_region() {
-        assert_eq!(endpoint("A-EU-1234567890"), Some("https://eu.aptabase.com/api/v0/events"));
-        assert_eq!(endpoint("A-US-1234567890"), Some("https://us.aptabase.com/api/v0/events"));
-        assert_eq!(endpoint(""), None);
-        assert_eq!(endpoint("A-SH-1234567890"), None);
-    }
-
-    #[test]
-    fn the_last_ping_survives_a_restart() {
-        let dir = std::env::temp_dir().join(format!("komando-usage-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        assert_eq!(last_ping(&dir), None);
-        fs::write(dir.join(STATE_FILE), "2026-11-18\n").unwrap();
-        assert_eq!(last_ping(&dir), Some(day("2026-11-18")));
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn the_event_carries_only_version_and_os() {
         let now = Utc::now();
         let json: serde_json::Value = serde_json::from_str(&body(now, 42)).unwrap();

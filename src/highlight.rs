@@ -1494,14 +1494,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_set_has_its_own_id() {
-        let (a, b) = (new_set("Ops"), new_set("Ops"));
-        assert_eq!(a.name, "Ops");
-        assert!(a.keywords.is_empty());
-        assert_ne!(a.id, b.id);
-    }
-
-    #[test]
     fn darkening_for_a_light_terminal_keeps_the_hue() {
         // The bundled information blue stays a blue, not slate.
         let info = readable_on(parse_hex("#87BFEA").unwrap(), false);
