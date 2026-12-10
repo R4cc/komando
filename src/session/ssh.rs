@@ -2858,7 +2858,8 @@ mod tests {
         assert!(russh::keys::check_known_hosts_path("web01", 2222, &other, &path).unwrap(), "another port is left alone");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# kept\n"), "comments are kept: {text}");
-        assert!(!text.contains("db01"), "a line also naming the host goes, as with ssh-keygen -R: {text}");
+        assert!(text.contains(&line("db01", &old)), "another host sharing the line keeps its key: {text}");
+        assert!(!text.contains("db01,web01"), "the host leaves the shared line: {text}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

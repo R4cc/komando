@@ -913,8 +913,8 @@ mod tests {
             }
             self.grid = Some(update.grid);
             let grid = p.grid();
-            for index in 0..grid.len() {
-                assert!(self.tiles[index] == grid.cut(&p.bgra, index), "tile {index} is out of date");
+            for (index, tile) in self.tiles.iter().enumerate().take(grid.len()) {
+                assert!(*tile == grid.cut(&p.bgra, index), "tile {index} is out of date");
             }
             taken
         }
