@@ -18,8 +18,8 @@ Komando is an all-in-one SSH terminal, file transfer client, serial console and 
   for their hosts.
 - Passwords and keys stay in a vault behind a master password, or come from an SSH agent or a
   password manager.
-- Highlighting rules you can change, a minimap of the whole scrollback and a fast search help you
-  find what matters in a log.
+- Custom highlighting rules, a minimap of the whole scrollback and a fast search make the
+  important parts of a log easy to find.
 - Imports hosts from `~/.ssh/config`, Tabby and MobaXterm.
 - Runs on Windows, Linux and macOS.
 
@@ -49,7 +49,7 @@ file from **Assets**:
 
 ## Getting started
 
-1. Start Komando. The welcome tour shows you around.
+1. Start Komando. The welcome tour shows the basics.
 2. Enter a name and the server's address, then click **Add host**.
 3. Click the host to connect. Komando asks for the host's user name and password. Tick
    **Remember for this host** to keep the password in the vault.
@@ -60,7 +60,7 @@ desktop, right-click the host and choose **Set up RDP…** or **Set up VNC…**
 
 After that, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> finds any host from a few letters of
 its name. Hosts and vault are kept in
-[a folder on your computer](docs/install.md#where-your-data-lives).
+[a local folder](docs/install.md#where-your-data-lives).
 
 ---
 
@@ -87,7 +87,7 @@ its name. Hosts and vault are kept in
 
 ### Logs
 
-- Built-in highlighting rules cover Linux and service logs; [add your own](docs/highlights.md).
+- Built-in highlighting rules cover Linux and service logs; [custom rules](docs/highlights.md) can be added.
 - Search all of the output with text or regular expressions.
 
 #### Minimap
@@ -96,27 +96,27 @@ its name. Hosts and vault are kept in
 
 The minimap runs down the right edge of the terminal and shows the whole scrollback at once, each
 line in its highlight color. Errors show up red and warnings orange, so after a long `journalctl`
-or `tail` you can see where things went wrong before you read a line. Click a spot or drag the
-slider to jump there. Search matches are marked on it too.
+or `tail` it's clear where things went wrong before reading a single line. Clicking a spot or
+dragging the slider jumps there. Search matches are marked on it too.
 
 #### Command rail
 
 <img src="assets/screenshot-command-rail.png" width="640" alt="The command rail on the left edge of the terminal, with a mark for each command and a card showing the hovered command, free -m, with its prompt and time">
 
-Every command you enter gets a mark on the rail at the left edge of the terminal. Hover a mark to
-see the command and when you ran it, and click it to scroll back to where it started. The arrows
-at the ends take you to the top or bottom of the scrollback.
+Every entered command gets a mark on the rail at the left edge of the terminal. Hovering a mark
+shows the command and when it ran, and clicking it scrolls back to where it started. The arrows at
+the ends go to the top or bottom of the scrollback.
 
-Say you pull an hour of logs with `journalctl`, then check `df -h` and `free -m`, and want to
-look at the journal again. Instead of scrolling up through hundreds of lines looking for the
-prompt, click its mark. You can turn the rail off in **Settings → Terminal**.
+For example: after pulling an hour of logs with `journalctl` and then checking `df -h` and
+`free -m`, getting back to the journal takes one click on its mark instead of scrolling up through
+hundreds of lines looking for the prompt. The rail can be turned off in **Settings → Terminal**.
 
 ### Serial and Telnet
 
 - Plug in a console cable and its port shows up in the sidebar. Komando remembers each cable's
   settings, even when Windows gives it a different COM number.
 - PuTTY's serial options, plus **Send break** and a speed switch in the port's right-click menu.
-  Saved ports reconnect when you plug the cable back in.
+  Saved ports reconnect when the cable is plugged back in.
 - Telnet for devices without SSH, as a tab of the host.
 
 ### Remote desktops
@@ -129,14 +129,13 @@ See [what's supported](docs/remote-desktop.md#whats-supported).
 
 ### Security
 
-- The vault is encrypted with Argon2id and XChaCha20-Poly1305. It locks itself after a time you
-  choose, and your sessions stay connected.
-- New servers ask for your trust, changed host keys are blocked, and your OpenSSH `known_hosts`
-  is honored.
-- Sign in with OpenSSH and PuTTY `.ppk` keys, `ssh-agent`, Pageant, 1Password, Bitwarden,
+- The vault is encrypted with Argon2id and XChaCha20-Poly1305. It locks itself after a set time,
+  and open sessions stay connected.
+- New servers have to be trusted first, changed host keys are blocked, and the OpenSSH
+  `known_hosts` file is honored.
+- Signs in with OpenSSH and PuTTY `.ppk` keys, `ssh-agent`, Pageant, 1Password, Bitwarden,
   KeePassXC, Secretive or a YubiKey.
-- After a password sign-in, press Enter at the `sudo` prompt and Komando types the password for
-  you.
+- After a password sign-in, pressing Enter at the `sudo` prompt makes Komando type the password.
 
 [All features](docs/features.md) · [Keyboard shortcuts](docs/keyboard.md)
 
@@ -168,7 +167,7 @@ for slow and distant connections too.
 <br>
 
 No. SSH is built into Komando. It reads OpenSSH and PuTTY keys, Tabby profiles and highlight
-rules, and MobaXterm sessions, so you can bring your setup along.
+rules, and MobaXterm sessions, so an existing setup comes along.
 
 </details>
 
@@ -176,11 +175,11 @@ rules, and MobaXterm sessions, so you can bring your setup along.
 <summary><b>Where are my passwords and keys kept?</b></summary>
 <br>
 
-In the encrypted vault on your computer, behind your master password. A password is only sent to
-the server you sign in to, or typed for `sudo` when you press Enter at its prompt. Private keys
-never leave your computer: Komando signs with them locally, or your SSH agent does.
+In the encrypted vault on the local computer, behind the master password. A password is only sent
+to the server it signs in to, or typed for `sudo` when Enter is pressed at its prompt. Private keys
+never leave the computer: Komando signs with them locally, or the SSH agent does.
 
-A forgotten master password can't be recovered. Your projects and hosts are stored separately and
+A forgotten master password can't be recovered. Projects and hosts are stored separately and
 survive it.
 
 </details>
@@ -189,17 +188,17 @@ survive it.
 <summary><b>Does Komando send anything over the internet?</b></summary>
 <br>
 
-Besides your own connections, two things, and you can switch off both.
+Besides the connections it's told to make, two things, and both can be switched off.
 
 Update checks are on by default. Komando asks GitHub for the latest release a few seconds after
-it starts, and installs nothing without asking. Switch them off in **Settings → About**.
+it starts, and installs nothing without asking. They can be switched off in **Settings → About**.
 
-Usage statistics are off until you agree. Komando asks once, after the welcome tour. If you
-agree, release builds send one anonymous event a day to [Aptabase](https://aptabase.com) with
+Usage statistics are off until agreed to. Komando asks once, after the welcome tour. Once
+agreed, release builds send one anonymous event a day to [Aptabase](https://aptabase.com) with
 the Komando version, the operating system's name, the time and a random ID that changes with
 every event. No hosts, addresses, commands or user names. Aptabase works out a rough location
-(country and region) from your IP address and doesn't keep the address. Builds without an
-Aptabase key, such as your own, never send anything. Switch them off in
+(country and region) from the IP address and doesn't keep the address. Builds without an
+Aptabase key, such as self-built ones, never send anything. They can be switched off in
 **Settings → Security & privacy**.
 
 [Privacy](docs/privacy.md) has the details.
@@ -218,11 +217,11 @@ updates, the tray icon, notifications, WSL shells and a few more are Windows-onl
 
 ## Help and feedback
 
-For questions, bugs and ideas, [open an issue](https://github.com/R4cc/komando/issues/new). With a
-bug, include your Komando version (Settings → About), your operating system and the steps that
-cause it. The [changelog](CHANGELOG.md) covers every release.
+For questions, bugs and ideas, [open an issue](https://github.com/R4cc/komando/issues/new). A bug
+report should include the Komando version (Settings → About), the operating system and the steps
+that cause it. The [changelog](CHANGELOG.md) covers every release.
 
-To contribute, open an issue to talk about a change before you start on it.
+Before contributing a change, open an issue to talk about it first.
 [docs/development.md](docs/development.md) explains how to build, test and release. Terms used in
 the code are in [GLOSSARY.md](GLOSSARY.md), and design decisions in [docs/adr](docs/adr).
 
