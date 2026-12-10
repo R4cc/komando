@@ -374,7 +374,7 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .child(div().text_color(p.text).font_weight(FontWeight::MEDIUM).child("What's new"))
+                            .child(div().text_color(p.text).font_weight(crate::theme::MEDIUM).child("What's new"))
                             .children(notes.into_iter().map(|note| {
                                 div()
                                     .flex()
@@ -497,7 +497,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label))
+                    .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(label))
                     // Tabular: the download's "12.3 of 45.6 MB" ticks in place.
                     .child(crate::ui::widgets::tabular(div()).text_size(px(12.)).line_height(px(17.)).text_color(hint_color).child(hint))
                     .when_some(notes, |el, url| {
@@ -531,7 +531,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child("Check automatically"))
+                    .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child("Check automatically"))
                     .child(
                         div()
                             .text_size(px(12.))

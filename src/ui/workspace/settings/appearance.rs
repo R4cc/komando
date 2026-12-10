@@ -72,7 +72,7 @@ fn choice_tile(kind: &'static str, index: usize, label: &'static str, selected: 
                 .items_center()
                 .gap(px(4.))
                 .text_size(px(12.5))
-                .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .font_weight(if selected { FontWeight::SEMIBOLD } else { crate::theme::MEDIUM })
                 .text_color(if selected { p.text } else { p.text_muted })
                 .when(selected, |el| el.child(icon_el("check", 12., p.brand)))
                 .child(label),
@@ -502,7 +502,7 @@ impl Workspace {
                 div()
                     .flex_1()
                     .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(crate::theme::MEDIUM)
                     .text_color(p.text)
                     .child(if other {
                         format!("{mode_name}, used when {} switches", if cfg!(windows) { "Windows" } else { "the system" })

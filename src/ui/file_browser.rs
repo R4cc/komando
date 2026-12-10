@@ -2178,7 +2178,7 @@ fn labeled_button(
         .border_color(p.border)
         .bg(p.hover)
         .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(crate::theme::MEDIUM)
         .text_color(fg)
         .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(p.open_fill())))
         .when(!show_label, |el| el.tooltip(move |window, cx| Tooltip::new(label).build(window, cx)))
@@ -2480,7 +2480,7 @@ impl FileBrowser {
             .border_b_1()
             .border_color(p.border)
             .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(crate::theme::MEDIUM)
             .text_color(p.text_faint)
             .child(div().flex_1().min_w_0().pl(px(24.)).child(column("col-name", "Name", SortKey::Name, cx)))
             .child(div().w(px(70.)).flex().justify_end().child(column("col-size", "Size", SortKey::Size, cx)))
@@ -2814,7 +2814,7 @@ impl FileBrowser {
                 .px(px(20.))
                 // Connecting and loading turn their loader, so the panel visibly works.
                 .child(if icon == "loader-circle" { spinner("sftp-state-spinner", 22., color) } else { icon_el(icon, 22., color) })
-                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).text_center().child(title))
+                .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(p.text).text_center().child(title))
                 .when_some(detail, |el, d| {
                     el.child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).text_center().child(d))
                 })
@@ -3113,7 +3113,7 @@ impl FileBrowser {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(f.name.clone()))
+                        .child(div().truncate().text_size(px(12.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(f.name.clone()))
                         .child(div().truncate().text_size(px(11.)).text_color(p.text_faint).child(f.path.clone()))
                         .into_any_element(),
                 })
@@ -3209,7 +3209,7 @@ impl FileBrowser {
                 .border_1()
                 .border_color(p.border)
                 .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::theme::MEDIUM)
                 .text_color(if done { p.text_faint } else { p.text })
                 .when(!done && cwd.is_some(), |el| {
                     el.cursor_pointer().hover(|s| s.bg(p.hover)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

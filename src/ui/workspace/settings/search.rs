@@ -458,7 +458,7 @@ impl Workspace {
                     .rounded(p.corner(8.))
                     .cursor_pointer()
                     .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(crate::theme::MEDIUM)
                     .text_color(p.text_muted)
                     .hover(|s| s.text_color(p.text))
                     .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| this.open_settings(section, window, cx)))
@@ -496,7 +496,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .text_size(px(13.5))
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .font_weight(crate::theme::MEDIUM)
                                         .text_color(if selected { p.hover_text } else { p.text })
                                         .child(marked(&found.label, &words, mark)),
                                 )

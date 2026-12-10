@@ -9,6 +9,7 @@ mod catalog;
 mod components;
 mod terminal_colors;
 pub mod ui_font;
+pub use ui_font::MEDIUM;
 pub use terminal_colors::{
     DARK_TERMINAL_COLORS, DEFAULT_TERMINAL_COLORS, LIGHT_TERMINAL_COLORS, MATCH_THEME, TerminalColors, terminal_colors,
     terminal_colors_list,

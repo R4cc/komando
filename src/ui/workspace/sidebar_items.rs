@@ -385,7 +385,7 @@ impl Workspace {
                                     Some(count) => el
                                         .whitespace_nowrap()
                                         .text_size(px(11.))
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .font_weight(crate::theme::MEDIUM)
                                         .text_color(if active { p.active_text.opacity(0.75) } else { p.text_faint })
                                         .child(count.to_string()),
                                     None => el.child(status_indicator(status.as_ref(), busy, failed, p)),

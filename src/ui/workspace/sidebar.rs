@@ -343,7 +343,7 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(crate::theme::MEDIUM)
                                 .text_color(split::drop_color())
                                 .child("Move here"),
                         )

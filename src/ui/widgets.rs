@@ -87,6 +87,20 @@ pub fn button_enabled(
     button_shell(id, kind, enabled, p).0.aria_label(label.clone()).child(label)
 }
 
+/// A [`button_enabled`] as wide as the widest of `labels`, of which `label` is the one shown, so
+/// switching between them (a second click to confirm, work in progress) moves nothing.
+pub fn stable_button(
+    id: impl Into<ElementId>, label: &'static str, labels: &[&'static str], kind: ButtonKind, enabled: bool, p: AppPalette,
+) -> Stateful<gpui::Div> {
+    button_shell(id, kind, enabled, p).0.aria_label(label).child(stable_label(label, labels).text_center())
+}
+
+/// Text that keeps the room of the widest of `labels`, of which `shown` is the one drawn, in
+/// whatever font the system draws it. The others are laid out unseen, at no height.
+pub fn stable_label(shown: impl Into<SharedString>, labels: &[&'static str]) -> gpui::Div {
+    div().flex().flex_col().children(labels.iter().map(|label| div().h_0().invisible().child(*label))).child(shown.into())
+}
+
 /// A text button with a leading icon, drawn in the label's color.
 pub fn icon_text_button(
     id: impl Into<ElementId>,
@@ -137,7 +151,7 @@ fn button_shell(id: impl Into<ElementId>, kind: ButtonKind, enabled: bool, p: Ap
         .text_color(fg)
         .font_family(p.font_family)
         .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(crate::theme::MEDIUM)
         .whitespace_nowrap()
         .map(|el| {
             if enabled {
@@ -1260,5 +1274,49 @@ mod tests {
         for shell in crate::model::default_shells() {
             assert!(shell_icon(&shell.program).is_some(), "{}", shell.program);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stable_button_keeps_the_width_of_its_widest_label() {
+        use std::{cell::RefCell, rc::Rc};
+        const LABELS: &[&str] = &["Delete rule", "Click again to delete"];
+
+        /// The two stable buttons and plain buttons with the same labels, in a column.
+        struct Probe(Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>);
+        impl gpui::Render for Probe {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let p = AppPalette::dark();
+                let bounds = self.0.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(stable_button("a", LABELS[0], LABELS, ButtonKind::Ghost, true, p))
+                    .child(stable_button("b", LABELS[1], LABELS, ButtonKind::Danger, true, p))
+                    .child(button("c", LABELS[0], ButtonKind::Ghost, p))
+                    .child(button("d", LABELS[1], ButtonKind::Danger, p))
+                    .on_children_prepainted(move |children, _, _| *bounds.borrow_mut() = children)
+            }
+        }
+
+        let bounds = Rc::new(RefCell::new(Vec::new()));
+        let seen = bounds.clone();
+        gpui_platform::headless().run(move |cx| {
+            crate::init(cx);
+            let window = cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe(seen))).unwrap();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            // Quit after the headless event loop starts; an earlier quit is reset on entry.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(10)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+        let widths: Vec<f32> = bounds.borrow().iter().map(|b| f32::from(b.size.width)).collect();
+        let [short, long, plain_short, plain_long] = widths[..] else { panic!("{widths:?}") };
+        assert!(plain_short < plain_long, "{widths:?}");
+        assert_eq!(short, long, "{widths:?}");
+        assert_eq!(long, plain_long, "{widths:?}");
     }
 }

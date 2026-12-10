@@ -7,7 +7,13 @@
 
 use std::sync::OnceLock;
 
-use gpui::App;
+use gpui::{App, FontWeight};
+
+/// The interface's light emphasis, between regular and semibold. Segoe UI has no Medium, and
+/// DirectWrite resolves a Medium request to Semibold, the nearer heavier weight. Windows takes
+/// Regular instead, as its own apps do; elsewhere the system fonts have a true Medium, or fall
+/// back to Regular.
+pub const MEDIUM: FontWeight = if cfg!(windows) { FontWeight::NORMAL } else { FontWeight::MEDIUM };
 
 /// GPUI's name for the platform's UI font.
 const SYSTEM_UI_FONT: &str = ".SystemUIFont";

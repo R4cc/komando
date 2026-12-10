@@ -1265,7 +1265,7 @@ impl Transfers {
                             .whitespace_normal()
                             .text_size(px(13.))
                             .line_height(px(18.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(crate::theme::MEDIUM)
                             .text_color(p.text)
                             .child(t.name.clone()),
                     )
@@ -1333,7 +1333,7 @@ impl Render for Transfers {
                 .border_1()
                 .cursor_pointer()
                 .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::theme::MEDIUM)
                 .when(selected, |el| el.bg(p.brand_soft).border_color(p.brand.opacity(0.6)).text_color(p.active_text))
                 .when(!selected, |el| el.border_color(p.border).text_color(p.text_muted).hover(|s| s.bg(p.hover)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

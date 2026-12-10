@@ -592,7 +592,7 @@ impl Workspace {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).truncate().child(found.name.clone()))
+                        .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(p.text).truncate().child(found.name.clone()))
                         .child(div().text_size(px(12.)).text_color(p.text_faint).truncate().child(format!("{hosts} · {target}"))),
                 )
                 .child(icon_el(if open { "chevron-down" } else { "chevron-right" }, 14., p.text_faint));
@@ -711,7 +711,7 @@ impl Workspace {
                         .items_center()
                         .gap(px(10.))
                         .child(icon_el("folder", 15., p.text_muted))
-                        .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child("Project defaults")),
+                        .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(p.text).child("Project defaults")),
                 );
                 for (setting, detail) in defaults {
                     row = row.child(setting_row(None, setting, detail, p));
@@ -725,7 +725,7 @@ impl Workspace {
                         .items_center()
                         .gap(px(10.))
                         .child(icon_el(host.icon.as_deref().unwrap_or("server"), 15., p.text_muted))
-                        .child(host_line(host, p.text, FontWeight::MEDIUM, p)),
+                        .child(host_line(host, p.text, crate::theme::MEDIUM, p)),
                 );
                 for (setting, detail) in comes_over(host) {
                     row = row.child(setting_row(None, setting, detail, p));
@@ -833,7 +833,7 @@ impl Workspace {
                     .child(
                         div()
                             .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(crate::theme::MEDIUM)
                             .text_color(p.text)
                             .child(format!("Imported {}", hosts_label(applied.hosts))),
                     )
@@ -926,7 +926,7 @@ fn source_row(icon: &str, name: &str, about: String, action: AnyElement, p: AppP
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(name.to_string()))
+                .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(name.to_string()))
                 .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(about)),
         )
         .child(action)

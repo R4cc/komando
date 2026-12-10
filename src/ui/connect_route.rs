@@ -276,7 +276,7 @@ impl ConnectRoute {
             .child(
                 div()
                     .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(crate::theme::MEDIUM)
                     .text_color(step_color)
                     // Kept for its height, so every card in the row lines up.
                     .when(local, |el| el.invisible())

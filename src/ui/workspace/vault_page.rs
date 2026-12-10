@@ -161,15 +161,15 @@ impl Workspace {
             .child(field("Repeat new master password", None, &form.confirm))
             .child(no_recovery_warning(p))
             .into_any_element();
-        // Wide enough for both labels, so it doesn't change size while it works.
-        let change = crate::ui::widgets::button_enabled(
+        // As wide as its wider label, so it doesn't change size while it works.
+        let change = crate::ui::widgets::stable_button(
             "master-password-change",
             if form.busy { "Changing…" } else { "Change password" },
+            &["Change password", "Changing…"],
             ButtonKind::Primary,
             !form.busy,
             p,
         )
-        .min_w(px(140.))
         .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.submit_master_password(window, cx)));
         super::highlights::form_dialog(
             "master-password-form",
@@ -483,7 +483,7 @@ fn credential_row(
         .flex()
         .flex_col()
         .gap(px(2.))
-        .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).truncate().child(label.to_string()))
+        .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).truncate().child(label.to_string()))
         .child(div().text_size(px(12.)).text_color(p.text_faint).truncate().child(detail));
     let actions = div()
         .flex()
@@ -588,7 +588,7 @@ fn vault_message(icon: &str, title: &str, hint: &str, action: Option<AnyElement>
                         .bg(p.muted)
                         .child(icon_el(icon, 18., p.text_muted)),
                 )
-                .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(title.to_string()))
+                .child(div().text_size(px(14.)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(title.to_string()))
                 .child(
                     div()
                         .max_w(px(380.))

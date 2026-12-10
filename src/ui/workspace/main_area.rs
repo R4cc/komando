@@ -482,7 +482,7 @@ impl Workspace {
             .gap(px(7.))
             .rounded(p.corner(8.))
             .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(crate::theme::MEDIUM)
             .text_color(text_color)
             .cursor_pointer()
             .map(|el| {

@@ -79,7 +79,7 @@ pub(super) fn segmented<L: Into<SharedString> + Clone>(
                 .rounded(p.corner(6.))
                 .cursor_pointer()
                 .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::theme::MEDIUM)
                 .text_color(if *selected { p.active_text } else { p.muted_text })
                 .when(*selected, |el| el.bg(p.brand_soft).font_weight(FontWeight::SEMIBOLD))
                 .when(!*selected, |el| el.hover(|s| s.bg(p.hover).text_color(p.hover_text)))
@@ -367,7 +367,7 @@ pub(super) fn form_card(p: AppPalette, title: &str, body: AnyElement, actions: V
 
 /// A form field's name, above its control.
 pub(super) fn field_label(label: &str, p: AppPalette) -> AnyElement {
-    div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(p.text).child(label.to_string()).into_any_element()
+    div().text_size(px(12.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(label.to_string()).into_any_element()
 }
 
 /// A form field: label above the control, an optional hint below.
@@ -490,7 +490,7 @@ pub(super) fn admin_badge(p: AppPalette) -> impl IntoElement {
         .border_1()
         .border_color(p.warning.opacity(0.3))
         .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(crate::theme::MEDIUM)
         .text_color(p.warning)
         .child(icon_el("shield", 13., p.warning))
         .child("Administrator")
@@ -549,7 +549,7 @@ pub(super) fn switch_to_tab_badge(selected: bool, p: AppPalette) -> impl IntoEle
         // Readable on the selected row's active color and on a plain one.
         .bg(if selected { p.surface } else { p.hover })
         .text_size(px(11.5))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(crate::theme::MEDIUM)
         .text_color(p.text_muted)
         .child("Switch to tab")
         .child(icon_el("arrow-right", 12., p.text_muted))

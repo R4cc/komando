@@ -3,7 +3,7 @@
 //! address, for pasting into the program that uses it.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, SharedString, Window, div, prelude::*, px};
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::tooltip::Tooltip;
 
@@ -106,7 +106,7 @@ impl Workspace {
                 .border_color(if trouble { p.warning.opacity(0.6) } else if open { p.brand.opacity(0.7) } else { p.border })
                 .when(open, |el| el.bg(p.brand_soft))
                 .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::theme::MEDIUM)
                 .text_color(color)
                 .cursor_pointer()
                 // Open, its count stays in the selection's ink: a hover darkens that fill instead.

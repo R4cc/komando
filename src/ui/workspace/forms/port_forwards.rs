@@ -391,7 +391,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(10.))
                     .child(icon_el("arrow-right-left", 18., p.text_faint))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(p.text).child("No port forwards"))
+                    .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(p.text).child("No port forwards"))
                     .child(
                         div()
                             .max_w(px(380.))

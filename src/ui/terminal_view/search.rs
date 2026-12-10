@@ -13,7 +13,7 @@ use alacritty_terminal::index::{Line, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Entity, Focusable as _, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Subscription,
+    AnyElement, Context, Entity, Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, Subscription,
     Window, div, prelude::*, px,
 };
 use gpui_component::Sizable as _;
@@ -558,7 +558,7 @@ fn toggle(id: &'static str, icon: &str, tip: &'static str, on: bool, p: AppPalet
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .when(on, |el| el.bg(p.brand_soft).border_1().border_color(p.brand))
         .when(!on, |el| el.hover(move |s| s.bg(p.hover)))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(crate::theme::MEDIUM)
         .child(icon_el(icon, 15., if on { p.active_text } else { p.text_muted }))
 }
 
