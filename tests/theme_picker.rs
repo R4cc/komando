@@ -44,9 +44,10 @@ fn dropdown_renders_opens_previews_and_selects_a_named_theme_by_keyboard() {
     gpui_platform::application().with_assets(gpui_kit_assets::AllAssets).run(move |cx: &mut App| {
         komando::init(cx);
         let fonts = cx.text_system().all_font_names();
-        // Every theme shares these fonts (see `komando::theme`); all of them are bundled.
-        let sans = komando::theme::SANS_FONT;
-        assert!(fonts.iter().any(|name| name == sans), "UI font {sans} must be bundled");
+        // Every theme shares these fonts (see `komando::theme`). The UI font is the platform's
+        // (`.SystemUIFont`) or, on Linux, a family settled to one that is installed.
+        let sans = komando::theme::ui_font::ui_font();
+        assert!(sans == ".SystemUIFont" || fonts.iter().any(|name| name == sans), "UI font {sans} must be installed");
         for mono in [komando::theme::MONO_FONT, komando::theme::TERMINAL_FONT] {
             assert!(fonts.iter().any(|name| name == mono), "monospace font {mono} must be bundled");
             let font = cx.text_system().resolve_font(&gpui::font(mono));

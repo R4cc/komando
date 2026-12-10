@@ -8,6 +8,7 @@ use gpui::{Hsla, Rgba, rgb, rgba};
 mod catalog;
 mod components;
 mod terminal_colors;
+pub mod ui_font;
 pub use terminal_colors::{
     DARK_TERMINAL_COLORS, DEFAULT_TERMINAL_COLORS, LIGHT_TERMINAL_COLORS, MATCH_THEME, TerminalColors, terminal_colors,
     terminal_colors_list,
@@ -37,8 +38,6 @@ color_tokens! {
     chart_1, chart_2, chart_3, chart_4, chart_5,
 }
 
-/// The UI font of every theme.
-pub const SANS_FONT: &str = "Geist";
 /// The monospace font of every theme.
 pub const MONO_FONT: &str = "Cascadia Mono";
 /// The terminal's font when none is set in Settings.
@@ -117,7 +116,7 @@ impl AppPalette {
         let danger = hex(readable(readable(c.destructive, c.background, 4.5), packed(hover), 4.5));
         Self {
             dark: t.dark,
-            font_family: SANS_FONT, mono_family: MONO_FONT,
+            font_family: ui_font::ui_font(), mono_family: MONO_FONT,
             canvas: hex(c.background), background: hex(c.background), sidebar: hex(c.sidebar),
             surface: hex(c.card), surface_text: hex(readable(c.card_foreground, c.card, 4.5)),
             popover: hex(c.popover), popover_text: hex(readable(c.popover_foreground, c.popover, 4.5)),

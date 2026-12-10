@@ -7,9 +7,10 @@ Cobalt). Theme IDs keep the original names, so saved choices stay valid; the def
 Graphite, is `komando-default`.
 
 A theme is only its colors. The exports also list fonts, corner radii, shadows and spacing;
-those are ignored, so every theme uses Geist for the interface, Cascadia Mono for
-monospace text, an 8px base radius and no shadows. The native adapter converts hex and OKLCH colors once and preserves
-separate semantic foreground/background pairs.
+those are ignored, so every theme uses the platform's interface font (see
+`src/theme/ui_font.rs`), Cascadia Mono for monospace text, an 8px base radius and no shadows.
+The native adapter converts hex and OKLCH colors once and preserves separate semantic
+foreground/background pairs.
 Foregrounds below 4.5:1 contrast are minimally adjusted for native labels and controls;
 the original tokens are unchanged. Terminal colors are chosen separately (see
 `src/theme/terminal_colors.rs`); with **Match theme**, the terminal derives its foreground,

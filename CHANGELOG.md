@@ -8,6 +8,8 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- The interface now uses your system's font instead of a bundled one, like other desktop apps:
+  Segoe UI on Windows, SF Pro on macOS, and your desktop's default sans-serif font on Linux.
 - Monospace text in the interface now uses Cascadia Mono, the terminal's default font, instead
   of JetBrains Mono. JetBrains Mono is no longer bundled, which makes the app smaller and its
   startup a little faster; it remains available as a terminal font when installed on the system.

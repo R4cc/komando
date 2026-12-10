@@ -4403,6 +4403,7 @@ dependencies = [
  "ironrdp-tls",
  "ironrdp-tokio",
  "libc",
+ "libloading",
  "log",
  "minisign-verify",
  "rand 0.10.4",

@@ -22,14 +22,12 @@ cargo about generate --locked --fail --manifest-path "$root/Cargo.toml" \
 # Name, then the license files that cover it. Add a line when assets/ gains bundled third-party
 # work; each folder's README says where its contents come from.
 assets=(
-    "Geist (interface font)|assets/fonts/Geist-LICENSE.txt"
-    "Cascadia Mono (terminal font)|assets/fonts/CascadiaMono-LICENSE.txt"
+    "Cascadia Mono (terminal and monospace font)|assets/fonts/CascadiaMono-LICENSE.txt"
     "DM Sans (font)|assets/fonts/themes/dmsans/OFL.txt"
     "Fira Code (font)|assets/fonts/themes/firacode/OFL.txt"
     "Geist Mono (font)|assets/fonts/themes/geistmono/OFL.txt"
     "IBM Plex Mono (font)|assets/fonts/themes/ibmplexmono/OFL.txt"
     "Inter (font)|assets/fonts/themes/inter/OFL.txt"
-    "JetBrains Mono (font)|assets/fonts/themes/jetbrainsmono/OFL.txt"
     "Outfit (font)|assets/fonts/themes/outfit/OFL.txt"
     "Plus Jakarta Sans (font)|assets/fonts/themes/plusjakartasans/OFL.txt"
     "Devicon (host icons)|assets/devicon/LICENSE"

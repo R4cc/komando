@@ -52,7 +52,7 @@ use crate::ui::workspace::{
     },
 };
 
-/// Core fonts needed on frame 1 (Geist, Cascadia Mono), deflate-compressed
+/// Core fonts needed on frame 1 (Cascadia Mono), deflate-compressed
 /// at build time in `build.rs`.
 static CORE_FONTS_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fonts_core.bin"));
 include!(concat!(env!("OUT_DIR"), "/fonts_extra_index.rs"));
@@ -68,7 +68,7 @@ fn inflate_font(comp: &[u8], raw_len: usize) -> Cow<'static, [u8]> {
     Cow::Owned(raw)
 }
 
-/// Inflate only the 6 core fonts needed on frame 1 (UI sans, UI and default terminal mono).
+/// Inflate only the core fonts needed on frame 1 (UI and default terminal mono).
 pub fn bundled_core_fonts() -> Vec<Cow<'static, [u8]>> {
     let mut cursor = CORE_FONTS_BLOB;
     let take_u32 = |buf: &mut &[u8]| -> usize {
@@ -183,14 +183,15 @@ pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
 
 /// Fonts, component library and key bindings. Shared by the app and the screenshot tool.
 pub fn init(cx: &mut App) {
-    init_with_fonts(bundled_core_fonts(), 0, cx);
+    init_with_fonts(bundled_core_fonts(), 0, theme::ui_font::candidate(), cx);
 }
 
-fn init_with_fonts(fonts: Vec<Cow<'static, [u8]>>, extra_mask: u32, cx: &mut App) {
+fn init_with_fonts(fonts: Vec<Cow<'static, [u8]>>, extra_mask: u32, ui_font: Option<String>, cx: &mut App) {
     cx.text_system().add_fonts(fonts).expect("bundled fonts");
     if extra_mask != 0 {
         LOADED_EXTRA_FONTS.fetch_or(extra_mask, std::sync::atomic::Ordering::Relaxed);
     }
+    theme::ui_font::settle(ui_font, cx);
     perf::startup("fonts added");
     gpui_component::init(cx);
     perf::startup("component library ready");
@@ -286,8 +287,8 @@ pub fn run(options: Options) {
     #[cfg(windows)]
     platform::crash::install(&options.data_dir);
     perf::startup("logging ready");
-    // Overlap disk I/O, core font inflation, vault unlock restoration, and background highlight
-    // compilation with GPUI's platform/GPU initialization on a helper thread.
+    // Overlap disk I/O, core font inflation, the interface font lookup, vault unlock restoration, and
+    // background highlight compilation with GPUI's platform/GPU initialization on a helper thread.
     let preload_dir = options.data_dir.clone();
     let preload = std::thread::Builder::new()
         .name("startup-preload".into())
@@ -296,7 +297,7 @@ pub fn run(options: Options) {
             let loaded = ui::workspace::Loaded::load_for_startup(&preload_dir);
             let (extra_fonts, extra_mask) = inflate_extra_font_family(loaded.font_family());
             fonts.extend(extra_fonts);
-            (loaded, fonts, extra_mask)
+            (loaded, fonts, extra_mask, theme::ui_font::candidate())
         })
         .ok();
     gpui_platform::application()
@@ -314,17 +315,17 @@ pub fn run(options: Options) {
                     export::clean_up();
                 })
                 .detach();
-            let (loaded, fonts, extra_mask) = match preload.and_then(|handle| handle.join().ok()) {
+            let (loaded, fonts, extra_mask, ui_font) = match preload.and_then(|handle| handle.join().ok()) {
                 Some(preloaded) => preloaded,
                 None => {
                     let mut fonts = bundled_core_fonts();
                     let loaded = ui::workspace::Loaded::load_for_startup(&options.data_dir);
                     let (extra_fonts, extra_mask) = inflate_extra_font_family(loaded.font_family());
                     fonts.extend(extra_fonts);
-                    (loaded, fonts, extra_mask)
+                    (loaded, fonts, extra_mask, theme::ui_font::candidate())
                 }
             };
-            init_with_fonts(fonts, extra_mask, cx);
+            init_with_fonts(fonts, extra_mask, ui_font, cx);
             perf::startup("app initialized");
             // Where it was when Komando last closed, with Restore tabs on start; it reopens the
             // other windows (see `Workspace::restore_tabs`), and more open from this one (see
@@ -517,7 +518,7 @@ mod tests {
     #[test]
     fn bundled_fonts_inflate_to_valid_truetype_files() {
         let core = super::bundled_core_fonts();
-        assert_eq!(core.len(), 6);
+        assert_eq!(core.len(), 2);
         let (ibm, ibm_mask) = super::inflate_extra_font_family("ibm plex mono");
         assert_eq!(ibm.len(), 4);
         assert_eq!(ibm_mask.count_ones(), 4);
@@ -528,7 +529,7 @@ mod tests {
         assert!(none.is_empty());
         assert_eq!(none_mask, 0);
         let fonts = super::bundled_fonts();
-        assert_eq!(fonts.len(), 16);
+        assert_eq!(fonts.len(), 12);
         for font in &fonts {
             assert!(font.len() > 10_000, "unexpectedly small font: {} bytes", font.len());
             // TrueType sfnt signature: 0x00010000 or "OTTO".
