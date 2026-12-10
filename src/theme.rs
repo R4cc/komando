@@ -40,7 +40,7 @@ color_tokens! {
 /// The UI font of every theme.
 pub const SANS_FONT: &str = "Geist";
 /// The monospace font of every theme.
-pub const MONO_FONT: &str = "JetBrains Mono";
+pub const MONO_FONT: &str = "Cascadia Mono";
 /// The terminal's font when none is set in Settings.
 pub const TERMINAL_FONT: &str = "Cascadia Mono";
 

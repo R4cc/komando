@@ -7,7 +7,7 @@ Cobalt). Theme IDs keep the original names, so saved choices stay valid; the def
 Graphite, is `komando-default`.
 
 A theme is only its colors. The exports also list fonts, corner radii, shadows and spacing;
-those are ignored, so every theme uses Geist for the interface, JetBrains Mono for
+those are ignored, so every theme uses Geist for the interface, Cascadia Mono for
 monospace text, an 8px base radius and no shadows. The native adapter converts hex and OKLCH colors once and preserves
 separate semantic foreground/background pairs.
 Foregrounds below 4.5:1 contrast are minimally adjusted for native labels and controls;
@@ -16,9 +16,9 @@ the original tokens are unchanged. Terminal colors are chosen separately (see
 background, cursor and selection from the same variant, retaining semantic ANSI colors and
 the standard xterm 256-color cube. Selection text uses its own readable foreground.
 
-Inter and JetBrains Mono are bundled under `assets/fonts/themes` from [Google Fonts](https://github.com/google/fonts/tree/main/ofl) with the upstream SIL Open
-Font License, alongside other families that stay available as terminal fonts. The terminal
-uses bundled Cascadia Mono unless a font is set in Settings.
+Inter and other families are bundled under `assets/fonts/themes` from [Google Fonts](https://github.com/google/fonts/tree/main/ofl) with the upstream SIL Open
+Font License and stay available as terminal fonts. The interface's monospace text and the
+terminal use bundled Cascadia Mono, the terminal unless a font is set in Settings.
 
 Lagoon's source supplies a light-colored background in both variants; its dark variant
 is replaced by a true dark palette in `refinements.json`. Terminal highlight contrast

@@ -8,6 +8,9 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- Monospace text in the interface now uses Cascadia Mono, the terminal's default font, instead
+  of JetBrains Mono. JetBrains Mono is no longer bundled, which makes the app smaller and its
+  startup a little faster; it remains available as a terminal font when installed on the system.
 - **Faster, leaner internal caches.**
   - Terminal views now share one highlight-rule cache on the UI thread (alongside the shared
     shaped-glyph cache) and promote generational hits without reallocating keys.

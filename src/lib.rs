@@ -52,7 +52,7 @@ use crate::ui::workspace::{
     },
 };
 
-/// Core fonts needed on frame 1 (Geist, Cascadia Mono, JetBrains Mono), deflate-compressed
+/// Core fonts needed on frame 1 (Geist, Cascadia Mono), deflate-compressed
 /// at build time in `build.rs`.
 static CORE_FONTS_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fonts_core.bin"));
 include!(concat!(env!("OUT_DIR"), "/fonts_extra_index.rs"));
@@ -68,7 +68,7 @@ fn inflate_font(comp: &[u8], raw_len: usize) -> Cow<'static, [u8]> {
     Cow::Owned(raw)
 }
 
-/// Inflate only the 7 core fonts needed on frame 1 (UI sans, UI mono, default terminal mono).
+/// Inflate only the 6 core fonts needed on frame 1 (UI sans, UI and default terminal mono).
 pub fn bundled_core_fonts() -> Vec<Cow<'static, [u8]>> {
     let mut cursor = CORE_FONTS_BLOB;
     let take_u32 = |buf: &mut &[u8]| -> usize {
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn bundled_fonts_inflate_to_valid_truetype_files() {
         let core = super::bundled_core_fonts();
-        assert_eq!(core.len(), 7);
+        assert_eq!(core.len(), 6);
         let (ibm, ibm_mask) = super::inflate_extra_font_family("ibm plex mono");
         assert_eq!(ibm.len(), 4);
         assert_eq!(ibm_mask.count_ones(), 4);
@@ -528,7 +528,7 @@ mod tests {
         assert!(none.is_empty());
         assert_eq!(none_mask, 0);
         let fonts = super::bundled_fonts();
-        assert_eq!(fonts.len(), 17);
+        assert_eq!(fonts.len(), 16);
         for font in &fonts {
             assert!(font.len() > 10_000, "unexpectedly small font: {} bytes", font.len());
             // TrueType sfnt signature: 0x00010000 or "OTTO".
