@@ -430,6 +430,9 @@ fn client_config(
         keepalive_interval: Some(keepalive_interval),
         keepalive_max,
         window_size: window,
+        // russh defaults to 100 queued channel messages (~3.2 MiB at 32 KiB packets), which caps
+        // Komando's 8 MiB SSH window on high-bandwidth links and causes unnecessary backpressure.
+        channel_buffer_size: 256,
         preferred: russh::Preferred {
             kex: std::borrow::Cow::Borrowed(KEX),
             cipher: std::borrow::Cow::Borrowed(ciphers()),
@@ -555,8 +558,193 @@ fn ciphers() -> &'static [russh::cipher::Name] {
     ]
 }
 
-/// A TCP connection to `address:port`, trying each address it resolves to in turn, with a
-/// receive buffer of [`RECEIVE_BUFFER`].
+/// How long a hop's connection may go without any write making progress before it counts as
+/// lost: the same silence limit as [`keepalive`]. `russh` flushes writes outside its select
+/// loop, where `inactivity_timeout: None` would otherwise let a blackholed socket stall for
+/// the operating system's TCP retransmission timeout (up to 15 minutes on Linux).
+fn write_stall_limit(files_only: bool) -> Duration {
+    let (interval, max) = keepalive(files_only);
+    interval * (max as u32 + 1)
+}
+
+/// Bounds a write or flush that makes no progress for `limit` (a blackholed socket whose send
+/// buffer filled up). On the normal path where writes succeed at once, no timer is created.
+struct WriteTimeout<S> {
+    inner: S,
+    limit: Duration,
+    timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> WriteTimeout<S> {
+    fn new(inner: S, limit: Duration) -> Self {
+        Self { inner, limit, timer: None }
+    }
+
+    fn check_stall<T>(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<T>> {
+        let timer = self.timer.get_or_insert_with(|| Box::pin(tokio::time::sleep(self.limit)));
+        if timer.as_mut().poll(cx).is_ready() {
+            self.timer = None;
+            std::task::Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "write stalled")))
+        } else {
+            std::task::Poll::Pending
+        }
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteTimeout<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for WriteTimeout<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match std::pin::Pin::new(&mut self.inner).poll_write(cx, buf) {
+            std::task::Poll::Ready(result) => {
+                self.timer = None;
+                std::task::Poll::Ready(result)
+            }
+            std::task::Poll::Pending => self.check_stall(cx),
+        }
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match std::pin::Pin::new(&mut self.inner).poll_flush(cx) {
+            std::task::Poll::Ready(result) => {
+                self.timer = None;
+                std::task::Poll::Ready(result)
+            }
+            std::task::Poll::Pending => self.check_stall(cx),
+        }
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// How long Happy Eyeballs (RFC 8305) gives one address before starting the next in parallel,
+/// so a blackholed IPv6 or unreachable secondary address doesn't burn the whole connect timeout.
+const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
+
+/// Interleave address families (RFC 8305 §4), keeping the resolver's first family first and
+/// each family's own order intact, so a broken IPv6 route falls back to IPv4 on the second try.
+fn interleave_addrs(addrs: Vec<std::net::SocketAddr>) -> Vec<std::net::SocketAddr> {
+    let Some(first) = addrs.first() else {
+        return addrs;
+    };
+    let first_v6 = first.is_ipv6();
+    let (mut primary, mut secondary): (std::collections::VecDeque<_>, std::collections::VecDeque<_>) =
+        addrs.into_iter().partition(|a| a.is_ipv6() == first_v6);
+    if secondary.is_empty() {
+        return primary.into();
+    }
+    let mut out = Vec::with_capacity(primary.len() + secondary.len());
+    while !primary.is_empty() || !secondary.is_empty() {
+        if let Some(addr) = primary.pop_front() {
+            out.push(addr);
+        }
+        if let Some(addr) = secondary.pop_front() {
+            out.push(addr);
+        }
+    }
+    out
+}
+
+async fn connect_one(addr: std::net::SocketAddr, set_buffer: bool) -> std::io::Result<(tokio::net::TcpStream, Duration)> {
+    let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
+    // A smaller buffer only costs speed, so a refusal is not an error.
+    if set_buffer && let Err(err) = socket.set_recv_buffer_size(RECEIVE_BUFFER) {
+        log::warn!("setting the TCP receive buffer: {err}");
+    }
+    let started = Instant::now();
+    let stream = socket.connect(addr).await?;
+    let handshake = started.elapsed();
+    // Keystrokes go out at once rather than waiting to be batched.
+    stream.set_nodelay(true)?;
+    Ok((stream, handshake))
+}
+
+/// Connect to the first address in `addrs` that answers, racing successive addresses after
+/// `delay` (or immediately when an earlier attempt fails), as RFC 8305 specifies.
+async fn connect_addrs(
+    addrs: Vec<std::net::SocketAddr>,
+    delay: Duration,
+    address: &str,
+) -> std::io::Result<(tokio::net::TcpStream, Duration)> {
+    use futures::StreamExt as _;
+    let addrs = interleave_addrs(addrs);
+    let set_buffer = FIXED_WINDOW.lock().unwrap().is_none_or(|(_, set_buffer)| set_buffer);
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{address} has no address")));
+    }
+    if addrs.len() == 1 {
+        return connect_one(addrs[0], set_buffer).await;
+    }
+    let mut remaining = addrs.into_iter();
+    let mut pending = futures::stream::FuturesUnordered::new();
+    let mut last_error = None;
+    let first = remaining.next().expect("non-empty");
+    pending.push(connect_one(first, set_buffer));
+    let mut next_attempt = remaining.len() > 0;
+    let mut stagger = tokio::time::Instant::now() + delay;
+    loop {
+        if next_attempt {
+            tokio::select! {
+                biased;
+                res = pending.next(), if !pending.is_empty() => match res {
+                    Some(Ok(connected)) => return Ok(connected),
+                    Some(Err(err)) => {
+                        last_error = Some(err);
+                        // Fast failure (e.g. ConnectionRefused, NetworkUnreachable): start the
+                        // next address at once rather than waiting out the stagger delay.
+                        if let Some(addr) = remaining.next() {
+                            pending.push(connect_one(addr, set_buffer));
+                            next_attempt = remaining.len() > 0;
+                            stagger = tokio::time::Instant::now() + delay;
+                        } else {
+                            next_attempt = false;
+                        }
+                    }
+                    None => {}
+                },
+                _ = tokio::time::sleep_until(stagger) => {
+                    if let Some(addr) = remaining.next() {
+                        pending.push(connect_one(addr, set_buffer));
+                        next_attempt = remaining.len() > 0;
+                        stagger = tokio::time::Instant::now() + delay;
+                    } else {
+                        next_attempt = false;
+                    }
+                }
+            }
+        } else {
+            match pending.next().await {
+                Some(Ok(connected)) => return Ok(connected),
+                Some(Err(err)) => last_error = Some(err),
+                None => break,
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{address} has no address"))))
+}
+
+/// A TCP connection to `address:port`, racing resolved addresses with Happy Eyeballs (RFC 8305),
+/// with a receive buffer of [`RECEIVE_BUFFER`].
 pub(crate) async fn open_tcp(address: &str, port: u16) -> std::io::Result<tokio::net::TcpStream> {
     open_tcp_timed(address, port).await.map(|(stream, _)| stream)
 }
@@ -564,26 +752,8 @@ pub(crate) async fn open_tcp(address: &str, port: u16) -> std::io::Result<tokio:
 /// [`open_tcp`], with how long the handshake of the address that answered took: about a round
 /// trip to it. Looking the name up isn't counted.
 pub(crate) async fn open_tcp_timed(address: &str, port: u16) -> std::io::Result<(tokio::net::TcpStream, Duration)> {
-    let mut last_error = None;
-    for addr in tokio::net::lookup_host((address, port)).await? {
-        let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
-        let set_buffer = FIXED_WINDOW.lock().unwrap().is_none_or(|(_, set_buffer)| set_buffer);
-        // A smaller buffer only costs speed, so a refusal is not an error.
-        if set_buffer && let Err(err) = socket.set_recv_buffer_size(RECEIVE_BUFFER) {
-            log::warn!("setting the TCP receive buffer: {err}");
-        }
-        let started = Instant::now();
-        match socket.connect(addr).await {
-            Ok(stream) => {
-                let handshake = started.elapsed();
-                // Keystrokes go out at once rather than waiting to be batched.
-                stream.set_nodelay(true)?;
-                return Ok((stream, handshake));
-            }
-            Err(err) => last_error = Some(err),
-        }
-    }
-    Err(last_error.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{address} has no address"))))
+    let addrs: Vec<_> = tokio::net::lookup_host((address, port)).await?.collect();
+    connect_addrs(addrs, HAPPY_EYEBALLS_DELAY, address).await
 }
 
 /// Threads for SSH and SFTP: one per CPU but one, which is left for the UI, between 2 and 8.
@@ -689,6 +859,9 @@ fn drop_reason(reason: &client::DisconnectReason<anyhow::Error>) -> String {
         client::DisconnectReason::Error(err) => match err.downcast_ref::<russh::Error>() {
             Some(russh::Error::KeepaliveTimeout | russh::Error::InactivityTimeout) => "The server stopped answering.".to_string(),
             Some(russh::Error::HUP) => "The server closed the connection.".to_string(),
+            Some(russh::Error::IO(err)) if err.kind() == std::io::ErrorKind::TimedOut => {
+                "The server stopped answering.".to_string()
+            }
             Some(russh::Error::IO(err)) => format!("The connection dropped: {err}"),
             _ => "The connection dropped.".to_string(),
         },
@@ -1052,9 +1225,10 @@ async fn run(
             None => clock
                 .limit(CONNECT_TIMEOUT, async {
                     let (stream, handshake) = open_tcp_timed(&hop.address, hop.port).await?;
-                    // Buffer reads so russh's 4-byte packet-length probes and 32 KiB packet
-                    // bodies don't each pay a separate kernel socket read syscall; writes still
-                    // pass straight through to the TCP socket unbuffered.
+                    // Bound stalled writes on blackholed links, and buffer reads so russh's
+                    // 4-byte packet-length probes and 32 KiB packet bodies don't each pay a
+                    // separate kernel socket read syscall; writes still pass straight through.
+                    let stream = WriteTimeout::new(stream, write_stall_limit(target.files_only));
                     let stream = tokio::io::BufReader::with_capacity(64 * 1024, stream);
                     let window = if is_jump { MAX_WINDOW } else { WINDOW };
                     host_window = window;
@@ -1092,8 +1266,9 @@ async fn run(
                     compression.first()
                 );
                 let config = client_config(window, certificates, target.files_only, compression);
+                let stream = WriteTimeout::new(tunnel.into_stream(), write_stall_limit(target.files_only));
                 clock
-                    .limit(CONNECT_TIMEOUT, client::connect_stream(config, tunnel.into_stream(), handler))
+                    .limit(CONNECT_TIMEOUT, client::connect_stream(config, stream, handler))
                     .await
                     .ok_or_else(timed_out)??
             }
@@ -1176,7 +1351,7 @@ async fn run(
         drop(forwards);
         result
     } else {
-        without_shell(handle, &endpoint, &proxy, &mut commands).await
+        without_shell(handle, &endpoint, &proxy, &mut commands, &dropped).await
     };
     monitors.shutdown().await;
     // Always end the connection with the terminal, so SFTP channels opened on it end too.
@@ -1256,6 +1431,8 @@ async fn shell(
     let mut held: Option<ChannelMsg> = None;
     // Commands asked for while typing was held up: handled next, in order.
     let mut queued = std::collections::VecDeque::new();
+    // Coalesces rapid window/divider drag resizes so slow links don't drown in SIGWINCH redraws.
+    let mut resizer = ResizeCoalescer::new(*size);
     // Until the server prints something: blank lines before it are dropped.
     let mut at_start = true;
     let mut exit_status = None;
@@ -1269,6 +1446,7 @@ async fn shell(
     }
     let reason = loop {
         let sync_deadline = output.sync_deadline();
+        let resize_deadline = resizer.deadline();
         let waiting_ping = pinger.as_ref().is_some_and(Pinger::is_in_flight);
         tokio::select! {
             msg = async { match held.take() { Some(msg) => Some(msg), None => channel.wait().await } } => match msg {
@@ -1350,7 +1528,14 @@ async fn shell(
                 Some(_) => {}
             },
             command = async { match queued.pop_front() { Some(command) => Some(command), None => commands.recv().await } } => match command {
-                Some(Command::Input(bytes)) => {
+                Some(Command::Input(mut bytes)) => {
+                    // Flush any coalesced resize first so the shell sees the latest size before typing.
+                    if let Some(apply) = resizer.flush(Instant::now()) {
+                        *size = apply;
+                        channel
+                            .window_change(size.cols as u32, size.rows as u32, size.pixel_width(), size.pixel_height())
+                            .await?;
+                    }
                     // A server that stops reading (its window full) mustn't keep a closed
                     // tab's connection open.
                     let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
@@ -1362,7 +1547,10 @@ async fn shell(
                             }
                             super::unless_ended(channel.data(&typed.send[..]), commands, &mut queued, ends).await
                         }
-                        None => super::unless_ended(channel.data_bytes(bytes), commands, &mut queued, ends).await,
+                        None => {
+                            drain_queued_input(&mut bytes, &mut queued, commands);
+                            super::unless_ended(channel.data_bytes(bytes), commands, &mut queued, ends).await
+                        }
                     };
                     match sent {
                         Ok(sent) => sent?,
@@ -1377,9 +1565,10 @@ async fn shell(
                         }
                     }
                 }
-                Some(Command::Resize(new_size)) => {
-                    if new_size != *size {
-                        *size = new_size;
+                Some(Command::Resize(mut new_size)) => {
+                    drain_queued_resizes(&mut new_size, &mut queued, commands);
+                    if let Some(apply) = resizer.request(new_size, Instant::now()) {
+                        *size = apply;
                         channel
                             .window_change(size.cols as u32, size.rows as u32, size.pixel_width(), size.pixel_height())
                             .await?;
@@ -1403,6 +1592,14 @@ async fn shell(
             // A program began a synchronized update (DECSET 2026) and did not finish it in
             // time: show what it drew so far rather than freezing the screen.
             _ = sleep_until(sync_deadline), if sync_deadline.is_some() => output.flush(term, proxy),
+            _ = sleep_until(resize_deadline), if resize_deadline.is_some() => {
+                if let Some(apply) = resizer.take_due(Instant::now()) {
+                    *size = apply;
+                    channel
+                        .window_change(size.cols as u32, size.rows as u32, size.pixel_width(), size.pixel_height())
+                        .await?;
+                }
+            }
             answer = async { pinger.as_mut().expect("a pinger").recv().await }, if waiting_ping => {
                 pace.answered(answer, Instant::now());
                 if let Some(window) = &window {
@@ -1421,6 +1618,7 @@ async fn without_shell(
     endpoint: &crate::sftp::Endpoint,
     proxy: &EventProxy,
     commands: &mut mpsc::UnboundedReceiver<Command>,
+    dropped: &Dropped,
 ) -> Result<String> {
     proxy.send(SessionEvent::Status(Status::Connected));
     // Nothing reads from the connection here, so check now and then that it is still up.
@@ -1447,7 +1645,8 @@ async fn without_shell(
             },
             _ = check.tick() => {
                 if handle.is_closed() {
-                    return Ok("Connection closed.".to_string());
+                    let why = dropped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    return Ok(why.unwrap_or_else(|| "Connection closed.".to_string()));
                 }
             }
         }
@@ -1642,13 +1841,132 @@ const TERMINAL_MODES: &[(Pty, u32)] = &[
     (Pty::TTY_OP_OSPEED, 38400),
 ];
 
+/// How much queued keystroke input is merged into one SSH packet when multiple chunks are
+/// already waiting (e.g., key repeat or typing during a momentary link stall).
+pub(super) const INPUT_COALESCE_MAX: usize = 32 * 1024;
+
+/// A resize after this much quiet goes to the server immediately (0 ms delay for maximize or
+/// toggling the sidebar). Resizes arriving faster than this (dragging a window edge or split
+/// divider) are coalesced and flushed once they settle for [`RESIZE_SETTLE`].
+const RESIZE_COOLDOWN: Duration = Duration::from_millis(120);
+const RESIZE_SETTLE: Duration = Duration::from_millis(80);
+
+/// Throttles rapid terminal resize storms while keeping isolated resizes immediate.
+pub(super) struct ResizeCoalescer {
+    sent: GridSize,
+    last_sent: Option<Instant>,
+    pending: Option<(GridSize, Instant)>,
+}
+
+impl ResizeCoalescer {
+    pub(super) fn new(initial: GridSize) -> Self {
+        Self { sent: initial, last_sent: None, pending: None }
+    }
+
+    /// Record a new size. Returns `Some(size)` when it should be sent to the server right away.
+    pub(super) fn request(&mut self, new_size: GridSize, now: Instant) -> Option<GridSize> {
+        if new_size == self.sent {
+            self.pending = None;
+            return None;
+        }
+        if self.pending.is_none() && self.last_sent.is_none_or(|at| now.duration_since(at) >= RESIZE_COOLDOWN) {
+            self.sent = new_size;
+            self.last_sent = Some(now);
+            return Some(new_size);
+        }
+        self.pending = Some((new_size, now + RESIZE_SETTLE));
+        None
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.pending.map(|(_, at)| at)
+    }
+
+    pub(super) fn take_due(&mut self, now: Instant) -> Option<GridSize> {
+        if self.pending.is_some_and(|(_, at)| now >= at) {
+            self.flush(now)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn flush(&mut self, now: Instant) -> Option<GridSize> {
+        let (new_size, _) = self.pending.take()?;
+        if new_size == self.sent {
+            return None;
+        }
+        self.sent = new_size;
+        self.last_sent = Some(now);
+        Some(new_size)
+    }
+}
+
+/// Merge any consecutive `Command::Input` already waiting in `queued` or `commands` into
+/// `bytes`, preserving the exact order of all other commands and adding zero delay.
+fn drain_queued_input(
+    bytes: &mut Vec<u8>,
+    queued: &mut std::collections::VecDeque<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) {
+    while bytes.len() < INPUT_COALESCE_MAX {
+        if let Some(front) = queued.front() {
+            let Command::Input(more) = front else { break };
+            if bytes.len() + more.len() > INPUT_COALESCE_MAX {
+                break;
+            }
+            if let Some(Command::Input(more)) = queued.pop_front() {
+                bytes.extend_from_slice(&more);
+            }
+            continue;
+        }
+        match commands.try_recv() {
+            Ok(Command::Input(more)) if bytes.len() + more.len() <= INPUT_COALESCE_MAX => {
+                bytes.extend_from_slice(&more);
+            }
+            Ok(other) => {
+                queued.push_back(other);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+/// Collapse any consecutive `Command::Resize` already waiting in `queued` or `commands` into
+/// the latest size, preserving all other commands in order.
+fn drain_queued_resizes(
+    latest: &mut GridSize,
+    queued: &mut std::collections::VecDeque<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) {
+    loop {
+        if let Some(front) = queued.front() {
+            if matches!(front, Command::Resize(_)) {
+                if let Some(Command::Resize(next)) = queued.pop_front() {
+                    *latest = next;
+                }
+                continue;
+            }
+            break;
+        }
+        match commands.try_recv() {
+            Ok(Command::Resize(next)) => *latest = next,
+            Ok(other) => {
+                queued.push_back(other);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 /// The most output collected when several messages are already waiting. Parsing releases
 /// the terminal lock between smaller pieces (see `PARSE_CHUNK`).
-const BATCH: usize = 256 * 1024;
+const BATCH: usize = 512 * 1024;
 
 /// Bound ordinary parsing's lock hold without giving up network batching. The parser keeps
 /// UTF-8, escape sequence and synchronized-update state across pieces.
-const PARSE_CHUNK: usize = 32 * 1024;
+const PARSE_CHUNK: usize = 128 * 1024;
 
 /// The output with line breaks before the server's first visible output left out, while
 /// `at_start`. Network gear (Cisco IOS, for one) starts a session with empty lines before its
@@ -2587,5 +2905,135 @@ mod tests {
             }
         }
         assert_eq!(wakeups, 1);
+    }
+
+    #[test]
+    fn happy_eyeballs_interleaves_address_families_preserving_order() {
+        use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+        let v6a = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 22);
+        let v6b = SocketAddr::new(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2).into(), 22);
+        let v4a = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 22);
+        let v4b = SocketAddr::new(Ipv4Addr::new(192, 0, 2, 2).into(), 22);
+        assert_eq!(super::interleave_addrs(vec![v6a, v6b, v4a, v4b]), vec![v6a, v4a, v6b, v4b]);
+        assert_eq!(super::interleave_addrs(vec![v4a, v4b, v6a]), vec![v4a, v6a, v4b]);
+        assert_eq!(super::interleave_addrs(vec![v4a, v4b]), vec![v4a, v4b]);
+        assert!(super::interleave_addrs(vec![]).is_empty());
+    }
+
+    #[test]
+    fn happy_eyeballs_fails_over_fast_to_a_listening_address() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let good = listener.local_addr().unwrap();
+            // A closed port that refuses immediately, placed before the listening one.
+            let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+            let started = std::time::Instant::now();
+            let (stream, handshake) =
+                super::connect_addrs(vec![closed, good], Duration::from_secs(5), "test").await.unwrap();
+            assert_eq!(stream.peer_addr().unwrap(), good);
+            // Windows retries a refused connection for about 2 s before failing it, so there the
+            // bound only checks that the failure, not the 5 s stagger, started the next attempt.
+            let bound = if cfg!(windows) { Duration::from_secs(4) } else { Duration::from_secs(1) };
+            assert!(started.elapsed() < bound, "fast failure should not wait out the stagger");
+            assert!(handshake < Duration::from_secs(1));
+        });
+    }
+
+    #[test]
+    fn write_timeout_fires_only_when_writes_make_no_progress() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf};
+
+        struct StalledWriter;
+        impl AsyncRead for StalledWriter {
+            fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, _: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+        }
+        impl AsyncWrite for StalledWriter {
+            fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, _: &[u8]) -> Poll<std::io::Result<usize>> {
+                Poll::Pending
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+        runtime.block_on(async {
+            let mut stalled = super::WriteTimeout::new(StalledWriter, Duration::from_secs(45));
+            let started = tokio::time::Instant::now();
+            let err = stalled.write_all(b"hello").await.unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+            assert_eq!(started.elapsed(), Duration::from_secs(45));
+
+            // A slow link that keeps trickling bytes resets the deadline on every byte written.
+            let (mut reader, writer) = tokio::io::duplex(4);
+            let mut timed = super::WriteTimeout::new(writer, Duration::from_secs(10));
+            let drain = tokio::spawn(async move {
+                use tokio::io::AsyncReadExt as _;
+                let mut buf = [0u8; 4];
+                for _ in 0..5 {
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                    reader.read_exact(&mut buf).await.unwrap();
+                }
+            });
+            timed.write_all(&[b'x'; 20]).await.unwrap();
+            drain.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn resize_coalescer_sends_isolated_resizes_immediately_and_batches_drags() {
+        let size = |cols| GridSize { cols, rows: 24, cell_width: 9, cell_height: 18 };
+        let start = std::time::Instant::now();
+        let mut resizer = super::ResizeCoalescer::new(size(80));
+        // Isolated resize goes out at once.
+        assert_eq!(resizer.request(size(100), start), Some(size(100)));
+        assert!(resizer.deadline().is_none());
+        // Rapid drag steps within cooldown are coalesced to the latest size.
+        assert_eq!(resizer.request(size(102), start + Duration::from_millis(20)), None);
+        assert_eq!(resizer.request(size(105), start + Duration::from_millis(40)), None);
+        assert_eq!(resizer.request(size(110), start + Duration::from_millis(60)), None);
+        assert_eq!(resizer.take_due(start + Duration::from_millis(100)), None);
+        assert_eq!(resizer.take_due(start + Duration::from_millis(140)), Some(size(110)));
+        assert!(resizer.deadline().is_none());
+        // Flushing before typing delivers the pending size immediately.
+        assert_eq!(resizer.request(size(120), start + Duration::from_millis(160)), None);
+        assert_eq!(resizer.flush(start + Duration::from_millis(170)), Some(size(120)));
+        // Resizing back to what the server already has cancels a pending resize.
+        assert_eq!(resizer.request(size(125), start + Duration::from_millis(180)), None);
+        assert_eq!(resizer.request(size(120), start + Duration::from_millis(190)), None);
+        assert!(resizer.deadline().is_none());
+    }
+
+    #[test]
+    fn queued_input_and_resizes_coalesce_without_reordering_other_commands() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut queued = std::collections::VecDeque::new();
+        tx.send(super::Command::Input(b"b".to_vec())).unwrap();
+        tx.send(super::Command::Input(b"cd".to_vec())).unwrap();
+        tx.send(super::Command::Close).unwrap();
+        tx.send(super::Command::Input(b"e".to_vec())).unwrap();
+
+        let mut bytes = b"a".to_vec();
+        super::drain_queued_input(&mut bytes, &mut queued, &mut rx);
+        assert_eq!(bytes, b"abcd");
+        assert!(matches!(queued.pop_front(), Some(super::Command::Close)));
+        assert!(matches!(rx.try_recv(), Ok(super::Command::Input(more)) if more == b"e"));
+
+        let s = |cols| GridSize { cols, rows: 24, cell_width: 9, cell_height: 18 };
+        tx.send(super::Command::Resize(s(90))).unwrap();
+        tx.send(super::Command::Resize(s(100))).unwrap();
+        tx.send(super::Command::Close).unwrap();
+        let mut latest = s(80);
+        super::drain_queued_resizes(&mut latest, &mut queued, &mut rx);
+        assert_eq!(latest, s(100));
+        assert!(matches!(queued.pop_front(), Some(super::Command::Close)));
     }
 }

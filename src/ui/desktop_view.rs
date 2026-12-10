@@ -131,6 +131,9 @@ pub struct DesktopView {
     modifiers: Modifiers,
     /// Mouse buttons pressed on the picture and not yet let go.
     pressed: HashSet<MouseButton>,
+    /// The remote pointer position last sent to the engine, so HiDPI / scaled moves that map to
+    /// the same remote pixel and clicks at the current position don't resend redundant packets.
+    last_pointer: Option<(u16, u16)>,
     /// The Komando window the pane is shown in. Its prompts and pictures belong to that
     /// window (see `bind`).
     window: Option<AnyWindowHandle>,
@@ -222,6 +225,7 @@ impl DesktopView {
             resize: None,
             held: HashSet::new(),
             pressed: HashSet::new(),
+            last_pointer: None,
             modifiers: Modifiers::default(),
             window: None,
             pending_prompt: None,
@@ -289,7 +293,47 @@ impl DesktopView {
         for image in self.image.clone().into_iter().chain(self.blurred.clone()).chain(self.stale.drain(..)) {
             let _ = window.drop_image(image);
         }
+        self.last_pointer = None;
         self.release_all();
+    }
+
+    /// Drop GPU textures and retained full-resolution frame copies while the desktop is not
+    /// displayed in any window. A connected desktop rebuilds its image from `connection.picture`
+    /// on the next paint; a disconnected desktop keeps only its tiny blurred snapshot.
+    pub fn release_hidden(&mut self, mut window: Option<&mut Window>) -> bool {
+        let mut drop_img = |img: Arc<RenderImage>| {
+            if let Some(window) = window.as_deref_mut() {
+                let _ = window.drop_image(img);
+            }
+        };
+        let mut freed = false;
+        for old in self.stale.drain(..) {
+            drop_img(old);
+            freed = true;
+        }
+        if self.connection.is_some() {
+            // The live framebuffer stays in `connection.picture`; drop the rendered copy until
+            // this desktop is displayed again. Keep any blurred snapshot while reconnecting.
+            if self.is_connected() && self.image_current {
+                self.blur_task = None;
+                if let Some(old) = self.blurred.take() {
+                    drop_img(old);
+                    freed = true;
+                }
+            }
+            if let Some(old) = self.image.take() {
+                drop_img(old);
+                self.drawn_version = 0;
+                freed = true;
+            }
+        } else if self.blurred.is_some()
+            && let Some(old) = self.image.take()
+        {
+            drop_img(old);
+            self.drawn_version = 0;
+            freed = true;
+        }
+        freed
     }
 
     /// The pane's size as last laid out.
@@ -402,6 +446,7 @@ impl DesktopView {
         self.resize = None;
         self.held.clear();
         self.pressed.clear();
+        self.last_pointer = None;
         self.modifiers = Modifiers::default();
     }
 
@@ -541,9 +586,17 @@ impl DesktopView {
         }
     }
 
+    fn send_pointer(&mut self, x: u16, y: u16) {
+        if self.last_pointer != Some((x, y)) {
+            self.last_pointer = Some((x, y));
+            self.send(DesktopInput::Pointer { x, y });
+        }
+    }
+
     fn release_all(&mut self) {
         self.held.clear();
         self.pressed.clear();
+        self.last_pointer = None;
         self.modifiers = Modifiers::default();
         // A mouse drag can be held even when no key is down.
         self.send(DesktopInput::ReleaseAll);
@@ -860,7 +913,7 @@ impl DesktopView {
         }
         if let (Some((x, y)), Some(button)) = (self.remote_point(event.position), button_of(event.button)) {
             self.pressed.insert(event.button);
-            self.send(DesktopInput::Pointer { x, y });
+            self.send_pointer(x, y);
             self.send(DesktopInput::Button { button, down: true });
         }
     }
@@ -872,7 +925,7 @@ impl DesktopView {
             return;
         }
         if let (Some((x, y)), Some(button)) = (self.remote_point(event.position), button_of(event.button)) {
-            self.send(DesktopInput::Pointer { x, y });
+            self.send_pointer(x, y);
             self.send(DesktopInput::Button { button, down: false });
         }
     }
@@ -883,7 +936,7 @@ impl DesktopView {
             && (event.pressed_button.is_some() || self.over_picture(event.position))
             && let Some((x, y)) = self.remote_point(event.position)
         {
-            self.send(DesktopInput::Pointer { x, y });
+            self.send_pointer(x, y);
         }
     }
 
@@ -945,7 +998,10 @@ impl DesktopView {
                 (picture.width, picture.height, frame)
             }
         };
-        self.remote_size = (width, height);
+        if self.remote_size != (width, height) {
+            self.remote_size = (width, height);
+            self.last_pointer = None;
+        }
         let Some(buffer) = image::RgbaImage::from_raw(width, height, frame) else {
             // Not drawn: the next frame must not start from the one kept.
             self.drawn_version = 0;
@@ -977,13 +1033,37 @@ impl DesktopView {
         });
         self.blur_task = Some(cx.spawn(async move |this, cx| {
             let blurred = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.blur_task = None;
-                if this.image.as_ref().is_some_and(|image| image.id == id) && !(this.is_connected() && this.image_current) {
-                    this.blurred = blurred;
-                }
-                cx.notify();
-            });
+            let to_drop = this
+                .update(cx, |this, cx| {
+                    this.blur_task = None;
+                    let mut drop_now = None;
+                    if let Some(blurred) = blurred
+                        && this.image.as_ref().is_some_and(|image| image.id == id)
+                        && !(this.is_connected() && this.image_current)
+                    {
+                        this.blurred = Some(blurred);
+                        // The tiny blurred snapshot replaces the full-resolution frame while
+                        // disconnected or reconnecting, freeing both RAM and its GPU texture.
+                        if let Some(old) = this.image.take() {
+                            this.drawn_version = 0;
+                            if let Some(window) = this.window {
+                                drop_now = Some((window, old));
+                            } else {
+                                this.stale.push(old);
+                            }
+                            crate::memory::release_soon();
+                        }
+                    }
+                    cx.notify();
+                    drop_now
+                })
+                .ok()
+                .flatten();
+            if let Some((window, old)) = to_drop {
+                let _ = window.update(cx, |_, window, _| {
+                    let _ = window.drop_image(old);
+                });
+            }
         }));
     }
 
@@ -1295,7 +1375,7 @@ impl Render for DesktopView {
         let card = self.render_card(cx);
         let app = cx.global::<Appearance>().app;
         let input = self.accepts_input();
-        let dimmed = card.is_some() && self.image.is_some();
+        let dimmed = card.is_some() && (self.image.is_some() || self.blurred.is_some());
         let fullscreen = window.is_fullscreen();
         if !fullscreen {
             self.toolbar_out = false;

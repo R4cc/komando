@@ -103,6 +103,32 @@ impl Listings {
         }
     }
 
+    /// Drop least-recently-used folders until at most `max_folders` folders and `max_entries`
+    /// items remain, keeping `keep` (typically the browser's current folder) even if it alone
+    /// exceeds the entry budget. Returns whether anything was dropped.
+    pub fn trim(&mut self, max_folders: usize, max_entries: usize, keep: Option<&str>) -> bool {
+        let keep = keep.map(|path| self.resolve(path).to_string());
+        let mut dropped = false;
+        while self.folders.len() > max_folders || self.entries > max_entries {
+            let Some(oldest) = self
+                .folders
+                .iter()
+                .filter(|(path, _)| keep.as_deref() != Some(path.as_str()))
+                .min_by_key(|(_, kept)| kept.used)
+                .map(|(path, _)| path.clone())
+            else {
+                break;
+            };
+            self.forget(&oldest);
+            dropped = true;
+        }
+        if dropped {
+            self.folders.shrink_to_fit();
+            self.aliases.shrink_to_fit();
+        }
+        dropped
+    }
+
     /// Forget everything: the connection now leads somewhere else.
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -244,5 +270,28 @@ mod tests {
         listings.clear();
         assert!(!listings.contains("/srv") && !listings.contains("/link"));
         assert_eq!(listings.entries, 0);
+    }
+
+    #[test]
+    fn trim_evicts_lru_folders_while_keeping_current_folder() {
+        let mut listings = Listings::default();
+        listings.put("/current", listing("/current", &["a", "b", "c"]));
+        for i in 0..10 {
+            listings.put(&format!("/d{i}"), listing(&format!("/d{i}"), &["x", "y"]));
+        }
+        // Even though /current is the oldest entry, keeping it preserves it while evicting older folders.
+        assert!(listings.trim(3, 100, Some("/current")));
+        assert_eq!(listings.folders.len(), 3);
+        assert!(listings.contains("/current"));
+        assert!(listings.contains("/d9") && listings.contains("/d8"));
+        assert!(!listings.contains("/d0"));
+
+        // Entry budget also evicts down to just the kept folder even when it exceeds max_entries.
+        assert!(listings.trim(10, 2, Some("/current")));
+        assert_eq!(listings.folders.len(), 1);
+        assert!(listings.contains("/current"));
+        assert_eq!(listings.entries, 3);
+        // Trimming again when nothing else can be evicted is a no-op.
+        assert!(!listings.trim(10, 2, Some("/current")));
     }
 }

@@ -369,3 +369,26 @@ fn scrollback_growth_preserves_every_line() {
         assert_eq!(text, format!("line-{i:04}"), "line {i} at {grid_line:?}");
     }
 }
+
+/// Komando patch: every codepoint handled by `Term::process_ground`'s fast UTF-8 paths has
+/// the exact display width assumed there (`unicode-width` must agree for every scalar).
+#[test]
+fn fast_utf8_ranges_match_unicode_width() {
+    use unicode_width::UnicodeWidthChar;
+
+    for cp in 0x00A0u32..=0x02FF {
+        if cp == 0x00AD {
+            continue;
+        }
+        let ch = char::from_u32(cp).unwrap();
+        assert_eq!(ch.width(), Some(1), "U+{cp:04X} ({ch:?}) width mismatch");
+    }
+    for cp in (0x0400u32..=0x0482).chain(0x048Au32..=0x04FF) {
+        let ch = char::from_u32(cp).unwrap();
+        assert_eq!(ch.width(), Some(1), "U+{cp:04X} ({ch:?}) width mismatch");
+    }
+    for cp in 0x4E00u32..=0x9FFF {
+        let ch = char::from_u32(cp).unwrap();
+        assert_eq!(ch.width(), Some(2), "U+{cp:04X} ({ch:?}) width mismatch");
+    }
+}

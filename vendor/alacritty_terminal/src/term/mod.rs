@@ -334,6 +334,11 @@ pub struct Term<T> {
 
     /// Config directly for the terminal.
     config: Config,
+
+    /// Komando patch: whether any cell in the grid may hold `CellExtra` (zerowidth chars,
+    /// hyperlinks, or underline colors). While false, lazy row overwrites and tail resets
+    /// skip per-cell `extra.is_some()` loads and branches.
+    grid_has_extra: bool,
 }
 
 /// Configuration options for the [`Term`].
@@ -435,6 +440,7 @@ impl<T> Term<T> {
             event_proxy,
             damage,
             config,
+            grid_has_extra: false,
             grid,
             tabs,
             inactive_keyboard_mode_stack: Default::default(),
@@ -1191,6 +1197,7 @@ impl<T: EventListener> Handler for Term<T> {
             }
 
             self.grid[line][column].push_zerowidth(c);
+            self.grid_has_extra = true;
             return;
         }
 
@@ -1245,6 +1252,354 @@ impl<T: EventListener> Handler for Term<T> {
         } else {
             self.grid.cursor.input_needs_wrap = true;
         }
+    }
+
+    /// Komando patch: fused ground-state fast path for printable ASCII, common
+    /// 2/3-byte UTF-8 (Latin, Cyrillic, CJK), simple SGR (`CSI ... m`), and CR/LF.
+    /// Keeps cursor position, active style, and the current row pointer in registers
+    /// across whole lines and chunks, committing `row.occ` only when leaving a row.
+    /// Falls back cleanly to `vte` on any wrap, insert mode, active selection,
+    /// scroll region, non-ASCII charset, overwriting occupied cells, `CellExtra`,
+    /// or non-SGR escape sequence.
+    fn process_ground(&mut self, bytes: &[u8]) -> (usize, Option<char>) {
+        if bytes.is_empty()
+            || self.mode.contains(TermMode::INSERT)
+            || self.grid.cursor.charsets[self.active_charset] != StandardCharset::Ascii
+            || self.grid.cursor.input_needs_wrap
+            || self.grid.cursor.template.extra.is_some()
+            || self.selection.is_some()
+            || self.scroll_region.start != Line(0)
+            || self.scroll_region.end != Line(self.screen_lines() as i32)
+        {
+            return (0, None);
+        }
+
+        let columns = self.columns();
+        let screen_lines = self.screen_lines() as i32;
+        if columns < 2 || screen_lines == 0 {
+            return (0, None);
+        }
+        let bottom_line = Line(screen_lines - 1);
+        let mut line = self.grid.cursor.point.line;
+        let mut col = self.grid.cursor.point.column.0;
+        let mut fg = self.grid.cursor.template.fg;
+        let mut bg = self.grid.cursor.template.bg;
+        let mut flags = self.grid.cursor.template.flags;
+        let mut is_default_style = fg == Color::Named(NamedColor::Foreground)
+            && bg == Color::Named(NamedColor::Background)
+            && flags.is_empty();
+        let mut last_char: Option<char> = None;
+
+        // Grab raw pointer + occ for the current row; refreshed only when `line` changes or scrolls.
+        let (mut row_ptr, mut row_occ, mut row_default_tail) = {
+            let (slice, occ) = self.grid[line].as_mut_slice_and_occ();
+            let o = *occ;
+            let default_tail =
+                o < columns && slice[columns - 1].bg == Color::Named(NamedColor::Background);
+            (slice.as_mut_ptr(), o, default_tail)
+        };
+        // Cells in `row_occ..row_dirty` still hold stale content from the previous line on a
+        // lazily recycled row and must be reset before leaving this row or returning.
+        let mut row_dirty: usize = 0;
+        let has_extra = self.grid_has_extra;
+
+        let mut i = 0usize;
+        let len = bytes.len();
+        while i < len {
+            let b = unsafe { *bytes.get_unchecked(i) };
+            if b.wrapping_sub(0x20) < 0x5F {
+                // Printable ASCII (`0x20..=0x7E`). Single-pass scan + write directly into the
+                // untouched tail (`col >= row_occ`) while keeping room before the last column.
+                let room = (columns - 1).saturating_sub(col);
+                if col < row_occ || room == 0 {
+                    break;
+                }
+                let start_i = i;
+                let limit = len.min(i + room);
+                // SAFETY: `col + (limit - i) < columns`, and `row_ptr` points to `columns` cells.
+                unsafe {
+                    let mut dst = row_ptr.add(col);
+                    if row_dirty == 0 && is_default_style && row_default_tail {
+                        while i < limit {
+                            let ch = *bytes.get_unchecked(i);
+                            if ch.wrapping_sub(0x20) >= 0x5F {
+                                break;
+                            }
+                            (*dst).c = ch as char;
+                            dst = dst.add(1);
+                            i += 1;
+                        }
+                    } else if row_dirty == 0 || !has_extra {
+                        while i < limit {
+                            let ch = *bytes.get_unchecked(i);
+                            if ch.wrapping_sub(0x20) >= 0x5F {
+                                break;
+                            }
+                            (*dst).c = ch as char;
+                            (*dst).fg = fg;
+                            (*dst).bg = bg;
+                            (*dst).flags = flags;
+                            dst = dst.add(1);
+                            i += 1;
+                        }
+                    } else {
+                        while i < limit {
+                            let ch = *bytes.get_unchecked(i);
+                            if ch.wrapping_sub(0x20) >= 0x5F {
+                                break;
+                            }
+                            (*dst).c = ch as char;
+                            (*dst).fg = fg;
+                            (*dst).bg = bg;
+                            (*dst).flags = flags;
+                            if (*dst).extra.is_some() {
+                                cell::drop_extra(&mut (*dst).extra);
+                            }
+                            dst = dst.add(1);
+                            i += 1;
+                        }
+                    }
+                }
+                col += i - start_i;
+                row_occ = col;
+                if row_dirty != 0 && row_occ >= row_dirty {
+                    row_dirty = 0;
+                }
+                last_char = Some(unsafe { *bytes.get_unchecked(i - 1) } as char);
+                continue;
+            }
+            if b == 0x1B {
+                if i + 2 < len && unsafe { *bytes.get_unchecked(i + 1) } == b'[' {
+                    let b2 = unsafe { *bytes.get_unchecked(i + 2) };
+                    // Ultra-fast path for `\x1b[0m` and `\x1b[m` (the most frequent SGR).
+                    if b2 == b'0' && i + 3 < len && unsafe { *bytes.get_unchecked(i + 3) } == b'm' {
+                        fg = Color::Named(NamedColor::Foreground);
+                        bg = Color::Named(NamedColor::Background);
+                        flags = Flags::empty();
+                        is_default_style = true;
+                        i += 4;
+                        continue;
+                    }
+                    if b2 == b'm' {
+                        fg = Color::Named(NamedColor::Foreground);
+                        bg = Color::Named(NamedColor::Background);
+                        flags = Flags::empty();
+                        is_default_style = true;
+                        i += 3;
+                        continue;
+                    }
+                    if let Some(advance) = parse_sgr_fast(&bytes[i + 2..], &mut fg, &mut bg, &mut flags) {
+                        is_default_style = fg == Color::Named(NamedColor::Foreground)
+                            && bg == Color::Named(NamedColor::Background)
+                            && flags.is_empty();
+                        i += 2 + advance;
+                        continue;
+                    }
+                }
+                break;
+            }
+            if b == b'\r' {
+                if i + 1 < len && unsafe { *bytes.get_unchecked(i + 1) } == b'\n' {
+                    // Fused CRLF (`\r\n`).
+                    if row_dirty > row_occ {
+                        reset_dirty_tail(row_ptr, row_occ, row_dirty, has_extra);
+                    }
+                    self.grid[line].occ = row_occ;
+                    if !self.damage.full {
+                        self.damage.damage_line(line.0 as usize, 0, col);
+                    }
+                    col = 0;
+                    i += 2;
+                    if line == bottom_line {
+                        self.grid.cursor.template.bg = bg;
+                        let (next_ptr, default_tail, dirty) = self.grid.scroll_up_one_lazy();
+                        let viewport_top = Line(-(self.grid.display_offset() as i32));
+                        let vi_line = &mut self.vi_mode_cursor.point.line;
+                        if *vi_line > viewport_top && *vi_line < self.scroll_region.end {
+                            *vi_line -= 1;
+                        }
+                        self.damage.full = true;
+                        row_ptr = next_ptr;
+                        row_occ = 0;
+                        row_default_tail = default_tail;
+                        row_dirty = dirty;
+                    } else {
+                        if !self.damage.full {
+                            self.damage.damage_line(line.0 as usize, 0, 0);
+                            self.damage.damage_line((line.0 + 1) as usize, 0, 0);
+                        }
+                        line += 1;
+                        let (slice, occ) = self.grid[line].as_mut_slice_and_occ();
+                        row_ptr = slice.as_mut_ptr();
+                        row_occ = *occ;
+                        row_default_tail =
+                            row_occ < columns && slice[columns - 1].bg == Color::Named(NamedColor::Background);
+                        row_dirty = 0;
+                    }
+                    continue;
+                }
+                // Bare CR (`\r`).
+                self.grid[line].occ = row_occ;
+                if !self.damage.full {
+                    self.damage.damage_line(line.0 as usize, 0, col);
+                }
+                col = 0;
+                i += 1;
+                continue;
+            }
+            if b == b'\n' {
+                if row_dirty > row_occ {
+                    reset_dirty_tail(row_ptr, row_occ, row_dirty, has_extra);
+                }
+                self.grid[line].occ = row_occ;
+                i += 1;
+                if line == bottom_line {
+                    self.grid.cursor.template.bg = bg;
+                    let (next_ptr, default_tail, dirty) = if col == 0 {
+                        self.grid.scroll_up_one_lazy()
+                    } else {
+                        let default_tail = self.grid.scroll_up_one_fast();
+                        let (slice, _) = self.grid[bottom_line].as_mut_slice_and_occ();
+                        (slice.as_mut_ptr(), default_tail, 0)
+                    };
+                    let viewport_top = Line(-(self.grid.display_offset() as i32));
+                    let vi_line = &mut self.vi_mode_cursor.point.line;
+                    if *vi_line > viewport_top && *vi_line < self.scroll_region.end {
+                        *vi_line -= 1;
+                    }
+                    self.damage.full = true;
+                    row_ptr = next_ptr;
+                    row_occ = 0;
+                    row_default_tail = default_tail;
+                    row_dirty = dirty;
+                } else {
+                    if !self.damage.full {
+                        self.damage.damage_line(line.0 as usize, col, col);
+                        self.damage.damage_line((line.0 + 1) as usize, col, col);
+                    }
+                    line += 1;
+                    let (slice, occ) = self.grid[line].as_mut_slice_and_occ();
+                    row_ptr = slice.as_mut_ptr();
+                    row_occ = *occ;
+                    row_default_tail =
+                        row_occ < columns && slice[columns - 1].bg == Color::Named(NamedColor::Background);
+                    row_dirty = 0;
+                }
+                continue;
+            }
+            // Fast 2-byte UTF-8 run (Latin-1/Extended & Cyrillic letters, all guaranteed width 1).
+            if (0xC2..=0xDF).contains(&b) && col >= row_occ {
+                let start_i = i;
+                while i + 1 < len && col + 1 < columns {
+                    let b0 = unsafe { *bytes.get_unchecked(i) };
+                    if !(0xC2..=0xDF).contains(&b0) {
+                        break;
+                    }
+                    let b1 = unsafe { *bytes.get_unchecked(i + 1) };
+                    if b1 & 0xC0 != 0x80 {
+                        break;
+                    }
+                    let cp = (((b0 & 0x1F) as u32) << 6) | ((b1 & 0x3F) as u32);
+                    let width1 = ((0x00A0..=0x02FF).contains(&cp) && cp != 0x00AD)
+                        || (0x0400..=0x0482).contains(&cp)
+                        || (0x048A..=0x04FF).contains(&cp);
+                    if !width1 {
+                        break;
+                    }
+                    // SAFETY: `cp` is in valid scalar ranges above and `col + 1 < columns`.
+                    let ch = unsafe { char::from_u32_unchecked(cp) };
+                    unsafe {
+                        let dst = row_ptr.add(col);
+                        (*dst).c = ch;
+                        if row_dirty != 0 || !(is_default_style && row_default_tail) {
+                            (*dst).fg = fg;
+                            (*dst).bg = bg;
+                            (*dst).flags = flags;
+                            if row_dirty != 0 && has_extra && (*dst).extra.is_some() {
+                                cell::drop_extra(&mut (*dst).extra);
+                            }
+                        }
+                    }
+                    col += 1;
+                    i += 2;
+                    last_char = Some(ch);
+                }
+                if i > start_i {
+                    row_occ = col;
+                    if row_dirty != 0 && row_occ >= row_dirty {
+                        row_dirty = 0;
+                    }
+                    continue;
+                }
+            }
+            // Fast 3-byte UTF-8 run (CJK Unified Ideographs U+4E00..=U+9FFF, all guaranteed width 2).
+            if (0xE4..=0xE9).contains(&b) && col >= row_occ {
+                let start_i = i;
+                while i + 2 < len && col + 2 < columns {
+                    let b0 = unsafe { *bytes.get_unchecked(i) };
+                    if !(0xE4..=0xE9).contains(&b0) {
+                        break;
+                    }
+                    let b1 = unsafe { *bytes.get_unchecked(i + 1) };
+                    let b2 = unsafe { *bytes.get_unchecked(i + 2) };
+                    if (b1 & 0xC0 != 0x80) || (b2 & 0xC0 != 0x80) {
+                        break;
+                    }
+                    let cp = (((b0 & 0x0F) as u32) << 12)
+                        | (((b1 & 0x3F) as u32) << 6)
+                        | ((b2 & 0x3F) as u32);
+                    if !(0x4E00..=0x9FFF).contains(&cp) {
+                        break;
+                    }
+                    // SAFETY: `cp` is in U+4E00..=U+9FFF and `col + 2 < columns`.
+                    let ch = unsafe { char::from_u32_unchecked(cp) };
+                    unsafe {
+                        let dst0 = row_ptr.add(col);
+                        (*dst0).c = ch;
+                        (*dst0).fg = fg;
+                        (*dst0).bg = bg;
+                        (*dst0).flags = flags | Flags::WIDE_CHAR;
+                        let dst1 = dst0.add(1);
+                        (*dst1).c = ' ';
+                        (*dst1).fg = fg;
+                        (*dst1).bg = bg;
+                        (*dst1).flags = flags | Flags::WIDE_CHAR_SPACER;
+                        if row_dirty != 0 && has_extra {
+                            if (*dst0).extra.is_some() {
+                                cell::drop_extra(&mut (*dst0).extra);
+                            }
+                            if (*dst1).extra.is_some() {
+                                cell::drop_extra(&mut (*dst1).extra);
+                            }
+                        }
+                    }
+                    col += 2;
+                    i += 3;
+                    last_char = Some(ch);
+                }
+                if i > start_i {
+                    row_occ = col;
+                    if row_dirty != 0 && row_occ >= row_dirty {
+                        row_dirty = 0;
+                    }
+                    continue;
+                }
+            }
+            break;
+        }
+
+        // Flush any remaining stale tail on a lazily recycled row before returning.
+        if row_dirty > row_occ {
+            reset_dirty_tail(row_ptr, row_occ, row_dirty, has_extra);
+        }
+        // Commit register state back to `self`.
+        self.grid[line].occ = row_occ;
+        self.grid.cursor.point.line = line;
+        self.grid.cursor.point.column = Column(col);
+        self.grid.cursor.template.fg = fg;
+        self.grid.cursor.template.bg = bg;
+        self.grid.cursor.template.flags = flags;
+        (i, last_char)
     }
 
     /// Komando patch: a run of printable ASCII to be displayed.
@@ -2029,6 +2384,9 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
         trace!("Setting hyperlink: {hyperlink:?}");
+        if hyperlink.is_some() {
+            self.grid_has_extra = true;
+        }
         self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
     }
 
@@ -2040,7 +2398,12 @@ impl<T: EventListener> Handler for Term<T> {
         match attr {
             Attr::Foreground(color) => cursor.template.fg = color,
             Attr::Background(color) => cursor.template.bg = color,
-            Attr::UnderlineColor(color) => cursor.template.set_underline_color(color),
+            Attr::UnderlineColor(color) => {
+                if color.is_some() {
+                    self.grid_has_extra = true;
+                }
+                cursor.template.set_underline_color(color);
+            },
             Attr::Reset => {
                 cursor.template.fg = Color::Named(NamedColor::Foreground);
                 cursor.template.bg = Color::Named(NamedColor::Background);
@@ -3470,5 +3833,153 @@ mod tests {
         assert_eq!(version_number("0.1.2-dev"), 1_02);
         assert_eq!(version_number("1.2.3-dev"), 1_02_03);
         assert_eq!(version_number("999.99.99"), 9_99_99_99);
+    }
+}
+
+// Komando patch: fused ground-state SGR and lazy-tail helpers.
+const SGR_NAMED: [Color; 8] = [
+    Color::Named(NamedColor::Black),
+    Color::Named(NamedColor::Red),
+    Color::Named(NamedColor::Green),
+    Color::Named(NamedColor::Yellow),
+    Color::Named(NamedColor::Blue),
+    Color::Named(NamedColor::Magenta),
+    Color::Named(NamedColor::Cyan),
+    Color::Named(NamedColor::White),
+];
+
+const SGR_BRIGHT: [Color; 8] = [
+    Color::Named(NamedColor::BrightBlack),
+    Color::Named(NamedColor::BrightRed),
+    Color::Named(NamedColor::BrightGreen),
+    Color::Named(NamedColor::BrightYellow),
+    Color::Named(NamedColor::BrightBlue),
+    Color::Named(NamedColor::BrightMagenta),
+    Color::Named(NamedColor::BrightCyan),
+    Color::Named(NamedColor::BrightWhite),
+];
+
+#[inline(always)]
+fn apply_sgr_param(param: u16, fg: &mut Color, bg: &mut Color, flags: &mut Flags) -> bool {
+    match param {
+        0 => {
+            *fg = Color::Named(NamedColor::Foreground);
+            *bg = Color::Named(NamedColor::Background);
+            *flags = Flags::empty();
+        },
+        1 => flags.insert(Flags::BOLD),
+        2 => flags.insert(Flags::DIM),
+        3 => flags.insert(Flags::ITALIC),
+        4 => {
+            flags.remove(Flags::ALL_UNDERLINES);
+            flags.insert(Flags::UNDERLINE);
+        },
+        7 => flags.insert(Flags::INVERSE),
+        8 => flags.insert(Flags::HIDDEN),
+        9 => flags.insert(Flags::STRIKEOUT),
+        21 => flags.remove(Flags::BOLD),
+        22 => flags.remove(Flags::BOLD | Flags::DIM),
+        23 => flags.remove(Flags::ITALIC),
+        24 => flags.remove(Flags::ALL_UNDERLINES),
+        27 => flags.remove(Flags::INVERSE),
+        28 => flags.remove(Flags::HIDDEN),
+        29 => flags.remove(Flags::STRIKEOUT),
+        30..=37 => *fg = SGR_NAMED[(param - 30) as usize],
+        39 => *fg = Color::Named(NamedColor::Foreground),
+        40..=47 => *bg = SGR_NAMED[(param - 40) as usize],
+        49 => *bg = Color::Named(NamedColor::Background),
+        90..=97 => *fg = SGR_BRIGHT[(param - 90) as usize],
+        100..=107 => *bg = SGR_BRIGHT[(param - 100) as usize],
+        _ => return false,
+    }
+    true
+}
+
+/// Parse one or more semicolon-separated simple SGR parameters ending in `m` (after `ESC [`).
+/// Returns `Some(bytes_consumed_after_bracket)` only when the entire sequence is handled.
+#[inline(always)]
+fn parse_sgr_fast(bytes: &[u8], fg: &mut Color, bg: &mut Color, flags: &mut Flags) -> Option<usize> {
+    let mut idx = 0usize;
+    let mut p0 = 0u16;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        let d = b.wrapping_sub(b'0');
+        if d < 10 {
+            p0 = if idx < 4 { p0 * 10 + d as u16 } else { p0.saturating_mul(10).saturating_add(d as u16) };
+            idx += 1;
+        } else if b == b'm' {
+            return apply_sgr_param(p0, fg, bg, flags).then_some(idx + 1);
+        } else if b == b';' {
+            // Up to 4 semicolon-separated params (e.g. `1;31`, `0;1;32`).
+            let mut params = [0u16; 4];
+            params[0] = p0;
+            let mut count = 1usize;
+            idx += 1;
+            let mut cur = 0u16;
+            let mut digits = 0usize;
+            while idx < bytes.len() {
+                let b = bytes[idx];
+                let d = b.wrapping_sub(b'0');
+                if d < 10 {
+                    cur = if digits < 4 {
+                        cur * 10 + d as u16
+                    } else {
+                        cur.saturating_mul(10).saturating_add(d as u16)
+                    };
+                    digits += 1;
+                    idx += 1;
+                } else if b == b';' && count < params.len() {
+                    params[count] = cur;
+                    count += 1;
+                    cur = 0;
+                    digits = 0;
+                    idx += 1;
+                } else if b == b'm' && count < params.len() {
+                    params[count] = cur;
+                    count += 1;
+                    let (mut nfg, mut nbg, mut nflags) = (*fg, *bg, *flags);
+                    for &p in &params[..count] {
+                        if !apply_sgr_param(p, &mut nfg, &mut nbg, &mut nflags) {
+                            return None;
+                        }
+                    }
+                    *fg = nfg;
+                    *bg = nbg;
+                    *flags = nflags;
+                    return Some(idx + 1);
+                } else {
+                    return None;
+                }
+            }
+            return None;
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+/// Reset cells `from..to` of a lazily recycled row back to `Cell::default()`.
+#[inline]
+fn reset_dirty_tail(row_ptr: *mut Cell, from: usize, to: usize, has_extra: bool) {
+    let default_cell = Cell::default();
+    // SAFETY: Caller guarantees `from <= to <= columns` and `row_ptr` points to `columns` cells.
+    unsafe {
+        let mut dst = row_ptr.add(from);
+        let end = row_ptr.add(to);
+        if !has_extra {
+            while dst < end {
+                (*dst).c = ' ';
+                (*dst).fg = Color::Named(NamedColor::Foreground);
+                (*dst).bg = Color::Named(NamedColor::Background);
+                (*dst).flags = Flags::empty();
+                dst = dst.add(1);
+            }
+        } else {
+            while dst < end {
+                crate::grid::GridCell::reset(&mut *dst, &default_cell);
+                dst = dst.add(1);
+            }
+        }
     }
 }

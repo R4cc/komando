@@ -139,7 +139,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
-        let scrollback = self.settings.scrollback_lines;
+        // Files and FTP Sessions use their TerminalView only for a short connection log before
+        // switching to the File Browser, so cap scrollback and skip minimap / command rail.
+        let files_only = matches!(kind, SessionKind::Files { .. } | SessionKind::Ftp { .. });
+        let scrollback = if files_only { self.settings.scrollback_lines.min(500) } else { self.settings.scrollback_lines };
         let pointer = self.settings.pointer.clone();
         let highlight = self.highlights_item(&item);
         let windows_selection = self.settings.windows_selection;
@@ -148,11 +151,11 @@ impl Workspace {
         let auto_reconnect = kind.reconnects_by_itself() && self.settings.auto_reconnect;
         let cursor_shape = self.settings.cursor_shape;
         let cursor_blink = self.settings.cursor_blink;
-        let command_rail = self.settings.command_rail;
+        let command_rail = !files_only && self.settings.command_rail;
         // Kept per Host: Local Sessions have their shell's own history.
         let command_history = self.settings.command_history && matches!(kind, SessionKind::Ssh { .. });
         // Not in a split yet; `activate` below tells it if it opened into one.
-        let minimap = self.minimap_shown(false);
+        let minimap = !files_only && self.minimap_shown(false);
         let minimap_overlay = self.settings.minimap_placement == crate::model::MinimapPlacement::Over;
         let minimap_delay = std::time::Duration::from_millis(self.settings.minimap_delay_ms.into());
         let clipboard = self.clipboard_for(&item);
@@ -218,6 +221,8 @@ impl Workspace {
                             Status::Connected => {
                                 let sink = view.read(cx).sink();
                                 browser.update(cx, |b, cx| b.connect(sink, cx));
+                                // The connection log view is now hidden behind the File Browser.
+                                view.update(cx, |v, _| v.release_render_caches());
                                 if this.sessions.active() == Some(id) {
                                     cx.defer_entered(window, |this, window, cx| this.focus_active(window, cx));
                                 }

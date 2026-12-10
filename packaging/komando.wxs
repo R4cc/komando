@@ -19,7 +19,7 @@
       Scope="perUserOrMachine">
     <SummaryInformation Description="Komando terminal" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of Komando is already installed." />
-    <MediaTemplate EmbedCab="yes" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="KomandoIcon" SourceFile="assets\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="KomandoIcon" />
 

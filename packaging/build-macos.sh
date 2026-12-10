@@ -40,5 +40,7 @@ codesign --verify --strict "$app"
 
 ln -s /Applications "$work/dmg/Applications"
 rm -f "$out"
-hdiutil create -volname "Komando $version" -srcfolder "$work/dmg" -fs HFS+ -format UDZO "$out"
+# ULMO (LZMA) is supported since macOS 10.15 (Komando requires 12.0+) and shrinks the DMG
+# substantially compared to UDZO (zlib).
+hdiutil create -volname "Komando $version" -srcfolder "$work/dmg" -fs HFS+ -format ULMO "$out"
 echo "Wrote $out"

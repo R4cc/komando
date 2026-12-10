@@ -24,20 +24,21 @@ use std::time::Duration;
 use alacritty_terminal::grid::{Row, RowSource};
 use alacritty_terminal::term::cell::Cell;
 
-/// The most memory the rows held ready may take: about 2,000 rows at 177 columns.
-const BUDGET: usize = 8 << 20;
+/// The most memory the rows held ready may take: about 4,000 rows at 177 columns (released
+/// after [`IDLE`] with no requests, so idle sessions hold none).
+const BUDGET: usize = 16 << 20;
 /// Bounds on the rows held ready whatever the width. The terminal asks for 1,000 at a time.
 const MIN_ROWS: usize = 1_000;
-const MAX_ROWS: usize = 2_048;
+const MAX_ROWS: usize = 4_096;
 /// Rows the worker builds between looks at the pool, so the parser can take them early.
-const BATCH: usize = 64;
+const BATCH: usize = 256;
 /// How long the worker keeps ready rows without a request before it gives them back.
 const IDLE: Duration = Duration::from_secs(1);
 /// Blank rows held ready to swap in for rows recycled from a full Scrollback, and the most
-/// handed over at a time: about 2 MB at 177 columns, enough to stay in L3 and keep the worker
+/// handed over at a time: about 4 MB at 177 columns, enough to stay in L3 and keep the worker
 /// ahead of fast output floods.
-const RECYCLE_ROWS: usize = 512;
-const RECYCLE_BATCH: usize = 128;
+const RECYCLE_ROWS: usize = 1024;
+const RECYCLE_BATCH: usize = 256;
 
 /// The most rows held ready for rows of `columns` cells.
 fn bound(columns: usize) -> usize {

@@ -29,13 +29,26 @@ pub fn find_symbol(id: &str) -> Option<&'static SymbolIcon> {
 pub struct BrandIcon {
     pub id: &'static str,
     pub search: &'static str,
-    svg: &'static [u8],
     image: OnceLock<Arc<gpui::Image>>,
 }
 
+include!(concat!(env!("OUT_DIR"), "/devicon_index.rs"));
+
 impl BrandIcon {
+    fn svg_bytes(&self) -> Vec<u8> {
+        use std::io::Read as _;
+        let name = self.id.strip_prefix("devicon:").expect("devicon id");
+        let i = DEVICON_INDEX.binary_search_by_key(&name, |entry| entry.0).expect("bundled devicon svg");
+        let (_, offset, comp_len, raw_len) = DEVICON_INDEX[i];
+        let compressed = &DEVICON_BLOB[offset as usize..(offset + comp_len) as usize];
+        let mut out = Vec::with_capacity(raw_len as usize);
+        flate2::read::DeflateDecoder::new(compressed).read_to_end(&mut out).expect("bundled devicon svg");
+        debug_assert_eq!(out.len(), raw_len as usize);
+        out
+    }
+
     pub fn image(&self) -> Arc<gpui::Image> {
-        self.image.get_or_init(|| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, self.svg.to_vec()))).clone()
+        self.image.get_or_init(|| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, self.svg_bytes()))).clone()
     }
 }
 
@@ -127,7 +140,7 @@ mod tests {
         assert!(ICONS.len() > 400);
         assert!(ICONS.windows(2).all(|pair| pair[0].id < pair[1].id));
         for icon in &ICONS {
-            assert!(std::str::from_utf8(icon.svg).unwrap().contains("<svg"), "{}", icon.id);
+            assert!(std::str::from_utf8(&icon.svg_bytes()).unwrap().contains("<svg"), "{}", icon.id);
             assert!(find(icon.id).is_some());
         }
     }
@@ -135,7 +148,8 @@ mod tests {
     fn bundled_artwork_decodes_in_the_actual_svg_renderer() {
         let renderer = gpui::SvgRenderer::new(Arc::new(gpui_kit_assets::AllAssets));
         for id in ["devicon:powershell", "devicon:linux", "devicon:ubuntu", "devicon:debian", "devicon:docker", "devicon:kubernetes", "devicon:github"] {
-            renderer.render_single_frame(find(id).unwrap().svg, 1.).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let svg = find(id).unwrap().svg_bytes();
+            renderer.render_single_frame(&svg, 1.).unwrap_or_else(|e| panic!("{id}: {e}"));
         }
         for icon in &SYMBOLS {
             renderer.render_single_frame(icon.svg, 1.).unwrap_or_else(|e| panic!("{}: {e}", icon.id));

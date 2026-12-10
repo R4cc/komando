@@ -80,6 +80,81 @@ impl Session {
             pkt.buffer.len()
         );
 
+        // Komando patch: zero-copy fast path for CHANNEL_DATA / CHANNEL_EXTENDED_DATA.
+        // Transfers ownership of `pkt.buffer` into `Bytes` and slices the payload in place
+        // instead of allocating and copying up to 32 KiB per incoming SSH packet.
+        if self.common.encrypted.as_ref().is_some_and(|enc| {
+            matches!(enc.state, EncryptedState::Authenticated | EncryptedState::InitCompression)
+        }) {
+            match pkt.buffer.first() {
+                Some(&msg::CHANNEL_DATA) => {
+                    let mut r = &pkt.buffer[1..];
+                    let channel_num = map_err!(ChannelId::decode(&mut r))?;
+                    let data_len = map_err!(u32::decode(&mut r))? as usize;
+                    if r.len() != data_len {
+                        return Err(crate::Error::Inconsistent.into());
+                    }
+                    let offset = pkt.buffer.len() - data_len;
+                    let data = pkt.buffer.slice(offset..);
+                    if !self.common.is_established_channel(channel_num) {
+                        return Ok(());
+                    }
+                    let target = self.common.config.window_size;
+                    #[allow(clippy::collapsible_if)]
+                    if let Some(ref mut enc) = self.common.encrypted {
+                        if enc.adjust_window_size(channel_num, &data, target)? {
+                            let next_window =
+                                client.adjust_window(channel_num, self.target_window_size);
+                            if next_window > 0 {
+                                self.target_window_size = next_window
+                            }
+                        }
+                    }
+                    if let Some(chan) = self.channels.get(&channel_num) {
+                        let _ = chan.send(ChannelMsg::Data { data: data.clone() }).await;
+                    }
+                    return client.data(channel_num, &data, self).await;
+                }
+                Some(&msg::CHANNEL_EXTENDED_DATA) => {
+                    let mut r = &pkt.buffer[1..];
+                    let channel_num = map_err!(ChannelId::decode(&mut r))?;
+                    let extended_code = map_err!(u32::decode(&mut r))?;
+                    let data_len = map_err!(u32::decode(&mut r))? as usize;
+                    if r.len() != data_len {
+                        return Err(crate::Error::Inconsistent.into());
+                    }
+                    let offset = pkt.buffer.len() - data_len;
+                    let data = pkt.buffer.slice(offset..);
+                    if !self.common.is_established_channel(channel_num) {
+                        return Ok(());
+                    }
+                    let target = self.common.config.window_size;
+                    #[allow(clippy::collapsible_if)]
+                    if let Some(ref mut enc) = self.common.encrypted {
+                        if enc.adjust_window_size(channel_num, &data, target)? {
+                            let next_window =
+                                client.adjust_window(channel_num, self.target_window_size);
+                            if next_window > 0 {
+                                self.target_window_size = next_window
+                            }
+                        }
+                    }
+                    if let Some(chan) = self.channels.get(&channel_num) {
+                        let _ = chan
+                            .send(ChannelMsg::ExtendedData {
+                                ext: extended_code,
+                                data: data.clone(),
+                            })
+                            .await;
+                    }
+                    return client
+                        .extended_data(channel_num, extended_code, &data, self)
+                        .await;
+                }
+                _ => {}
+            }
+        }
+
         self.process_packet(client, &pkt.buffer).await
     }
 

@@ -256,9 +256,16 @@ impl GridCell for Cell {
         self.bg = template.bg;
         self.flags = Flags::empty();
         if self.extra.is_some() {
-            self.extra = None;
+            drop_extra(&mut self.extra);
         }
     }
+}
+
+/// Komando patch: outline `Arc<CellExtra>` drop glue out of hot cell reset and overwrite loops.
+#[cold]
+#[inline(never)]
+pub(crate) fn drop_extra(extra: &mut Option<Arc<CellExtra>>) {
+    *extra = None;
 }
 
 impl From<Color> for Cell {

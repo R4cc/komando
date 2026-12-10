@@ -46,6 +46,15 @@ impl HopLatency {
         self.waiting_since = None;
     }
 
+    /// A late reply arrived after the hop went `Slow` or `Unresponsive`: clear the overdue state
+    /// without folding the outage length into `round_trip` (a 15 s blip would otherwise keep the
+    /// smoothed latency stuck above 1 s for over a minute). A fresh ping follows shortly.
+    fn recovered(&mut self, now: Instant) {
+        self.measured_at = Some(now);
+        self.state = ReplyState::Responsive;
+        self.waiting_since = None;
+    }
+
     /// How long the hop has left a ping unanswered, once that counts as no reply
     /// (`Unresponsive`, 5 s or more).
     pub fn silent_for(&self, now: Instant) -> Option<Duration> {
@@ -198,6 +207,7 @@ async fn monitor_with_timing<P, F, R>(
         }
         let now = Instant::now();
         let sample = now.duration_since(started);
+        let overdue = warned || stalled;
         if latency.round_trip.is_none() {
             warmup.push(sample);
             if now < warmed_up {
@@ -206,10 +216,19 @@ async fn monitor_with_timing<P, F, R>(
             }
             latency.answered(settled(&mut warmup).unwrap_or(sample), now);
             warmup = Vec::new();
+        } else if overdue {
+            latency.recovered(now);
         } else {
             latency.answered(sample, now);
         }
         report(latency.clone());
+
+        // Right after recovering from an outage, probe again quickly so the indicator reflects
+        // the post-outage link rather than waiting 5–30 s with the pre-outage sample.
+        if overdue {
+            tokio::time::sleep(timing.warmup_interval).await;
+            continue;
+        }
 
         // Activation refreshes immediately; deactivation switches to the longer interval.
         // Changes while a ping was outstanding are coalesced into the current window state.
@@ -435,5 +454,65 @@ mod tests {
         assert_eq!(reports.len(), 2);
         assert_eq!(reports[1].state, ReplyState::Unavailable);
         assert!(reports[1].round_trip.is_none());
+    }
+
+    #[tokio::test]
+    async fn recovering_from_a_stall_keeps_rtt_unpoisoned_and_probes_again_soon() {
+        let (focus, active) = watch::channel(false);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (stall_tx, stall_rx) = tokio::sync::oneshot::channel();
+        let stall_rx = std::sync::Arc::new(std::sync::Mutex::new(Some(stall_rx)));
+        let step = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let task = tokio::spawn(monitor_with_timing(
+            HopLatency::new(0, "host".into()),
+            active,
+            move || {
+                let n = step.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let rx = if n == 1 { stall_rx.lock().unwrap().take() } else { None };
+                async move {
+                    match rx {
+                        Some(rx) => rx.await.unwrap_or(false),
+                        None => {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                            true
+                        }
+                    }
+                }
+            },
+            move |sample| {
+                tx.send(sample).unwrap();
+            },
+            Timing {
+                active: Duration::from_secs(60),
+                background: Duration::from_secs(60),
+                slow: Duration::from_millis(20),
+                unresponsive: Duration::from_millis(40),
+                warmup: Duration::ZERO,
+                warmup_interval: Duration::from_millis(10),
+            },
+        ));
+        assert_eq!(next(&mut rx).await.state, ReplyState::Measuring);
+        let initial = next(&mut rx).await;
+        assert_eq!(initial.state, ReplyState::Responsive);
+        let baseline = initial.round_trip.unwrap();
+        assert!(baseline < Duration::from_millis(40), "{baseline:?}");
+
+        // Foreground activation triggers the second ping immediately, which stalls until Unresponsive.
+        focus.send_replace(true);
+        assert_eq!(next(&mut rx).await.state, ReplyState::Slow);
+        assert_eq!(next(&mut rx).await.state, ReplyState::Unresponsive);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        stall_tx.send(true).unwrap();
+
+        let recovered = next(&mut rx).await;
+        assert_eq!(recovered.state, ReplyState::Responsive);
+        assert_eq!(recovered.round_trip, Some(baseline), "outage duration must not poison smoothed RTT");
+
+        // A follow-up ping arrives promptly (10 ms) rather than waiting the 60 s active interval.
+        let fresh = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(fresh.state, ReplyState::Responsive);
+        assert!(fresh.round_trip.unwrap() < Duration::from_millis(40), "{:?}", fresh.round_trip);
+        task.abort();
+        let _ = task.await;
     }
 }

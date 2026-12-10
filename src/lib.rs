@@ -52,31 +52,145 @@ use crate::ui::workspace::{
     },
 };
 
-pub const FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/CascadiaMono-Bold.ttf"),
-    include_bytes!("../assets/fonts/Geist-Regular.ttf"),
-    include_bytes!("../assets/fonts/Geist-Medium.ttf"),
-    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/Geist-Bold.ttf"),
-    include_bytes!("../assets/fonts/themes/dmsans/DMSans[opsz,wght].ttf"),
-    include_bytes!("../assets/fonts/themes/firacode/FiraCode[wght].ttf"),
-    include_bytes!("../assets/fonts/themes/geistmono/GeistMono[wght].ttf"),
-    include_bytes!("../assets/fonts/themes/ibmplexmono/IBMPlexMono-Bold.ttf"),
-    include_bytes!("../assets/fonts/themes/ibmplexmono/IBMPlexMono-Medium.ttf"),
-    include_bytes!("../assets/fonts/themes/ibmplexmono/IBMPlexMono-Regular.ttf"),
-    include_bytes!("../assets/fonts/themes/ibmplexmono/IBMPlexMono-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/themes/inter/Inter[opsz,wght].ttf"),
-    include_bytes!("../assets/fonts/themes/jetbrainsmono/JetBrainsMono[wght].ttf"),
-    include_bytes!("../assets/fonts/themes/outfit/Outfit[wght].ttf"),
-    include_bytes!("../assets/fonts/themes/plusjakartasans/PlusJakartaSans[wght].ttf"),
-];
+/// Core fonts needed on frame 1 (Geist, Cascadia Mono, JetBrains Mono), deflate-compressed
+/// at build time in `build.rs`.
+static CORE_FONTS_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fonts_core.bin"));
+include!(concat!(env!("OUT_DIR"), "/fonts_extra_index.rs"));
+
+/// Bitmask of `EXTRA_FONTS_INDEX` entries already registered with GPUI's text system.
+static LOADED_EXTRA_FONTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn inflate_font(comp: &[u8], raw_len: usize) -> Cow<'static, [u8]> {
+    use std::io::Read as _;
+    let mut raw = Vec::with_capacity(raw_len);
+    flate2::read::DeflateDecoder::new(comp).read_to_end(&mut raw).expect("bundled font");
+    debug_assert_eq!(raw.len(), raw_len);
+    Cow::Owned(raw)
+}
+
+/// Inflate only the 7 core fonts needed on frame 1 (UI sans, UI mono, default terminal mono).
+pub fn bundled_core_fonts() -> Vec<Cow<'static, [u8]>> {
+    let mut cursor = CORE_FONTS_BLOB;
+    let take_u32 = |buf: &mut &[u8]| -> usize {
+        let (head, rest) = buf.split_at(4);
+        *buf = rest;
+        u32::from_le_bytes(head.try_into().expect("u32")) as usize
+    };
+    let count = take_u32(&mut cursor);
+    let mut fonts = Vec::with_capacity(count);
+    for _ in 0..count {
+        let raw_len = take_u32(&mut cursor);
+        let comp_len = take_u32(&mut cursor);
+        let (comp, rest) = cursor.split_at(comp_len);
+        cursor = rest;
+        fonts.push(inflate_font(comp, raw_len));
+    }
+    fonts
+}
+
+/// Inflate any extra bundled font entries whose family matches `family` (case-insensitively),
+/// returning the inflated font buffers and their bitmask in `EXTRA_FONTS_INDEX`.
+pub(crate) fn inflate_extra_font_family(family: &str) -> (Vec<Cow<'static, [u8]>>, u32) {
+    let family = family.trim();
+    if family.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let mut fonts = Vec::new();
+    let mut mask = 0u32;
+    for (i, &(name, offset, comp_len, raw_len)) in EXTRA_FONTS_INDEX.iter().enumerate() {
+        if name.eq_ignore_ascii_case(family) {
+            let start = offset as usize;
+            fonts.push(inflate_font(&EXTRA_FONTS_BLOB[start..start + comp_len as usize], raw_len as usize));
+            mask |= 1u32 << i;
+        }
+    }
+    (fonts, mask)
+}
+
+/// Ensure a bundled extra font family is loaded into GPUI's text system if `family` names one.
+/// Fast-paths to zero allocations once loaded or for non-bundled families.
+pub(crate) fn ensure_bundled_font(family: &str, cx: &App) {
+    use std::sync::atomic::Ordering;
+    let family = family.trim();
+    if family.is_empty() {
+        return;
+    }
+    let loaded = LOADED_EXTRA_FONTS.load(Ordering::Relaxed);
+    let mut needed = 0u32;
+    for (i, &(name, ..)) in EXTRA_FONTS_INDEX.iter().enumerate() {
+        if name.eq_ignore_ascii_case(family) {
+            let bit = 1u32 << i;
+            if loaded & bit == 0 {
+                needed |= bit;
+            }
+        }
+    }
+    if needed == 0 {
+        return;
+    }
+    let mut fonts = Vec::new();
+    for (i, &(_, offset, comp_len, raw_len)) in EXTRA_FONTS_INDEX.iter().enumerate() {
+        if needed & (1u32 << i) != 0 {
+            let start = offset as usize;
+            fonts.push(inflate_font(&EXTRA_FONTS_BLOB[start..start + comp_len as usize], raw_len as usize));
+        }
+    }
+    if !fonts.is_empty() {
+        if let Err(err) = cx.text_system().add_fonts(fonts) {
+            log::warn!("Could not register bundled font {family}: {err:#}");
+        } else {
+            LOADED_EXTRA_FONTS.fetch_or(needed, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Ensure every optional bundled font is registered (called when the Settings font picker opens
+/// so all bundled families appear in autocomplete).
+pub(crate) fn ensure_all_bundled_fonts(cx: &App) {
+    use std::sync::atomic::Ordering;
+    let all_mask = (1u32 << EXTRA_FONTS_INDEX.len()) - 1;
+    let loaded = LOADED_EXTRA_FONTS.load(Ordering::Relaxed);
+    let missing = all_mask & !loaded;
+    if missing == 0 {
+        return;
+    }
+    let mut fonts = Vec::with_capacity(missing.count_ones() as usize);
+    for (i, &(_, offset, comp_len, raw_len)) in EXTRA_FONTS_INDEX.iter().enumerate() {
+        if missing & (1u32 << i) != 0 {
+            let start = offset as usize;
+            fonts.push(inflate_font(&EXTRA_FONTS_BLOB[start..start + comp_len as usize], raw_len as usize));
+        }
+    }
+    if !fonts.is_empty() {
+        if let Err(err) = cx.text_system().add_fonts(fonts) {
+            log::warn!("Could not register extra bundled fonts: {err:#}");
+        } else {
+            LOADED_EXTRA_FONTS.fetch_or(missing, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Inflate all bundled fonts (core + extra), for benchmarks and tests.
+pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
+    let mut fonts = bundled_core_fonts();
+    fonts.reserve(EXTRA_FONTS_INDEX.len());
+    for &(_, offset, comp_len, raw_len) in EXTRA_FONTS_INDEX {
+        let start = offset as usize;
+        fonts.push(inflate_font(&EXTRA_FONTS_BLOB[start..start + comp_len as usize], raw_len as usize));
+    }
+    fonts
+}
 
 /// Fonts, component library and key bindings. Shared by the app and the screenshot tool.
 pub fn init(cx: &mut App) {
-    cx.text_system()
-        .add_fonts(FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect())
-        .expect("bundled fonts");
+    init_with_fonts(bundled_core_fonts(), 0, cx);
+}
+
+fn init_with_fonts(fonts: Vec<Cow<'static, [u8]>>, extra_mask: u32, cx: &mut App) {
+    cx.text_system().add_fonts(fonts).expect("bundled fonts");
+    if extra_mask != 0 {
+        LOADED_EXTRA_FONTS.fetch_or(extra_mask, std::sync::atomic::Ordering::Relaxed);
+    }
     perf::startup("fonts added");
     gpui_component::init(cx);
     perf::startup("component library ready");
@@ -172,18 +286,46 @@ pub fn run(options: Options) {
     #[cfg(windows)]
     platform::crash::install(&options.data_dir);
     perf::startup("logging ready");
+    // Overlap disk I/O, core font inflation, vault unlock restoration, and background highlight
+    // compilation with GPUI's platform/GPU initialization on a helper thread.
+    let preload_dir = options.data_dir.clone();
+    let preload = std::thread::Builder::new()
+        .name("startup-preload".into())
+        .spawn(move || {
+            let mut fonts = bundled_core_fonts();
+            let loaded = ui::workspace::Loaded::load_for_startup(&preload_dir);
+            let (extra_fonts, extra_mask) = inflate_extra_font_family(loaded.font_family());
+            fonts.extend(extra_fonts);
+            (loaded, fonts, extra_mask)
+        })
+        .ok();
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             perf::startup("platform ready");
             perf::init();
-            update::clean_up();
-            export::clean_up();
-            init(cx);
+            // Defer stale installer / export directory scans well past first paint so slow
+            // disks and antivirus scanners never stall window creation.
+            let bg = cx.background_executor().clone();
+            cx.background_executor()
+                .spawn(async move {
+                    bg.timer(std::time::Duration::from_secs(5)).await;
+                    update::clean_up();
+                    export::clean_up();
+                })
+                .detach();
+            let (loaded, fonts, extra_mask) = match preload.and_then(|handle| handle.join().ok()) {
+                Some(preloaded) => preloaded,
+                None => {
+                    let mut fonts = bundled_core_fonts();
+                    let loaded = ui::workspace::Loaded::load_for_startup(&options.data_dir);
+                    let (extra_fonts, extra_mask) = inflate_extra_font_family(loaded.font_family());
+                    fonts.extend(extra_fonts);
+                    (loaded, fonts, extra_mask)
+                }
+            };
+            init_with_fonts(fonts, extra_mask, cx);
             perf::startup("app initialized");
-            // Read before the window opens: its first frame waits for the GPU driver, which gpui
-            // started loading on another thread, and this work fills that wait.
-            let loaded = ui::workspace::Loaded::load(&options.data_dir);
             // Where it was when Komando last closed, with Restore tabs on start; it reopens the
             // other windows (see `Workspace::restore_tabs`), and more open from this one (see
             // `Workspace::open_window`).
@@ -369,6 +511,28 @@ mod tests {
         }
         for icon in ["key-round", "file-key", "eye", "eye-off", "copy", "trash", "lock"] {
             assert!(super::Assets.load(&format!("icons/{icon}.svg")).unwrap().is_some(), "{icon}, used by Settings → Vault");
+        }
+    }
+
+    #[test]
+    fn bundled_fonts_inflate_to_valid_truetype_files() {
+        let core = super::bundled_core_fonts();
+        assert_eq!(core.len(), 7);
+        let (ibm, ibm_mask) = super::inflate_extra_font_family("ibm plex mono");
+        assert_eq!(ibm.len(), 4);
+        assert_eq!(ibm_mask.count_ones(), 4);
+        let (fira, fira_mask) = super::inflate_extra_font_family("Fira Code");
+        assert_eq!(fira.len(), 1);
+        assert_eq!(fira_mask.count_ones(), 1);
+        let (none, none_mask) = super::inflate_extra_font_family("Cascadia Mono");
+        assert!(none.is_empty());
+        assert_eq!(none_mask, 0);
+        let fonts = super::bundled_fonts();
+        assert_eq!(fonts.len(), 17);
+        for font in &fonts {
+            assert!(font.len() > 10_000, "unexpectedly small font: {} bytes", font.len());
+            // TrueType sfnt signature: 0x00010000 or "OTTO".
+            assert!(font.starts_with(&[0, 1, 0, 0]) || font.starts_with(b"OTTO"));
         }
     }
 }

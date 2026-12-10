@@ -749,6 +749,14 @@ impl Remote {
         matches!(self.backend, Backend::Sftp(_))
     }
 
+    /// Release extra idle connections kept by the backend while the browser is hidden.
+    pub fn trim_idle(&self) -> bool {
+        match &self.backend {
+            Backend::Sftp(_) => false,
+            Backend::Ftp(ftp) => ftp.trim_idle(),
+        }
+    }
+
     pub(crate) fn transport_connected(&self) -> bool {
         match &self.backend {
             Backend::Sftp(sftp) => !sftp.handle.is_closed(),
@@ -1532,10 +1540,23 @@ impl Sftp {
 
     /// List a folder. Symlinks are followed to show what they point at.
     pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
-        let path = self.canonicalize(path).await?;
-        // Both requests use the resolved path. Let READDIR finish even if STAT fails so
-        // the library can close its directory handle, then keep STAT's error precedence.
-        let (attrs, read) = tokio::join!(self.sftp.metadata(path.as_str()), self.sftp.read_dir(path.as_str()));
+        // For normalized absolute paths (every folder click, breadcrumb, Favorite and prefetch),
+        // pipeline REALPATH, STAT and OPENDIR together to save a full round trip on slow links.
+        // STAT and OPENDIR follow symlinks, and REALPATH supplies the canonical path for the
+        // listing and its entries. Let READDIR finish even if STAT fails so the library closes
+        // its directory handle cleanly, then keep REALPATH -> STAT -> READDIR error precedence.
+        let (path, attrs, read) = if is_clean_absolute(path) {
+            let (canon, attrs, read) = tokio::join!(
+                self.sftp.canonicalize(path),
+                self.sftp.metadata(path),
+                self.sftp.read_dir(path),
+            );
+            (canon.map_err(|e| OpError::from(e).at(path))?, attrs, read)
+        } else {
+            let path = self.canonicalize(path).await?;
+            let (attrs, read) = tokio::join!(self.sftp.metadata(path.as_str()), self.sftp.read_dir(path.as_str()));
+            (path, attrs, read)
+        };
         let attrs = attrs.map_err(|e| OpError::from(e).at(&path))?;
         if !is_dir_mode(attrs.permissions) && attrs.permissions.is_some() {
             return Err(OpError::new(ErrorKind::Other, format!("Not a folder: {path}")));
@@ -1849,19 +1870,20 @@ impl Sftp {
     /// 0644, so an uploaded script stays executable and a private file stays private. The
     /// server gives new files its own default mode. Windows has no such bits.
     #[cfg(unix)]
-    async fn match_local_mode(&self, local: &Path, remote: &str) {
+    async fn match_local_mode(&self, input: &tokio::fs::File, remote: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let Ok(meta) = std::fs::metadata(local) else { return };
+        let Ok(meta) = input.metadata().await else { return };
         // No setuid, setgid or sticky bits: those are the server admin's to give.
         let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o777 != 0o644
-            && let Err(err) = self.set_mode(remote, mode).await {
-                log::warn!("Could not set the permissions of {remote}: {err}");
-            }
+        if mode != 0o644
+            && let Err(err) = self.set_mode(remote, mode).await
+        {
+            log::warn!("Could not set the permissions of {remote}: {err}");
+        }
     }
 
     #[cfg(not(unix))]
-    async fn match_local_mode(&self, _local: &Path, _remote: &str) {}
+    async fn match_local_mode(&self, _input: &tokio::fs::File, _remote: &str) {}
 
     // ---- downloads ----------------------------------------------------------------
 
@@ -2077,14 +2099,24 @@ impl Sftp {
         // Claimed before anything else, so of two uploads to the same place the first wins.
         let target = join(remote_dir, name);
         let _claim = self.claim_upload(&target, name, remote_dir)?;
+        // Warm up the paced transfer channel while walking local files and stating the target
+        // so a cold upload doesn't pay those round trips back to back.
+        if !self.paced.initialized() {
+            let (paced, handle) = (self.paced.clone(), self.handle.clone());
+            tokio::spawn(async move { paced.get_or_init(|| Self::open_paced_channel(&handle)).await; });
+        }
         // Off the SSH runtime's few threads: walking a large folder blocks for a while, and
-        // every terminal on the runtime would freeze meanwhile.
+        // every terminal on the runtime would freeze meanwhile. Overlap with the target LSTAT.
         let walk = local.to_path_buf();
-        let (plan, unread) = tokio::task::spawn_blocking(move || plan_local_checked(&walk))
-            .await
-            .map_err(|err| OpError::new(ErrorKind::Other, format!("Stopped unexpectedly: {err}")))??;
+        let walk_fut = async move {
+            tokio::task::spawn_blocking(move || plan_local_checked(&walk))
+                .await
+                .map_err(|err| OpError::new(ErrorKind::Other, format!("Stopped unexpectedly: {err}")))?
+        };
+        let (walk_res, stat_res) = tokio::join!(walk_fut, self.sftp.symlink_metadata(target.as_str()));
+        let (plan, unread) = walk_res?;
         progress.total.store(plan.iter().map(|(_, size)| size.unwrap_or(0)).sum(), Ordering::Relaxed);
-        let existing = match self.sftp.symlink_metadata(target.as_str()).await {
+        let existing = match stat_res {
             Ok(attrs) => Some(attrs),
             Err(SftpError::Status(s)) if s.status_code == StatusCode::NoSuchFile => None,
             Err(e) => return Err(OpError::from(e).at(&target)),
@@ -2095,6 +2127,13 @@ impl Sftp {
         if let (Some(_), Some(unread)) = (&existing, &unread) {
             return Err(unread_error(name, unread));
         }
+        // A file replaced by a file keeps its remote permissions (an executable script stays
+        // executable); a folder, even an empty one, keeps its own. Knowing this ahead of time
+        // avoids sending a redundant SETSTAT for the local mode first.
+        let replace_mode = existing
+            .as_ref()
+            .filter(|attrs| matches!(plan.as_slice(), [(_, Some(_))]) && !is_dir_mode(attrs.permissions) && !is_link_mode(attrs.permissions))
+            .and_then(|attrs| attrs.permissions);
         // Its own partial: another window's or tab's upload of the same name (which this
         // connection's claim doesn't see) writes to another.
         let partial = copy_partial_path(&target, &crate::model::new_id());
@@ -2127,24 +2166,22 @@ impl Sftp {
                         let mut input = tokio::fs::File::open(&local_path).await.map_err(|e| OpError::local(&e, &local_path))?;
                         let output = self.create_upload(&remote).await.map_err(|e| e.at(remote_dir))?;
                         output.copy_from(&mut input, &local_path, &remote, progress).await?;
-                        self.match_local_mode(&local_path, &remote).await;
+                        if replace_mode.is_none() {
+                            self.match_local_mode(&input, &remote).await;
+                        }
                         Ok(())
                     }
                 })
                 .collect();
             all(jobs, PARALLEL).await?;
             progress.check()?;
-            let Some(attrs) = &existing else {
+            if existing.is_none() {
                 self.sftp.rename(partial.as_str(), target.as_str()).await.map_err(|e| OpError::from(e).at(&target))?;
                 return Ok(target.clone());
-            };
-            // A file replaced by a file keeps its permissions (an executable script stays
-            // executable); a folder, even an empty one, keeps its own.
-            let one_file = matches!(plan.as_slice(), [(_, Some(_))]);
-            if one_file && !is_dir_mode(attrs.permissions) && !is_link_mode(attrs.permissions)
-                && let Some(mode) = attrs.permissions {
-                    let _ = self.set_mode(&partial, mode).await;
-                }
+            }
+            if let Some(mode) = replace_mode {
+                let _ = self.set_mode(&partial, mode).await;
+            }
             let put_in = async { self.sftp.rename(partial.as_str(), target.as_str()).await.map_err(|e| OpError::from(e).at(&target)) };
             self.replace_existing(&target, put_in).await?;
             Ok(target.clone())
@@ -2155,6 +2192,15 @@ impl Sftp {
         }
         result
     }
+}
+
+/// Whether `path` is already a normalized absolute path (no `.`, `..`, or repeated `/`), so
+/// `list` can pipeline `REALPATH`, `STAT` and `OPENDIR` in a single round trip.
+fn is_clean_absolute(path: &str) -> bool {
+    path == "/"
+        || (path.starts_with('/')
+            && !path.ends_with('/')
+            && path.split('/').skip(1).all(|seg| !matches!(seg, "" | "." | "..")))
 }
 
 /// Whether remote path `path` is `dir` or inside it.
@@ -3172,5 +3218,15 @@ mod tests {
             let id = Identity::parse_id(&text);
             let _ = id.group_name(0);
         });
+    }
+
+    #[test]
+    fn clean_absolute_paths_can_pipeline_realpath_stat_and_readdir() {
+        for path in ["/", "/srv", "/home/alice/projects", "/var/log/.hidden", "/a/..b/c."] {
+            assert!(is_clean_absolute(path), "{path}");
+        }
+        for path in ["", ".", "..", "relative/path", "~", "/srv/", "/srv//app", "/srv/./app", "/srv/../etc"] {
+            assert!(!is_clean_absolute(path), "{path}");
+        }
     }
 }

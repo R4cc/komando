@@ -113,10 +113,11 @@ impl Workspace {
         let minimap_delay = std::time::Duration::from_millis(self.settings.minimap_delay_ms.into());
         for entry in &self.sessions {
             let ssh = matches!(entry.kind(), SessionKind::Ssh { .. });
+            let files_only = matches!(entry.kind(), SessionKind::Files { .. } | SessionKind::Ftp { .. });
             let echoes = entry.kind().predicts_typing();
             let reconnects = entry.kind().reconnects_by_itself();
             let in_split = self.sessions.in_split(entry.id());
-            let minimap = self.minimap_shown(in_split);
+            let minimap = !files_only && self.minimap_shown(in_split);
             let Some(view) = entry.ui.view.terminal() else { continue };
             view.update(cx, |v, cx| {
                 v.pointer = pointer.clone();
@@ -125,7 +126,7 @@ impl Workspace {
                 v.set_predictive_echo(if echoes { predictive_echo } else { crate::model::PredictiveEcho::Off });
                 v.set_auto_reconnect(reconnects && auto_reconnect, cx);
                 v.set_cursor(cursor_shape, cursor_blink);
-                v.command_rail = rail;
+                v.command_rail = !files_only && rail;
                 v.command_history = history && ssh;
                 v.minimap = minimap;
                 v.minimap_overlay = minimap_overlay;

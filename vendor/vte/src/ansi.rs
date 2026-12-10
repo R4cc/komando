@@ -517,6 +517,16 @@ pub trait Handler {
         }
     }
 
+    /// Komando patch: optional fused ground-state fast path. Consumes a prefix
+    /// of `bytes` directly (printable text, simple SGR, CR/LF) while remaining
+    /// in `State::Ground`. Returns `(consumed, last_char)` where `last_char`,
+    /// if `Some`, updates `preceding_char` for `REP` (`CSI b`). Returning
+    /// `(0, None)` falls through to the standard callbacks.
+    #[inline(always)]
+    fn process_ground(&mut self, _bytes: &[u8]) -> (usize, Option<char>) {
+        (0, None)
+    }
+
     /// Set cursor to position.
     fn goto(&mut self, _line: i32, _col: usize) {}
 
@@ -1302,6 +1312,16 @@ where
     fn print(&mut self, c: char) {
         self.handler.input(c);
         self.state.preceding_char = Some(c);
+    }
+
+    /// Komando patch: delegate ground-state batch processing to the handler.
+    #[inline(always)]
+    fn process_ground(&mut self, bytes: &[u8]) -> usize {
+        let (consumed, last) = self.handler.process_ground(bytes);
+        if let Some(c) = last {
+            self.state.preceding_char = Some(c);
+        }
+        consumed
     }
 
     /// Komando patch: hand the whole run to the handler at once.

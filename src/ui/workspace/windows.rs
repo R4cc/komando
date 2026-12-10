@@ -44,6 +44,10 @@ pub(super) struct WindowState {
     /// The sidebar list (virtual: only rows in view are built) and the rows it was built for.
     pub sidebar_list: ListState,
     pub sidebar_rows: Vec<SidebarRow>,
+    /// Snapshot of standalone shells and serial items for the current sidebar frame so each
+    /// visible row indexes into it in O(1) instead of recomputing per row.
+    pub sidebar_shells: Vec<LocalShell>,
+    pub sidebar_serial: Vec<Arc<serial_ports::SerialItem>>,
     /// The sidebar is near its narrowest: rows offer fewer buttons on hover.
     pub sidebar_compact: bool,
     /// The sidebar's width as last drawn, for what fits in its rows.
@@ -116,6 +120,8 @@ impl WindowState {
             page: Page::Sessions,
             sidebar_list: ListState::new(0, ListAlignment::Top, px(240.)),
             sidebar_rows: vec![],
+            sidebar_shells: vec![],
+            sidebar_serial: vec![],
             sidebar_compact: false,
             sidebar_width_px: SIDEBAR_WIDTH,
             nav: nav::NavState::new(cx),
@@ -541,9 +547,59 @@ impl Workspace {
         for &id in &unbound {
             self.bind_session(id, window, cx);
         }
+        self.park_hidden_sessions(window, cx);
         if !claimed.is_empty() || !unbound.is_empty() {
             // The window that drew it last shows its placeholder.
             cx.notify();
+        }
+    }
+
+    /// Release off-screen render caches, GPU desktop textures, and excess File Browser caches
+    /// for Sessions that are no longer displayed in any window.
+    fn park_hidden_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.sessions.take_hidden();
+        if hidden.is_empty() {
+            return;
+        }
+        let here = self.w.id;
+        let mut freed = false;
+        for (id, old_window) in hidden {
+            if self.sessions.is_displayed_anywhere(id) {
+                continue;
+            }
+            let Some(entry) = self.sessions.get(id) else { continue };
+            let (view, browser) = (entry.ui.view.clone(), entry.ui.browser.clone());
+            match view {
+                SessionView::Terminal(terminal) => {
+                    terminal.update(cx, |v, _| v.release_render_caches());
+                    freed = true;
+                }
+                SessionView::Desktop(desktop) => {
+                    if old_window == here {
+                        freed |= desktop.update(cx, |v, _| v.release_hidden(Some(window)));
+                    } else if let Some(handle) = self.handle_of(old_window) {
+                        let workspace = cx.entity().downgrade();
+                        cx.defer(move |cx| {
+                            if workspace.read_with(cx, |ws, _| ws.sessions.is_displayed_anywhere(id)).unwrap_or(true) {
+                                return;
+                            }
+                            let _ = handle.update(cx, |_, window, cx| {
+                                if desktop.update(cx, |v, _| v.release_hidden(Some(window))) {
+                                    crate::memory::release_soon();
+                                }
+                            });
+                        });
+                    } else {
+                        freed |= desktop.update(cx, |v, _| v.release_hidden(None));
+                    }
+                }
+            }
+            if let Some(browser) = browser {
+                freed |= browser.update(cx, |b, _| b.release_hidden());
+            }
+        }
+        if freed {
+            crate::memory::release_soon();
         }
     }
 

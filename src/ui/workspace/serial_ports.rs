@@ -7,7 +7,10 @@ use crate::serial::{self, Backspace, DetectedPort, Enter, FlowControl, Parity, S
 use crate::session::serial::{NOT_PLUGGED_IN, UNPLUGGED};
 
 /// How often the ports are looked up: `serialport` can't tell when a cable is plugged in.
+/// Starts after first paint and uses a quieter cadence when no serial ports are in use.
+const DETECT_STARTUP_DELAY: Duration = Duration::from_millis(600);
 const DETECT_EVERY: Duration = Duration::from_secs(2);
+const DETECT_IDLE: Duration = Duration::from_secs(4);
 
 /// A Serial Port as the sidebar lists it: a Saved Serial Port, a port detected now, or one
 /// opened by name whose Session is still open.
@@ -199,16 +202,23 @@ impl Workspace {
     /// Look the ports up every few seconds, off the UI thread.
     pub(super) fn watch_serial_ports(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            // Keep SetupAPI / `/sys/class/tty` enumeration off the startup critical path.
+            cx.background_executor().timer(DETECT_STARTUP_DELAY).await;
             loop {
                 let Ok((names, bluetooth)) = this.update(cx, |this, _| (this.serial_names(), this.settings.detect_bluetooth_serial)) else { break };
                 let found = cx
                     .background_executor()
                     .spawn(async move { (serial::detect(bluetooth), names.into_iter().filter(|name| exists(name)).collect::<Vec<_>>()) })
                     .await;
-                if this.update(cx, |this, cx| this.serial_ports_found(found, cx)).is_err() {
+                let Ok(active) = this.update(cx, |this, cx| {
+                    this.serial_ports_found(found, cx);
+                    !this.serial.detected.is_empty()
+                        || !this.serial.file.saved.is_empty()
+                        || this.sessions.iter().any(|s| matches!(s.kind(), SessionKind::Serial { .. }))
+                }) else {
                     break;
-                }
-                cx.background_executor().timer(DETECT_EVERY).await;
+                };
+                cx.background_executor().timer(if active { DETECT_EVERY } else { DETECT_IDLE }).await;
             }
         })
         .detach();

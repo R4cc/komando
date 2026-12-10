@@ -6,6 +6,84 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster, steadier SSH over slow and spotty connections.**
+  - Connecting races IPv6 and IPv4 addresses (Happy Eyeballs) instead of waiting out the full
+    timeout on an unreachable address before trying the next one.
+  - A connection that stalls while sending data (for example during an upload, paste or port
+    forward on a dropped link) now gives up within the keepalive limit and reconnects instead of
+    hanging until the operating system times out.
+  - Rapid window and split-divider resizes are coalesced before notifying the remote shell, and
+    queued keystroke bursts are sent together, avoiding redraw floods and extra packets on slow
+    links.
+  - Opening and pre-listing folders over SFTP now pipelines path resolution, attributes and
+    directory reads together, saving a full round trip per folder.
+  - SFTP transfer pacing now filters isolated jitter spikes and ignores tiny probes when tracking
+    link delay, and both shell and SFTP pacing expire stale baseline delays after idle gaps or
+    network handovers.
+  - After a brief outage, the latency indicator recovers without letting the outage length skew
+    the displayed round trip and probes again right away. Predictive echo caps its timeout after
+    a stall and scales its redraw grace period on high-latency links.
+- **Lower memory use with many open sessions.**
+  - Terminal views now share one shaped-glyph cache instead of keeping a copy per session, and
+    release their laid-out grid rows, snapshot, highlight and minimap caches while hidden in the
+    background.
+  - Hidden remote desktop sessions (RDP and VNC) drop their rendered GPU textures and duplicate
+    frame copies until shown again; disconnected desktops drop the full-resolution frame once the
+    blurred snapshot is ready, and VNC releases oversized pixel-conversion buffers after updates
+    settle.
+  - Files (SFTP) and FTP sessions cap scrollback and skip minimap and command-rail state on their
+    connection log, cancel prefetching and trim cached folder listings while hidden or
+    disconnected, and drop extra idle FTP control connections in the background.
+  - Telnet sessions use a smaller read buffer and compact temporary buffers after bursts.
+- **Leaner, faster data sent to remote hosts.**
+  - Remote desktop views (RDP and VNC) deduplicate repeated pointer coordinates on scaled and
+    HiDPI screens and skip redundant pointer messages on clicks.
+  - RDP batches queued keyboard, mouse and wheel inputs into fewer FastPath PDUs and combines
+    contiguous outbound response frames into single writes.
+  - VNC coalesces queued pointer and clipboard updates and requests incremental framebuffer
+    updates on demand instead of polling 30 times per second while idle.
+  - Telnet coalesces queued keystrokes and rapid window resizes, and sends plain input without
+    extra escaping allocations.
+  - SFTP and FTP uploads overlap local folder scanning with remote target checks; SFTP also warms
+    up its transfer channel in parallel and avoids a redundant permission round trip when
+    replacing a file, and FTP creates uploaded folder levels in parallel.
+- **Smaller app and installers on disk.**
+  - Release binaries optimize for size (`opt-level = "s"`, full LTO, single codegen unit) while
+    keeping terminal parsing, crypto, compression and remote desktop decoding at maximum speed.
+  - Bundled fonts and Devicon brand artwork are deflate-compressed at build time and inflated on
+    demand, and the About page embeds the 512 px icon instead of the 1024 px source, cutting
+    ~4 MB of uncompressed data out of the executable.
+  - Installers and archives use stronger compression across all platforms: LZX (`high`) for the
+    Windows MSI, LZMA (`ULMO`) for the macOS disk image, and maximum gzip level for the Linux
+    tarball.
+- **Higher SSH output throughput.**
+  - Terminal parsing now handles printable ASCII, simple SGR color sequences, line breaks, and
+    common Latin, Cyrillic and CJK UTF-8 runs in one fused fast path with lazy row tail resets,
+    up to 3x faster during heavy log output.
+  - Scrollback growth no longer triggers row recycling while filling, and row recycling inlines
+    bottom-row swaps with larger transient worker batches.
+  - The SSH transport buffers TCP reads, decrypts incoming packets into a reusable zero-copy slab,
+    batches buffered packets, avoids per-packet timer-wheel churn, and raises the channel queue to
+    match the 8 MiB receive window.
+- **Faster startup and smoother performance on slower PCs.**
+  - Startup only decompresses and registers the 7 core UI and default terminal fonts; the 10 extra
+    bundled fonts load lazily when selected or when opening the font picker.
+  - Configuration, library, highlights, tabs, favorites, serial settings and remembered vault
+    unlock preload on a helper thread in parallel with window/GPU initialization, while highlight
+    rule regex compilation runs in the background so it never delays the first window frame.
+  - Stale installer and export directory cleanups, initial serial-port probing, Windows
+    notification hooks and Windows tray subclassing (when minimize-to-tray is off) are deferred
+    past first paint, keeping delay-loaded DLLs (`comctl32.dll`, `setupapi.dll`) off startup.
+  - Restoring many saved tabs opens them in small batches across frames so the window stays
+    responsive, and sidebar rendering caches shell/serial snapshots and login-shell lookups instead
+    of re-statting and cloning them on every frame.
+
+### Security
+
+- Updated dependencies.
+
 ## [0.11.0] - 2026-12-09
 
 ### Added

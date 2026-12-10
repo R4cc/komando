@@ -13,7 +13,6 @@
 //! keystroke then waits about [`TARGET`] longer than on an idle connection, while the link
 //! stays busy.
 
-#[cfg(test)]
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -36,6 +35,10 @@ const START_WINDOW: u64 = 128 * 1024;
 /// the lowest of the last minute, so a route that gets slower is learned within a minute.
 const BASE_INTERVAL: Duration = Duration::from_secs(10);
 const BASE_INTERVALS: usize = 6;
+/// The queueing taken as current is the lowest of this many latest round trips (RFC 6817
+/// `CURRENT_FILTER`, as in `session::pace`), so one jittery packet on Wi-Fi or mobile doesn't
+/// exit slow start or halve the window.
+const CURRENT_SAMPLES: usize = 3;
 
 /// One connection's downloads share one of these, and its uploads another.
 pub(crate) struct Flow {
@@ -51,6 +54,8 @@ struct State {
     slow_start: bool,
     /// The link's own delay, and when the window was last halved.
     base: LinkDelay,
+    /// The latest round trips, newest last (for `CURRENT_FILTER`).
+    current: VecDeque<Duration>,
 }
 
 impl Default for Flow {
@@ -61,6 +66,7 @@ impl Default for Flow {
                 in_flight: 0,
                 slow_start: true,
                 base: LinkDelay::new(BASE_INTERVAL, BASE_INTERVALS),
+                current: VecDeque::new(),
             }),
             room: tokio::sync::Notify::new(),
         }
@@ -132,8 +138,19 @@ fn request_len(window: u64) -> u32 {
 
 impl State {
     fn sample(&mut self, len: u32, rtt: Duration, now: Instant) {
-        let base = self.base.sample(rtt, now);
-        let queueing = rtt.saturating_sub(base);
+        // Tiny reads (such as the 1-byte EOF probe) skip serialization delay; don't let them
+        // pull `base` below a full read's wire time on slow links once a real read is recorded.
+        let base = if len >= MIN_REQUEST || self.base.is_empty() {
+            self.base.sample(rtt, now)
+        } else {
+            self.base.current_base(now).unwrap_or_else(|| self.base.sample(rtt, now))
+        };
+        self.current.push_back(rtt);
+        if self.current.len() > CURRENT_SAMPLES {
+            self.current.pop_front();
+        }
+        let current = self.current.iter().min().copied().unwrap_or(rtt);
+        let queueing = current.saturating_sub(base);
 
         if self.slow_start {
             if queueing < TARGET / 2 {
@@ -246,5 +263,44 @@ mod tests {
         let room = flow.room();
         flow.done(len, None);
         assert!(room.now_or_never().is_some());
+    }
+
+    #[test]
+    fn isolated_jitter_spikes_do_not_collapse_the_window() {
+        let flow = Flow::default();
+        let start = Instant::now();
+        {
+            let mut state = flow.lock();
+            state.window = 2 * 1024 * 1024;
+            state.slow_start = false;
+            state.sample(MIN_REQUEST, Duration::from_millis(40), start);
+            // One or two isolated 200 ms Wi-Fi/cellular jitter spikes must not halve the window.
+            state.sample(MIN_REQUEST, Duration::from_millis(200), start + Duration::from_millis(40));
+            assert!(state.window >= 2 * 1024 * 1024, "window {}", state.window);
+            state.sample(MIN_REQUEST, Duration::from_millis(200), start + Duration::from_millis(240));
+            let before_halve = state.window;
+            assert!(before_halve >= 2 * 1024 * 1024, "window {before_halve}");
+            // Sustained queueing (3 consecutive delayed replies filling CURRENT_SAMPLES) halves it.
+            state.sample(MIN_REQUEST, Duration::from_millis(200), start + Duration::from_millis(440));
+            assert_eq!(state.window, before_halve / 2);
+        }
+    }
+
+    #[test]
+    fn tiny_eof_probes_do_not_poison_base_delay_for_slow_links() {
+        let flow = Flow::default();
+        let start = Instant::now();
+        let mut state = flow.lock();
+        state.window = 256 * 1024;
+        state.slow_start = false;
+        // Normal 16 KiB reads on a 1 Mbit/s link take ~160 ms including serialization.
+        state.sample(MIN_REQUEST, Duration::from_millis(160), start);
+        // A 1-byte EOF probe completes in 30 ms (propagation only) and must not drag base down.
+        state.sample(1, Duration::from_millis(30), start + Duration::from_millis(160));
+        // Subsequent normal 16 KiB reads still see 0 queueing instead of 130 ms false queueing.
+        for i in 1..=4 {
+            state.sample(MIN_REQUEST, Duration::from_millis(160), start + Duration::from_millis(160 * (i + 1)));
+        }
+        assert!(state.window >= 256 * 1024, "window shrank to {}", state.window);
     }
 }

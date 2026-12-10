@@ -702,6 +702,14 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     /// using SIMD search with [`memchr`].
     #[inline]
     fn advance_ground<P: Perform>(&mut self, performer: &mut P, bytes: &[u8]) -> usize {
+        // Komando patch: optional fused ground-state fast path implemented by the
+        // terminal itself (printable ASCII/UTF-8, simple SGR, CR/LF) so it keeps the
+        // cursor, style and active row in registers across whole lines.
+        let fast = performer.process_ground(bytes);
+        if fast > 0 {
+            return fast;
+        }
+
         // Komando patch: stay in a tight ground loop for printable ASCII runs,
         // C0 controls (`\r`, `\n`, `\t`, ...) and simple CSI sequences (`ESC [ ...`),
         // avoiding `memchr`, `str::from_utf8`, `State::Escape` round-trips and
@@ -1027,6 +1035,16 @@ pub trait Perform {
         _ignore: bool,
         _action: char,
     ) {
+    }
+
+    /// Komando patch: optional fused fast path in `State::Ground`. Consumes a
+    /// prefix of `bytes` directly (printable runs, simple SGR, CR/LF) without
+    /// leaving `State::Ground` and without changing `terminated()`, returning
+    /// how many bytes were consumed. Returning `0` falls through to `vte`'s
+    /// normal ground loop.
+    #[inline(always)]
+    fn process_ground(&mut self, _bytes: &[u8]) -> usize {
+        0
     }
 
     /// Komando patch: fast path for single-parameter SGR (`CSI Ps m`, including

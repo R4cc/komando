@@ -61,6 +61,15 @@ impl Workspace {
     }
 
     pub(super) fn apply_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_appearance_inner(window, true, cx);
+    }
+
+    pub(super) fn apply_initial_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_appearance_inner(window, false, cx);
+    }
+
+    fn apply_appearance_inner(&mut self, window: &mut Window, refresh: bool, cx: &mut Context<Self>) {
+        crate::ensure_bundled_font(&self.settings.font_family, cx);
         let app_dark = self.app_dark(window);
         let term_dark = self.terminal_dark(app_dark);
         let backdrop = self.style_window(window, app_dark);
@@ -91,7 +100,9 @@ impl Workspace {
         );
         let app = cx.global::<Appearance>().app;
         gpui_component::Theme::update(cx, |theme| app.apply_components(theme));
-        cx.refresh_windows();
+        if refresh {
+            cx.refresh_windows();
+        }
     }
 
     /// Whether the terminal is dark while the app is dark (`app_dark`) or light.

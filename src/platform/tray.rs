@@ -29,7 +29,7 @@ struct State {
     hwnd: HWND,
     enabled: Cell<bool>,
     visible: Cell<bool>,
-    taskbar_created: u32,
+    taskbar_created: Cell<u32>,
     attached: Cell<bool>,
     exiting: Cell<bool>,
     /// Told each time closing the window hid it in the notification area instead. Sent from
@@ -48,18 +48,17 @@ impl Tray {
             closed: Some(closed),
             hwnd: HWND(handle.hwnd.get() as *mut _),
             enabled: Cell::new(enabled && allowed),
-            attached: Cell::new(true),
+            attached: Cell::new(false),
             visible: Cell::new(false),
             exiting: Cell::new(false),
-            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+            taskbar_created: Cell::new(0),
         });
-        // Rc keeps the callback address stable even when Workspace moves. All calls and
-        // destruction happen on the window's UI thread; the subclass never owns State.
-        if !unsafe { SetWindowSubclass(state.hwnd, Some(window_proc), SUBCLASS_ID, &*state as *const State as usize) }.as_bool() {
-            log::warn!("Could not install minimize-to-tray handler");
-            return None;
-        }
+        // Only install the Win32 subclass (which loads delay-loaded `comctl32.dll`) when
+        // minimize-to-tray is actually enabled; turning it on later attaches on demand.
         if state.enabled.get() {
+            if !state.ensure_attached() {
+                return None;
+            }
             state.show_icon();
         }
         Some(Self { state, allowed, closes: Cell::new(Some(closes)) })
@@ -73,10 +72,14 @@ impl Tray {
 
     pub fn set_enabled(&self, enabled: bool) {
         let enabled = enabled && self.allowed;
-        self.state.enabled.set(enabled);
         if enabled {
+            if !self.state.ensure_attached() {
+                return;
+            }
+            self.state.enabled.set(true);
             self.state.show_icon();
         } else {
+            self.state.enabled.set(false);
             // Never leave a hidden window without its way back.
             if self.state.visible.get() && !unsafe { IsWindowVisible(self.state.hwnd) }.as_bool() {
                 self.state.restore();
@@ -98,6 +101,21 @@ impl Drop for Tray {
 }
 
 impl State {
+    fn ensure_attached(self: &Rc<Self>) -> bool {
+        if self.attached.get() {
+            return true;
+        }
+        self.taskbar_created.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
+        // Rc keeps the callback address stable even when Workspace moves. All calls and
+        // destruction happen on the window's UI thread; the subclass never owns State.
+        if !unsafe { SetWindowSubclass(self.hwnd, Some(window_proc), SUBCLASS_ID, Rc::as_ptr(self) as usize) }.as_bool() {
+            log::warn!("Could not install minimize-to-tray handler");
+            return false;
+        }
+        self.attached.set(true);
+        true
+    }
+
     fn window_icon(&self) -> Option<HICON> {
         // The executable's icon (resource 1) at the notification area's size. Shared resource
         // handles are never destroyed.
@@ -243,7 +261,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             _ => {}
         }
         return LRESULT(0);
-    } else if state.taskbar_created != 0 && message == state.taskbar_created && state.visible.get() {
+    } else if state.taskbar_created.get() != 0 && message == state.taskbar_created.get() && state.visible.get() {
         // Explorer restarted: put the icon back, or restore the window if that fails.
         if !state.add_icon() {
             state.visible.set(false);
@@ -261,7 +279,7 @@ mod tests {
     fn auxiliary_windows_cannot_enable_another_tray_icon() {
         let state = Rc::new(State {
             hwnd: HWND::default(), enabled: Cell::new(false), visible: Cell::new(false),
-            taskbar_created: 0, attached: Cell::new(false), exiting: Cell::new(false), closed: None,
+            taskbar_created: Cell::new(0), attached: Cell::new(false), exiting: Cell::new(false), closed: None,
         });
         let tray = Tray { state: state.clone(), allowed: false, closes: Cell::new(None) };
         tray.set_enabled(true);
@@ -305,7 +323,7 @@ mod tests {
                 hwnd,
                 enabled: Cell::new(enabled),
                 visible: Cell::new(true),
-                taskbar_created: 0,
+                taskbar_created: Cell::new(0),
                 attached: Cell::new(true),
                 exiting: Cell::new(exiting),
                 closed: None,
