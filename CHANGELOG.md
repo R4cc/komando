@@ -19,6 +19,10 @@ All notable changes to Komando are listed here. The format follows
     scaled raster artwork decodes from compressed PNG bytes on demand instead of keeping
     uncompressed RGBA copies in memory.
 
+### Fixed
+
+- The command rail's arrows to scroll to the top and back to the bottom are now visible.
+
 ## [0.11.1] - 2026-12-10
 
 ### Changed

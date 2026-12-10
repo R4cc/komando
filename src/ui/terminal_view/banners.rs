@@ -236,14 +236,14 @@ impl TerminalView {
                     cx.notify();
                 }),
             )
-            .when_some(crate::icons::find_symbol(icon), |el, chevron| el.child(
+            .child(
                 svg()
-                    .data(chevron.svg)
+                    .path(crate::ui::widgets::lucide_icon_path(icon))
                     .size(px(12.))
                     .flex_shrink_0()
                     .text_color(with_alpha(if enabled { 0.55 } else { 0.15 }))
                     .when(enabled, |el| el.group_hover(id, move |s| s.text_color(with_alpha(1.0)))),
-            ))
+            )
     }
 
     /// Whether a question is open: a connection's user name, password or host key, or a paste

@@ -450,7 +450,7 @@ impl gpui::RenderOnce for ShellArtwork {
 
 /// Cached `"icons/{name}.svg"` asset paths so repeated Lucide icon renders don't allocate a
 /// formatted `SharedString` on every frame.
-fn lucide_icon_path(name: &str) -> SharedString {
+pub(crate) fn lucide_icon_path(name: &str) -> SharedString {
     use std::cell::RefCell;
     use rustc_hash::FxHashMap;
     thread_local! {
