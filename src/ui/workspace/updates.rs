@@ -323,11 +323,10 @@ impl Workspace {
     }
 
     fn render_update_tooltip(&self, p: AppPalette) -> AnyElement {
-        let (major, minor, patch) = update::current_version();
         let (title, detail, action, release) = match &self.update {
             UpdateState::Available(release) => (
                 format!("Komando {} is available", release.version_text()),
-                format!("You have {major}.{minor}.{patch}"),
+                format!("You have {}", update::current_version_text()),
                 if opens_release_page() {
                     "Click to open the release page."
                 } else {
@@ -444,10 +443,9 @@ impl Workspace {
                         .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.confirm_update(cx)))
                         .into_any_element()
                 };
-                let (a, b, c) = update::current_version();
                 (
                     format!("Version {} is available", release.version_text()),
-                    format!("You have {a}.{b}.{c}. {how}"),
+                    format!("You have {}. {how}", update::current_version_text()),
                     p.text_muted,
                     control,
                 )

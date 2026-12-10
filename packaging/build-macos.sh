@@ -12,6 +12,7 @@ if [ $# -ne 4 ]; then
     exit 2
 fi
 version=$1 binary=$2 out=$3 notices=$4
+bundle_version=${version%%-*}
 min_macos=${MACOSX_DEPLOYMENT_TARGET:-12.0}
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -20,7 +21,7 @@ app="$work/dmg/Komando.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 install -m755 "$binary" "$app/Contents/MacOS/komando"
-sed -e "s/@VERSION@/$version/g" -e "s/@MIN_MACOS@/$min_macos/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+sed -e "s/@VERSION@/$bundle_version/g" -e "s/@MIN_MACOS@/$min_macos/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 install -m644 "$root/LICENSE" "$app/Contents/Resources/LICENSE"
 install -m644 "$notices" "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"

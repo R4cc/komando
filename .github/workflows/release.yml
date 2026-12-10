@@ -67,7 +67,10 @@ jobs:
       - name: Read version from tag
         id: version
         run: |
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then echo "::error::Tag '$TAG' is not vMAJOR.MINOR.PATCH"; exit 1; fi
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+|[1-9][0-9]*\.0\.0-rc[1-9][0-9]*)$ ]]; then
+            echo "::error::Tag '$TAG' must be vMAJOR.MINOR.PATCH or vMAJOR.0.0-rcN"
+            exit 1
+          fi
           version=${BASH_REMATCH[1]}
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           if [[ "$cargo" != "$version" ]]; then echo "::error::Tag '$TAG' does not match the version in Cargo.toml ($cargo). Bump Cargo.toml or fix the tag."; exit 1; fi

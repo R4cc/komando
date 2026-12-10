@@ -6,13 +6,13 @@
 # The secret key stays off GitHub. That is what lets the updater tell a real release from files
 # swapped in by someone who took over the repository or its workflows (see src/update.rs).
 #
-# Usage: packaging/sign-release.sh vX.Y.Z
+# Usage: packaging/sign-release.sh vX.Y.Z (or vX.0.0-rcN)
 # Needs minisign (https://jedisct1.github.io/minisign/) and gh, signed in. The secret key is
 # read from $KOMANDO_RELEASE_KEY, by default ~/.minisign/komando-release.key; minisign asks for
 # its password once.
 set -euo pipefail
-if [ $# -ne 1 ] || [[ ! $1 =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-    echo "usage: $0 vX.Y.Z" >&2
+if [ $# -ne 1 ] || [[ ! $1 =~ ^v([0-9]+\.[0-9]+\.[0-9]+|[1-9][0-9]*\.0\.0-rc[1-9][0-9]*)$ ]]; then
+    echo "usage: $0 vX.Y.Z (or vX.0.0-rcN)" >&2
     exit 2
 fi
 tag=$1 version=${BASH_REMATCH[1]}

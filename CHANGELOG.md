@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc1] - 2026-12-10
+
 ### Changed
 
 - The interface now uses your system's font instead of a bundled one, like other desktop apps:
@@ -3133,7 +3135,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc1...HEAD
+[1.0.0-rc1]: https://github.com/R4cc/komando/compare/v0.11.1...v1.0.0-rc1
 [0.11.1]: https://github.com/R4cc/komando/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/R4cc/komando/compare/v0.10.8...v0.11.0
 [0.10.8]: https://github.com/R4cc/komando/compare/v0.10.7...v0.10.8

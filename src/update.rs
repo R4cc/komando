@@ -59,12 +59,20 @@ pub fn parse_version(text: &str) -> Option<Version> {
 
 /// The running version. In debug builds, `KOMANDO_PRETEND_VERSION=0.0.1` makes Komando treat
 /// itself as older, to try the update flow against a real release.
-pub fn current_version() -> Version {
+pub fn current_version_text() -> String {
     #[cfg(debug_assertions)]
-    if let Some(version) = std::env::var("KOMANDO_PRETEND_VERSION").ok().and_then(|v| parse_version(&v)) {
-        return version;
+    if let Ok(version) = std::env::var("KOMANDO_PRETEND_VERSION")
+        && parse_version(&version).is_some()
+    {
+        return version.trim().trim_start_matches('v').to_owned();
     }
-    parse_version(CURRENT).expect("Cargo.toml version")
+    CURRENT.to_owned()
+}
+
+fn stable_version_is_newer(version: Version, current: &str) -> bool {
+    let current_version = parse_version(current).expect("valid current version");
+    let without_build_metadata = current.split_once('+').map_or(current, |(version, _)| version);
+    version > current_version || (version == current_version && without_build_metadata.contains('-'))
 }
 
 /// A file attached to a release.
@@ -102,7 +110,7 @@ pub struct Release {
 
 impl Release {
     pub fn is_newer(&self) -> bool {
-        self.version > current_version()
+        stable_version_is_newer(self.version, &current_version_text())
     }
 
     /// A published release may still be building. Only offer an update once this copy's
@@ -1029,6 +1037,16 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
         assert_eq!(parse_version("latest"), None);
         assert!((0, 1, 10) > (0, 1, 9));
         assert!((0, 2, 0) > (0, 1, 99));
+    }
+
+    #[test]
+    fn release_candidate_can_update_to_the_final_release() {
+        assert!(stable_version_is_newer((1, 0, 0), "1.0.0-rc1"));
+        assert!(!stable_version_is_newer((0, 11, 1), "1.0.0-rc1"));
+        assert!(!stable_version_is_newer((1, 0, 0), "1.0.0+build-1"));
+        let mut candidate = api("v1.0.0-rc1", &[]);
+        candidate.prerelease = true;
+        assert!(parse_release(candidate).is_err());
     }
 
     #[test]
