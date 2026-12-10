@@ -32,7 +32,10 @@ pub const CONTEXT: &str = "RemoteDesktop";
 
 actions!(remote_desktop, [SendTab, SendBackTab]);
 
+pub(crate) mod tiles;
 mod toolbar;
+
+use tiles::TiledImage;
 
 /// In full screen, how near the top edge the pointer brings the toolbar out, and how far below
 /// it the toolbar goes away again (far enough for its menus).
@@ -109,7 +112,8 @@ pub struct DesktopView {
     focus: FocusHandle,
     connection: Option<Connection>,
     _events: Option<Task<()>>,
-    image: Option<Arc<RenderImage>>,
+    /// The remote screen as last drawn, one image per tile.
+    image: Option<TiledImage>,
     /// A strongly blurred, small copy of the last frame while the desktop isn't live.
     blurred: Option<Arc<RenderImage>>,
     blur_task: Option<Task<()>>,
@@ -284,7 +288,8 @@ impl DesktopView {
             }
         });
         let release = cx.on_release_in(window, |this, window, _| {
-            for image in this.image.take().into_iter().chain(this.blurred.take()).chain(this.stale.drain(..)) {
+            let images = this.image.take().into_iter().flat_map(TiledImage::into_images);
+            for image in images.chain(this.blurred.take()).chain(this.stale.drain(..)) {
                 let _ = window.drop_image(image);
             }
             if let Some((sender, _)) = this.capture.take() {
@@ -303,7 +308,8 @@ impl DesktopView {
     /// The pane is no longer shown in `window`: free the picture's copy on its GPU. The
     /// picture itself stays, and is drawn in the next window.
     pub fn leave(&mut self, window: &mut Window) {
-        for image in self.image.clone().into_iter().chain(self.blurred.clone()).chain(self.stale.drain(..)) {
+        let images = self.image.clone().into_iter().flat_map(TiledImage::into_images);
+        for image in images.chain(self.blurred.clone()).chain(self.stale.drain(..)) {
             let _ = window.drop_image(image);
         }
         self.last_pointer = None;
@@ -335,14 +341,14 @@ impl DesktopView {
                 }
             }
             if let Some(old) = self.image.take() {
-                drop_img(old);
+                old.into_images().into_iter().for_each(&mut drop_img);
                 self.drawn_version = 0;
                 freed = true;
             }
         } else if self.blurred.is_some()
             && let Some(old) = self.image.take()
         {
-            drop_img(old);
+            old.into_images().into_iter().for_each(&mut drop_img);
             self.drawn_version = 0;
             freed = true;
         }
@@ -990,46 +996,25 @@ impl DesktopView {
         let Some(connection) = &self.connection else { return };
         // Before reading: a change made while reading tells the view again.
         connection.drawn();
-        let (width, height, frame) = {
+        let update = {
             let mut picture = connection.picture.lock().expect("picture");
             if picture.version == self.drawn_version || picture.width == 0 || picture.height == 0 {
                 return;
             }
-            let existing_len = if self.drawn_version != 0 {
-                self.image.as_ref().and_then(|img| img.as_bytes(0)).map_or(0, <[u8]>::len)
-            } else {
-                0
-            };
-            // On a full-frame update or resize, skip cloning the previous RenderImage: we would
-            // overwrite every byte immediately afterwards.
-            if picture.needs_full_frame(existing_len) {
-                let frame = picture.take_full_frame();
-                self.drawn_version = picture.version;
-                (picture.width, picture.height, frame)
-            } else {
-                drop(picture);
-                // gpui keeps the frame it is given, so each frame is a new buffer. Copy the last
-                // one before locking, so the engine waits only while what changed since is copied.
-                let mut frame = self.image.as_ref().and_then(|img| img.as_bytes(0)).map(<[u8]>::to_vec).unwrap_or_default();
-                let mut picture = connection.picture.lock().expect("picture");
-                picture.update_frame(&mut frame);
-                self.drawn_version = picture.version;
-                (picture.width, picture.height, frame)
-            }
+            // Only the tiles changed since the last frame are copied and uploaded again; a
+            // first, resized or wholly redrawn picture comes whole.
+            let drawn = self.image.as_ref().filter(|_| self.drawn_version != 0).map(|image| image.grid);
+            self.drawn_version = picture.version;
+            picture.take_tiles(drawn)
         };
+        let (width, height) = (update.grid.width, update.grid.height);
         if self.remote_size != (width, height) {
             self.remote_size = (width, height);
             self.last_pointer = None;
         }
-        let Some(buffer) = image::RgbaImage::from_raw(width, height, frame) else {
-            // Not drawn: the next frame must not start from the one kept.
-            self.drawn_version = 0;
-            return;
-        };
-        let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]));
-        if let Some(old) = self.image.replace(image) {
-            self.stale.push(old);
-        }
+        // The frame on screen may still show the tiles replaced: they leave the GPU after the
+        // next one.
+        self.stale.extend(TiledImage::apply(&mut self.image, update));
         self.image_current = true;
         self.blur_task = None;
         if let Some(old) = self.blurred.take() {
@@ -1045,11 +1030,7 @@ impl DesktopView {
         }
         let Some(image) = self.image.clone() else { return };
         let id = image.id;
-        let work = cx.background_executor().spawn(async move {
-            let dimensions = image.size(0);
-            let buffer = image::RgbaImage::from_raw(dimensions.width.into(), dimensions.height.into(), image.as_bytes(0)?.to_vec())?;
-            Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(blurred_snapshot(&buffer))])))
-        });
+        let work = cx.background_executor().spawn(async move { blurred_image(&image) });
         self.blur_task = Some(cx.spawn(async move |this, cx| {
             let blurred = work.await;
             let to_drop = this
@@ -1066,9 +1047,9 @@ impl DesktopView {
                         if let Some(old) = this.image.take() {
                             this.drawn_version = 0;
                             if let Some(window) = this.window {
-                                drop_now = Some((window, old));
+                                drop_now = Some((window, old.into_images()));
                             } else {
-                                this.stale.push(old);
+                                this.stale.extend(old.into_images());
                             }
                             crate::memory::release_soon();
                         }
@@ -1080,7 +1061,9 @@ impl DesktopView {
                 .flatten();
             if let Some((window, old)) = to_drop {
                 let _ = window.update(cx, |_, window, _| {
-                    let _ = window.drop_image(old);
+                    for image in old {
+                        let _ = window.drop_image(image);
+                    }
                 });
             }
         }));
@@ -1116,7 +1099,11 @@ impl DesktopView {
     /// with a margin, rounded corners and a soft shadow, like a framed image, instead of
     /// running into bands of another color.
     fn render_picture(&self, outline: gpui::Hsla, framed: bool, dark: bool) -> AnyElement {
-        let image = if self.is_connected() && self.image_current { self.image.clone() } else { self.blurred.clone() };
+        let image = if self.is_connected() && self.image_current {
+            self.image.clone().map(Shown::Live)
+        } else {
+            self.blurred.clone().map(Shown::Blurred)
+        };
         let (w, h) = self.remote_size;
         let pane = self.pane.clone();
         let placement = self.placement.clone();
@@ -1190,7 +1177,12 @@ impl DesktopView {
                     };
                     window.paint_drop_shadows(rect, Corners::all(radius), &[shade(0.08, 1., 2.), shade(0.10, 6., 20.)]);
                 }
-                let _ = window.paint_image(rect, rect, Corners::all(radius), image, 0, false);
+                match image {
+                    Shown::Live(tiles) => tiles.paint(rect, radius, window),
+                    Shown::Blurred(image) => {
+                        let _ = window.paint_image(rect, rect, Corners::all(radius), image, 0, false);
+                    }
+                }
                 // Just outside the picture, so it covers none of the desktop.
                 let edge = if framed { radius + px(1.) } else { px(0.) };
                 window.paint_quad(gpui::outline(rect.dilate(px(1.)), outline, gpui::BorderStyle::Solid).corner_radii(Corners::all(edge)));
@@ -1363,6 +1355,18 @@ impl DesktopView {
     }
 }
 
+/// What the pane draws: the live picture, or a blurred snapshot of it while not connected.
+enum Shown {
+    Live(TiledImage),
+    Blurred(Arc<RenderImage>),
+}
+
+/// The blurred snapshot of `image` drawn while the desktop isn't live.
+fn blurred_image(image: &TiledImage) -> Option<Arc<RenderImage>> {
+    let buffer = image.assemble()?;
+    Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(blurred_snapshot(&buffer))])))
+}
+
 /// Downsample before blurring: text becomes unreadable while the desktop's broad shapes
 /// remain, without retaining another full-resolution frame or blurring every repaint.
 fn blurred_snapshot(buffer: &image::RgbaImage) -> image::RgbaImage {
@@ -1494,5 +1498,20 @@ mod snapshot_tests {
         let blurred = blurred_snapshot(&original);
         assert_eq!(blurred.dimensions(), original.dimensions());
         assert!(blurred.pixels().all(|p| p.0.into_iter().zip([40u8, 90, 130, 255]).all(|(a, b)| a.abs_diff(b) <= 1)));
+    }
+
+    #[test]
+    fn a_tiled_picture_blurs_like_the_whole_screen() {
+        use super::{TiledImage, blurred_image};
+        use crate::desktop::tiles::{Grid, TileUpdate};
+        let original =
+            RgbaImage::from_fn(1280, 720, |x, y| Rgba([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 256) as u8, 255]));
+        let grid = Grid::new(1280, 720);
+        let tiles = (0..grid.len()).map(|index| (index, grid.cut(original.as_raw(), index))).collect();
+        let mut image = None;
+        TiledImage::apply(&mut image, TileUpdate { grid, all: true, tiles });
+        let blurred = blurred_image(image.as_ref().unwrap()).unwrap();
+        assert_eq!(blurred.as_bytes(0).unwrap(), blurred_snapshot(&original).as_raw().as_slice());
+        assert_eq!((blurred.size(0).width.0, blurred.size(0).height.0), (160, 90));
     }
 }
