@@ -1,13 +1,16 @@
 # Komando
 
-Komando is an SSH terminal, file transfer client, serial console and remote desktop client in one app,
-built with GPUI and Rust. Servers are sorted into color-coded projects, so a production shell doesn't
-look like a development one.
+Komando is an all-in-one SSH terminal, file transfer client, serial console and remote desktop client built with GPUI and Rust. Servers are sorted into color-coded projects so they are clearly distinguishable.
 
-It opens in about 150 ms and prints a million log lines in just over 0.20 s: 7.05x faster than
-Windows Terminal (1.41 s), 205x faster than MobaXterm (41 s) and 3.5x faster than Tabby (705 ms).
-Ten open SSH sessions take 36.5 MB of memory, 3.6x less than Windows Terminal (132 MB), 3.8x less
-than MobaXterm (140 MB) and 10.5x less than Tabby (384 MB).
+- Fast: Launching the app takes ~150 ms. A million log lines print in just over 0.20 s; That's:
+    - 7.05x faster than Windows Terminal (1.41 s)
+    - 205x faster than MobaXterm (41 s)
+    - 3.5x faster than Tabby (705 ms)
+- Light: 36.5 MB of memory with ten open SSH sessions. That's:
+    - 3.6x less than Windows Terminal (132 MB)
+    - 3.8x less than MobaXterm (140 MB) and
+    - 10.5x less than Tabby (384 MB).
+
 
 - Connects over SSH, SFTP, FTP and FTPS, Telnet, serial, RDP and VNC, with jump hosts and port
   forwarding.
