@@ -3,23 +3,31 @@
 
 use super::*;
 
-/// The sign that output is streaming in.
-pub(super) fn activity_icon(p: AppPalette) -> AnyElement {
+/// The sign that output is streaming in: drawn at `phase` turns (`0.0..1.0`) from the
+/// workspace's low-rate activity timer rather than a continuous vsync animation.
+pub(super) fn activity_icon(id: impl Into<ElementId>, phase: f32, p: AppPalette) -> AnyElement {
     div()
-        .id("output-activity-status")
+        .id(id)
         .role(gpui::Role::Status)
         .aria_label("Receiving output")
         .flex_shrink_0()
-        .child(spinner("output-activity", 12., p.success))
+        .child(spinner_frame(12., p.success, phase))
         .into_any_element()
 }
 
 /// A Session's state in the sidebar: a dot while live (green) or connecting (amber), a hollow
 /// ring once it dropped (red, with its reason as the tooltip, when it never connected), and a
 /// small turning green ring for output streaming in the background.
-pub(super) fn status_indicator(status: Option<&Status>, busy: bool, failed: bool, p: AppPalette) -> AnyElement {
+pub(super) fn status_indicator(
+    id: impl Into<ElementId>,
+    status: Option<&Status>,
+    busy: bool,
+    phase: f32,
+    failed: bool,
+    p: AppPalette,
+) -> AnyElement {
     match status {
-        Some(Status::Connected) if busy => activity_icon(p),
+        Some(Status::Connected) if busy => activity_icon(id, phase, p),
         Some(Status::Connected) => status_dot(p.success).into_any_element(),
         Some(Status::Connecting) => status_dot(p.warning).into_any_element(),
         Some(Status::Disconnected(reason)) if failed => {

@@ -514,35 +514,41 @@ pub fn icon_el(name: &str, size: f32, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+/// One frame of the `loader-circle` ring at `delta` turns (`0.0..1.0`), without starting a
+/// continuous animation loop. Used by both [`spinner`] and low-rate timer-driven indicators.
+pub fn spinner_frame(size: f32, color: Hsla, delta: f32) -> AnyElement {
+    // The icon's shape on its 24px grid: a ring of radius 9, stroke 2, open from 12 o'clock
+    // to a fifth of a turn past 3 o'clock, with round ends.
+    const SWEEP: f32 = 0.8;
+    let (radius, stroke) = (size * 9. / 24., size * 2. / 24.);
+    gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| {
+        let center = bounds.center();
+        let start = 0.25 + delta;
+        if let Some(path) = arc_path(center, radius, stroke, start, SWEEP) {
+            window.paint_path(path, color);
+        }
+        for turns in [start, start + SWEEP] {
+            let angle = turns * std::f32::consts::TAU;
+            let end = point(center.x + px(radius * angle.sin()), center.y - px(radius * angle.cos()));
+            let cap = gpui::Bounds::centered_at(end, gpui::size(px(stroke), px(stroke)));
+            window.paint_quad(gpui::fill(cap, color).corner_radii(px(stroke / 2.)));
+        }
+    })
+    .size(px(size))
+    .flex_shrink_0()
+    .into_any_element()
+}
+
 /// A turning `loader-circle`, for work that is under way (connecting, loading a folder).
 ///
 /// Drawn as a path, not the icon turned: a turned icon samples its bitmap at an angle, and
 /// near its edges picks up whatever lies beside it in gpui's atlas, which then turns with it.
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: Hsla) -> AnyElement {
-    // The icon's shape on its 24px grid: a ring of radius 9, stroke 2, open from 12 o'clock
-    // to a fifth of a turn past 3 o'clock, with round ends.
-    const SWEEP: f32 = 0.8;
-    let (radius, stroke) = (size * 9. / 24., size * 2. / 24.);
     div()
         .size(px(size))
         .flex_shrink_0()
         .with_animation(id, Animation::new(std::time::Duration::from_millis(900)).repeat(), move |el, delta| {
-            el.child(
-                gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| {
-                    let center = bounds.center();
-                    let start = 0.25 + delta;
-                    if let Some(path) = arc_path(center, radius, stroke, start, SWEEP) {
-                        window.paint_path(path, color);
-                    }
-                    for turns in [start, start + SWEEP] {
-                        let angle = turns * std::f32::consts::TAU;
-                        let end = point(center.x + px(radius * angle.sin()), center.y - px(radius * angle.cos()));
-                        let cap = gpui::Bounds::centered_at(end, gpui::size(px(stroke), px(stroke)));
-                        window.paint_quad(gpui::fill(cap, color).corner_radii(px(stroke / 2.)));
-                    }
-                })
-                .size(px(size)),
-            )
+            el.child(spinner_frame(size, color, delta))
         })
         .into_any_element()
 }

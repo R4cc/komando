@@ -295,7 +295,13 @@ impl Workspace {
                                 .group_hover("project-row", |s| s.invisible())
                                 // "Move here" takes its place during a drag.
                                 .when(move_here, |el| el.invisible())
-                                .when(busy, |el| el.child(activity_icon(p)))
+                                .when(busy, |el| {
+                                    el.child(activity_icon(
+                                        SharedString::from(format!("activity-project-{}", project.id)),
+                                        self.activity_phase(),
+                                        p,
+                                    ))
+                                })
                                 .child(format!("{live} live")),
                         )
                     })

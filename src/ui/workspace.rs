@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, anchored, deferred, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent,
+    Animation, AnimationExt as _, AnyElement, App, anchored, deferred, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent,
     ScrollHandle, SharedString, Subscription, Window, WindowAppearance, actions, div, prelude::*, px, WindowControlArea, MouseButton, ListState, ListAlignment, list,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -30,7 +30,7 @@ use crate::ui::terminal_view::{TerminalEvent, TerminalView};
 use crate::ui::transfers::{Activity, Transfers, TransfersChanged};
 use crate::ui::widgets::{
     ButtonKind, ISLAND_GAP, MenuTrigger, badge, button, close_button, icon_button, icon_el, icon_text_button, island,
-    connection_indicator, is_artwork, password_input, progress_ring, row_action_button, section_label, shell_icon_color, spinner, status_dot, wordmark,
+    connection_indicator, is_artwork, password_input, progress_ring, row_action_button, section_label, shell_icon_color, spinner_frame, status_dot, wordmark,
 };
 use crate::vault::{Credential, Secret, Vault};
 
@@ -621,6 +621,10 @@ pub struct Workspace {
     /// over when it closes.
     #[cfg(windows)]
     platform_window: gpui::WindowId,
+    /// Current step of the sidebar's background-activity ring, advanced by `activity_timer`
+    /// at a low rate (~6.7 Hz) instead of a continuous vsync animation.
+    activity_step: u8,
+    activity_timer: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 /// The master password popover. It opens when something needs the Vault (connecting with a
@@ -921,6 +925,8 @@ impl Workspace {
             auxiliary,
             #[cfg(windows)]
             platform_window: window.window_handle().window_id(),
+            activity_step: 0,
+            activity_timer: None,
             _subscriptions: vec![transfers_sub, transfers_ticks],
         };
         crate::perf::startup("workspace built");
@@ -1122,6 +1128,60 @@ fn sanitize(s: &str) -> String {
 }
 
 
+/// Sidebar background-activity ring pacing: 8 steps per 1.2 s revolution (~6.7 Hz) so
+/// background commands (`tail -f`, builds) don't drive 60–144 Hz full-window redraws while
+/// the active terminal is idle.
+const ACTIVITY_TICK: Duration = Duration::from_millis(150);
+const ACTIVITY_STEPS: u8 = 8;
+
+impl Workspace {
+    pub(super) fn activity_phase(&self) -> f32 {
+        f32::from(self.activity_step % ACTIVITY_STEPS) / f32::from(ACTIVITY_STEPS)
+    }
+
+    /// Whether any open window is currently showing the sidebar with an out-of-sight busy Session.
+    fn activity_indicator_visible(&self, cx: &App) -> bool {
+        if cx.reduce_motion() {
+            return false;
+        }
+        let sidebar_on_sessions = |w: &windows::WindowState| {
+            !w.closed && matches!(w.page, Page::Sessions) && (w.sidebar_visible || w.sidebar_peek)
+        };
+        let shown = sidebar_on_sessions(&self.w) || self.parked.iter().any(sidebar_on_sessions);
+        shown && self.sessions.iter().any(|s| self.sessions.busy_out_of_sight(s))
+    }
+
+    /// Keep the low-rate sidebar activity timer running only while an indicator is visible.
+    fn sync_activity_timer(&mut self, cx: &mut Context<Self>) {
+        if !self.activity_indicator_visible(cx) {
+            self.activity_timer = None;
+            return;
+        }
+        if self.activity_timer.is_some() {
+            return;
+        }
+        self.activity_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ACTIVITY_TICK).await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if !this.activity_indicator_visible(cx) {
+                            this.activity_timer = None;
+                            return false;
+                        }
+                        this.activity_step = this.activity_step.wrapping_add(1);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count("workspace render (frame)");
@@ -1129,6 +1189,7 @@ impl Render for Workspace {
         self.enter(window, cx);
         self.w.bounds = window.bounds();
         self.sync_claims(window, cx);
+        self.sync_activity_timer(cx);
         self.remember_tabs();
         self.close_stale_forwards_menu(window, cx);
         self.close_stale_tab_panel(window, cx);
