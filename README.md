@@ -5,7 +5,7 @@ console and remote desktop client built with GPUI and Rust. Servers are sorted i
 color-coded projects, so you can clearly distinguish between a production shell and a development one.
 
 - **Fast.** Launching the app takes ~150 ms. A million log lines print in just over 0.20 s; That's:
-    -  **4.7x faster** than Windows Terminal (1.41 s)
+    -  **7.05x faster** than Windows Terminal (1.41 s)
     -  **205x faster** than MobaXterm (41 s)
     -  **3.5x faster** than Tabby (705 ms)
 - **Light.** 36.5 MB of memory with ten open SSH sessions. That's:
