@@ -4,16 +4,16 @@ The numbers in the README, how they were measured, and their limits.
 
 ## Komando 1.0.0-rc1, Windows Terminal, Tabby and MobaXterm (2026-12-11)
 
-Komando 1.0.0-rc1 and MobaXterm were measured on 2026-12-11. Windows Terminal's and Tabby's
-startup and memory were not measured again: those figures are the 2026-11-27 trials, on the same
-machine with the same SSH server, terminal grid, Scrollback length and scripts. Throughput was
-measured again for all four on 2026-12-11, because a check showed run-to-run differences
-between the two days (see [Trials not used](#trials-not-used)). MobaXterm's font size and
-Scrollback differ, see [MobaXterm](#mobaxterm):
+Komando and MobaXterm were measured on 2026-12-11. Windows Terminal's and Tabby's startup and
+memory were not measured again: those figures are the 2026-11-27 trials, on the same machine
+with the same SSH server, terminal grid, Scrollback length and scripts. Throughput was measured
+again for all four on 2026-12-11, in one sitting after Komando's throughput fix (see
+[Throughput in 1.0.0-rc1](#throughput-in-100-rc1)). MobaXterm's font size and Scrollback differ,
+see [MobaXterm](#mobaxterm):
 
 | Application | Build measured |
 |---|---|
-| Komando | 1.0.0-rc1, built with `cargo build --release --locked` at `6a8dca3`, one commit after the `v1.0.0-rc1` tag. That commit changes only tests, CI and how one error is boxed |
+| Komando | 1.0.0-rc1 with its throughput fix, built with `cargo build --release --locked` at `63e79f2` on `develop`: the `v1.0.0-rc1` tag, a commit that changes only tests, CI and how one error is boxed, and the fix |
 | Windows Terminal + OpenSSH | Windows Terminal 1.25.3131.0 (official portable build) running the `ssh.exe` that ships with Windows (OpenSSH for Windows 9.5p2) |
 | Tabby | 1.0.238, installed |
 | MobaXterm | Home Edition 26.6 (26.6.0.5560), installed. Its `MobaXterm.exe` is the same file as the portable `MobaXterm_Personal_26.6.exe` |
@@ -37,25 +37,24 @@ throughput in MB/s. Ranges are the fastest and slowest single sample.
 
 | Metric | Komando | Windows Terminal + OpenSSH | Tabby | MobaXterm |
 |---|---:|---:|---:|---:|
-| Warm launch to visible window, median of 10 | **140 ms** | 233 ms | 705 ms | 390 ms |
-| Range | 139–143 ms | 217–246 ms | 680–715 ms | 386–1,300 ms |
+| Warm launch to visible window, median of 10 | **141 ms** | 233 ms | 705 ms | 390 ms |
+| Range | 140–156 ms | 217–246 ms | 680–715 ms | 386–1,300 ms |
 | Memory, 1 idle SSH Session | **22.2 MB** | 31.5 MB | 319.7 MB | 70.2 MB |
-| Range, 15 samples | 22.1–22.5 MB | 31.4–31.8 MB | 318.8–320.8 MB | 70.0–70.3 MB |
-| Memory, 10 idle SSH Sessions | **30.9 MB** | 131.6 MB | 383.8 MB | 112.3 MB |
-| Range, 15 samples | 30.5–31.2 MB | 130.3–132.4 MB | 378.3–386.0 MB | 112.1–112.6 MB |
+| Range, 15 samples | 22.1–22.3 MB | 31.4–31.8 MB | 318.8–320.8 MB | 70.0–70.3 MB |
+| Memory, 10 idle SSH Sessions | **30.4 MB** | 131.6 MB | 383.8 MB | 112.3 MB |
+| Range, 15 samples | 30.1–30.8 MB | 130.3–132.4 MB | 378.3–386.0 MB | 112.1–112.6 MB |
 | Processes, 1 / 10 Sessions | **1 / 1** | 3 / 21 | 5 / 5 | 7 / 16 |
-| 1,000,000 colored log lines, median of 10 | **0.487 s** | 1.716 s | 3.687 s | 42.98 s |
-| Range | 0.348–0.626 s | 1.262–3.575 s | 3.666–3.835 s | 39.96–47.92 s |
-| Throughput, median | **207 MB/s** | 58.7 MB/s | 27.3 MB/s | 2.3 MB/s |
+| 1,000,000 colored log lines, median of 10 | **0.205 s** | 1.290 s | 3.628 s | 42.23 s |
+| Range | 0.198–0.247 s | 1.256–1.441 s | 3.542–3.796 s | 41.47–45.63 s |
+| Throughput, median | **491 MB/s** | 78.1 MB/s | 27.8 MB/s | 2.4 MB/s |
 
 Windows Terminal's and Tabby's startup and memory are from 2026-11-27; all throughput and
 everything for Komando and MobaXterm is from 2026-12-11.
 
-Komando 1.0.0-rc1 opens its window 14 ms sooner than 0.9.2 and uses 7.5 MB less with one
-Session and 5.6 MB less with ten. Its throughput is lower than 0.9.2's: 0.487 s against 0.317 s.
-Its runs also spread more, and a check trial later the same day took 0.454–0.866 s. Tabby's
-throughput matches 2026-11-27 (3.687 s against 3.669 s); Windows Terminal's varies a lot from
-run to run on both days. Komando's earlier figures are in
+Against 0.9.2, Komando opens its window 13 ms sooner, uses 7.5 MB less with one Session and
+6.1 MB less with ten, and prints the million log lines 1.5 times as fast (0.205 s against
+0.317 s). Windows Terminal's throughput is faster than on 2026-11-27 (1.290 s against 1.410 s),
+and Tabby's about the same (3.628 s against 3.669 s). Komando's earlier figures are in
 [Earlier comparison: Komando 0.9.2](#earlier-comparison-komando-092).
 
 With one Session Komando and Windows Terminal use about the same memory; each further
@@ -64,10 +63,23 @@ Komando Session adds under 1 MB.
 
 MobaXterm starts its X server, `XWin_MobaX.exe`, by default: 24 MB of the 70.2 MB with one
 Session. Each further Session adds a `MoTTY.exe` (about 3.3 MB) and grows `MobaXterm.exe` by
-about 1.4 MB. Its first timed launch took 1,300 ms and the other nine 386–434 ms. Its first four
-throughput runs took 40.0–40.6 s and the other six 43.0–47.9 s. MobaXterm's figures are lower
-than on 2026-11-28 (676 ms, 95.9 MB and 139.7 MB, 41.0 s), when a second display at 125 % scale
-was the primary display; its X server then used 50 MB.
+about 1.4 MB. Its first timed launch took 1,300 ms and the other nine 386–434 ms. Its first six
+throughput runs took 41.5–42.8 s and the last four 44.4–45.6 s. MobaXterm's figures are lower
+than on 2026-11-28 (676 ms, 95.9 MB and 139.7 MB), when a second display at 125 % scale was the
+primary display; its X server then used 50 MB.
+
+### Throughput in 1.0.0-rc1
+
+The tagged 1.0.0-rc1 printed the million log lines in 0.487 s (0.348–0.626 s), slower than
+0.9.2's 0.317 s, and a second trial took 0.454–0.866 s. The cause is in 0.11.1: its faster SSH
+transport and parser made Komando idle while waiting for output, and then the shell window's
+pacing, which keeps the window at 8 MiB on a fast link and had russh top it up after every
+eighth used, kept the whole window on its way. The asyncssh server then stalled for a timer
+tick (15 ms) every few megabytes. Since `63e79f2`, on a link whose own round trip is under
+10 ms, the window is topped up once half of it is used, as russh does by default. In
+`tests/throughput.rs` against the same server, 1,000,000 log lines took 0.462 s before the fix,
+0.245 s after, and 0.257 s before 0.11.1's change. The 1.0.0-rc1 trials are in
+[superseded.json](performance/2026-12-11/superseded.json).
 
 ### Method
 
@@ -90,8 +102,9 @@ was the primary display; its X server then used 50 MB.
 - **Terminal settings:** Cascadia Mono at 14 px (10.5 pt in Windows Terminal) and 100,000 lines
   of Scrollback in all three. The server checks that every terminal reports **107 columns ×
   40 rows**, the grid Komando's default 1280 × 800 window gives next to its sidebar. Tabby's
-  window is sized to give that grid: 892 × 748 on 2026-11-27, 900 × 748 on 2026-12-11, when
-  892 pixels gave 106 columns. Windows Terminal is given the grid with `initialCols` and
+  window is sized to give that grid: 892 × 748 on 2026-11-27, 896 × 748 for the throughput runs
+  on 2026-12-11. Its layout is at the edge of a column there: on 2026-12-11, 892 pixels gave 106
+  or 107 columns and 900 gave 107 or 108. Windows Terminal is given the grid with `initialCols` and
   `initialRows`. Other settings keep each application's defaults. Update checks and Tabby's
   analytics are off.
 - **Memory:** private resident working set (`psutil` USS), summed over the client's whole process
@@ -108,10 +121,11 @@ was the primary display; its X server then used 50 MB.
   through ConPTY. The time includes SSH transport, output handling and parsing under GUI load,
   but not the GPU presenting the final frame. It is not a claim about Internet links, real
   shells or other workloads.
-- **Order:** on 2026-12-11, Komando's and MobaXterm's startups, then their throughput runs,
-  then their idle launches, alternating applications, with only one benchmark application open
-  at a time. Windows Terminal's and Tabby's throughput runs came last. The 2026-11-27 trials ran
-  in the same order.
+- **Order:** on 2026-12-11, MobaXterm's startups, throughput runs and idle launches in the
+  morning. After the throughput fix: Komando's startups, then throughput runs for Komando,
+  Windows Terminal, Tabby and MobaXterm, then Komando's idle launches, with only one benchmark
+  application open at a time and no other program busy. The 2026-11-27 trials ran in the same
+  order.
 
 ### MobaXterm
 
@@ -147,14 +161,16 @@ The method above applies, with these differences:
 [superseded.json](performance/2026-12-11/superseded.json) keeps the 2026-12-11 trials that are not
 in the results above:
 
-- A second Komando throughput trial, taken after the idle launches: 0.454–0.866 s
-  (median 0.621 s).
-- A Windows Terminal throughput trial, taken before the one used, to check whether the machine
-  was slower than on 2026-11-27: 1.226–2.515 s (median 1.810 s), against 1.410 s then.
+- Komando 1.0.0-rc1 before the throughput fix (`6a8dca3`): 140 ms to a visible window, 22.2 and
+  30.9 MB with 1 and 10 Sessions, and 0.487 s for the million log lines, plus a second throughput
+  trial at 0.454–0.866 s (median 0.621 s).
+- The morning's throughput trials for Windows Terminal (median 1.716 s, and a check at 1.810 s),
+  Tabby (3.687 s) and MobaXterm (42.98 s), taken while a game client was also running.
 - One MobaXterm idle launch with one Session, taken out of order while checking its grid:
   70.2 MB.
-- Two throughput trials that stopped before their first run because the grid was wrong: MobaXterm
-  with a 300-pixel sidebar (100 × 40) and Tabby in an 892-pixel window (106 × 40).
+- Throughput trials that stopped before their first run because the grid was wrong: MobaXterm
+  with a 300-pixel sidebar (100 × 40), and Tabby in an 892-pixel (106 × 40) and a 900-pixel
+  window (108 × 40); and two one-run checks of Tabby's grid.
 
 ### Reproduce
 
@@ -178,7 +194,7 @@ $benchmarkScript = 'docs/performance/2026-12-11/compare.py'
 foreach ($benchmarkApp in @('komando', 'mobaxterm')) {
     & $benchmarkPython -B $benchmarkScript --app $benchmarkApp --mode startup --runs 10
 }
-foreach ($benchmarkApp in @('komando', 'mobaxterm')) {
+foreach ($benchmarkApp in @('komando', 'wt', 'tabby', 'mobaxterm')) {
     & $benchmarkPython -B $benchmarkScript --app $benchmarkApp --mode throughput --runs 10
 }
 foreach ($benchmarkRepeat in 1..3) {
@@ -187,9 +203,6 @@ foreach ($benchmarkRepeat in 1..3) {
             & $benchmarkPython -B $benchmarkScript --app $benchmarkApp --mode idle --sessions $benchmarkSessions
         }
     }
-}
-foreach ($benchmarkApp in @('wt', 'tabby')) {
-    & $benchmarkPython -B $benchmarkScript --app $benchmarkApp --mode throughput --runs 10
 }
 & $benchmarkPython -B docs/performance/2026-12-11/summarize.py target/benchmark-2026-12-11
 ```

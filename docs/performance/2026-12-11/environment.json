@@ -10,13 +10,13 @@
   "psutil": "7.2.2",
   "pyyaml": "6.0.3",
   "versions": {
-    "komando": "1.0.0-rc1",
+    "komando": "1.0.0-rc1+63e79f2",
     "wt": "1.25",
     "tabby": "1.0.238",
     "mobaxterm": "26.6"
   },
-  "komando_source": "6a8dca3aa19d0dc69bf627d313c9d02e3f03602e (develop), one commit after the v1.0.0-rc1 tag (4ffa5f2); it changes only tests, CI and how one error is boxed",
-  "benchmark_library_checkout": "6a8dca3aa19d0dc69bf627d313c9d02e3f03602e",
+  "komando_source": "63e79f2 (develop): 1.0.0-rc1 plus the fix that tops the shell window up at half on short links. The morning's 1.0.0-rc1 trials (6a8dca3) are in superseded.json",
+  "benchmark_library_checkout": "63e79f2",
   "terminal_grid": [
     107,
     40
@@ -27,21 +27,21 @@
       748
     ],
     "2026-12-11 throughput": [
-      900,
+      896,
       748
     ]
   },
   "binaries": [
     {
-      "name": "komando.exe, cargo build --release --locked at 6a8dca3",
-      "version": "1.0.0-rc1",
-      "sha256": "911B55AABBF1B4367DD9F3A6BA67A3977888932673171DB266A53BE57F153443",
+      "name": "komando.exe, cargo build --release --locked at 63e79f2",
+      "version": "1.0.0-rc1+63e79f2",
+      "sha256": "5F33DAB3CE6EFD81B241D6BF330FF61F94C70A10471D10D5BAF5ABCE41E1BF59",
       "used_for": "startup"
     },
     {
       "name": "benchmark_client.exe, built in the same cargo invocation",
-      "version": "1.0.0-rc1",
-      "sha256": "34E508C5232BE51C1262482928400D069A87EA2913DBFCCD3F9C6A906379CD78",
+      "version": "1.0.0-rc1+63e79f2",
+      "sha256": "CC9828194C18269A097B64D5D10C30CEECE950BE18578D0FBCAEE3E6755237CD",
       "used_for": "idle SSH memory and throughput; unchanged library with disposable session startup"
     },
     {

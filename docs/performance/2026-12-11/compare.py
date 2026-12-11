@@ -27,7 +27,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 # Komando's default 1280 x 800 window gives this grid; Tabby's window is sized to match it and
 # Windows Terminal is asked for it directly.
 GRID = (107, 40)
-TABBY_WINDOW = (900, 748)
+TABBY_WINDOW = (896, 748)
 # Built at Komando 1.0.0-rc1 with `cargo build --release --locked --bin komando --example benchmark_client`.
 KOMANDO_EXE = ROOT / "target" / "release" / "komando.exe"
 TABBY_EXE = Path(r"C:\Program Files\Tabby\Tabby.exe")

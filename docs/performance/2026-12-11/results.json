@@ -18,35 +18,35 @@
   "summary": {
     "komando": {
       "startup": {
-        "median": 140.31090000003132,
-        "min": 138.97109999999202,
-        "max": 142.6509000000351,
+        "median": 141.01305000076536,
+        "min": 139.5503000003373,
+        "max": 155.67770000052406,
         "launches": 1,
         "samples_per_launch": 1,
         "runs": 10
       },
       "throughput": {
-        "median": 0.48677169999996295,
-        "min": 0.34765790000005836,
-        "max": 0.625710599999934,
+        "median": 0.20510919999924226,
+        "min": 0.19817539999894507,
+        "max": 0.2474846000004618,
         "launches": 1,
         "samples_per_launch": 1,
         "runs": 10,
-        "megabytes_per_second": 207.03453384822427
+        "megabytes_per_second": 491.3409637421057
       },
       "idle_1": {
-        "median": 22179840,
+        "median": 22224896,
         "min": 22102016,
-        "max": 22478848,
+        "max": 22327296,
         "launches": 3,
         "samples_per_launch": 5,
         "runs": 15,
         "process_count": 1
       },
       "idle_10": {
-        "median": 30908416,
-        "min": 30498816,
-        "max": 31215616,
+        "median": 30437376,
+        "min": 30138368,
+        "max": 30797824,
         "launches": 3,
         "samples_per_launch": 5,
         "runs": 15,
@@ -63,13 +63,13 @@
         "runs": 10
       },
       "throughput": {
-        "median": 1.7160438499998918,
-        "min": 1.2616969999999128,
-        "max": 3.575089700000035,
+        "median": 1.2899450499999148,
+        "min": 1.2555621000010433,
+        "max": 1.4408751999999367,
         "launches": 1,
         "samples_per_launch": 1,
         "runs": 10,
-        "megabytes_per_second": 58.72725921310598
+        "megabytes_per_second": 78.12623646255835
       },
       "idle_1": {
         "median": 31514624,
@@ -100,13 +100,13 @@
         "runs": 10
       },
       "throughput": {
-        "median": 3.687245149999967,
-        "min": 3.6659305999999106,
-        "max": 3.834538500000008,
+        "median": 3.6281141999998,
+        "min": 3.5419103000003815,
+        "max": 3.7958309999994526,
         "launches": 1,
         "samples_per_launch": 1,
         "runs": 10,
-        "megabytes_per_second": 27.331665755937305
+        "megabytes_per_second": 27.777116828352746
       },
       "idle_1": {
         "median": 319729664,
@@ -137,13 +137,13 @@
         "runs": 10
       },
       "throughput": {
-        "median": 42.97637479999992,
-        "min": 39.95495329999994,
-        "max": 47.92445810000004,
+        "median": 42.23247790000096,
+        "min": 41.47048949999953,
+        "max": 45.62736640000003,
         "launches": 1,
         "samples_per_launch": 1,
         "runs": 10,
-        "megabytes_per_second": 2.344975639964872
+        "megabytes_per_second": 2.3862808201457133
       },
       "idle_1": {
         "median": 70217728,
@@ -167,99 +167,99 @@
   },
   "trials": [
     {
-      "id": "komando-startup-ae6d7799",
+      "id": "komando-startup-a4f2b20d",
       "app": "komando",
       "mode": "startup",
       "sessions": 1,
       "server": "2.24.1",
       "runs": [
         {
-          "milliseconds": 140.48159999998688,
+          "milliseconds": 141.08180000039283,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         },
         {
-          "milliseconds": 141.624199999967,
+          "milliseconds": 139.5503000003373,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         },
         {
-          "milliseconds": 140.50720000000183,
+          "milliseconds": 139.566100000593,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         },
         {
-          "milliseconds": 139.62910000003603,
+          "milliseconds": 141.80630000009842,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         },
         {
-          "milliseconds": 140.23999999994885,
+          "milliseconds": 141.6105999996944,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         },
         {
-          "milliseconds": 140.2574000000527,
+          "milliseconds": 140.59660000020813,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         },
         {
-          "milliseconds": 140.36440000000994,
+          "milliseconds": 142.3053999988042,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         },
         {
-          "milliseconds": 142.6509000000351,
+          "milliseconds": 140.54680000117514,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         },
         {
-          "milliseconds": 138.97109999999202,
+          "milliseconds": 140.9443000011379,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         },
         {
-          "milliseconds": 139.92510000002767,
+          "milliseconds": 155.67770000052406,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ]
         }
@@ -268,7 +268,7 @@
       "errors": []
     },
     {
-      "id": "komando-throughput-56491d9e",
+      "id": "komando-throughput-0c702473",
       "app": "komando",
       "mode": "throughput",
       "sessions": 1,
@@ -276,71 +276,71 @@
       "runs": [
         {
           "run": 1,
-          "seconds": 0.5042985999999701,
-          "sent_seconds": 0.44484639999996034,
+          "seconds": 0.20004730000073323,
+          "sent_seconds": 0.19432969999979832,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 2,
-          "seconds": 0.4676554000000124,
-          "sent_seconds": 0.4037683000000243,
+          "seconds": 0.2049420999992435,
+          "sent_seconds": 0.19920289999936358,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 3,
-          "seconds": 0.4271214999999984,
-          "sent_seconds": 0.4072750000000269,
+          "seconds": 0.2122142000007443,
+          "sent_seconds": 0.20682579999993322,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 4,
-          "seconds": 0.5468062999999574,
-          "sent_seconds": 0.5277952999999798,
+          "seconds": 0.2001022999993438,
+          "sent_seconds": 0.19480599999951664,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 5,
-          "seconds": 0.40794530000005125,
-          "sent_seconds": 0.3876516000000265,
+          "seconds": 0.20836699999927077,
+          "sent_seconds": 0.20251439999992726,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 6,
-          "seconds": 0.46924479999995583,
-          "sent_seconds": 0.3752615999999307,
+          "seconds": 0.20658590000130062,
+          "sent_seconds": 0.20124220000070636,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 7,
-          "seconds": 0.5219270999999708,
-          "sent_seconds": 0.47103819999995267,
+          "seconds": 0.2474846000004618,
+          "sent_seconds": 0.24097710000023653,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 8,
-          "seconds": 0.5367281000000048,
-          "sent_seconds": 0.49852740000005724,
+          "seconds": 0.19817539999894507,
+          "sent_seconds": 0.19302160000006552,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 9,
-          "seconds": 0.34765790000005836,
-          "sent_seconds": 0.3364848000001075,
+          "seconds": 0.20527629999924102,
+          "sent_seconds": 0.2000064999992901,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 10,
-          "seconds": 0.625710599999934,
-          "sent_seconds": 0.5499040999999352,
+          "seconds": 0.20039819999874453,
+          "sent_seconds": 0.19460459999936575,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         }
@@ -359,19 +359,19 @@
       "errors": []
     },
     {
-      "id": "komando-idle-450bd80f",
+      "id": "komando-idle-4fa086e3",
       "app": "komando",
       "mode": "idle",
       "sessions": 1,
       "server": "2.24.1",
       "runs": [
         {
-          "private_working_set_bytes": 22409216,
+          "private_working_set_bytes": 22102016,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -379,171 +379,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 22380544,
+          "private_working_set_bytes": 22159360,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        },
-        {
-          "private_working_set_bytes": 22147072,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        },
-        {
-          "private_working_set_bytes": 22478848,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        },
-        {
-          "private_working_set_bytes": 22384640,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        }
-      ],
-      "connections": [
-        {
-          "user": "bench",
-          "terminal": [
-            107,
-            40,
-            856,
-            720
-          ]
-        }
-      ],
-      "errors": []
-    },
-    {
-      "id": "komando-idle-1cbc0dbf",
-      "app": "komando",
-      "mode": "idle",
-      "sessions": 1,
-      "server": "2.24.1",
-      "runs": [
-        {
-          "private_working_set_bytes": 22208512,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        },
-        {
-          "private_working_set_bytes": 22179840,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        },
-        {
-          "private_working_set_bytes": 22192128,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        },
-        {
-          "private_working_set_bytes": 22167552,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        },
-        {
-          "private_working_set_bytes": 22171648,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        }
-      ],
-      "connections": [
-        {
-          "user": "bench",
-          "terminal": [
-            107,
-            40,
-            856,
-            720
-          ]
-        }
-      ],
-      "errors": []
-    },
-    {
-      "id": "komando-idle-bbfe7100",
-      "app": "komando",
-      "mode": "idle",
-      "sessions": 1,
-      "server": "2.24.1",
-      "runs": [
-        {
-          "private_working_set_bytes": 22163456,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -555,34 +396,8 @@
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        },
-        {
-          "private_working_set_bytes": 22102016,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
-            ]
-          ],
-          "processes": [
-            "benchmark_client.exe"
-          ]
-        },
-        {
-          "private_working_set_bytes": 22155264,
-          "process_count": 1,
-          "windows": [
-            [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -594,8 +409,21 @@
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22151168,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -617,19 +445,191 @@
       "errors": []
     },
     {
-      "id": "komando-idle-1baab219",
+      "id": "komando-idle-b12759fb",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 22220800,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22224896,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22237184,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22212608,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22233088,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "komando-idle-ca3d46a8",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 22327296,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22249472,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22286336,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22319104,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22261760,
+          "process_count": 1,
+          "windows": [
+            [
+              1294,
+              807
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "komando-idle-2a71cb81",
       "app": "komando",
       "mode": "idle",
       "sessions": 10,
       "server": "2.24.1",
       "runs": [
         {
-          "private_working_set_bytes": 30498816,
+          "private_working_set_bytes": 30494720,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -637,12 +637,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 30511104,
+          "private_working_set_bytes": 30138368,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -650,12 +650,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 30511104,
+          "private_working_set_bytes": 30711808,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -663,12 +663,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 30507008,
+          "private_working_set_bytes": 30797824,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -676,12 +676,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 30519296,
+          "private_working_set_bytes": 30691328,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -784,19 +784,19 @@
       "errors": []
     },
     {
-      "id": "komando-idle-8a62764a",
+      "id": "komando-idle-7de6ffeb",
       "app": "komando",
       "mode": "idle",
       "sessions": 10,
       "server": "2.24.1",
       "runs": [
         {
-          "private_working_set_bytes": 30871552,
+          "private_working_set_bytes": 30695424,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -804,12 +804,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 30892032,
+          "private_working_set_bytes": 30420992,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -817,12 +817,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 30908416,
+          "private_working_set_bytes": 30437376,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -830,12 +830,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 30998528,
+          "private_working_set_bytes": 30425088,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -843,12 +843,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 30924800,
+          "private_working_set_bytes": 30437376,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -951,19 +951,19 @@
       "errors": []
     },
     {
-      "id": "komando-idle-36eb3e2f",
+      "id": "komando-idle-aeda4b41",
       "app": "komando",
       "mode": "idle",
       "sessions": 10,
       "server": "2.24.1",
       "runs": [
         {
-          "private_working_set_bytes": 31207424,
+          "private_working_set_bytes": 30314496,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -971,12 +971,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 31186944,
+          "private_working_set_bytes": 30355456,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -984,12 +984,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 31215616,
+          "private_working_set_bytes": 30322688,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -997,12 +997,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 31166464,
+          "private_working_set_bytes": 30334976,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -1010,12 +1010,12 @@
           ]
         },
         {
-          "private_working_set_bytes": 31203328,
+          "private_working_set_bytes": 30203904,
           "process_count": 1,
           "windows": [
             [
-              1296,
-              808
+              1294,
+              807
             ]
           ],
           "processes": [
@@ -1219,7 +1219,7 @@
       "errors": []
     },
     {
-      "id": "wt-throughput-74563cf8",
+      "id": "wt-throughput-cb2737b2",
       "app": "wt",
       "mode": "throughput",
       "sessions": 1,
@@ -1227,71 +1227,71 @@
       "runs": [
         {
           "run": 1,
-          "seconds": 1.5887584999998126,
-          "sent_seconds": 1.5780338999998094,
+          "seconds": 1.283618800000113,
+          "sent_seconds": 1.2673381000004156,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 2,
-          "seconds": 2.4288461999999527,
-          "sent_seconds": 2.4178095999998277,
+          "seconds": 1.365942399999767,
+          "sent_seconds": 1.3537761999996292,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 3,
-          "seconds": 3.575089700000035,
-          "sent_seconds": 3.5643170999999256,
+          "seconds": 1.2887683999997535,
+          "sent_seconds": 1.2753075000000536,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 4,
-          "seconds": 1.2616969999999128,
-          "sent_seconds": 1.2514702999999372,
+          "seconds": 1.2900504000008368,
+          "sent_seconds": 1.2776045999999042,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 5,
-          "seconds": 2.9350812000000133,
-          "sent_seconds": 2.8723933999999645,
+          "seconds": 1.2590036999990843,
+          "sent_seconds": 1.244883999999729,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 6,
-          "seconds": 1.4793336000000181,
-          "sent_seconds": 1.4467168999999558,
+          "seconds": 1.2555621000010433,
+          "sent_seconds": 1.2411415000005945,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 7,
-          "seconds": 2.459278399999903,
-          "sent_seconds": 2.4481223999998747,
+          "seconds": 1.301839400000972,
+          "sent_seconds": 1.2903435999996873,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 8,
-          "seconds": 1.843329199999971,
-          "sent_seconds": 1.7936317999999574,
+          "seconds": 1.4408751999999367,
+          "sent_seconds": 1.4283905000011146,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 9,
-          "seconds": 1.5254719999998088,
-          "sent_seconds": 1.5143961999999647,
+          "seconds": 1.2968762000000424,
+          "sent_seconds": 1.2833241999996972,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 10,
-          "seconds": 1.4429163000002063,
-          "sent_seconds": 1.431469800000059,
+          "seconds": 1.2898396999989927,
+          "sent_seconds": 1.2749972000001435,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         }
@@ -2500,7 +2500,7 @@
       "errors": []
     },
     {
-      "id": "tabby-throughput-d98efc70",
+      "id": "tabby-throughput-aff4a677",
       "app": "tabby",
       "mode": "throughput",
       "sessions": 1,
@@ -2508,71 +2508,71 @@
       "runs": [
         {
           "run": 1,
-          "seconds": 3.834538500000008,
-          "sent_seconds": 1.4607444999999188,
+          "seconds": 3.7858223999992333,
+          "sent_seconds": 1.216036300000269,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 2,
-          "seconds": 3.7378360999998677,
-          "sent_seconds": 1.2589179999999942,
+          "seconds": 3.643662599999516,
+          "sent_seconds": 1.3677330999998958,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 3,
-          "seconds": 3.672739800000045,
-          "sent_seconds": 1.5367017000000942,
+          "seconds": 3.647052000000258,
+          "sent_seconds": 1.7969787000001816,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 4,
-          "seconds": 3.6901348000001235,
-          "sent_seconds": 1.5543010999999751,
+          "seconds": 3.7958309999994526,
+          "sent_seconds": 1.8576909999992495,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 5,
-          "seconds": 3.6695564999999988,
-          "sent_seconds": 1.5151127000001452,
+          "seconds": 3.674009800000931,
+          "sent_seconds": 1.0867462000005617,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 6,
-          "seconds": 3.6737284999999247,
-          "sent_seconds": 2.0257658000000447,
+          "seconds": 3.584182700000383,
+          "sent_seconds": 1.357164000000921,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 7,
-          "seconds": 3.6843554999998105,
-          "sent_seconds": 1.800452899999982,
+          "seconds": 3.5961111999986315,
+          "sent_seconds": 2.0258614999984275,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 8,
-          "seconds": 3.7002138000000286,
-          "sent_seconds": 1.8681073000000197,
+          "seconds": 3.5419103000003815,
+          "sent_seconds": 1.7625762000006944,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 9,
-          "seconds": 3.733558500000072,
-          "sent_seconds": 1.7700042999999823,
+          "seconds": 3.612565800000084,
+          "sent_seconds": 1.6484187000005477,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 10,
-          "seconds": 3.6659305999999106,
-          "sent_seconds": 1.3987904999999046,
+          "seconds": 3.579430499999944,
+          "sent_seconds": 1.6023149000011472,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         }
@@ -3572,7 +3572,7 @@
       "side_channels": []
     },
     {
-      "id": "mobaxterm-throughput-8d176027",
+      "id": "mobaxterm-throughput-ba350f95",
       "app": "mobaxterm",
       "mode": "throughput",
       "sessions": 1,
@@ -3580,71 +3580,71 @@
       "runs": [
         {
           "run": 1,
-          "seconds": 40.05276230000004,
-          "sent_seconds": 39.2105626,
+          "seconds": 41.70984810000118,
+          "sent_seconds": 40.79450309999993,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 2,
-          "seconds": 40.64093920000005,
-          "sent_seconds": 39.89111619999994,
+          "seconds": 41.47048949999953,
+          "sent_seconds": 40.701747900000555,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 3,
-          "seconds": 39.95495329999994,
-          "sent_seconds": 38.92746299999999,
+          "seconds": 41.64182629999959,
+          "sent_seconds": 40.52943179999966,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 4,
-          "seconds": 40.238463000000024,
-          "sent_seconds": 38.60959779999996,
+          "seconds": 41.481461400000626,
+          "sent_seconds": 39.85920160000023,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 5,
-          "seconds": 44.05413229999999,
-          "sent_seconds": 41.80376430000001,
+          "seconds": 42.755107700000735,
+          "sent_seconds": 40.52272040000025,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 6,
-          "seconds": 47.92445810000004,
-          "sent_seconds": 45.430337399999985,
+          "seconds": 41.54907759999878,
+          "sent_seconds": 39.337289399998554,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 7,
-          "seconds": 47.81556920000003,
-          "sent_seconds": 44.65878250000003,
+          "seconds": 44.41695970000001,
+          "sent_seconds": 41.672148199999356,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 8,
-          "seconds": 45.720109800000046,
-          "sent_seconds": 43.019298500000104,
+          "seconds": 45.62736640000003,
+          "sent_seconds": 42.7272524,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 9,
-          "seconds": 43.01455899999996,
-          "sent_seconds": 41.34343059999992,
+          "seconds": 45.460845900001004,
+          "sent_seconds": 43.73431909999999,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         },
         {
           "run": 10,
-          "seconds": 42.93819059999987,
-          "sent_seconds": 39.80366379999987,
+          "seconds": 45.565300399999614,
+          "sent_seconds": 42.30935180000051,
           "bytes": 100778552,
           "cursor_reply": "\u001b[40;1R"
         }

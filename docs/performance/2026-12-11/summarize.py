@@ -3,7 +3,7 @@
 python docs/performance/2026-12-11/summarize.py target/benchmark-2026-12-11
 python docs/performance/2026-12-11/summarize.py --charts-only
 Requires ten startup launches, ten throughput runs, and three idle launches of five samples
-for each application and Session count. Komando 1.0.0-rc1 and MobaXterm were measured on
+for each application and Session count. Komando (1.0.0-rc1 plus 63e79f2) and MobaXterm were measured on
 2026-12-11, and so was everyone's throughput. Windows Terminal's and Tabby's startup and memory
 trials are the 2026-11-27 ones, taken unchanged from ../2026-11-27/results.json.
 """

@@ -149,13 +149,14 @@ See [what's supported](docs/remote-desktop.md#whats-supported).
 
 | Median, lower is better | Komando | Windows Terminal + OpenSSH | Tabby | MobaXterm |
 |---|---:|---:|---:|---:|
-| Window on screen after a warm launch | **140 ms** | 233 ms | 705 ms | 390 ms |
+| Window on screen after a warm launch | **141 ms** | 233 ms | 705 ms | 390 ms |
 | Memory, 1 idle SSH session | **22.2 MB** | 31.5 MB | 320 MB | 70.2 MB |
-| Memory, 10 idle SSH sessions | **30.9 MB** | 132 MB | 384 MB | 112 MB |
-| 1,000,000 colored log lines | **0.49 s** | 1.72 s | 3.69 s | 43.0 s |
+| Memory, 10 idle SSH sessions | **30.4 MB** | 132 MB | 384 MB | 112 MB |
+| 1,000,000 colored log lines | **0.21 s** | 1.29 s | 3.63 s | 42.2 s |
 
-Measured with Komando 1.0.0-rc1 on 11 December 2026, on one Windows 11 PC against a local test
-server. Windows Terminal's and Tabby's launch and memory figures are from 27 November 2026.
+Measured with Komando 1.0.0-rc1 and its throughput fix on 11 December 2026, on one Windows 11 PC
+against a local test server. Windows Terminal's and Tabby's launch and memory figures are from
+27 November 2026.
 MobaXterm kept some of its own defaults, such as its X server, a larger font and a longer
 scrollback. [How these were measured](docs/benchmarks.md) lists every setting and has results
 for slow and distant connections too.
