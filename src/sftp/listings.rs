@@ -59,10 +59,15 @@ impl Listings {
         // Too many items for the cache as a whole: such a folder is listed each time.
         if listing.entries.len() > MAX_ENTRIES / 4 {
             self.forget(&listing.path);
+            // Nor may an alias from before lead `asked` to another folder's listing.
+            self.aliases.remove(asked);
             return;
         }
         self.clock += 1;
-        if asked != listing.path {
+        if asked == listing.path {
+            // Once a link to another folder, now a folder itself: its own listing counts.
+            self.aliases.remove(asked);
+        } else {
             self.aliases.insert(asked.to_string(), listing.path.clone());
         }
         self.entries += listing.entries.len();
@@ -202,6 +207,22 @@ mod tests {
 
     fn names(listing: Option<Arc<Listing>>) -> Option<Vec<String>> {
         listing.map(|l| l.entries.iter().map(|e| e.name.clone()).collect())
+    }
+
+    #[test]
+    fn a_link_replaced_by_a_folder_shows_the_folders_own_listing() {
+        let mut listings = Listings::default();
+        listings.put("/reports", listing("/archive", &["2025"]));
+        listings.put("/reports", listing("/reports", &["q4"]));
+        assert_eq!(listings.get("/reports").map(|l| l.path.clone()).as_deref(), Some("/reports"));
+        assert_eq!(names(listings.get("/reports")), Some(vec!["q4".into()]));
+        assert_eq!(names(listings.get("/archive")), Some(vec!["2025".into()]));
+        // Grown too big to keep, it isn't shown as the old link's target either.
+        listings.put("/docs", listing("/archive", &["2025"]));
+        let many: Vec<String> = (0..=MAX_ENTRIES / 4).map(|i| format!("f{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        listings.put("/docs", listing("/docs", &many));
+        assert!(listings.get("/docs").is_none());
     }
 
     #[test]

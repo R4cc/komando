@@ -60,11 +60,13 @@ impl KeyboardSelection {
         let end = moved(term, end, key, ctrl);
         self.set(term, anchor, end);
         // Keep the active end visible while selecting into the Scrollback.
-        let offset = term.grid().display_offset() as i32;
+        let offset = view_offset(term) as i32;
         let row = end.line.0 + offset;
         let delta = if row < 0 { -row } else { (term.screen_lines() as i32 - 1 - row).min(0) };
         if delta != 0 {
-            term.scroll_display(Scroll::Delta(delta));
+            // Scrolling moves the terminal's own offset, which can be past the painted one.
+            let raw = term.grid().display_offset() as i32;
+            term.scroll_display(Scroll::Delta(offset + delta - raw));
         }
         true
     }

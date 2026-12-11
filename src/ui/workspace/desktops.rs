@@ -81,8 +81,8 @@ impl Workspace {
                 this.sessions.set_status(id, status);
                 cx.notify();
             }
-            DesktopViewEvent::Remember { user, password } => {
-                this.remember_desktop_password(&host, protocol, user.clone(), password.clone(), window, cx)
+            DesktopViewEvent::Remember { user, password, endpoint } => {
+                this.remember_desktop_password(&host, protocol, user.clone(), password.clone(), endpoint.clone(), window, cx)
             }
             DesktopViewEvent::Reconnect => this.connect_desktop(id, window, cx),
             DesktopViewEvent::EditHost => this.open_edit_host(project.clone(), host.clone(), window, cx),
@@ -289,14 +289,18 @@ impl Workspace {
         protocol: Protocol,
         user: Option<String>,
         password: Zeroizing<String>,
+        endpoint: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if endpoint.is_none() || self.desktop_endpoint(host_id, protocol) != endpoint {
+            self.show_toast("The password wasn't saved: the remote desktop's address changed since it signed in.", cx);
+            return;
+        }
         if self.vault.is_some() {
             return self.save_desktop_password(host_id, protocol, user, password, cx);
         }
         let name = self.library.host(host_id).map(|h| h.name.clone()).unwrap_or_default();
-        let endpoint = self.desktop_endpoint(host_id, protocol);
         self.pending.push((self.w.id, Pending::SaveDesktop { host_id: host_id.to_string(), protocol, user, password, endpoint }));
         self.show_unlock(format!("To remember the password for {name}'s remote desktop, Komando saves it in your vault."), window, cx);
     }

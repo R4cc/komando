@@ -510,7 +510,7 @@ fn cursor_cell<T>(term: &Term<T>, prediction: Option<&predict::Overlay>) -> Opti
     if let Some(prediction) = prediction {
         cursor = GridPoint::new(prediction.line, Column(prediction.cursor));
     }
-    let row = cursor.line.0 + term.grid().display_offset() as i32;
+    let row = cursor.line.0 + view_offset(term) as i32;
     (0..term.screen_lines() as i32).contains(&row).then_some((cursor.column.0, row as usize))
 }
 
@@ -943,7 +943,7 @@ impl Render for TerminalView {
         // The hovered link's cells, as rows of the view.
         let link_marks: Vec<(i32, Range<usize>)> = match &self.hover_link {
             Some(link) => {
-                let offset = self.term.lock().grid().display_offset() as i32;
+                let offset = view_offset(&*self.term.lock()) as i32;
                 link.spans.iter().map(|(line, cols)| (line.0 + offset, cols.clone())).collect()
             }
             None => vec![],

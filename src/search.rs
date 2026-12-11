@@ -428,23 +428,51 @@ impl Snapshot {
             return None;
         }
         // Fast-reject wrong distances with a single cell check on the newest Scrollback row
-        // before running the multi-row sample check.
+        // before running the multi-row sample check. Keep scanning after the first match: if
+        // another distance also passes the sample check (repeated output in a full Scrollback),
+        // only keep the match if every kept row matches the grid verbatim; otherwise return
+        // `None` so `refresh` copies afresh rather than keeping stale rows.
         let newest_row = self.history - 1;
         let first_char = self.row_text(newest_row).chars().next();
+        let mut found = None;
         for moved in least..most {
-            if let Some(expected) = first_char {
-                let c0 = &grid[Line(newest_row as i32 - moved as i32 - history as i32)][Column(0)];
-                if !c0.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                    && shown(c0) != expected
-                {
+            let c0 = &grid[Line(newest_row as i32 - moved as i32 - history as i32)][Column(0)];
+            if !c0.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                let expected = first_char.unwrap_or(' ');
+                if shown(c0) != expected {
                     continue;
                 }
             }
             if self.history_matches(term, moved) {
-                return Some(moved);
+                if let Some(first) = found {
+                    return self.history_matches_all(term, first).then_some(first);
+                }
+                found = Some(moved);
             }
         }
+        if found.is_some() {
+            return found;
+        }
         self.history_matches(term, most).then_some(most)
+    }
+
+    /// Exact verification of every kept Scrollback row when sparse sampling found more than one
+    /// candidate shift. Bounded in size so we never scan a huge repeated Scrollback under the
+    /// terminal lock when copying afresh is safer.
+    fn history_matches_all<T>(&self, term: &Term<T>, moved: usize) -> bool {
+        let grid = term.grid();
+        let history = grid.history_size();
+        if moved >= self.history || self.history - moved > history || self.history - moved > 4096 {
+            return false;
+        }
+        let line = |row: usize| Line(row as i32 - moved as i32 - history as i32);
+        (moved..self.history).all(|row| {
+            let grid_row = &grid[line(row)];
+            let len = grid_row.line_length().0;
+            let grid_wraps = len > 0 && grid_row.cells()[len - 1].flags.contains(Flags::WRAPLINE);
+            let snapshot_wraps = self.text.as_bytes().get(self.rows[row].end) != Some(&b'\n');
+            snapshot_wraps == grid_wraps && row_equals(grid_row, self.row_text(row))
+        })
     }
 
     /// Whether the copy's Scrollback rows, moved up by `moved`, are in the grid's Scrollback.
@@ -460,8 +488,9 @@ impl Snapshot {
         }
         let line = |row: usize| Line(row as i32 - moved as i32 - history as i32);
         // The newest rows first (where a wrong guess shows soonest), then a few further up.
+        let span = self.history - moved;
         let newest = (moved.max(self.history.saturating_sub(SAMPLES))..self.history).rev();
-        let spread = [moved, moved + (self.history - moved) / 2];
+        let spread = [moved, moved + span / 4, moved + span / 2, moved + (span * 3) / 4];
         newest.chain(spread).all(|row| row_equals(&grid[line(row)], self.row_text(row)))
     }
 
@@ -1101,6 +1130,40 @@ mod tests {
         println!("{incremental} of {} refreshes searched only the new rows", 60 * 8 * 4);
         // Most refreshes found the matches from the old ones.
         assert!(incremental > 800, "{incremental}");
+    }
+
+    #[test]
+    fn repeated_lines_in_a_full_scrollback_do_not_corrupt_incremental_refresh() {
+        let max_history = 40;
+        let (mut term, mut p) = term(40, 5, max_history);
+        // Fill scrollback with repeated lines and one rare ERROR line outside the sampled rows.
+        for i in 0..50 {
+            if i == 17 {
+                print(&mut term, &mut p, "ERROR rare failure\n");
+            } else {
+                print(&mut term, &mut p, "Waiting for connection...\n");
+            }
+        }
+        let old = Snapshot::copy(&term);
+        let regex = pattern("ERROR");
+        let prior = Matches::find(&old, &regex);
+        assert_eq!(prior.total, 1);
+
+        // Push more repeated lines and a second ERROR that scrolls into history.
+        for i in 0..8 {
+            if i == 1 {
+                print(&mut term, &mut p, "ERROR second failure\n");
+            } else {
+                print(&mut term, &mut p, "Waiting for connection...\n");
+            }
+        }
+        let (new, refreshed) = old.assemble(old.refresh(&term, max_history));
+        let fresh_copy = Snapshot::copy(&term);
+        assert_eq!(new.text(), fresh_copy.text());
+        let expected = Matches::find(&fresh_copy, &regex);
+        let refound = prior.refind(&old, &new, refreshed, &regex);
+        assert_eq!(expected.total, 2);
+        same(&refound, &expected, "repeated full scrollback");
     }
 
     /// `cargo test --lib search::tests::bench -- --ignored --nocapture`

@@ -1199,6 +1199,16 @@ impl FileBrowser {
 
     /// Upload into `dir`, asking first when names are taken there.
     fn upload(&mut self, paths: Vec<PathBuf>, dir: String, cx: &mut Context<Self>) {
+        // A pipe, socket or device (followed through links, as uploads read them) has no end
+        // to upload: opening a pipe would wait for a writer forever. One that can't be looked
+        // at goes on, so its transfer reports why.
+        let (paths, special): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|path| std::fs::metadata(path).map_or(true, |meta| meta.is_file() || meta.is_dir()));
+        if !special.is_empty() {
+            let names: Vec<String> = special.iter().map(|p| upload_name(p)).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            self.notify_error(format!("{} isn't a file or folder, so it can't be uploaded.", list_names(&names)), cx);
+        }
         if paths.is_empty() {
             return;
         }

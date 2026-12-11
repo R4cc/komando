@@ -457,19 +457,19 @@ impl EventProxy {
 
     /// A proxy for a new connection attempt in this terminal, which ends the earlier one's.
     pub fn attempt(&self) -> EventProxy {
-        let attempt = self.attempts.fetch_add(1, Ordering::Relaxed) + 1;
+        let attempt = self.attempts.fetch_add(1, Ordering::AcqRel) + 1;
         EventProxy { attempt, ..self.clone() }
     }
 
     /// The connection attempt in this terminal was closed or replaced: nothing it still sends
     /// is heard.
     pub fn end_attempt(&self) {
-        self.attempts.fetch_add(1, Ordering::Relaxed);
+        self.attempts.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Whether this proxy's attempt is still the terminal's (always, for the terminal's own).
     pub fn is_current(&self) -> bool {
-        self.attempt == 0 || self.attempts.load(Ordering::Relaxed) == self.attempt
+        self.attempt == 0 || self.attempts.load(Ordering::Acquire) == self.attempt
     }
 
     pub fn set_window_active(&self, active: bool) {
@@ -495,10 +495,15 @@ impl EventProxy {
 
     /// Output arrived from the program: look for the awaited text in it.
     pub(crate) fn watch_output(&self, bytes: &[u8]) {
-        if !self.is_waiting() {
+        if !self.is_waiting() || !self.is_current() {
             return;
         }
         let mut slot = self.wait.lock().unwrap();
+        // Re-check under the lock so late output from a replaced connection cannot match or
+        // clear the new connection's Startup Command wait.
+        if !self.is_current() {
+            return;
+        }
         if let Some(wait) = slot.as_mut()
             && wait.feed(bytes)
         {
@@ -844,6 +849,10 @@ pub(crate) async fn unless_ended<T, C>(
     queued: &mut std::collections::VecDeque<C>,
     ends: impl Fn(&C) -> bool,
 ) -> Result<T, Option<C>> {
+    // Coalescing can pull a Close/Replace command into `queued` just before a write starts.
+    if let Some(pos) = queued.iter().position(&ends) {
+        return Err(queued.remove(pos));
+    }
     let mut work = std::pin::pin!(work);
     loop {
         tokio::select! {

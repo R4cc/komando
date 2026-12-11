@@ -30,7 +30,7 @@ impl TerminalView {
         } else {
             Side::Right
         };
-        let offset = self.term.lock().grid().display_offset() as i32;
+        let offset = view_offset(&*self.term.lock()) as i32;
         (GridPoint::new(Line(row as i32 - offset), Column(col)), side)
     }
 

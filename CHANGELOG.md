@@ -6,6 +6,41 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Vault and credentials:**
+  - Remembering an SSH password when signing in while the vault was locked no longer overwrites a host's saved private key.
+  - Remembering a remote desktop (RDP/VNC) password now verifies the host's address and port against the connection that signed in, both when the vault is unlocked and after unlocking it.
+  - Concurrent first-time vault creations from two windows can no longer overwrite each other.
+  - Saving a new FTP password in the Host form while the vault is locked now prompts to unlock the vault and resumes saving.
+- **Sessions, SSH, Telnet, Serial, and Port Forwards:**
+  - SSH shell writes now run alongside channel reads, so a full remote channel window no longer blocks remote shell exit, disconnect recovery, or tab close/reconnect.
+  - SSH and Telnet no longer strand Close or Replace commands behind a blocked write, including Telnet negotiation, resize, and Break writes.
+  - Closing an SSH session now cancels active and pending remote-forward connections, and port forward active-connection counts publish without out-of-order races.
+  - Late output from a replaced SSH connection can no longer consume or clear the new connection's Startup Command `Wait for` match.
+  - Multi-byte UTF-8 characters containing byte `0x9c` inside an OSC window title no longer end the control string early and trigger a Startup Command.
+  - Serial paste pacing now keeps CRLF line endings together instead of pausing between CR and LF, and serial sessions wait for reader thread startup before reporting Connected.
+  - FTP sign-in now prompts for a password if a server rejects the automatic anonymous password instead of retrying it in a loop.
+- **SFTP, FTP, Files browser, and Transfers:**
+  - FTP recursive deletion now requires positive confirmation from `LIST` before descending into a directory, preventing deletion from entering hidden symlinks that `MLSD` reports as directories.
+  - Timed-out or broken FTP `PWD` commands now fail immediately instead of reusing a desynchronized control connection for the following listing.
+  - Multi-byte UTF-8 continuations in FTP replies can no longer panic while formatting server error text.
+  - Stalled SFTP downloads now mark their channel unhealthy on watchdog timeout so retries open a fresh channel, and a single unanswered read can no longer be extended indefinitely by unrelated channel traffic.
+  - Multi-file Windows batch downloads now apply Mark of the Web (`Zone.Identifier`) before completing, matching single-file downloads.
+  - Dropping special local files (such as named pipes/FIFOs) onto the Files browser is now rejected instead of hanging an upload.
+  - Replacing a symlinked remote folder with a real folder no longer leaves a stale alias in the folder listing cache.
+- **Remote Desktop (RDP/VNC):**
+  - VNC now advertises extended desktop size support so server-initiated layout updates work as expected.
+  - Releasing a shifted key after lifting Shift on VNC now releases the original pressed keysym instead of leaving the shifted key stuck.
+  - RDP resizes requested before Display Control capabilities arrive are now retained and sent once ready, and stalled RDP display reactivations now time out instead of staying Connected indefinitely.
+  - RDP wheel batching now splits large scroll deltas within the wire range so fast scrolling is not clipped, and scrolling over letterbox bars beside the remote desktop no longer scrolls the remote screen.
+- **Terminal Search, OpenSSH Import, Project Sharing, and Command History:**
+  - Incremental Scrollback Search now verifies kept rows when repeated output makes the scroll shift ambiguous, preventing stale or missing search results.
+  - Terminal clicks, hover links, search highlights, selection auto-scroll, and IME positioning now use the same clamped display offset as grid rendering.
+  - OpenSSH import now scopes conditional `Include` blocks to their enclosing `Host`/`Match` block, restores context after each included file, and honors `ClearAllForwardings yes`.
+  - Sharing a project now preserves Telnet, FTP, RDP, and VNC host session settings (without credentials) instead of converting non-SSH hosts to SSH.
+  - Clearing a host's command history or deleting all command history now clears open History panels across every window.
+
 ## [1.0.0-rc1] - 2026-12-10
 
 ### Changed

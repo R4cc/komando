@@ -735,8 +735,12 @@ impl Transfers {
         let task = sftp::spawn(async move {
             let outcomes = remote.download_many(&dir, requests);
             futures::pin_mut!(outcomes);
-            while let Some(outcome) = outcomes.next().await {
-                let _ = send.send(outcome).await;
+            while let Some((id, result)) = outcomes.next().await {
+                // As for a single download: marked from the Internet zone before it shows as done.
+                if let Ok(path) = &result {
+                    mark_from_internet(path);
+                }
+                let _ = send.send((id, result)).await;
             }
         });
         cx.spawn(async move |this, cx| {

@@ -783,7 +783,7 @@ pub(super) fn ellipsize(text: &str, max: usize) -> String {
 /// Not always the terminal's display offset: while the view is scrolled up, a program scrolling
 /// a region that doesn't start at the top raises the offset without adding to the Scrollback
 /// (alacritty_terminal 0.26), and the view would start above the oldest line.
-fn view_offset<T>(term: &Term<T>) -> usize {
+pub(super) fn view_offset<T>(term: &Term<T>) -> usize {
     term.grid().display_offset().min(term.grid().history_size())
 }
 
