@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc2] - 2026-12-11
+
 ### Fixed
 
 - Floods of SSH output from a nearby server, on the same PC or local network, are about twice
@@ -3142,7 +3144,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc1...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc2...HEAD
+[1.0.0-rc2]: https://github.com/R4cc/komando/compare/v1.0.0-rc1...v1.0.0-rc2
 [1.0.0-rc1]: https://github.com/R4cc/komando/compare/v0.11.1...v1.0.0-rc1
 [0.11.1]: https://github.com/R4cc/komando/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/R4cc/komando/compare/v0.10.8...v0.11.0
