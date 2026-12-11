@@ -313,7 +313,8 @@ jobs:
           vtool -show-build "$app/Contents/MacOS/komando" | grep -q "minos $MACOSX_DEPLOYMENT_TARGET"
           codesign --verify --strict "$app"
           test -s "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
-          test "$(defaults read "$app/Contents/Info" CFBundleShortVersionString)" = "$VERSION"
+          # The bundle version is numeric (packaging/build-macos.sh drops a -rcN suffix).
+          test "$(defaults read "$app/Contents/Info" CFBundleShortVersionString)" = "${VERSION%%-*}"
 
       - name: Attach to release
         env:

@@ -1119,7 +1119,7 @@ mod tests {
                 .unwrap()
         }
         let line = |i: usize| {
-            let level = if i % 997 == 0 { "ERROR" } else { "INFO" };
+            let level = if i.is_multiple_of(997) { "ERROR" } else { "INFO" };
             let (minute, second, worker, took) = (i / 60 % 60, i % 60, i % 16, i % 389);
             format!("2026-12-10T12:{minute:02}:{second:02}Z {level} worker-{worker} GET /api/items/{i} 200 {took}ms\n")
         };

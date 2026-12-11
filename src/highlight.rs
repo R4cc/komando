@@ -470,6 +470,7 @@ impl Highlighter {
                 )
                 .syntax(syntax::Config::new().utf8(true))
                 .build_many(&patterns)
+                .map_err(Box::new)
         });
         let set = match set {
             Some(Ok(set)) => Some(set),

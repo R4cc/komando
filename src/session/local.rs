@@ -296,9 +296,14 @@ mod tests {
         for _ in 0..8 {
             drop(tty::new(&cmd, size, 0).unwrap());
         }
-        // Pipe reader/writer threads finish asynchronously after the PTY closes.
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let after = handles();
+        // Pipe reader/writer threads and the wait pool finish asynchronously after the PTY
+        // closes, slower on a busy runner: a leak is a count that stays up, not a late one.
+        let settle = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut after = handles();
+        while after > before + 2 && std::time::Instant::now() < settle {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            after = handles();
+        }
         assert!(after <= before + 2, "successful launches leaked handles: {before} -> {after}");
     }
 
