@@ -114,7 +114,10 @@ impl Workspace {
 
     pub(super) fn delete_all_history(&mut self, cx: &mut Context<Self>) {
         match history::forget_all(&self.data_dir) {
-            Ok(()) => self.show_toast("Deleted the command history of every host.", cx),
+            Ok(()) => {
+                self.history_deleted(None, cx);
+                self.show_toast("Deleted the command history of every host.", cx);
+            }
             Err(err) => self.show_toast(format!("Couldn't delete the command history: {err:#}"), cx),
         }
         cx.notify();
@@ -131,6 +134,21 @@ impl Workspace {
             n => format!("The commands kept for {n} hosts are deleted from this PC. This can't be undone."),
         };
         self.w.overlay = Some(Overlay::Confirm { title: "Delete all command history?".into(), body, action: ConfirmAction::DeleteAllHistory });
+        cx.notify();
+    }
+
+    /// The history of `host_id` (every Host's when None) was deleted: every History panel open
+    /// on it, in any window, shows no commands.
+    fn history_deleted(&mut self, host_id: Option<&str>, cx: &mut Context<Self>) {
+        for state in self.states_mut() {
+            if let Some(Overlay::History(panel)) = &mut state.overlay
+                && host_id.is_none_or(|id| panel.host_id == id)
+            {
+                panel.entries.clear();
+                panel.all_rows = 0;
+                panel.refresh(cx);
+            }
+        }
         cx.notify();
     }
 
@@ -192,13 +210,15 @@ impl Workspace {
             Some(at) if at.elapsed() < Duration::from_millis(500) => return,
             Some(_) => {
                 panel.confirm_clear = None;
-                let result = history::forget(&data_dir, &panel.host_id);
-                if result.is_ok() {
-                    panel.entries.clear();
-                    panel.all_rows = 0;
-                    panel.refresh(cx);
+                let host_id = panel.host_id.clone();
+                match history::forget(&data_dir, &host_id) {
+                    // Cleared in this window's panel and in any other window's on the same Host.
+                    Ok(()) => {
+                        self.history_deleted(Some(&host_id), cx);
+                        None
+                    }
+                    Err(err) => Some(err),
                 }
-                result.err()
             }
         };
         if let Some(err) = failed {

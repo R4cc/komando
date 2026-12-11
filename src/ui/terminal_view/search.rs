@@ -20,6 +20,7 @@ use gpui_component::Sizable as _;
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 
+use super::grid::view_offset;
 use super::{SEARCH_CONTEXT, SearchNewer, SearchOlder, TerminalView};
 use crate::search::{self, Matches, Query, Refreshed, Snapshot};
 use crate::theme::{AppPalette, Appearance};
@@ -322,7 +323,7 @@ impl TerminalView {
         let term = self.term.lock();
         let moved = snapshot.shift(&term, self.scrollback)?;
         let grid = term.grid();
-        let bottom = grid.screen_lines() as i64 - 1 - grid.display_offset() as i64;
+        let bottom = grid.screen_lines() as i64 - 1 - view_offset(&*term) as i64;
         let row = (bottom + grid.history_size() as i64 + moved as i64).max(0) as usize;
         Some(snapshot.offset(row, usize::MAX))
     }
@@ -362,12 +363,14 @@ impl TerminalView {
         let Some((start, end)) = search::grid_span(&term, snapshot, range.clone(), moved) else { return };
         let grid = term.grid();
         let rows = grid.screen_lines() as i32;
-        let offset = grid.display_offset() as i32;
+        let offset = view_offset(&*term) as i32;
         if start.line.0 + offset >= 0 && end.line.0 + offset < rows {
             return;
         }
         let target = (rows / 2 - start.line.0).clamp(0, grid.history_size() as i32);
-        term.scroll_display(Scroll::Delta(target - offset));
+        // Scrolling moves the terminal's own offset, which can be past the painted one.
+        let raw = grid.display_offset() as i32;
+        term.scroll_display(Scroll::Delta(target - raw));
     }
 
     /// The matches on screen, for the grid to paint under their text, and all of them for the
@@ -393,7 +396,7 @@ impl TerminalView {
     ) -> Vec<Highlight> {
         let grid = term.grid();
         let rows = grid.screen_lines();
-        let offset = grid.display_offset() as i64;
+        let offset = view_offset(term) as i64;
         // The copy's row shown at the top of the view.
         let first = grid.history_size() as i64 + moved as i64 - offset;
         if first < 0 || first as usize >= snapshot.row_count() {

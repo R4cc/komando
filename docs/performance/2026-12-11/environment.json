@@ -1,0 +1,118 @@
+{
+  "os": "Windows 11 Pro build 26300",
+  "cpu": "AMD Ryzen 7 9800X3D, 8 cores",
+  "gpu": "NVIDIA GeForce RTX 5070 Ti",
+  "physical_ram_bytes": 33944211456,
+  "display": "2560 x 1440 at 100 % scale, the only display connected on 2026-12-11",
+  "machine_short": "Windows 11, Ryzen 7 9800X3D, RTX 5070 Ti, 32 GB",
+  "python": "3.15.3 (2026-12-11); 3.15.2 for the 2026-11-27 trials",
+  "asyncssh": "2.24.1",
+  "psutil": "7.2.2",
+  "pyyaml": "6.0.3",
+  "versions": {
+    "komando": "1.0.0-rc1+63e79f2",
+    "wt": "1.25",
+    "tabby": "1.0.238",
+    "mobaxterm": "26.6"
+  },
+  "komando_source": "63e79f2 (develop): 1.0.0-rc1 plus the fix that tops the shell window up at half on short links. The morning's 1.0.0-rc1 trials (6a8dca3) are in superseded.json",
+  "benchmark_library_checkout": "63e79f2",
+  "terminal_grid": [
+    107,
+    40
+  ],
+  "tabby_window": {
+    "2026-11-27 startup and memory": [
+      892,
+      748
+    ],
+    "2026-12-11 throughput": [
+      896,
+      748
+    ]
+  },
+  "binaries": [
+    {
+      "name": "komando.exe, cargo build --release --locked at 63e79f2",
+      "version": "1.0.0-rc1+63e79f2",
+      "sha256": "5F33DAB3CE6EFD81B241D6BF330FF61F94C70A10471D10D5BAF5ABCE41E1BF59",
+      "used_for": "startup"
+    },
+    {
+      "name": "benchmark_client.exe, built in the same cargo invocation",
+      "version": "1.0.0-rc1+63e79f2",
+      "sha256": "CC9828194C18269A097B64D5D10C30CEECE950BE18578D0FBCAEE3E6755237CD",
+      "used_for": "idle SSH memory and throughput; unchanged library with disposable session startup"
+    },
+    {
+      "name": "WindowsTerminal.exe (portable Microsoft.WindowsTerminal_1.25.3131.0_x64.zip from the microsoft/terminal v1.25.3131.0 release; zip SHA-256 273D6F1502ECA1B5BD95C43F5D4D7EC72CC503DF340102F8659717E5BEAD3437, Authenticode-signed by Microsoft)",
+      "version": "1.25.3131.0",
+      "sha256": "337C583DB0B4B53C726A851933E3D3DF86C09E0D4812D14D68AD703E81293FC9",
+      "used_for": "startup, idle SSH memory and throughput"
+    },
+    {
+      "name": "OpenConsole.exe (from the same portable Windows Terminal zip)",
+      "version": "1.25.3131.0",
+      "sha256": "B17E48B07EF153B420F0A6E178BACD31FB4C3390E21AE746586213FC0719A775",
+      "used_for": "ConPTY host for each Windows Terminal tab"
+    },
+    {
+      "name": "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
+      "version": "OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2 (file version 9.5.6.4)",
+      "sha256": "98D447730047F5DF91373E852D057928A921C3D1E89938700AB656BA84B19DC8",
+      "used_for": "SSH client inside Windows Terminal"
+    },
+    {
+      "name": "installed Tabby",
+      "version": "1.0.238",
+      "sha256": "0280FFEADD44C30641146EF28391DF262E9B025A9675DE6929B650723B3F0986",
+      "used_for": "startup, idle SSH memory and throughput"
+    },
+    {
+      "name": "installed MobaXterm.exe (MobaXterm Home Edition, Authenticode-signed by Mobatek; same file as MobaXterm_Personal_26.6.exe in the portable zip)",
+      "version": "26.6.0.5560",
+      "sha256": "E9A66144B3A1C4D32F8062B1EB34E26E9ED5298106ABF1982B4654AB107F13A5",
+      "used_for": "startup, idle SSH memory and throughput"
+    },
+    {
+      "name": "CygUtils64.plugin (installed next to MobaXterm.exe)",
+      "version": "26.6",
+      "sha256": "4750DC32BA3372FA7F4B8CA38583F98D9D0477D9B0686966FEE40AA181BFF915",
+      "used_for": "unpacked by MobaXterm into its / folder"
+    },
+    {
+      "name": "MoTTY.exe (unpacked from CygUtils64.plugin)",
+      "version": "26.6",
+      "sha256": "D7FF6F3CD8780837AD4E7F2E25572DFE078CAD77560598B83CD8967ABE6E8CCB",
+      "used_for": "terminal and SSH client for each MobaXterm tab"
+    },
+    {
+      "name": "XWin_MobaX.exe (unpacked from CygUtils64.plugin)",
+      "version": "26.6",
+      "sha256": "DF3101D4B335346A5D44FCC911F24D059CA1B3D94CFEF9A5ADF4DF71CEEF9FEE",
+      "used_for": "X server MobaXterm starts by default"
+    }
+  ],
+  "mobaxterm": {
+    "measured": "2026-12-11",
+    "display": "2560 x 1440 at 100 % scale, the only display connected. On 2026-11-28 a second, 3840 x 2160 display at 125 % was connected and was the primary display",
+    "window": [
+      1253,
+      1008
+    ],
+    "startup_window": [
+      1280,
+      800
+    ],
+    "sidebar_width_setting": 240,
+    "font": "Cascadia Mono 11 pt (whole points only)",
+    "scrollback_lines": 360000,
+    "settings": "disposable MobaXterm.ini passed with -i; home and / folders next to it"
+  },
+  "measured": {
+    "komando": "2026-12-11",
+    "mobaxterm": "2026-12-11",
+    "wt": "startup and memory 2026-11-27, throughput 2026-12-11",
+    "tabby": "startup and memory 2026-11-27, throughput 2026-12-11"
+  }
+}

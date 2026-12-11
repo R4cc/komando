@@ -4,7 +4,7 @@ use tokio::sync::oneshot;
 
 use crate::client::Session;
 use crate::session::EncryptedState;
-use crate::{ChannelId, CryptoVec, Disconnect, Pty, Sig, map_err, msg};
+use crate::{ChannelId, CryptoVec, Disconnect, Pty, Sig, TopUp, map_err, msg};
 
 impl Session {
     fn channel_open_generic<F>(
@@ -79,17 +79,18 @@ impl Session {
         self.channel_open_generic_with_window(b"session", Some(window), |_| Ok(()))
     }
 
-    /// Komando patch: keep `channel`'s receive window topped up to `window` from now on, and
-    /// top it up at once if it is below half of that. A smaller window takes effect as the
+    /// Komando patch: keep `channel`'s receive window topped up to `window` from now on, as
+    /// `top_up` says, and top it up at once if it is due. A smaller window takes effect as the
     /// server uses up what it was already allowed: a window can not be taken back.
     pub fn set_channel_window(
         &mut self,
         channel: ChannelId,
         window: u32,
+        top_up: TopUp,
     ) -> Result<(), crate::Error> {
         if let Some(ref mut enc) = self.common.encrypted {
             if let Some(params) = enc.channels.get_mut(&channel) {
-                params.window_target = Some(window);
+                params.window_target = Some((window, top_up));
             }
             enc.adjust_window_size(channel, &[], window)?;
         }

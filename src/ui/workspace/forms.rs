@@ -409,13 +409,14 @@ impl Workspace {
         }
         // A key file or a Jump Host's password goes into the Vault: ask for the master
         // password first, then save.
-        let (sign_in, key_path, jumps, desktops) = match &self.w.overlay {
-            Some(Overlay::HostForm(form)) => (form.sign_in, form.key_path.clone(), &form.jumps, &form.desktops[..]),
-            Some(Overlay::ProjectForm(form)) => (form.sign_in, form.key_path.clone(), &form.jumps, &[][..]),
+        let (sign_in, key_path, jumps, desktops, ftp) = match &self.w.overlay {
+            Some(Overlay::HostForm(form)) => (form.sign_in, form.key_path.clone(), &form.jumps, &form.desktops[..], Some(&form.ftp)),
+            Some(Overlay::ProjectForm(form)) => (form.sign_in, form.key_path.clone(), &form.jumps, &[][..], None),
             _ => return,
         };
         let new_password = jumps.iter().any(|row| !row.password.read(cx).value().is_empty());
         let desktop_password = desktops.iter().any(|row| row.on && !row.password.read(cx).value().is_empty());
+        let ftp_password = ftp.is_some_and(|row| row.on && !row.password.read(cx).value().is_empty());
         if self.vault.is_none() {
             let reason = if sign_in == SignIn::KeyFile && !key_path.read(cx).value().trim().is_empty() {
                 Some("The key file is copied into your vault, encrypted.")
@@ -423,6 +424,8 @@ impl Workspace {
                 Some("Jump host passwords are saved in your vault, encrypted.")
             } else if desktop_password {
                 Some("Remote desktop passwords are saved in your vault, encrypted.")
+            } else if ftp_password {
+                Some("FTP passwords are saved in your vault, encrypted.")
             } else {
                 None
             };

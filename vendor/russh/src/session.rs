@@ -31,7 +31,8 @@ use crate::kex::dh::groups::DhGroup;
 use crate::kex::{KexAlgorithm, KexAlgorithmImplementor};
 use crate::sshbuffer::PacketWriter;
 use crate::{
-    ChannelId, ChannelParams, CryptoVec, Disconnect, Limits, auth, cipher, mac, msg, negotiation,
+    ChannelId, ChannelParams, CryptoVec, Disconnect, Limits, TopUp, auth, cipher, mac, msg,
+    negotiation,
 };
 
 #[derive(Debug)]
@@ -337,13 +338,15 @@ impl Encrypted {
             // Komando patch: a channel may have a window of its own, which is topped up once an
             // eighth of it (at least a packet's worth) is used rather than half, so the peer
             // keeps close to all of it in flight: such a window is sized to what the link needs.
+            // Unless it is far larger than that, when it is topped up at half as usual (`TopUp`).
             let threshold = match channel.window_target {
-                Some(target) => {
+                Some((target, TopUp::Eighth)) => {
                     target.saturating_sub((target / 8).max(channel.sender_maximum_packet_size))
                 }
+                Some((target, TopUp::Half)) => target / 2,
                 None => target / 2,
             };
-            let target = channel.window_target.unwrap_or(target);
+            let target = channel.window_target.map_or(target, |(target, _)| target);
             if channel.sender_window_size < threshold {
                 debug!(
                     "sender_window_size {:?}, target {:?}",
@@ -796,7 +799,7 @@ impl Encrypted {
     }
 
     /// Komando patch: a channel that keeps a receive window of its own
-    /// (see `ChannelParams::window_target`).
+    /// (see `ChannelParams::window_target`), topped up once an eighth of it is used.
     pub fn new_channel_with_target(
         &mut self,
         window_size: u32,
@@ -820,7 +823,7 @@ impl Encrypted {
                     pending_data: std::collections::VecDeque::new(),
                     pending_eof: false,
                     pending_close: false,
-                    window_target,
+                    window_target: window_target.map(|target| (target, TopUp::Eighth)),
                 });
                 return ChannelId(self.last_channel_id.0);
             }

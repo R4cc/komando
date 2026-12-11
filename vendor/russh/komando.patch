@@ -330,7 +330,7 @@ index 5b7a676..1b1b046 100644
  
                  let (channel, channel_ref) = Channel::new(
 diff --git a/src/client/mod.rs b/src/client/mod.rs
-index 442f1c7..cc74498 100644
+index 442f1c7..d5642a4 100644
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
 @@ -42,6 +42,7 @@ use std::pin::Pin;
@@ -350,7 +350,7 @@ index 442f1c7..cc74498 100644
  use tokio::pin;
  use tokio::sync::mpsc::{
      Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel,
-@@ -179,6 +180,16 @@ pub enum Msg {
+@@ -179,6 +180,17 @@ pub enum Msg {
      ChannelOpenSession {
          channel_ref: ChannelRef,
      },
@@ -363,11 +363,12 @@ index 442f1c7..cc74498 100644
 +    SetChannelWindow {
 +        id: ChannelId,
 +        window: u32,
++        top_up: crate::TopUp,
 +    },
      ChannelOpenX11 {
          originator_address: String,
          originator_port: u32,
-@@ -855,6 +866,36 @@ impl<H: Handler> Handle<H> {
+@@ -855,6 +867,41 @@ impl<H: Handler> Handle<H> {
              .await
      }
  
@@ -393,10 +394,15 @@ index 442f1c7..cc74498 100644
 +    }
 +
 +    /// Komando patch: from now on, keep the receive window of channel `id` topped up to
-+    /// `window` instead of `Config::window_size`.
-+    pub async fn set_channel_window(&self, id: ChannelId, window: u32) -> Result<(), crate::Error> {
++    /// `window` instead of `Config::window_size`, as `top_up` says.
++    pub async fn set_channel_window(
++        &self,
++        id: ChannelId,
++        window: u32,
++        top_up: crate::TopUp,
++    ) -> Result<(), crate::Error> {
 +        self.sender
-+            .send(Msg::SetChannelWindow { id, window })
++            .send(Msg::SetChannelWindow { id, window, top_up })
 +            .await
 +            .map_err(|_| crate::Error::SendError)
 +    }
@@ -404,7 +410,7 @@ index 442f1c7..cc74498 100644
      /// Request an X11 channel, on which the X11 protocol may be tunneled.
      pub async fn channel_open_x11<A: Into<String>>(
          &self,
-@@ -1281,37 +1322,73 @@ where
+@@ -1281,37 +1328,73 @@ where
      })
  }
  
@@ -487,7 +493,7 @@ index 442f1c7..cc74498 100644
      fn new(
          target_window_size: u32,
          common: CommonSession<Arc<Config>>,
-@@ -1388,10 +1465,10 @@ impl Session {
+@@ -1388,10 +1471,10 @@ impl Session {
          }
      }
  
@@ -501,7 +507,7 @@ index 442f1c7..cc74498 100644
          handler: &mut H,
          kex_done_signal: &mut Option<
              tokio::sync::oneshot::Sender<Option<crate::keys::agent::AgentSessionBinding>>,
-@@ -1402,7 +1479,15 @@ impl Session {
+@@ -1402,7 +1485,15 @@ impl Session {
  
          map_err!(self.common.packet_writer.flush_into(stream_write).await)?;
  
@@ -518,7 +524,7 @@ index 442f1c7..cc74498 100644
  
          // Allow handing out references to the cipher
          let mut opening_cipher = Box::new(clear::Key) as Box<dyn OpeningKey + Send>;
-@@ -1411,12 +1496,21 @@ impl Session {
+@@ -1411,12 +1502,21 @@ impl Session {
          let keepalive_timer =
              crate::future_or_pending(self.common.config.keepalive_interval, tokio::time::sleep);
          pin!(keepalive_timer);
@@ -541,7 +547,7 @@ index 442f1c7..cc74498 100644
          pin!(reading);
  
          #[allow(clippy::panic)] // false positive in select! macro
-@@ -1429,54 +1523,114 @@ impl Session {
+@@ -1429,54 +1529,114 @@ impl Session {
              // application output in its bounded receivers while a channel is
              // window-blocked.
              let can_receive_outbound = !self.kex.active() && !self.common.has_any_pending_data();
@@ -688,7 +694,7 @@ index 442f1c7..cc74498 100644
                  }
                  () = &mut keepalive_timer => {
                      keepalive_elapsed = true;
-@@ -1542,12 +1696,14 @@ impl Session {
+@@ -1542,12 +1702,14 @@ impl Session {
              };
  
              self.flush()?;
@@ -709,7 +715,7 @@ index 442f1c7..cc74498 100644
  
              if let Some(ref mut enc) = self.common.encrypted
                  && let EncryptedState::InitCompression = enc.state
-@@ -1567,13 +1723,20 @@ impl Session {
+@@ -1567,13 +1729,20 @@ impl Session {
                  // data from it.
                  self.common.alive_timeouts = 0;
              }
@@ -731,7 +737,7 @@ index 442f1c7..cc74498 100644
              }
              if !keepalive_elapsed
                  && let (futures::future::Either::Right(ref mut sleep), Some(d)) = (
-@@ -1581,7 +1744,12 @@ impl Session {
+@@ -1581,7 +1750,12 @@ impl Session {
                      self.common.config.inactivity_timeout,
                  )
              {
@@ -745,7 +751,7 @@ index 442f1c7..cc74498 100644
              }
          }
  
-@@ -1648,6 +1816,16 @@ impl Session {
+@@ -1648,6 +1822,16 @@ impl Session {
                  let id = self.channel_open_session()?;
                  self.channels.insert(id, channel_ref);
              }
@@ -756,13 +762,13 @@ index 442f1c7..cc74498 100644
 +                let id = self.channel_open_session_with_window(window)?;
 +                self.channels.insert(id, channel_ref);
 +            }
-+            Msg::SetChannelWindow { id, window } => {
-+                self.set_channel_window(id, window)?;
++            Msg::SetChannelWindow { id, window, top_up } => {
++                self.set_channel_window(id, window, top_up)?;
 +            }
              Msg::ChannelOpenX11 {
                  originator_address,
                  originator_port,
-@@ -1901,6 +2079,7 @@ impl Session {
+@@ -1901,6 +2085,7 @@ impl Session {
                  .is_some_and(|enc| matches!(enc.state, EncryptedState::Authenticated))
      }
  
@@ -771,9 +777,18 @@ index 442f1c7..cc74498 100644
          if cfg!(target_arch = "wasm32") || !self.automatic_rekey_allowed() {
              return None;
 diff --git a/src/client/session.rs b/src/client/session.rs
-index b18c052..9f59f9d 100644
+index b18c052..43d3342 100644
 --- a/src/client/session.rs
 +++ b/src/client/session.rs
+@@ -4,7 +4,7 @@ use tokio::sync::oneshot;
+ 
+ use crate::client::Session;
+ use crate::session::EncryptedState;
+-use crate::{ChannelId, CryptoVec, Disconnect, Pty, Sig, map_err, msg};
++use crate::{ChannelId, CryptoVec, Disconnect, Pty, Sig, TopUp, map_err, msg};
+ 
+ impl Session {
+     fn channel_open_generic<F>(
 @@ -15,12 +15,28 @@ impl Session {
      where
          F: FnOnce(&mut Vec<u8>) -> Result<(), crate::Error>,
@@ -818,7 +833,7 @@ index b18c052..9f59f9d 100644
  
                          // max packet size.
                          self.common
-@@ -59,6 +71,31 @@ impl Session {
+@@ -59,6 +71,32 @@ impl Session {
          self.channel_open_generic(b"session", |_| Ok(()))
      }
  
@@ -830,17 +845,18 @@ index b18c052..9f59f9d 100644
 +        self.channel_open_generic_with_window(b"session", Some(window), |_| Ok(()))
 +    }
 +
-+    /// Komando patch: keep `channel`'s receive window topped up to `window` from now on, and
-+    /// top it up at once if it is below half of that. A smaller window takes effect as the
++    /// Komando patch: keep `channel`'s receive window topped up to `window` from now on, as
++    /// `top_up` says, and top it up at once if it is due. A smaller window takes effect as the
 +    /// server uses up what it was already allowed: a window can not be taken back.
 +    pub fn set_channel_window(
 +        &mut self,
 +        channel: ChannelId,
 +        window: u32,
++        top_up: TopUp,
 +    ) -> Result<(), crate::Error> {
 +        if let Some(ref mut enc) = self.common.encrypted {
 +            if let Some(params) = enc.channels.get_mut(&channel) {
-+                params.window_target = Some(window);
++                params.window_target = Some((window, top_up));
 +            }
 +            enc.adjust_window_size(channel, &[], window)?;
 +        }
@@ -1066,16 +1082,29 @@ index d0e0ba4..8af44d0 100644
  
  /// Record a host's public key into the user's known_hosts file.
 diff --git a/src/lib_inner.rs b/src/lib_inner.rs
-index 5bb73a1..f8554d5 100644
+index 5bb73a1..fcabab3 100644
 --- a/src/lib_inner.rs
 +++ b/src/lib_inner.rs
-@@ -512,6 +512,9 @@ pub(crate) struct ChannelParams {
+@@ -512,6 +512,22 @@ pub(crate) struct ChannelParams {
      pending_data: std::collections::VecDeque<(bytes::Bytes, Option<u32>, usize)>,
      pending_eof: bool,
      pending_close: bool,
 +    /// Komando patch: the receive window this channel is kept topped up to, instead of
-+    /// `Config::window_size`. Set with `Handle::set_channel_window`.
-+    pub(crate) window_target: Option<u32>,
++    /// `Config::window_size`, and when it is topped up. Set with `Handle::set_channel_window`.
++    pub(crate) window_target: Option<(u32, TopUp)>,
++}
++
++/// Komando patch: when a channel's own receive window (see `Handle::set_channel_window`) is
++/// topped up.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
++pub enum TopUp {
++    /// Once an eighth of it (at least one packet's worth) is used, so the server keeps close to
++    /// all of it in flight: for a window sized to cover the link's round trip.
++    #[default]
++    Eighth,
++    /// Once half of it is used, as `Config::window_size` is: for a window much larger than the
++    /// link's round trip needs, which only lengthens the queue when kept full.
++    Half,
  }
  
  impl ChannelParams {
@@ -1119,10 +1148,20 @@ index 423e64d..18c79fd 100644
              })
          }
 diff --git a/src/session.rs b/src/session.rs
-index 882bb36..9c6fc90 100644
+index 882bb36..f93ef49 100644
 --- a/src/session.rs
 +++ b/src/session.rs
-@@ -334,7 +334,17 @@ impl Encrypted {
+@@ -31,7 +31,8 @@ use crate::kex::dh::groups::DhGroup;
+ use crate::kex::{KexAlgorithm, KexAlgorithmImplementor};
+ use crate::sshbuffer::PacketWriter;
+ use crate::{
+-    ChannelId, ChannelParams, CryptoVec, Disconnect, Limits, auth, cipher, mac, msg, negotiation,
++    ChannelId, ChannelParams, CryptoVec, Disconnect, Limits, TopUp, auth, cipher, mac, msg,
++    negotiation,
+ };
+ 
+ #[derive(Debug)]
+@@ -334,7 +335,19 @@ impl Encrypted {
              if data.len() as u32 <= channel.sender_window_size {
                  channel.sender_window_size -= data.len() as u32;
              }
@@ -1130,18 +1169,20 @@ index 882bb36..9c6fc90 100644
 +            // Komando patch: a channel may have a window of its own, which is topped up once an
 +            // eighth of it (at least a packet's worth) is used rather than half, so the peer
 +            // keeps close to all of it in flight: such a window is sized to what the link needs.
++            // Unless it is far larger than that, when it is topped up at half as usual (`TopUp`).
 +            let threshold = match channel.window_target {
-+                Some(target) => {
++                Some((target, TopUp::Eighth)) => {
 +                    target.saturating_sub((target / 8).max(channel.sender_maximum_packet_size))
 +                }
++                Some((target, TopUp::Half)) => target / 2,
 +                None => target / 2,
 +            };
-+            let target = channel.window_target.unwrap_or(target);
++            let target = channel.window_target.map_or(target, |(target, _)| target);
 +            if channel.sender_window_size < threshold {
                  debug!(
                      "sender_window_size {:?}, target {:?}",
                      channel.sender_window_size, target
-@@ -782,6 +792,17 @@ impl Encrypted {
+@@ -782,6 +795,17 @@ impl Encrypted {
          ChannelId(self.last_channel_id.0)
      }
      pub fn new_channel(&mut self, window_size: u32, maxpacket: u32) -> ChannelId {
@@ -1149,7 +1190,7 @@ index 882bb36..9c6fc90 100644
 +    }
 +
 +    /// Komando patch: a channel that keeps a receive window of its own
-+    /// (see `ChannelParams::window_target`).
++    /// (see `ChannelParams::window_target`), topped up once an eighth of it is used.
 +    pub fn new_channel_with_target(
 +        &mut self,
 +        window_size: u32,
@@ -1159,15 +1200,15 @@ index 882bb36..9c6fc90 100644
          loop {
              self.last_channel_id += Wrapping(1);
              if let std::collections::hash_map::Entry::Vacant(vacant_entry) =
-@@ -799,6 +820,7 @@ impl Encrypted {
+@@ -799,6 +823,7 @@ impl Encrypted {
                      pending_data: std::collections::VecDeque::new(),
                      pending_eof: false,
                      pending_close: false,
-+                    window_target,
++                    window_target: window_target.map(|target| (target, TopUp::Eighth)),
                  });
                  return ChannelId(self.last_channel_id.0);
              }
-@@ -928,6 +950,7 @@ mod tests {
+@@ -928,6 +953,7 @@ mod tests {
              pending_data: VecDeque::from([(Bytes::from_static(b"hello"), None, 0)]),
              pending_eof,
              pending_close,
@@ -1175,7 +1216,7 @@ index 882bb36..9c6fc90 100644
          }
      }
  
-@@ -982,6 +1005,7 @@ mod tests {
+@@ -982,6 +1008,7 @@ mod tests {
              pending_data: VecDeque::from([(Bytes::from_static(b"hello"), None, 0)]),
              pending_eof,
              pending_close,

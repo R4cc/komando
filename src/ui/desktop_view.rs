@@ -3,7 +3,7 @@
 //! certificate and reconnecting.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +53,7 @@ pub enum DesktopViewEvent {
     Remember {
         user: Option<String>,
         password: Zeroizing<String>,
+        endpoint: Option<String>,
     },
     Reconnect,
     EditHost,
@@ -111,6 +112,8 @@ pub struct DesktopView {
     pub picked: Option<Quality>,
     focus: FocusHandle,
     connection: Option<Connection>,
+    /// Endpoint (`address:port[ via SSH]`) the active connection attempt was started against.
+    connected_endpoint: Option<String>,
     _events: Option<Task<()>>,
     /// The remote screen as last drawn, one image per tile.
     image: Option<TiledImage>,
@@ -130,8 +133,9 @@ pub struct DesktopView {
     /// The size last asked of the RDP server, and the timer that asks for a new one.
     requested: Option<(u32, u32)>,
     resize: Option<Task<()>>,
-    /// Keys sent down and not yet up, and the modifiers the remote side has down.
-    held: HashSet<u16>,
+    /// Keys sent down and not yet up, by scancode, each with the code it went down as (let go
+    /// as that, whatever the modifiers are by then), and the modifiers the remote side has down.
+    held: HashMap<u16, Code>,
     modifiers: Modifiers,
     /// Mouse buttons pressed on the picture and not yet let go.
     pressed: HashSet<MouseButton>,
@@ -217,6 +221,7 @@ impl DesktopView {
             picked: None,
             focus,
             connection: None,
+            connected_endpoint: None,
             _events: None,
             image: None,
             blurred: None,
@@ -230,7 +235,7 @@ impl DesktopView {
             placement: Rc::default(),
             requested: None,
             resize: None,
-            held: HashSet::new(),
+            held: HashMap::new(),
             pressed: HashSet::new(),
             last_pointer: None,
             modifiers: Modifiers::default(),
@@ -390,6 +395,12 @@ impl DesktopView {
         self.image_current = false;
         self.requested = Some(target.size);
         self.status = Status::Connecting;
+        self.connected_endpoint = Some(format!(
+            "{}:{}{}",
+            target.address,
+            target.port,
+            if matches!(target.route, desktop::Route::Ssh { .. }) { " via SSH" } else { "" },
+        ));
         // A new session has nothing on offer yet.
         self.clipboard_seen = None;
         let mut connection = desktop::spawn(target);
@@ -567,7 +578,7 @@ impl DesktopView {
             return;
         }
         if key.down {
-            self.held.insert(key.code.scancode);
+            self.held.insert(key.code.scancode, key.code);
         } else {
             self.held.remove(&key.code.scancode);
         }
@@ -700,7 +711,11 @@ impl DesktopView {
             }
             DesktopEvent::Picture => {}
             DesktopEvent::Prompt(prompt) => self.show_prompt(prompt, window, cx),
-            DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember { user, password }),
+            DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember {
+                user,
+                password,
+                endpoint: self.connected_endpoint.clone(),
+            }),
         }
         cx.notify();
     }
@@ -722,7 +737,11 @@ impl DesktopView {
                 cx.notify();
             }
             DesktopEvent::Picture => cx.notify(),
-            DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember { user, password }),
+            DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember {
+                user,
+                password,
+                endpoint: self.connected_endpoint.clone(),
+            }),
             // The clipboard is the computer's, not a window's: it still applies.
             DesktopEvent::Clipboard(text) => self.take_clipboard(text, cx),
             DesktopEvent::Quality(quality) => {
@@ -831,7 +850,7 @@ impl DesktopView {
         // was never pressed on the remote side: press it now, or Ctrl+C arrives as C.
         self.sync_modifiers(*m);
         if let Key::Code(code) = key {
-            self.held.insert(code.scancode);
+            self.held.insert(code.scancode, code);
         }
         // An AltGr character: Ctrl and Alt are down on the remote side (see
         // `modifiers_changed`), and with them it would be a shortcut. Let them go around it.
@@ -859,11 +878,12 @@ impl DesktopView {
         }
         let ks = &event.keystroke;
         desktop::keys::note_layout(cx.keyboard_layout().name());
-        // Released as the key it went down as (a shortcut), whatever the modifiers are now.
+        // Released as the key it went down as (a shortcut, or Shift+1 as `!`), whatever the
+        // modifiers are now: Shift let go first must not leave `!` down on the remote side.
         if let Some(code) = desktop::keys::key_code(&ks.key, ks.key_char.as_deref())
-            && self.held.remove(&code.scancode)
+            && let Some(pressed) = self.held.remove(&code.scancode)
         {
-            self.send(DesktopInput::Key { key: Key::Code(code), down: false });
+            self.send(DesktopInput::Key { key: Key::Code(pressed), down: false });
         }
     }
 
@@ -966,6 +986,10 @@ impl DesktopView {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // Only over the picture, as a move: the bars beside it scroll nothing on the remote side.
+        if self.prompt.is_some() || !self.over_picture(event.position) {
+            return;
+        }
         // gpui gives lines (Windows' "lines per notch", 3 by default) or pixels (touchpads).
         let (dx, dy) = match event.delta {
             ScrollDelta::Lines(d) => (d.x * 40., d.y * 40.),
@@ -977,6 +1001,10 @@ impl DesktopView {
         let mut sent = false;
         for (vertical, amount) in [(true, wheel(dy)), (false, wheel(-dx))] {
             if amount != 0 {
+                // The wheel turns where the pointer is: move it there first.
+                if !sent && let Some((x, y)) = self.remote_point(event.position) {
+                    self.send_pointer(x, y);
+                }
                 self.send(DesktopInput::Wheel { vertical, amount });
                 sent = true;
             }

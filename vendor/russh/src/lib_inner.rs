@@ -513,8 +513,21 @@ pub(crate) struct ChannelParams {
     pending_eof: bool,
     pending_close: bool,
     /// Komando patch: the receive window this channel is kept topped up to, instead of
-    /// `Config::window_size`. Set with `Handle::set_channel_window`.
-    pub(crate) window_target: Option<u32>,
+    /// `Config::window_size`, and when it is topped up. Set with `Handle::set_channel_window`.
+    pub(crate) window_target: Option<(u32, TopUp)>,
+}
+
+/// Komando patch: when a channel's own receive window (see `Handle::set_channel_window`) is
+/// topped up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TopUp {
+    /// Once an eighth of it (at least one packet's worth) is used, so the server keeps close to
+    /// all of it in flight: for a window sized to cover the link's round trip.
+    #[default]
+    Eighth,
+    /// Once half of it is used, as `Config::window_size` is: for a window much larger than the
+    /// link's round trip needs, which only lengthens the queue when kept full.
+    Half,
 }
 
 impl ChannelParams {

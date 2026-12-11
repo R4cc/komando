@@ -71,6 +71,13 @@ const FLOOR: Duration = Duration::from_millis(50);
 const RATE_MEMORY: Duration = Duration::from_secs(2);
 /// The most the window grows (or, short of halving, shrinks) per round trip, as a fraction.
 const GAIN: f64 = 0.25;
+/// On a link whose own round trip is shorter than this, the window is topped up once half of
+/// it is used rather than after every eighth (see `vendor/russh`). The window holds the round
+/// trip's worth plus up to [`TARGET`] of queueing, and at least [`FLOOR`] of output, so half of
+/// it still covers such a round trip: keeping all of it on its way only lengthens the queue.
+/// Against an asyncssh server on the same Windows PC, 8 MiB kept on its way stalled output for
+/// a timer tick (15 ms) every few megabytes: 1,000,000 log lines took 0.47 s instead of 0.22 s.
+const SHORT_LINK: Duration = Duration::from_millis(10);
 
 pub(crate) struct Pace {
     window: u32,
@@ -80,6 +87,8 @@ pub(crate) struct Pace {
     slow_start: bool,
     /// The link's own delay, and when the window was last halved.
     base: LinkDelay,
+    /// The link's own delay as of the latest ping, once one came back.
+    link_delay: Option<Duration>,
     /// The latest round trips, newest last.
     current: VecDeque<Duration>,
     /// Output rates (bytes per second) of the latest round trips, newest last.
@@ -99,6 +108,7 @@ impl Default for Pace {
             max: MAX_WINDOW,
             slow_start: true,
             base: LinkDelay::new(BASE_INTERVAL, BASE_INTERVALS),
+            link_delay: None,
             current: VecDeque::new(),
             rates: VecDeque::new(),
             received: 0,
@@ -120,6 +130,12 @@ impl Pace {
     /// The window to keep the shell channel at.
     pub(crate) fn window(&self) -> u32 {
         self.window
+    }
+
+    /// Whether the window is topped up once half of it is used rather than after every eighth:
+    /// on a link known to be shorter than [`SHORT_LINK`].
+    pub(crate) fn top_up_at_half(&self) -> bool {
+        self.link_delay.is_some_and(|delay| delay < SHORT_LINK)
     }
 
     /// Whether to send a ping now; if so, it counts as sent. One is on its way at a time.
@@ -162,14 +178,15 @@ impl Pace {
     /// A ping came back after `rtt`, and `received` bytes of output arrived meanwhile.
     fn sample(&mut self, rtt: Duration, received: u64, now: Instant) {
         let base = self.base.sample(rtt, now);
+        self.link_delay = Some(base);
         self.current.push_back(rtt);
         if self.current.len() > CURRENT_SAMPLES {
             self.current.pop_front();
         }
         let current = self.current.iter().min().copied().unwrap_or(rtt);
         let queueing = current.saturating_sub(base);
-        // The server keeps nearly all of the window on its way (it is topped up after every
-        // eighth used, see `vendor/russh`), so a quarter of it arriving per round trip means
+        // The server keeps at least half of the window on its way (nearly all of it beyond
+        // `SHORT_LINK`, see `vendor/russh`), so a quarter of it arriving per round trip means
         // the window is what holds it back, or soon will.
         let limited = received >= self.window as u64 / 4;
         // While it is, what arrived per round trip is about the link's rate, and a packet
@@ -321,6 +338,21 @@ mod tests {
         // A ping that never comes back says nothing, and frees the way for the next.
         pace.answered(false, at(800));
         assert!(pace.output(32_768, at(810)));
+    }
+
+    #[test]
+    fn only_a_short_link_tops_the_window_up_at_half() {
+        let start = Instant::now();
+        let mut pace = Pace::default();
+        assert!(!pace.top_up_at_half(), "before the link's delay is known");
+        pace.sample(Duration::from_micros(400), 0, start);
+        assert!(pace.top_up_at_half(), "a local link");
+        // The queue a flood builds doesn't make the link longer: its own delay is the lowest.
+        pace.sample(Duration::from_millis(80), 8_000_000, start + Duration::from_millis(80));
+        assert!(pace.top_up_at_half(), "a local link during a flood");
+        let mut pace = Pace::default();
+        pace.sample(Duration::from_millis(30), 0, start);
+        assert!(!pace.top_up_at_half(), "a distant link");
     }
 
     #[test]

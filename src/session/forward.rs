@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -92,17 +91,22 @@ impl OpenError {
 const COPY_BUFFER: usize = 64 * 1024;
 
 /// One forward's state, reported whenever it changes.
+#[derive(Default)]
+struct TrackerState {
+    connections: usize,
+    problem: Option<String>,
+}
+
 struct Tracker {
     index: usize,
     forward: PortForward,
     report: Report,
-    connections: AtomicUsize,
-    problem: Mutex<Option<String>>,
+    state: Mutex<TrackerState>,
 }
 
 impl Tracker {
     fn new(index: usize, forward: PortForward, report: Report) -> Arc<Self> {
-        let tracker = Arc::new(Self { index, forward, report, connections: AtomicUsize::new(0), problem: Mutex::new(None) });
+        let tracker = Arc::new(Self { index, forward, report, state: Mutex::new(TrackerState::default()) });
         tracker.send(ForwardState::Starting);
         tracker
     }
@@ -112,8 +116,8 @@ impl Tracker {
     }
 
     fn send_open(&self) {
-        let problem = self.problem.lock().unwrap().clone();
-        self.send(ForwardState::Open { connections: self.connections.load(Ordering::Acquire), problem });
+        let state = self.state.lock().unwrap();
+        self.send(ForwardState::Open { connections: state.connections, problem: state.problem.clone() });
     }
 
     fn failed(&self, why: String) {
@@ -123,20 +127,23 @@ impl Tracker {
 
     /// A connection went through: it clears the last problem.
     fn connected(&self) {
-        let connections = self.connections.fetch_add(1, Ordering::AcqRel) + 1;
-        *self.problem.lock().unwrap() = None;
-        self.send(ForwardState::Open { connections, problem: None });
+        let mut state = self.state.lock().unwrap();
+        state.connections += 1;
+        state.problem = None;
+        self.send(ForwardState::Open { connections: state.connections, problem: None });
     }
 
     fn disconnected(&self) {
-        self.connections.fetch_sub(1, Ordering::AcqRel);
-        self.send_open();
+        let mut state = self.state.lock().unwrap();
+        state.connections = state.connections.saturating_sub(1);
+        self.send(ForwardState::Open { connections: state.connections, problem: state.problem.clone() });
     }
 
     fn problem(&self, why: String) {
         log::info!("port forward {}: {why}", self.forward.label());
-        *self.problem.lock().unwrap() = Some(why);
-        self.send_open();
+        let mut state = self.state.lock().unwrap();
+        state.problem = Some(why);
+        self.send(ForwardState::Open { connections: state.connections, problem: state.problem.clone() });
     }
 
     /// Carry bytes both ways until either side closes, counted as an open connection.
@@ -148,17 +155,29 @@ impl Tracker {
     }
 }
 
+#[derive(Default)]
+struct RemoteForwardsState {
+    trackers: HashMap<u32, Arc<Tracker>>,
+    tasks: Vec<tokio::task::AbortHandle>,
+    closed: bool,
+}
+
 /// Remote forwards the server listens for, by the port it listens on, so its
 /// `forwarded-tcpip` channels reach the right address here. Shared with `ssh::Client`.
 #[derive(Clone, Default)]
-pub struct RemoteForwards(Arc<Mutex<HashMap<u32, Arc<Tracker>>>>);
+pub struct RemoteForwards(Arc<Mutex<RemoteForwardsState>>);
 
 impl RemoteForwards {
     /// A connection the server took on port `port`: carry it to the forward's address here.
     /// False if no forward listens there (the caller rejects the channel).
     pub fn accept(&self, port: u32, channel: BoxTunnel) -> bool {
-        let Some(tracker) = self.0.lock().unwrap().get(&port).cloned() else { return false };
-        tokio::spawn(async move {
+        let mut state = self.0.lock().unwrap();
+        if state.closed {
+            return false;
+        }
+        let Some(tracker) = state.trackers.get(&port).cloned() else { return false };
+        state.tasks.retain(|handle| !handle.is_finished());
+        let handle = tokio::spawn(async move {
             let target = tracker.forward.target();
             match TcpStream::connect((tracker.forward.to_host.as_str(), tracker.forward.to_port)).await {
                 Ok(stream) => {
@@ -167,17 +186,42 @@ impl RemoteForwards {
                 }
                 Err(err) => tracker.problem(format!("Couldn't connect to {target} from this computer: {}.", describe_io(&err))),
             }
-        });
+        })
+        .abort_handle();
+        state.tasks.push(handle);
         true
+    }
+
+    /// Stop accepting new remote-forward channels and abort every active or pending connection.
+    pub fn close(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.closed = true;
+        state.trackers.clear();
+        for handle in state.tasks.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
+/// Active forward tasks and remote-forward connection handles for a Session. Dropping it
+/// closes every local listener and cancels every in-flight remote-forward connection.
+pub struct RunningForwards {
+    _tasks: JoinSet<()>,
+    remote: RemoteForwards,
+}
+
+impl Drop for RunningForwards {
+    fn drop(&mut self) {
+        self.remote.close();
     }
 }
 
 /// Asks the server to listen for a Remote forward. `Ok` once it does.
 pub type Listen = Arc<dyn Fn(String, u32) -> BoxFuture<Result<(), String>> + Send + Sync>;
 
-/// Start every forward. Each reports `Starting`, then `Open` or `Failed`; the returned tasks
-/// keep them running until dropped.
-pub fn start(forwards: &[PortForward], open: Opener, listen: Listen, remote: &RemoteForwards, report: Report) -> JoinSet<()> {
+/// Start every forward. Each reports `Starting`, then `Open` or `Failed`; the returned guard
+/// keeps them running until dropped.
+pub fn start(forwards: &[PortForward], open: Opener, listen: Listen, remote: &RemoteForwards, report: Report) -> RunningForwards {
     let mut tasks = JoinSet::new();
     for (index, forward) in forwards.iter().enumerate() {
         let tracker = Tracker::new(index, forward.clone(), report.clone());
@@ -194,11 +238,17 @@ pub fn start(forwards: &[PortForward], open: Opener, listen: Listen, remote: &Re
                     let port = u32::from(tracker.forward.port);
                     // Another of the Session's forwards has the port already: the server's
                     // connections there stay with it, and this one doesn't ask the server.
-                    let claimed = match remote.0.lock().unwrap().entry(port) {
-                        std::collections::hash_map::Entry::Occupied(_) => false,
-                        std::collections::hash_map::Entry::Vacant(vacant) => {
-                            vacant.insert(tracker.clone());
-                            true
+                    let claimed = {
+                        let mut state = remote.0.lock().unwrap();
+                        if state.closed {
+                            return;
+                        }
+                        match state.trackers.entry(port) {
+                            std::collections::hash_map::Entry::Occupied(_) => false,
+                            std::collections::hash_map::Entry::Vacant(vacant) => {
+                                vacant.insert(tracker.clone());
+                                true
+                            }
                         }
                     };
                     if !claimed {
@@ -207,11 +257,11 @@ pub fn start(forwards: &[PortForward], open: Opener, listen: Listen, remote: &Re
                     match listen(address.to_string(), port).await {
                         Ok(()) => tracker.send_open(),
                         Err(why) => {
-                            let mut map = remote.0.lock().unwrap();
-                            if map.get(&port).is_some_and(|owner| Arc::ptr_eq(owner, &tracker)) {
-                                map.remove(&port);
+                            let mut state = remote.0.lock().unwrap();
+                            if state.trackers.get(&port).is_some_and(|owner| Arc::ptr_eq(owner, &tracker)) {
+                                state.trackers.remove(&port);
                             }
-                            drop(map);
+                            drop(state);
                             tracker.failed(why);
                         }
                     }
@@ -219,7 +269,7 @@ pub fn start(forwards: &[PortForward], open: Opener, listen: Listen, remote: &Re
             }
         }
     }
-    tasks
+    RunningForwards { _tasks: tasks, remote: remote.clone() }
 }
 
 /// The sentence for a Remote forward whose port another forward of the Session listens on.
@@ -727,6 +777,30 @@ mod tests {
         until(&seen, |s| matches!(s.state, ForwardState::Failed(_))).await;
         let (channel, _server) = tokio::io::duplex(64);
         assert!(remote.accept(9000, Box::new(channel)), "the forward shown as open must take the server's connections");
+    }
+
+    #[tokio::test]
+    async fn dropping_forwards_cancels_active_remote_forward_connections() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap().port();
+        let accepted = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 16];
+            // Wait for EOF from the forwarded connection when teardown cancels it.
+            sock.read(&mut buf).await.unwrap()
+        });
+        let (report, seen) = reports();
+        let remote = RemoteForwards::default();
+        let listen: Listen = Arc::new(|_, _| Box::pin(async { Ok(()) }));
+        let forwards = start(&[PortForward::remote(9001, "127.0.0.1", target)], direct(), listen, &remote, report);
+        until(&seen, |s| matches!(s.state, ForwardState::Open { .. })).await;
+        let (channel, _server) = tokio::io::duplex(64);
+        assert!(remote.accept(9001, Box::new(channel)));
+        until(&seen, |s| matches!(s.state, ForwardState::Open { connections: 1, .. })).await;
+        drop(forwards);
+        assert!(!remote.accept(9001, Box::new(tokio::io::duplex(16).0)));
+        let n = tokio::time::timeout(Duration::from_secs(2), accepted).await.expect("teardown closes local socket").unwrap();
+        assert_eq!(n, 0);
     }
 
     /// Fuzzed: whatever a program sends to the SOCKS port, the handshake ends (no hang, no

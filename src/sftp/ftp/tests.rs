@@ -267,6 +267,8 @@ mod fake {
         pub interrupt: Option<usize>,
         /// Source offset and payload length of each RETR.
         pub downloads: Vec<(usize, usize)>,
+        /// Omit dotfiles from LIST replies (as servers that reject `LIST -a` do).
+        pub hide_dotfiles_in_list: bool,
     }
 
     fn parent(path: &str) -> &str {
@@ -401,16 +403,21 @@ mod fake {
                     transfer(Ok(lines.into_bytes()), &mut socket)
                 }
                 "LIST" => {
-                    let lines: String = fs
-                        .children(&fs.real(&cwd))
-                        .iter()
-                        .map(|(name, node)| match node {
-                            Node::Dir => format!("drwxr-xr-x 2 0 0 0 Jan 01  2024 {name}\r\n"),
-                            Node::File(bytes) => format!("-rw-r--r-- 1 0 0 {} Jan 01  2024 {name}\r\n", bytes.len()),
-                            Node::Link(target) => format!("lrwxrwxrwx 1 0 0 1 Jan 01  2024 {name} -> {target}\r\n"),
-                        })
-                        .collect();
-                    transfer(Ok(lines.into_bytes()), &mut socket)
+                    if fs.hide_dotfiles_in_list && arg == "-a" {
+                        "550 No such file.".into()
+                    } else {
+                        let lines: String = fs
+                            .children(&fs.real(&cwd))
+                            .iter()
+                            .filter(|(name, _)| !fs.hide_dotfiles_in_list || !name.starts_with('.'))
+                            .map(|(name, node)| match node {
+                                Node::Dir => format!("drwxr-xr-x 2 0 0 0 Jan 01  2024 {name}\r\n"),
+                                Node::File(bytes) => format!("-rw-r--r-- 1 0 0 {} Jan 01  2024 {name}\r\n", bytes.len()),
+                                Node::Link(target) => format!("lrwxrwxrwx 1 0 0 1 Jan 01  2024 {name} -> {target}\r\n"),
+                            })
+                            .collect();
+                        transfer(Ok(lines.into_bytes()), &mut socket)
+                    }
                 }
                 "SIZE" => match fs.followed(&path) {
                     Some(Node::File(bytes)) => format!("213 {}", bytes.len()),
@@ -1048,4 +1055,29 @@ fn canceling_or_dismissing_a_failed_ftp_download_cleans_up_its_partial() {
         }
     }
     std::fs::remove_dir_all(&local).unwrap();
+}
+
+/// A hidden symlink that MLSD describes as `type=dir` while LIST omits dotfiles must never be
+/// entered during recursive deletion.
+#[test]
+fn deleting_never_enters_a_hidden_symlink_omitted_from_list() {
+    use fake::Node::{Dir, File, Link};
+    let fs = std::sync::Arc::new(Mutex::new(fake::Fs::with(&[
+        ("/trash", Dir),
+        ("/trash/.secret", Link("/target".into())),
+        ("/target", Dir),
+        ("/target/precious", File(b"keep".to_vec())),
+    ])));
+    fs.lock().unwrap().hide_dotfiles_in_list = true;
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    runtime.block_on(ftp.remove("/trash")).unwrap();
+    let fs = fs.lock().unwrap();
+    let left: Vec<&str> = fs.nodes.keys().map(String::as_str).collect();
+    assert_eq!(left, ["/target", "/target/precious"]);
+}
+
+#[test]
+fn reply_text_handles_multibyte_utf8_continuations_without_panicking() {
+    let reply = suppaftp::types::Response::new(suppaftp::Status::Ready, b"220-Welcome\r\n1\xe2\x82\xac\r\n220 Ready\r\n".to_vec());
+    assert_eq!(reply_text(&reply), "Welcome 1€ Ready");
 }

@@ -1,0 +1,371 @@
+{
+  "note": "Trials taken on 2026-12-11 but not used in results.json.",
+  "trials": [
+    {
+      "id": "komando-startup-ae6d7799",
+      "why": "1.0.0-rc1 (6a8dca3), before the throughput fix; replaced by the fixed build's trials taken later the same day",
+      "app": "komando",
+      "mode": "startup",
+      "sessions": 1,
+      "values": [
+        140.48159999998688,
+        141.624199999967,
+        140.50720000000183,
+        139.62910000003603,
+        140.23999999994885,
+        140.2574000000527,
+        140.36440000000994,
+        142.6509000000351,
+        138.97109999999202,
+        139.92510000002767
+      ],
+      "unit": "milliseconds"
+    },
+    {
+      "id": "komando-throughput-56491d9e",
+      "why": "1.0.0-rc1 (6a8dca3), before the throughput fix; replaced by the fixed build's trials taken later the same day",
+      "app": "komando",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        0.5042985999999701,
+        0.4676554000000124,
+        0.4271214999999984,
+        0.5468062999999574,
+        0.40794530000005125,
+        0.46924479999995583,
+        0.5219270999999708,
+        0.5367281000000048,
+        0.34765790000005836,
+        0.625710599999934
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "komando-idle-450bd80f",
+      "why": "1.0.0-rc1 (6a8dca3), before the throughput fix; replaced by the fixed build's trials taken later the same day",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 1,
+      "values": [
+        22409216,
+        22380544,
+        22147072,
+        22478848,
+        22384640
+      ],
+      "unit": "private_working_set_bytes",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "komando-idle-1cbc0dbf",
+      "why": "1.0.0-rc1 (6a8dca3), before the throughput fix; replaced by the fixed build's trials taken later the same day",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 1,
+      "values": [
+        22208512,
+        22179840,
+        22192128,
+        22167552,
+        22171648
+      ],
+      "unit": "private_working_set_bytes",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "komando-idle-bbfe7100",
+      "why": "1.0.0-rc1 (6a8dca3), before the throughput fix; replaced by the fixed build's trials taken later the same day",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 1,
+      "values": [
+        22163456,
+        22118400,
+        22102016,
+        22155264,
+        22130688
+      ],
+      "unit": "private_working_set_bytes",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "komando-idle-1baab219",
+      "why": "1.0.0-rc1 (6a8dca3), before the throughput fix; replaced by the fixed build's trials taken later the same day",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 10,
+      "values": [
+        30498816,
+        30511104,
+        30511104,
+        30507008,
+        30519296
+      ],
+      "unit": "private_working_set_bytes",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "komando-idle-8a62764a",
+      "why": "1.0.0-rc1 (6a8dca3), before the throughput fix; replaced by the fixed build's trials taken later the same day",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 10,
+      "values": [
+        30871552,
+        30892032,
+        30908416,
+        30998528,
+        30924800
+      ],
+      "unit": "private_working_set_bytes",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "komando-idle-36eb3e2f",
+      "why": "1.0.0-rc1 (6a8dca3), before the throughput fix; replaced by the fixed build's trials taken later the same day",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 10,
+      "values": [
+        31207424,
+        31186944,
+        31215616,
+        31166464,
+        31203328
+      ],
+      "unit": "private_working_set_bytes",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "komando-throughput-f77da518",
+      "why": "check on 1.0.0-rc1: a second Komando throughput trial after the idle launches, to see whether the first one was noise",
+      "app": "komando",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        0.5344254000001456,
+        0.6182143999999425,
+        0.6243179999999029,
+        0.454039800000146,
+        0.8662716999999702,
+        0.7974393000001783,
+        0.5011560999998892,
+        0.6911047999999482,
+        0.546395000000075,
+        0.7791016000001036
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "wt-throughput-74563cf8",
+      "why": "taken in the morning while other programs (a game client) were also running; replaced by the trial taken after the throughput fix",
+      "app": "wt",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        1.5887584999998126,
+        2.4288461999999527,
+        3.575089700000035,
+        1.2616969999999128,
+        2.9350812000000133,
+        1.4793336000000181,
+        2.459278399999903,
+        1.843329199999971,
+        1.5254719999998088,
+        1.4429163000002063
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "wt-throughput-7172c384",
+      "why": "check: Windows Terminal throughput in the morning, to see whether the machine was slower than on 2026-11-27",
+      "app": "wt",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        1.9744399999999587,
+        2.1915514999998322,
+        1.8541936999999962,
+        1.7657460000000356,
+        1.8557620000001407,
+        2.5152771999999004,
+        1.5969780000000355,
+        1.2257325999999011,
+        1.5753000999998221,
+        1.3417537000000266
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "tabby-throughput-d98efc70",
+      "why": "taken in the morning while other programs (a game client) were also running; replaced by the trial taken after the throughput fix; Tabby window 900 x 748",
+      "app": "tabby",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        3.834538500000008,
+        3.7378360999998677,
+        3.672739800000045,
+        3.6901348000001235,
+        3.6695564999999988,
+        3.6737284999999247,
+        3.6843554999998105,
+        3.7002138000000286,
+        3.733558500000072,
+        3.6659305999999106
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "mobaxterm-throughput-8d176027",
+      "why": "taken in the morning while other programs (a game client) were also running; replaced by the trial taken after the throughput fix",
+      "app": "mobaxterm",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        40.05276230000004,
+        40.64093920000005,
+        39.95495329999994,
+        40.238463000000024,
+        44.05413229999999,
+        47.92445810000004,
+        47.81556920000003,
+        45.720109800000046,
+        43.01455899999996,
+        42.93819059999987
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-62c9c1fb",
+      "why": "check: the first MobaXterm trial with a 240-pixel sidebar, taken before the throughput run and out of the usual order",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 1,
+      "values": [
+        70172672,
+        70172672,
+        70172672,
+        70172672,
+        70172672
+      ],
+      "unit": "private_working_set_bytes",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "mobaxterm-throughput-c5672f4a",
+      "why": "incomplete: with a 300-pixel sidebar MobaXterm reported 100 x 40, not 107 x 40, and the trial stopped before its first run",
+      "app": "mobaxterm",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [],
+      "unit": "seconds",
+      "terminal": [
+        100,
+        40
+      ]
+    },
+    {
+      "id": "tabby-throughput-b2976a4b",
+      "why": "incomplete: in an 892 x 748 window Tabby reported 106 x 40, not 107 x 40, and the trial stopped before its first run",
+      "app": "tabby",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [],
+      "unit": "seconds",
+      "terminal": [
+        106,
+        40
+      ]
+    },
+    {
+      "id": "tabby-throughput-de9aecb2",
+      "why": "incomplete: in a 900 x 748 window Tabby reported 108 x 40 in the afternoon, and the trial stopped before its first run",
+      "app": "tabby",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [],
+      "unit": "seconds",
+      "terminal": [
+        108,
+        40
+      ]
+    },
+    {
+      "id": "tabby-throughput-c7770715",
+      "why": "check: one run in an 892 x 748 window, which reported 107 x 40 in the afternoon",
+      "app": "tabby",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        3.821016600000803
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "tabby-throughput-b8738387",
+      "why": "check: one run in an 896 x 748 window, which reported 107 x 40; used for the trial in results.json",
+      "app": "tabby",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        3.8713325999997323
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    }
+  ]
+}

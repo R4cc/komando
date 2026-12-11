@@ -19,21 +19,25 @@ russh keeps every channel's receive window topped up to one size for the whole c
 The patch adds, on the client side only:
 
 - `ChannelParams::window_target`: a window of the channel's own, used instead of
-  `Config::window_size` when the channel's window is topped up. Such a window is topped up once
-  an eighth of it (at least one packet's worth) is used, rather than half, so the server keeps
-  close to all of it in flight: it is sized to what the link needs, and swinging between half
-  and all of it would leave a slow link idle.
+  `Config::window_size` when the channel's window is topped up, and a `TopUp` saying when.
+  `TopUp::Eighth` tops it up once an eighth of it (at least one packet's worth) is used, rather
+  than half, so the server keeps close to all of it in flight: the window is sized to what the
+  link needs, and swinging between half and all of it would leave a slow link idle.
+  `TopUp::Half` tops it up once half is used, as russh does `Config::window_size`: on a link
+  whose round trip is short, half the window still covers it, and keeping all of it in flight
+  only lengthens the queue (on Windows, against a server on the same PC, it stalled output).
 - `Handle::channel_open_session_with_window(window)`: opens a session channel with that window
-  from the start, so the server never gets the connection's large window for it.
-- `Handle::set_channel_window(id, window)`: changes it later. A larger window is granted at
-  once; a smaller one takes effect as the server uses up what it was already allowed, since an
-  SSH window can't be taken back.
+  from the start, topped up by `TopUp::Eighth`, so the server never gets the connection's large
+  window for it.
+- `Handle::set_channel_window(id, window, top_up)`: changes both later. A larger window is
+  granted at once; a smaller one takes effect as the server uses up what it was already allowed,
+  since an SSH window can't be taken back.
 
 Channels opened any other way, and the server side, behave exactly as in russh 0.65.4.
 
 The change touches six files under `src/` (`lib_inner.rs`, `session.rs`, `client/mod.rs`,
-`client/session.rs`, `client/encrypted.rs`, `server/encrypted.rs`; about 100 lines, most of
-them two new methods and the plumbing to reach them, plus comments; the new
+`client/session.rs`, `client/encrypted.rs`, `server/encrypted.rs`; about 120 lines, most of
+them two new methods, the `TopUp` enum and the plumbing to reach them, plus comments; the new
 items are marked `Komando patch`, the other changed lines only add `window_target: None`). Apart from the dependency versions below, everything else here is the published crate as it is,
 with `Cargo.lock` and the registry's bookkeeping files left out.
 

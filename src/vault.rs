@@ -112,8 +112,15 @@ impl Vault {
         rand::rng().fill_bytes(&mut salt);
         let kdf = KdfParams::DEFAULT;
         let key = derive_key(master_password, &salt, kdf)?;
-        let vault = Self { path: Self::path_in(dir), kdf, salt, key, contents: Contents::default() };
+        let path = Self::path_in(dir);
         crate::model::create_private_dir(dir)?;
+        // Serialize concurrent first-time creations across windows/processes so a second
+        // creation can never overwrite a vault created while Argon2 was running.
+        let _turn = take_turn(&path)?;
+        if Self::exists(dir) {
+            bail!("A vault already exists. Unlock it with its master password instead.");
+        }
+        let vault = Self { path, kdf, salt, key, contents: Contents::default() };
         vault.write(&vault.contents)?;
         Ok(vault)
     }
@@ -243,12 +250,43 @@ impl Vault {
         })
     }
 
+    /// Replace an existing password Credential in place, checking the latest on-disk Vault so
+    /// remembering a password never overwrites a saved private key.
+    pub fn replace_password(&mut self, id: &str, credential: Credential) -> Result<ReplacePassword> {
+        let _turn = take_turn(&self.path)?;
+        let mut contents = self.latest()?;
+        match contents.credentials.get_mut(id) {
+            Some(previous) if matches!(previous.secret, Secret::Password { .. }) => {
+                *previous = credential;
+                self.write(&contents)?;
+                self.contents = contents;
+                Ok(ReplacePassword::Replaced)
+            }
+            Some(_) => {
+                self.contents = contents;
+                Ok(ReplacePassword::HasKey)
+            }
+            None => {
+                self.contents = contents;
+                Ok(ReplacePassword::Missing(credential))
+            }
+        }
+    }
+
     pub fn remove(&mut self, id: &str) -> Result<()> {
         self.change(|contents| {
             contents.credentials.remove(id);
             Ok(())
         })
     }
+}
+
+/// Outcome of replacing a password Credential in place.
+#[derive(Debug)]
+pub enum ReplacePassword {
+    Replaced,
+    HasKey,
+    Missing(Credential),
 }
 
 /// Wait for this process's turn to change the Vault at `path`, through a lock file next to
@@ -492,6 +530,53 @@ mod tests {
         fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
         let err = Vault::unlock(&dir, "correct horse").err().unwrap();
         assert!(err.to_string().contains("unsupported KDF parameters"), "{err}");
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn concurrent_vault_creations_do_not_overwrite_each_other() {
+        let dir = temp_dir();
+        let d1 = dir.clone();
+        let d2 = dir.clone();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let b1 = barrier.clone();
+        let b2 = barrier.clone();
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            Vault::create(&d1, "first master pass")
+        });
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            Vault::create(&d2, "second master pass")
+        });
+        let r1 = t1.join().unwrap();
+        let r2 = t2.join().unwrap();
+        assert_eq!(r1.is_ok() as u8 + r2.is_ok() as u8, 1, "exactly one creation must succeed");
+        let winner_pass = if r1.is_ok() { "first master pass" } else { "second master pass" };
+        let mut winner = r1.or(r2).unwrap();
+        let id = winner.add(password("kept")).unwrap();
+        assert_eq!(Vault::unlock(&dir, winner_pass).unwrap().get(&id), Some(&password("kept")));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn replace_password_never_overwrites_a_private_key() {
+        let dir = temp_dir();
+        let mut v = Vault::create(&dir, "correct horse").unwrap();
+        let key_cred = Credential {
+            label: "deploy".into(),
+            secret: Secret::PrivateKey { key: "-----BEGIN OPENSSH PRIVATE KEY-----\n...".into(), passphrase: None },
+        };
+        let key_id = v.add(key_cred.clone()).unwrap();
+        let pw_id = v.add(password("old")).unwrap();
+
+        assert!(matches!(v.replace_password(&key_id, password("new")).unwrap(), ReplacePassword::HasKey));
+        assert_eq!(Vault::unlock(&dir, "correct horse").unwrap().get(&key_id), Some(&key_cred));
+
+        assert!(matches!(v.replace_password(&pw_id, password("new")).unwrap(), ReplacePassword::Replaced));
+        assert_eq!(Vault::unlock(&dir, "correct horse").unwrap().get(&pw_id), Some(&password("new")));
+
+        assert!(matches!(v.replace_password("missing-id", password("new")).unwrap(), ReplacePassword::Missing(_)));
         fs::remove_dir_all(dir).ok();
     }
 }

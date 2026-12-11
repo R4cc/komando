@@ -133,6 +133,8 @@ async fn connect(
             .add_encoding(VncEncoding::CopyRect)
             .add_encoding(VncEncoding::Raw)
             .add_encoding(VncEncoding::DesktopSizePseudo)
+            // Brings the layout replies (`VncEvent::DesktopUpdate`) a resize of the remote desktop needs.
+            .add_encoding(VncEncoding::ExtendedDesktopSizePseudo)
             .allow_shared(target.shared)
             .set_pixel_format(format)
             .build()?

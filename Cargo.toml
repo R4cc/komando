@@ -1,6 +1,6 @@
 [package]
 name = "komando"
-version = "1.0.0-rc1"
+version = "1.0.0-rc2"
 edition = "2024"
 description = "A fast SSH, SFTP, RDP and VNC client."
 license-file = "LICENSE"

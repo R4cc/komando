@@ -4,7 +4,8 @@
 //! named after its first such name. Its settings are what `ssh` would use for that name: every
 //! block whose patterns match it, in file order, and for each keyword the first value found
 //! (see ssh_config(5)), so `Host *` defaults at the end fill in what a host leaves out. `Include`
-//! is followed, with `*` and `?` in file names, relative to `~/.ssh`.
+//! is followed, with `*` and `?` in file names, relative to `~/.ssh`; inside a `Host` or `Match`
+//! block only for the hosts that block applies to.
 //!
 //! Komando takes over the name, `HostName` (with `%h`), `Port`, `User`, `ProxyJump` (as Jump
 //! Hosts, each looked up in the same file, as `ssh` does) and `LocalForward`, `RemoteForward`
@@ -61,7 +62,7 @@ pub fn read(path: &Path) -> Result<Found> {
     includes.restrict_to = restrict_to;
     includes.chain.push(path_id);
     let mut lines = vec![];
-    expand(&text, &mut includes, 0, None, &mut lines);
+    expand(&text, &mut includes, 0, &mut lines);
     let mut found = found(&lines);
     found.notes.extend(includes.notes());
     Ok(found)
@@ -166,24 +167,24 @@ fn parse_line(raw: &str) -> Option<Line> {
     Some(Line { key, args })
 }
 
-/// The lines of `text` with every `Include` replaced by the lines of the files it names. A
-/// file starts in the block its `Include` sits in (`outer`; `None` before any `Host` line, where
-/// lines apply to every host), and a `Host` or `Match` line in it changes the block only until
-/// the file ends, as in `ssh`: the block around the `Include` goes on after it.
-fn expand(text: &str, includes: &mut Includes, depth: usize, outer: Option<&Line>, out: &mut Vec<Line>) {
-    let mut block: Option<Line> = outer.cloned();
+/// Marks where an included file's lines start and end in the expanded lines. A keyword read from
+/// a file never has a space in it, so these can't be mistaken for one.
+const ENTER: &str = " enter";
+const LEAVE: &str = " leave";
+
+/// The lines of `text` with every `Include` replaced by the lines of the files it names, each
+/// file between an `ENTER` and a `LEAVE` line. As in `ssh`, an included file starts in the block
+/// its `Include` sits in and only counts when that block applies, so a `Host` or `Match` line in
+/// it can't reach hosts the block doesn't, and the block around the `Include` goes on after each
+/// file (see `Settings::for_host`).
+fn expand(text: &str, includes: &mut Includes, depth: usize, out: &mut Vec<Line>) {
     for line in text.lines().filter_map(parse_line) {
         if out.len() >= MAX_EXPANDED_LINES {
             includes.truncated = true;
             break;
         }
         match line.key.as_str() {
-            "host" | "match" => {
-                block = Some(line.clone());
-                out.push(line);
-            }
             "include" if depth < MAX_DEPTH => {
-                let start = out.len();
                 for pattern in &line.args {
                     for file in include_files(pattern, includes.base, includes.home) {
                         if includes.reads >= MAX_INCLUDE_READS || out.len() >= MAX_EXPANDED_LINES {
@@ -213,18 +214,12 @@ fn expand(text: &str, includes: &mut Includes, depth: usize, outer: Option<&Line
                         includes.reads += 1;
                         if let Ok(text) = crate::text::read_string_bounded(&file, MAX_FILE_BYTES) {
                             includes.chain.push(id);
-                            expand(&text, includes, depth + 1, block.as_ref(), out);
+                            out.push(Line { key: ENTER.into(), args: vec![] });
+                            expand(&text, includes, depth + 1, out);
+                            out.push(Line { key: LEAVE.into(), args: vec![] });
                             includes.chain.pop();
                         }
                     }
-                }
-                // Back to the block the Include sat in, if the included files left it.
-                let changed = out[start..].iter().any(|l| l.key == "host" || l.key == "match");
-                match &block {
-                    Some(block) if changed => out.push(block.clone()),
-                    // Before any Host line, settings apply to every host.
-                    None if changed => out.push(Line { key: "host".into(), args: vec!["*".into()] }),
-                    _ => {}
                 }
             }
             _ => out.push(line),
@@ -363,24 +358,45 @@ const MULTIPLE: [&str; 6] = ["localforward", "remoteforward", "dynamicforward", 
 
 impl Settings {
     /// What `ssh` uses for `name`: the lines before the first `Host` or `Match` and those of
-    /// every `Host` block that matches it. `Match` blocks are skipped.
+    /// every `Host` or `Match` block that matches it, in included files only those whose
+    /// `Include` sits in a block that does.
     fn for_host(lines: &[Line], name: &str) -> Self {
+        Self::walk(lines, name).0
+    }
+
+    /// `for_host`, and for each line whether it is read for `name` at all: false for the lines
+    /// of a file included from a block that doesn't apply to it.
+    fn walk(lines: &[Line], name: &str) -> (Self, Vec<bool>) {
         let mut settings = Settings::default();
-        let mut applies = true;
+        let mut read = Vec::with_capacity(lines.len());
+        // Whether the current file is read, and the block it sits in applies.
+        let (mut gate, mut applies) = (true, true);
+        // For each file being read, the gate and block of the file that includes it.
+        let mut outer: Vec<(bool, bool)> = vec![];
         for line in lines {
+            read.push(gate);
             match line.key.as_str() {
+                ENTER => {
+                    outer.push((gate, applies));
+                    gate = gate && applies;
+                }
+                LEAVE => {
+                    (gate, applies) = outer.pop().unwrap_or((true, applies));
+                }
                 "host" => applies = host_matches(&line.args, name),
                 "match" => {
-                    let host_name = usable_host_name(&settings, name).unwrap_or_else(|| name.to_string());
-                    applies = match_criteria(&line.args).is_some_and(|criteria| criteria.iter().all(|c| c.holds(name, &host_name)));
+                    applies = gate && {
+                        let host_name = usable_host_name(&settings, name).unwrap_or_else(|| name.to_string());
+                        match_criteria(&line.args).is_some_and(|criteria| criteria.iter().all(|c| c.holds(name, &host_name)))
+                    };
                 }
-                key if applies && (MULTIPLE.contains(&key) || !settings.values.iter().any(|(k, _)| k == key)) => {
+                key if gate && applies && (MULTIPLE.contains(&key) || !settings.values.iter().any(|(k, _)| k == key)) => {
                     settings.values.push((key.to_string(), line.args.clone()));
                 }
                 _ => {}
             }
         }
-        settings
+        (settings, read)
     }
 
     fn first(&self, key: &str) -> Option<&str> {
@@ -545,6 +561,11 @@ fn parse_target(text: &str) -> Option<(String, u16)> {
 /// every interface (it comes over on loopback).
 fn forwards(settings: &Settings) -> (Vec<PortForward>, Vec<LeftOut>) {
     let (mut forwards, mut left) = (vec![], vec![]);
+    // `ssh` drops every forward the configuration sets up; like other settings, the first
+    // `ClearAllForwardings` found decides.
+    if settings.is_yes("clearallforwardings") {
+        return (forwards, left);
+    }
     let gateway = settings.is_yes("gatewayports");
     let kinds = [("localforward", ForwardKind::Local), ("remoteforward", ForwardKind::Remote), ("dynamicforward", ForwardKind::Socks)];
     for (key, kind) in kinds {
@@ -637,13 +658,17 @@ fn left_out(settings: &Settings) -> Vec<LeftOut> {
 fn found(lines: &[Line]) -> Found {
     let mut hosts: Vec<FoundHost> = vec![];
     let mut notes = vec![];
-    for line in lines.iter().filter(|l| l.key == "host") {
+    for (i, line) in lines.iter().enumerate().filter(|(_, l)| l.key == "host") {
         // `Host ""` names no host.
         let Some(name) = line.args.iter().find(|n| !is_pattern(n) && !n.trim().is_empty()) else { continue };
         if hosts.iter().any(|h| h.name.eq_ignore_ascii_case(name)) {
             continue;
         }
-        let settings = Settings::for_host(lines, name);
+        // A block in a file included from a block that doesn't apply to its name is never read.
+        let (settings, read) = Settings::walk(lines, name);
+        if !read[i] {
+            continue;
+        }
         let (address, port, user) = address_of(&settings, name);
         let mut left = left_out(&settings);
         let jump_hosts = match settings.first("proxyjump") {
@@ -699,7 +724,7 @@ mod tests {
 
     fn parse(text: &str) -> Found {
         let mut lines = vec![];
-        expand(text, &mut Includes::new(Path::new("/nonexistent"), None), 0, None, &mut lines);
+        expand(text, &mut Includes::new(Path::new("/nonexistent"), None), 0, &mut lines);
         found(&lines)
     }
 
@@ -828,6 +853,20 @@ mod tests {
     }
 
     #[test]
+    fn clear_all_forwardings_leaves_the_forwards_out_and_the_first_value_decides() {
+        let found = parse(
+            "Host web\n  ClearAllForwardings yes\n  LocalForward 5432 db:5432\n\
+             Host db\n  ClearAllForwardings no\n  DynamicForward 1080\n\
+             Host *\n  ClearAllForwardings yes\n  RemoteForward 9000 localhost:9000\n",
+        );
+        let web = host(&found, "web");
+        assert_eq!(web.port_forwards.as_deref(), Some(&[][..]));
+        assert!(web.left_out.iter().all(|l| l.setting != "Port forwarding"));
+        let db = host(&found, "db");
+        assert_eq!(db.port_forwards.as_deref().map(<[_]>::len), Some(2), "db's own `no` comes first");
+    }
+
+    #[test]
     fn keys_and_other_settings_stay_in_the_file_and_are_listed() {
         let found = parse(
             "Host web\n  IdentityFile ~/.ssh/id_work\n  ForwardAgent yes\n  ProxyCommand nc -X 5 -x proxy:1080 %h %p\n  ServerAliveInterval 30\n\
@@ -934,9 +973,9 @@ Host bastion
         std::fs::write(dir.join("config.d/notes.txt.bak"), "Host ignored\n").unwrap();
         std::fs::write(dir.join("config.d/.10-web.swp"), "Host swap\n").unwrap();
         std::fs::write(dir.join("extra"), "User from-extra\n").unwrap();
-        let config = "Host bastion\n  Include extra\n  Port 2200\nInclude config.d/??-* config.d/*web*\nHost *\n  User everyone\n";
+        let config = "Host bastion\n  Include extra\n  Port 2200\nHost *\nInclude config.d/??-* config.d/*web*\nHost *\n  User everyone\n";
         let mut lines = vec![];
-        expand(config, &mut Includes::new(&dir, None), 0, None, &mut lines);
+        expand(config, &mut Includes::new(&dir, None), 0, &mut lines);
         let found = found(&lines);
         let names: Vec<&str> = found.groups[0].hosts.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, ["bastion", "web", "db"], "included files in name order");
@@ -976,17 +1015,56 @@ Host bastion
         // inc1 sits in web's block and includes inc2 before its own line: that line is still web's.
         std::fs::write(dir.join("inc1"), "Include inc2\nUser from-inc1\n").unwrap();
         std::fs::write(dir.join("inc2"), "Port 2200\n").unwrap();
-        // A file that opens a block of its own hands web's block back when it ends.
+        // A file that opens a block of its own hands web's block back when it ends, and as it is
+        // only read for web, its other host is never reached.
         std::fs::write(dir.join("inc3"), "Host other\n  HostName other.lan\n").unwrap();
         let config = "Host web\n  Include inc1\n  Include inc3\n  HostName web.lan\nHost db\n  HostName 10.0.0.5\n";
         let mut lines = vec![];
-        expand(config, &mut Includes::new(&dir, None), 0, None, &mut lines);
+        expand(config, &mut Includes::new(&dir, None), 0, &mut lines);
         let found = found(&lines);
         let web = host(&found, "web");
         assert_eq!((web.address.as_str(), web.port, web.user.as_deref()), ("web.lan", 2200, Some("from-inc1")));
         let db = host(&found, "db");
         assert_eq!((db.port, db.user.as_deref()), (22, None), "web's included settings don't reach db");
-        assert_eq!(host(&found, "other").address, "other.lan");
+        assert!(found.groups[0].hosts.iter().all(|h| h.name != "other"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_include_in_a_block_counts_only_for_the_hosts_the_block_applies_to() {
+        let dir = std::env::temp_dir().join(format!("komando-ssh-gated-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Read only for web: its `Host db` block and the file it includes never reach db.
+        std::fs::write(dir.join("web.conf"), "Host db\n  User from-web-include\n  Port 2200\nHost *\nInclude deeper\n").unwrap();
+        std::fs::write(dir.join("deeper"), "Host *\n  HostName deeper.lan\n").unwrap();
+        let config = "Host web\n  Include web.conf\nHost web db\n  User fallback\nHost db\n  HostName db.lan\n";
+        let mut lines = vec![];
+        expand(config, &mut Includes::new(&dir, None), 0, &mut lines);
+        let found = found(&lines);
+        let db = host(&found, "db");
+        assert_eq!((db.address.as_str(), db.port, db.user.as_deref()), ("db.lan", 22, Some("fallback")));
+        let web = host(&found, "web");
+        assert_eq!((web.address.as_str(), web.user.as_deref()), ("deeper.lan", Some("fallback")), "web reads both files");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_included_file_hands_the_block_back_before_the_next() {
+        let dir = std::env::temp_dir().join(format!("komando-ssh-each-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.conf"), "Host other\n  HostName other.lan\n").unwrap();
+        // Read in web's block again, after a.conf's `Host other` ends with a.conf.
+        std::fs::write(dir.join("b.conf"), "User from-b\n").unwrap();
+        let config = "Host web other\n  Include *.conf\n  HostName web.lan\n";
+        let mut lines = vec![];
+        expand(config, &mut Includes::new(&dir, None), 0, &mut lines);
+        let found = found(&lines);
+        let web = host(&found, "web");
+        assert_eq!((web.address.as_str(), web.user.as_deref()), ("web.lan", Some("from-b")));
+        let other = host(&found, "other");
+        assert_eq!((other.address.as_str(), other.user.as_deref()), ("other.lan", Some("from-b")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1024,23 +1102,23 @@ Host bastion
     fn includes_that_loop_are_left_out() {
         let dir = std::env::temp_dir().join(format!("komando-ssh-loop-{}", crate::model::new_id()));
         std::fs::create_dir_all(dir.join("conf.d")).unwrap();
-        let config = "Host web\n  HostName web.lan\nInclude config\nInclude a\nInclude a\nInclude conf.d\n";
+        let config = "Include config\nInclude a\nInclude a\nInclude conf.d\nHost web\n  HostName web.lan\n";
         std::fs::write(dir.join("config"), config).unwrap();
         // a and b include each other, twice each.
-        std::fs::write(dir.join("a"), "Host a\n  HostName a.lan\nInclude b\nInclude b\n").unwrap();
-        std::fs::write(dir.join("b"), "Host b\n  HostName b.lan\nInclude a\nInclude a\n").unwrap();
+        std::fs::write(dir.join("a"), "Include b\nInclude b\nHost a\n  HostName a.lan\n").unwrap();
+        std::fs::write(dir.join("b"), "Include a\nInclude a\nHost b\n  HostName b.lan\n").unwrap();
         let mut includes = Includes::new(&dir, None);
         includes.chain.push(identity(&dir.join("config")));
         let mut lines = vec![];
         let started = std::time::Instant::now();
-        expand(config, &mut includes, 0, None, &mut lines);
+        expand(config, &mut includes, 0, &mut lines);
         let mut found = found(&lines);
         found.notes.extend(includes.notes());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(started.elapsed() < std::time::Duration::from_secs(1), "took {:?}", started.elapsed());
         assert!(lines.len() < 50, "{} lines from three short files", lines.len());
         let names: Vec<&str> = found.groups[0].hosts.iter().map(|h| h.name.as_str()).collect();
-        assert_eq!(names, ["web", "a", "b"]);
+        assert_eq!(names, ["b", "a", "web"]);
         // config's Include of itself and b's of a loop back; a's of b doesn't.
         let path = |name: &str| dir.join(name).display().to_string();
         assert_eq!(
@@ -1062,7 +1140,7 @@ Host bastion
     fn an_include_of_a_device_is_not_read() {
         let mut includes = Includes::new(Path::new("/nonexistent"), None);
         let mut lines = vec![];
-        expand("Include /dev/zero /dev/null\nHost web\n  HostName web.lan\n", &mut includes, 0, None, &mut lines);
+        expand("Include /dev/zero /dev/null\nHost web\n  HostName web.lan\n", &mut includes, 0, &mut lines);
         assert_eq!(found(&lines).groups[0].hosts[0].address, "web.lan");
         assert_eq!(includes.not_files, [PathBuf::from("/dev/zero"), PathBuf::from("/dev/null")]);
     }
@@ -1115,7 +1193,7 @@ Host bastion
             let mut includes = Includes::new(&base, None);
             includes.chain.push(identity(&base.join("config")));
             let mut lines = vec![];
-            expand(&text, &mut includes, 0, None, &mut lines);
+            expand(&text, &mut includes, 0, &mut lines);
             let found = found(&lines);
             for host in found.groups.iter().flat_map(|g| &g.hosts) {
                 assert!(host.port != 0, "{} has port 0", host.name);

@@ -52,9 +52,16 @@ pub fn spawn(port: String, config: SerialConfig, term: SharedTerm, proxy: EventP
     let sink = InputSink::Serial(tx.clone());
     proxy.set_responder(sink.clone());
     let name = format!("serial {}", short_name(&port));
+    let (log_term, log_proxy) = (term.clone(), proxy.clone());
     let spawned = std::thread::Builder::new().name(name).spawn(move || run(port, config, term, proxy, tx, rx));
     if let Err(err) = spawned {
         log::error!("Could not start the serial port's thread: {err}");
+        // Nothing runs the Session: say it ended rather than leave it connecting.
+        let reason = format!("Couldn't start the Serial Session: {err}");
+        let log = ConnectLog::new(log_term, log_proxy.clone()).tagged(TAG);
+        log.line(LogKind::Fail, &reason);
+        log.line(LogKind::Step, "Press Enter to retry");
+        log_proxy.send(SessionEvent::Status(Status::Disconnected(reason)));
     }
     sink
 }
@@ -85,18 +92,24 @@ fn run(name: String, mut config: SerialConfig, term: SharedTerm, proxy: EventPro
     };
     log.clear();
     log.shell_opened();
-    proxy.send(SessionEvent::Status(Status::Connected));
 
     let output = Arc::new(Mutex::new(Output::default()));
     let stop = Arc::new(AtomicBool::new(false));
     let implicit_cr = Arc::new(AtomicBool::new(config.implicit_cr));
     {
-        let (output, stop, implicit_cr, term, proxy, port_name) = (output.clone(), stop.clone(), implicit_cr.clone(), term.clone(), proxy.clone(), name.clone());
-        let read = move || read_port(reader, port_name, output, stop, implicit_cr, term, proxy, tx);
+        let (output, stop, implicit_cr, term, reader_proxy, port_name) = (output.clone(), stop.clone(), implicit_cr.clone(), term.clone(), proxy.clone(), name.clone());
+        let read = move || read_port(reader, port_name, output, stop, implicit_cr, term, reader_proxy, tx);
+        // Connected only once something reads the port.
         if let Err(err) = std::thread::Builder::new().name(format!("serial {short} reader")).spawn(read) {
             log::error!("Could not start the serial port's reader: {err}");
+            let reason = format!("Couldn't read {short}: {err}");
+            log.ended(LogKind::Fail, &reason);
+            log.line(LogKind::Step, "Press Enter to reconnect");
+            proxy.send(SessionEvent::Status(Status::Disconnected(reason)));
+            return;
         }
     }
+    proxy.send(SessionEvent::Status(Status::Connected));
 
     // What arrived while a write waited: handled next, in order.
     let mut pending = VecDeque::new();
@@ -160,9 +173,7 @@ fn run(name: String, mut config: SerialConfig, term: SharedTerm, proxy: EventPro
 /// Write what was typed. A paste of several lines pauses after each one when asked. What is
 /// asked meanwhile waits in `pending`; closing or replacing the Session stops the write.
 fn write(port: &mut serial::Port, bytes: &[u8], paste_delay_ms: u32, rx: &Receiver<Command>, pending: &mut VecDeque<Command>) -> std::io::Result<()> {
-    let lines = bytes.iter().filter(|&&b| b == b'\r' || b == b'\n').count();
-    let chunks: Vec<&[u8]> =
-        if paste_delay_ms == 0 || lines < 2 { vec![bytes] } else { bytes.split_inclusive(|&b| b == b'\r').collect() };
+    let chunks = if paste_delay_ms == 0 { vec![bytes] } else { paste_lines(bytes) };
     let pause = Duration::from_millis(paste_delay_ms.into());
     for (i, chunk) in chunks.iter().enumerate() {
         if !send(port, chunk, rx, pending)? {
@@ -176,6 +187,33 @@ fn write(port: &mut serial::Port, bytes: &[u8], paste_delay_ms: u32, rx: &Receiv
         }
     }
     Ok(())
+}
+
+/// `bytes` split after each line ending (`\r\n`, `\r` or `\n`), so a paste pauses after a
+/// whole line ending: a CR-LF Enter is never split between two lines.
+fn paste_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => i += 2,
+            b'\r' | b'\n' => i += 1,
+            _ => {
+                i += 1;
+                continue;
+            }
+        }
+        lines.push(&bytes[start..i]);
+        start = i;
+    }
+    if start < bytes.len() {
+        lines.push(&bytes[start..]);
+    }
+    if lines.is_empty() {
+        lines.push(bytes);
+    }
+    lines
 }
 
 /// Write all of `bytes`, however long flow control holds the port back. `false` when the
@@ -306,6 +344,14 @@ mod tests {
         // SAFETY: both were just opened; the line's own descriptor closes here, the port has its own.
         let (device, _) = unsafe { (std::fs::File::from_raw_fd(device), std::fs::File::from_raw_fd(line)) };
         (serial::open(&name, &SerialConfig::default()).unwrap_or_else(|err| panic!("opening {name}: {err}")), device)
+    }
+
+    #[test]
+    fn a_paste_splits_after_whole_line_endings() {
+        assert_eq!(paste_lines(b"a\r\nb\r\n"), [&b"a\r\n"[..], b"b\r\n"]);
+        assert_eq!(paste_lines(b"a\rb\nc"), [&b"a\r"[..], b"b\n", b"c"]);
+        assert_eq!(paste_lines(b"a\n\rb"), [&b"a\n"[..], b"\r", b"b"]);
+        assert_eq!(paste_lines(b"one line"), [&b"one line"[..]]);
     }
 
     #[test]

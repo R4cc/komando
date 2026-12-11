@@ -189,6 +189,7 @@ pub enum Msg {
     SetChannelWindow {
         id: ChannelId,
         window: u32,
+        top_up: crate::TopUp,
     },
     ChannelOpenX11 {
         originator_address: String,
@@ -888,10 +889,15 @@ impl<H: Handler> Handle<H> {
     }
 
     /// Komando patch: from now on, keep the receive window of channel `id` topped up to
-    /// `window` instead of `Config::window_size`.
-    pub async fn set_channel_window(&self, id: ChannelId, window: u32) -> Result<(), crate::Error> {
+    /// `window` instead of `Config::window_size`, as `top_up` says.
+    pub async fn set_channel_window(
+        &self,
+        id: ChannelId,
+        window: u32,
+        top_up: crate::TopUp,
+    ) -> Result<(), crate::Error> {
         self.sender
-            .send(Msg::SetChannelWindow { id, window })
+            .send(Msg::SetChannelWindow { id, window, top_up })
             .await
             .map_err(|_| crate::Error::SendError)
     }
@@ -1823,8 +1829,8 @@ impl Session {
                 let id = self.channel_open_session_with_window(window)?;
                 self.channels.insert(id, channel_ref);
             }
-            Msg::SetChannelWindow { id, window } => {
-                self.set_channel_window(id, window)?;
+            Msg::SetChannelWindow { id, window, top_up } => {
+                self.set_channel_window(id, window, top_up)?;
             }
             Msg::ChannelOpenX11 {
                 originator_address,
