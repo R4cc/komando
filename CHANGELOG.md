@@ -6,6 +6,13 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Floods of SSH output from a nearby server, on the same PC or local network, are about twice
+  as fast again. Since 0.11.1 Komando kept the server's whole allowance of output on its way on
+  such connections, which on a fast Windows PC stalled for a moment every few megabytes: 1,000,000
+  colored log lines from a server on the same PC took about 0.5 s instead of 0.25 s.
+
 ## [1.0.0-rc1] - 2026-12-10
 
 ### Changed

@@ -1417,7 +1417,7 @@ async fn shell(
     let mut channel = tokio::time::timeout(CONNECT_TIMEOUT, opening)
         .await
         .map_err(|_| super::Lost(format!("{}{host}", super::TIMED_OUT_OPENING_SHELL)))??;
-    let window = paced.then(|| set_window(handle, channel.id(), pace.window()));
+    let window = paced.then(|| set_window(handle, channel.id(), paced_window(&pace)));
     // Signing in took a while: the pane has been laid out since the connection started, so
     // open the shell at its size rather than resize it straight after (a shell that starts at
     // one size and is resized at once can leave blank lines behind).
@@ -1626,7 +1626,8 @@ async fn shell(
             answer = async { pinger.as_mut().expect("a pinger").recv().await }, if waiting_ping => {
                 pace.answered(answer, Instant::now());
                 if let Some(window) = &window {
-                    window.send_if_modified(|current| std::mem::replace(current, pace.window()) != pace.window());
+                    let wanted = paced_window(&pace);
+                    window.send_if_modified(|current| std::mem::replace(current, wanted) != wanted);
                 }
             }
         }
@@ -1734,16 +1735,25 @@ async fn open_tunnel(handle: &Arc<Handle<Client>>, port: u16) -> Result<crate::d
     Ok(Box::new(near))
 }
 
+/// The shell channel's window as `pace` wants it: its size, and when it is topped up.
+fn paced_window(pace: &Pace) -> (u32, russh::TopUp) {
+    (pace.window(), if pace.top_up_at_half() { russh::TopUp::Half } else { russh::TopUp::Eighth })
+}
+
 /// Keeps the shell channel `id` at the window sent here, from a task of its own: the shell loop
 /// must never wait for the connection, which may itself be waiting for the shell loop to take
 /// output. Only the latest window is sent. Ends with the sender.
-fn set_window(handle: &Arc<Handle<Client>>, id: russh::ChannelId, window: u32) -> tokio::sync::watch::Sender<u32> {
+fn set_window(
+    handle: &Arc<Handle<Client>>,
+    id: russh::ChannelId,
+    window: (u32, russh::TopUp),
+) -> tokio::sync::watch::Sender<(u32, russh::TopUp)> {
     let (sender, mut latest) = tokio::sync::watch::channel(window);
     let handle = handle.clone();
     tokio::spawn(async move {
         while latest.changed().await.is_ok() {
-            let window = *latest.borrow_and_update();
-            if handle.set_channel_window(id, window).await.is_err() {
+            let (window, top_up) = *latest.borrow_and_update();
+            if handle.set_channel_window(id, window, top_up).await.is_err() {
                 return;
             }
         }
