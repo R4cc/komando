@@ -1414,7 +1414,7 @@ async fn shell(
     let opening = async {
         if paced { handle.channel_open_session_with_window(pace.window()).await } else { handle.channel_open_session().await }
     };
-    let mut channel = tokio::time::timeout(CONNECT_TIMEOUT, opening)
+    let channel = tokio::time::timeout(CONNECT_TIMEOUT, opening)
         .await
         .map_err(|_| super::Lost(format!("{}{host}", super::TIMED_OUT_OPENING_SHELL)))??;
     let window = paced.then(|| set_window(handle, channel.id(), paced_window(&pace)));
@@ -1447,6 +1447,13 @@ async fn shell(
     log.shell_opened();
     proxy.send(SessionEvent::Status(Status::Connected));
 
+    let (mut read_half, write_half) = channel.split();
+    let write_half = Arc::new(write_half);
+    type WriteFut = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), russh::Error>> + Send>>;
+    // An in-flight write runs alongside `read_half.wait()` so a full remote channel window
+    // never blocks `Close`/EOF, stdout draining, or tab close/replace commands.
+    let mut pending_write: Option<(WriteFut, bool)> = None;
+
     let mut output = Output::default();
     // Output that arrived in several messages, parsed in one go (see `BATCH`) without copying
     // every message into a flat buffer, and the message that ended it, handled next.
@@ -1471,8 +1478,9 @@ async fn shell(
         let sync_deadline = output.sync_deadline();
         let resize_deadline = resizer.deadline();
         let waiting_ping = pinger.as_ref().is_some_and(Pinger::is_in_flight);
+        let write_in_flight = pending_write.is_some();
         tokio::select! {
-            msg = async { match held.take() { Some(msg) => Some(msg), None => channel.wait().await } } => match msg {
+            msg = async { match held.take() { Some(msg) => Some(msg), None => read_half.wait().await } } => match msg {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
                     // Output that is already waiting is parsed with this message, under shared
                     // lock stretches and with one Wakeup, without copying into a flat buffer.
@@ -1481,7 +1489,7 @@ async fn shell(
                     msgs.clear();
                     let mut total = data.len();
                     while total < BATCH {
-                        match channel.try_wait() {
+                        match read_half.try_wait() {
                             Some(ChannelMsg::Data { data: more }) | Some(ChannelMsg::ExtendedData { data: more, .. }) => {
                                 total += more.len();
                                 msgs.push(more);
@@ -1550,53 +1558,29 @@ async fn shell(
                 }
                 Some(_) => {}
             },
-            command = async { match queued.pop_front() { Some(command) => Some(command), None => commands.recv().await } } => match command {
-                Some(Command::Input(mut bytes)) => {
-                    // Flush any coalesced resize first so the shell sees the latest size before typing.
-                    if let Some(apply) = resizer.flush(Instant::now()) {
-                        *size = apply;
-                        channel
-                            .window_change(size.cols as u32, size.rows as u32, size.pixel_width(), size.pixel_height())
-                            .await?;
-                    }
-                    // A server that stops reading (its window full) mustn't keep a closed
-                    // tab's connection open.
-                    let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
-                    let sent = match &mut sudo {
-                        Some(sudo) => {
-                            let typed = sudo.typed(bytes);
-                            if typed.clear {
-                                output.feed(term, proxy, super::sudo::CLEAR);
-                            }
-                            super::unless_ended(channel.data(&typed.send[..]), commands, &mut queued, ends).await
-                        }
-                        None => {
-                            drain_queued_input(&mut bytes, &mut queued, commands);
-                            super::unless_ended(channel.data_bytes(bytes), commands, &mut queued, ends).await
-                        }
-                    };
-                    match sent {
-                        Ok(sent) => sent?,
-                        Err(Some(Command::Replace)) => break REPLACED.to_string(),
-                        Err(_) => break super::CLOSED_BY_USER.to_string(),
-                    }
-                    // After the key, so the ping doesn't hold it up.
-                    if let Some(pinger) = &mut pinger {
-                        let now = Instant::now();
-                        if pace.typed(now) && !pinger.send() {
-                            pace.answered(false, now);
-                        }
+            done = async { pending_write.as_mut().expect("a write").0.as_mut().await }, if write_in_flight => {
+                let (_, was_input) = pending_write.take().expect("a write");
+                done?;
+                // After the key, so the ping doesn't hold it up.
+                if was_input
+                    && let Some(pinger) = &mut pinger
+                {
+                    let now = Instant::now();
+                    if pace.typed(now) && !pinger.send() {
+                        pace.answered(false, now);
                     }
                 }
-                Some(Command::Resize(mut new_size)) => {
-                    drain_queued_resizes(&mut new_size, &mut queued, commands);
-                    if let Some(apply) = resizer.request(new_size, Instant::now()) {
-                        *size = apply;
-                        channel
-                            .window_change(size.cols as u32, size.rows as u32, size.pixel_width(), size.pixel_height())
-                            .await?;
+            }
+            command = async {
+                if !write_in_flight {
+                    match queued.pop_front() {
+                        Some(command) => Some(command),
+                        None => commands.recv().await,
                     }
+                } else {
+                    commands.recv().await
                 }
+            } => match command {
                 Some(Command::OpenSftp(reply)) => {
                     let (handle, endpoint) = (handle.clone(), endpoint.clone());
                     tokio::spawn(async move {
@@ -1611,16 +1595,116 @@ async fn shell(
                 }
                 Some(Command::Close) | None => break super::CLOSED_BY_USER.to_string(),
                 Some(Command::Replace) => break REPLACED.to_string(),
+                Some(other) if pending_write.is_some() => queued.push_back(other),
+                Some(Command::Input(mut bytes)) => {
+                    // Flush any coalesced resize first so the shell sees the latest size before typing.
+                    let apply = resizer.flush(Instant::now());
+                    if let Some(apply) = apply {
+                        *size = apply;
+                    }
+                    let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
+                    match &mut sudo {
+                        Some(sudo) => {
+                            let typed = sudo.typed(bytes);
+                            if typed.clear {
+                                output.feed(term, proxy, super::sudo::CLEAR);
+                            }
+                            if let Some(pos) = queued.iter().position(ends) {
+                                break match queued.remove(pos) {
+                                    Some(Command::Replace) => REPLACED.to_string(),
+                                    _ => super::CLOSED_BY_USER.to_string(),
+                                };
+                            }
+                            let send = typed.send;
+                            let w = write_half.clone();
+                            pending_write = Some((
+                                Box::pin(async move {
+                                    if let Some(apply) = apply {
+                                        w.window_change(
+                                            apply.cols as u32,
+                                            apply.rows as u32,
+                                            apply.pixel_width(),
+                                            apply.pixel_height(),
+                                        )
+                                        .await?;
+                                    }
+                                    w.data(&send[..]).await
+                                }),
+                                true,
+                            ));
+                        }
+                        None => {
+                            drain_queued_input(&mut bytes, &mut queued, commands);
+                            if let Some(pos) = queued.iter().position(ends) {
+                                break match queued.remove(pos) {
+                                    Some(Command::Replace) => REPLACED.to_string(),
+                                    _ => super::CLOSED_BY_USER.to_string(),
+                                };
+                            }
+                            let w = write_half.clone();
+                            pending_write = Some((
+                                Box::pin(async move {
+                                    if let Some(apply) = apply {
+                                        w.window_change(
+                                            apply.cols as u32,
+                                            apply.rows as u32,
+                                            apply.pixel_width(),
+                                            apply.pixel_height(),
+                                        )
+                                        .await?;
+                                    }
+                                    w.data_bytes(bytes).await
+                                }),
+                                true,
+                            ));
+                        }
+                    }
+                }
+                Some(Command::Resize(mut new_size)) => {
+                    drain_queued_resizes(&mut new_size, &mut queued, commands);
+                    if let Some(pos) = queued.iter().position(|c| matches!(c, Command::Close | Command::Replace)) {
+                        break match queued.remove(pos) {
+                            Some(Command::Replace) => REPLACED.to_string(),
+                            _ => super::CLOSED_BY_USER.to_string(),
+                        };
+                    }
+                    if let Some(apply) = resizer.request(new_size, Instant::now()) {
+                        *size = apply;
+                        let w = write_half.clone();
+                        pending_write = Some((
+                            Box::pin(async move {
+                                w.window_change(
+                                    apply.cols as u32,
+                                    apply.rows as u32,
+                                    apply.pixel_width(),
+                                    apply.pixel_height(),
+                                )
+                                .await
+                            }),
+                            false,
+                        ));
+                    }
+                }
             },
             // A program began a synchronized update (DECSET 2026) and did not finish it in
             // time: show what it drew so far rather than freezing the screen.
             _ = sleep_until(sync_deadline), if sync_deadline.is_some() => output.flush(term, proxy),
-            _ = sleep_until(resize_deadline), if resize_deadline.is_some() => {
+            _ = sleep_until(resize_deadline), if !write_in_flight && resize_deadline.is_some() => {
                 if let Some(apply) = resizer.take_due(Instant::now()) {
                     *size = apply;
-                    channel
-                        .window_change(size.cols as u32, size.rows as u32, size.pixel_width(), size.pixel_height())
-                        .await?;
+                    let w = write_half.clone();
+                    pending_write = Some((
+                        Box::pin(async move {
+                            w.window_change(
+                                apply.cols as u32,
+                                apply.rows as u32,
+                                apply.pixel_width(),
+                                apply.pixel_height(),
+                            )
+                            .await
+                        }),
+                        false,
+                    ));
                 }
             }
             answer = async { pinger.as_mut().expect("a pinger").recv().await }, if waiting_ping => {
@@ -1683,7 +1767,7 @@ fn start_forwards(
     forwards: &[crate::model::PortForward],
     remote: &super::forward::RemoteForwards,
     proxy: &EventProxy,
-) -> tokio::task::JoinSet<()> {
+) -> super::forward::RunningForwards {
     use super::forward::{BoxTunnel, Listen, OpenError, Opener};
     let open: Opener = {
         let handle = handle.clone();

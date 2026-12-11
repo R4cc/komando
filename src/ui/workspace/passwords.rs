@@ -100,28 +100,31 @@ impl Workspace {
         // Moved, not copied: the Credential wipes it when dropped.
         let credential = Credential { label, secret: Secret::Password { password: std::mem::take(&mut *password) } };
 
-        // Replace the secret in place when the Host already has its own Credential, so every
-        // Host sharing it picks up the new password.
+        // Replace the secret in place when the Host already has its own password Credential, so
+        // every Host sharing it picks up the new password — never overwrite a saved private key.
         // One deleted from the Vault (with the Library not updated) gets a new one.
-        let existing = match resolved.credential_source {
-            CredentialSource::Host => resolved.credential.clone().filter(|id| vault.get(id).is_some()),
-            _ => None,
+        let credential = match (&resolved.credential_source, resolved.credential.as_deref()) {
+            (CredentialSource::Host, Some(id)) => match vault.replace_password(id, credential) {
+                Ok(crate::vault::ReplacePassword::Replaced) => {
+                    self.show_toast("Password saved to the vault.", cx);
+                    return;
+                }
+                Ok(crate::vault::ReplacePassword::HasKey) => {
+                    self.show_toast(
+                        "The password wasn't saved: this host uses a saved key. Change sign-in in Edit host… to switch to a password.",
+                        cx,
+                    );
+                    return;
+                }
+                Ok(crate::vault::ReplacePassword::Missing(credential)) => credential,
+                Err(err) => return self.show_toast(format!("Couldn't save: {err}"), cx),
+            },
+            _ => credential,
         };
-        let added = existing.is_none();
-        let result = match existing {
-            Some(id) => vault.replace(&id, credential).map(|_| id),
-            None => vault.add(credential),
-        };
-        let cred_id = match result {
+        let cred_id = match vault.add(credential) {
             Ok(id) => id,
             Err(err) => return self.show_toast(format!("Couldn't save: {err}"), cx),
         };
-        // Replacing an existing Credential changes only the Vault, which is already saved.
-        // The Host still refers to the same id; no Library write or rollback is needed.
-        if !added {
-            self.show_toast("Password saved to the vault.", cx);
-            return;
-        }
         let Some(index) = self.library.hosts.iter().position(|h| h.id == host_id) else { return };
         let before = std::mem::replace(&mut self.library.hosts[index].credential, model::Inherited::Own(cred_id.clone()));
         match self.save_library(&self.library) {

@@ -30,23 +30,47 @@ impl ReceiveActivity {
     pub(super) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }
+
+    pub(super) fn mark_stalled(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+    }
 }
 
+/// Even when unrelated traffic keeps the shared SFTP channel busy, a single read reply cannot
+/// stay unanswered forever.
+const MAX_READ_WAIT: Duration = Duration::from_secs(600);
+
 pub(super) struct Idle {
+    started: Instant,
     since: Instant,
 }
 
 impl Idle {
     pub(super) fn new() -> Self {
-        Self { since: Instant::now() }
+        let now = Instant::now();
+        Self { started: now, since: now }
     }
 
     pub(super) async fn wait(&mut self, activity: Option<&ReceiveActivity>) -> OpError {
         loop {
-            tokio::time::sleep_until(self.since + STALL).await;
+            let cap = self.started + MAX_READ_WAIT;
+            let next = (self.since + STALL).min(cap);
+            tokio::time::sleep_until(next).await;
+            if next >= cap {
+                if let Some(activity) = activity {
+                    activity.mark_stalled();
+                }
+                return OpError::new(
+                    ErrorKind::Connection,
+                    format!("Download stalled after {} seconds without a reply", MAX_READ_WAIT.as_secs()),
+                );
+            }
             match activity.map(ReceiveActivity::last) {
                 Some(last) if last > self.since => self.since = last,
                 _ => {
+                    if let Some(activity) = activity {
+                        activity.mark_stalled();
+                    }
                     return OpError::new(
                         ErrorKind::Connection,
                         format!("Download stalled after {} seconds without data", STALL.as_secs()),
@@ -180,5 +204,15 @@ mod tests {
         assert_eq!(first.unwrap_err().kind, ErrorKind::Canceled);
         assert_eq!(second.unwrap_err().kind, ErrorKind::Canceled);
         assert!((Duration::from_secs(1)..Duration::from_millis(1010)).contains(&started.elapsed()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_download_marks_its_channel_unhealthy_for_retry() {
+        let (_output, input) = tokio::io::duplex(16);
+        let (_input, activity) = Watched::new(input);
+        assert!(!activity.is_closed());
+        let err = read(&Progress::default(), Some(&activity), std::future::pending::<()>()).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Connection);
+        assert!(activity.is_closed(), "watchdog timeout must mark the channel unhealthy so retry opens a fresh one");
     }
 }

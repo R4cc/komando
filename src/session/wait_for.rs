@@ -122,6 +122,7 @@ impl WaitFor {
                     }
                 }
                 Escape::Start => {
+                    self.utf8_rem = 0;
                     self.escape = match byte {
                         b'[' => Escape::Csi,
                         b']' | b'P' | b'X' | b'^' | b'_' => Escape::Text,
@@ -141,10 +142,21 @@ impl WaitFor {
                     None
                 }
                 Escape::Text => {
-                    match byte {
-                        0x07 | 0x9c => self.escape = Escape::None,
-                        0x1b => self.escape = Escape::TextEsc,
-                        _ => {}
+                    // A UTF-8 title can hold `0x9c` as a continuation byte (`Ü` is `c3 9c`): not ST.
+                    if self.utf8_rem > 0 && (byte & 0xc0) == 0x80 {
+                        self.utf8_rem -= 1;
+                    } else {
+                        self.utf8_rem = match byte {
+                            0xc2..=0xdf => 1,
+                            0xe0..=0xef => 2,
+                            0xf0..=0xf4 => 3,
+                            _ => 0,
+                        };
+                        match byte {
+                            0x07 | 0x9c => self.escape = Escape::None,
+                            0x1b => self.escape = Escape::TextEsc,
+                            _ => {}
+                        }
                     }
                     None
                 }
@@ -195,6 +207,17 @@ mod tests {
         assert!(!appears("done", false, &[b"\x1b]0;done\x07\x1b[2J\x1b(B"]));
         assert!(!appears("done", false, &[b"\x1b]2;done\x1b\\"]));
         assert!(appears("done", false, &[b"\x1b]0;title\x07\x1b[1;1Hdo\x1b[Kne"]));
+    }
+
+    #[test]
+    fn utf8_in_a_title_does_not_end_it() {
+        // `Ü` is `c3 9c`: its second byte is not ST, so the rest of the title stays hidden.
+        assert!(!appears("$ ", false, &[b"\x1b]0;\xc3\x9cber $ \x07"]));
+        assert!(!appears("$ ", false, &[b"\x1b]0;\xc3", b"\x9cber $ \x07"]));
+        assert!(!appears("$ ", false, &[b"\x9d0;\xe2\x82\xac $ \x9c"]));
+        assert!(appears("$ ", false, &[b"\x1b]0;\xc3\x9cber\x07$ "]));
+        // A bare 8-bit ST still ends it.
+        assert!(appears("$ ", false, &[b"\x1b]0;title\x9c$ "]));
     }
 
     #[test]

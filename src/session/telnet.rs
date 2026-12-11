@@ -404,6 +404,7 @@ async fn run(
     // Asked for while a write was held up: handled next, in order.
     let mut queued = std::collections::VecDeque::new();
     let mut resizer = ResizeCoalescer::new(size);
+    let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
     let reason = loop {
         let sync_deadline = output.sync_deadline();
         let resize_deadline = resizer.deadline();
@@ -415,7 +416,11 @@ async fn run(
                     reply.clear();
                     nvt.receive(&buf[..n], &mut data, &mut reply);
                     if !reply.is_empty() {
-                        writer.write_all(&reply).await.map_err(dropped)?;
+                        match super::unless_ended(writer.write_all(&reply), &mut commands, &mut queued, ends).await {
+                            Ok(written) => written.map_err(dropped)?,
+                            Err(Some(Command::Replace)) => break REPLACED.to_string(),
+                            Err(_) => break CLOSED_BY_USER.to_string(),
+                        }
                     }
                     if !data.is_empty() {
                         output.feed(term, proxy, &data);
@@ -437,7 +442,11 @@ async fn run(
                     if let Some(apply) = resizer.flush(Instant::now()) {
                         let naws = nvt.resize(apply.cols, apply.rows);
                         if !naws.is_empty() {
-                            writer.write_all(&naws).await.map_err(dropped)?;
+                            match super::unless_ended(writer.write_all(&naws), &mut commands, &mut queued, ends).await {
+                                Ok(written) => written.map_err(dropped)?,
+                                Err(Some(Command::Replace)) => break REPLACED.to_string(),
+                                Err(_) => break CLOSED_BY_USER.to_string(),
+                            }
                         }
                     }
                     drain_queued_input(&mut bytes, &mut queued, &mut commands);
@@ -445,7 +454,6 @@ async fn run(
                         output.feed(term, proxy, &crate::serial::SerialConfig::echo(&bytes));
                     }
                     // A server that stops reading mustn't keep a closed tab's connection open.
-                    let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
                     let wire = nvt.send(&bytes);
                     match super::unless_ended(writer.write_all(&wire), &mut commands, &mut queued, ends).await {
                         Ok(written) => written.map_err(dropped)?,
@@ -458,12 +466,20 @@ async fn run(
                     if let Some(apply) = resizer.request(new_size, Instant::now()) {
                         let bytes = nvt.resize(apply.cols, apply.rows);
                         if !bytes.is_empty() {
-                            writer.write_all(&bytes).await.map_err(dropped)?;
+                            match super::unless_ended(writer.write_all(&bytes), &mut commands, &mut queued, ends).await {
+                                Ok(written) => written.map_err(dropped)?,
+                                Err(Some(Command::Replace)) => break REPLACED.to_string(),
+                                Err(_) => break CLOSED_BY_USER.to_string(),
+                            }
                         }
                     }
                 }
                 Some(Command::Break) => {
-                    writer.write_all(&[IAC, BRK]).await.map_err(dropped)?;
+                    match super::unless_ended(writer.write_all(&[IAC, BRK]), &mut commands, &mut queued, ends).await {
+                        Ok(written) => written.map_err(dropped)?,
+                        Err(Some(Command::Replace)) => break REPLACED.to_string(),
+                        Err(_) => break CLOSED_BY_USER.to_string(),
+                    }
                     note(&mut output, term, proxy, LogKind::Good, "Break sent");
                 }
                 Some(Command::Replace) => break REPLACED.to_string(),
@@ -474,7 +490,11 @@ async fn run(
                 if let Some(apply) = resizer.take_due(Instant::now()) {
                     let bytes = nvt.resize(apply.cols, apply.rows);
                     if !bytes.is_empty() {
-                        writer.write_all(&bytes).await.map_err(dropped)?;
+                        match super::unless_ended(writer.write_all(&bytes), &mut commands, &mut queued, ends).await {
+                            Ok(written) => written.map_err(dropped)?,
+                            Err(Some(Command::Replace)) => break REPLACED.to_string(),
+                            Err(_) => break CLOSED_BY_USER.to_string(),
+                        }
                     }
                 }
             }

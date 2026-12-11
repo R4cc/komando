@@ -164,6 +164,8 @@ async fn sign_in(target: &Target, proxy: &EventProxy, log: &ConnectLog) -> Resul
     let mut remember = false;
     let mut error = None;
     let mut fresh = fresh;
+    // The anonymous password was refused: one typed in is asked for, if the name is again.
+    let mut tried_anonymous = false;
     loop {
         let name = match &user {
             Some(name) => name.clone(),
@@ -177,9 +179,10 @@ async fn sign_in(target: &Target, proxy: &EventProxy, log: &ConnectLog) -> Resul
                 name
             }
         };
+        let fallback = password.is_none() && is_anonymous(&name) && !tried_anonymous;
         let secret = match &password {
             Some(secret) => secret.clone(),
-            None if is_anonymous(&name) => Zeroizing::new(ANONYMOUS_PASSWORD.to_string()),
+            None if fallback => Zeroizing::new(ANONYMOUS_PASSWORD.to_string()),
             None => {
                 let label = format!("Password for {name}@{}", target.address);
                 let answer = ask(proxy, &label, true, Some(remember), error.take()).await.ok_or_else(|| anyhow!(CANCELED))?;
@@ -211,6 +214,7 @@ async fn sign_in(target: &Target, proxy: &EventProxy, log: &ConnectLog) -> Resul
             }
             Err(Refusal::SignIn(said)) => {
                 log.line(LogKind::Fail, &format!("Sign-in refused: {said}"));
+                tried_anonymous |= fallback;
                 error = Some(if typed_password || password.is_none() {
                     format!("The server refused the sign-in: {said}")
                 } else {

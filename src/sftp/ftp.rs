@@ -485,7 +485,11 @@ impl Ftp {
         let result = timed(c.cwd(path)).await;
         c.settle(result).map_err(|err| ftp_error(err).at(path))?;
         let result = timed(c.pwd()).await;
-        let dir = c.settle(result).ok().filter(|dir| dir.starts_with('/')).unwrap_or_else(|| path.to_string());
+        let dir = match c.settle(result) {
+            Ok(dir) if dir.starts_with('/') => dir,
+            Ok(_) | Err(FtpError::UnexpectedResponse(_)) => path.to_string(),
+            Err(err) => return Err(ftp_error(err).at(path)),
+        };
         let (entries, access) = self.list_current_on(c, &dir).await?;
         Ok((dir, entries, access))
     }
@@ -541,26 +545,33 @@ impl Ftp {
         if self.features.mlsd {
             // `list_on` left the connection in the folder.
             let lines = self.list_lines(c, &dir).await?;
+            let mut confirmed_dirs = std::collections::HashSet::new();
             let mut link_names = std::collections::HashSet::new();
             let mut link_lines: Vec<&String> = Vec::new();
             for line in &lines {
                 if let Some(parsed) = parse_list_line(line) {
-                    if parsed.seen == Seen::Link {
-                        link_names.insert(parsed.name);
-                        link_lines.push(line);
+                    match parsed.seen {
+                        Seen::Link => {
+                            link_names.insert(parsed.name);
+                            link_lines.push(line);
+                        }
+                        Seen::Dir => {
+                            confirmed_dirs.insert(parsed.name);
+                        }
+                        _ => {}
                     }
                 } else if line.trim_start().starts_with('l') {
                     // Fallback for non-standard `ls -l` symlink lines ListParser couldn't parse.
                     link_lines.push(line);
                 }
             }
-            if !link_lines.is_empty() {
-                let mut named = String::new();
-                for raw in &mut raws {
-                    if link_names.contains(&raw.name) {
-                        raw.seen = Seen::Link;
-                        continue;
-                    }
+            let mut named = String::new();
+            for raw in &mut raws {
+                if link_names.contains(&raw.name) {
+                    raw.seen = Seen::Link;
+                    continue;
+                }
+                if !link_lines.is_empty() {
                     // A link's name is what comes before " -> " in its LIST line, as far as the
                     // parser can tell; a name that itself holds " -> " is cut short there. So a
                     // name is found in the line instead, followed by the arrow.
@@ -570,7 +581,14 @@ impl Ftp {
                     named.push_str(" -> ");
                     if link_lines.iter().any(|line| line.contains(named.as_str())) {
                         raw.seen = Seen::Link;
+                        continue;
                     }
+                }
+                // MLSD reports symlinks to folders as `type=dir`. Without positive evidence from
+                // LIST that this entry is a real directory (e.g. LIST omitted a hidden entry),
+                // never descend into it during recursive deletion.
+                if raw.seen == Seen::Dir && !confirmed_dirs.contains(&raw.name) {
+                    raw.seen = Seen::Other;
                 }
             }
         }
@@ -1110,9 +1128,11 @@ pub fn reply_text(reply: &suppaftp::types::Response) -> String {
         .lines()
         .map(|line| {
             let line = line.trim();
-            match line.get(..4) {
-                Some(head) if head[..3].bytes().all(|b| b.is_ascii_digit()) && matches!(head.as_bytes()[3], b' ' | b'-') => line[4..].trim(),
-                _ => line,
+            let bytes = line.as_bytes();
+            if bytes.len() >= 4 && bytes[..3].iter().all(u8::is_ascii_digit) && matches!(bytes[3], b' ' | b'-') {
+                line[4..].trim()
+            } else {
+                line
             }
         })
         .filter(|line| !line.is_empty())

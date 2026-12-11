@@ -303,6 +303,8 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
     let mut closing = false;
     // Once closing, how long the server has to end the session before it is ended here.
     let mut deadline = None;
+    // A size asked before the server's Display Control channel was ready, sent once it is.
+    let mut pending_resize: Option<(u32, u32, u32)> = None;
 
     loop {
         let outputs = tokio::select! {
@@ -321,6 +323,12 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
                 // What the clipboard channel noted meanwhile is answered after the server's
                 // own replies, so a paste request follows the format list's acknowledgement.
                 outputs.extend(on_clipboard(&mut stage, |c| clipboard.drain(c, |text| link.send(DesktopEvent::Clipboard(text)))));
+                if let Some((width, height, scale_percent)) = pending_resize
+                    && let Some(frame) = stage.encode_resize(width, height, Some(scale_percent), None)
+                {
+                    pending_resize = None;
+                    outputs.push(ActiveStageOutput::ResponseFrame(frame.map_err(|e| anyhow!("{e}"))?));
+                }
                 outputs
             }
             event = link.input.recv() => {
@@ -367,8 +375,13 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
                         Input::ReleaseAll => fastpath.extend(input.release_all()),
                         Input::Resize { width, height, scale_percent } => {
                             let (width, height) = MonitorLayoutEntry::adjust_display_size(width, height);
-                            if let Some(frame) = stage.encode_resize(width, height, Some(scale_percent), None) {
-                                outputs.push(ActiveStageOutput::ResponseFrame(frame.map_err(|e| anyhow!("{e}"))?));
+                            // Too early (the channel isn't up yet): kept, and the newest kept wins.
+                            match stage.encode_resize(width, height, Some(scale_percent), None) {
+                                Some(frame) => {
+                                    pending_resize = None;
+                                    outputs.push(ActiveStageOutput::ResponseFrame(frame.map_err(|e| anyhow!("{e}"))?));
+                                }
+                                None => pending_resize = Some((width, height, scale_percent)),
                             }
                         }
                         event => fastpath.extend(input.apply(operations(event))),
@@ -402,36 +415,44 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
                     // The server changes the desktop (a new size): run the activation again.
                     let mut sequence = activation.create();
                     let mut buf = WriteBuf::new();
-                    loop {
-                        let written = single_sequence_step_read(&mut reader, &mut sequence, &mut buf).await.map_err(|e| anyhow!("{e}"))?;
-                        if written.size().is_some() {
-                            writer.write_all(buf.filled()).await?;
-                        }
-                        if let ConnectionActivationState::Finalized {
-                            desktop_size,
-                            share_id,
-                            static_channel_chunk_size,
-                            enable_server_pointer,
-                            pointer_software_rendering,
-                            ..
-                        } = sequence.connection_activation_state()
-                        {
-                            super::check_size(desktop_size.width.into(), desktop_size.height.into())?;
-                            image = DecodedImage::new(PixelFormat::BgrA32, desktop_size.width, desktop_size.height);
-                            link.draw(|p| p.resize(desktop_size.width.into(), desktop_size.height.into()))?;
-                            let (io, user) = (sequence.io_channel_id(), sequence.user_channel_id());
-                            if !stage.reactivate(
-                                io,
-                                user,
+                    // A server that stalls here would leave the desktop frozen yet connected.
+                    let reactivation = async {
+                        loop {
+                            let written = single_sequence_step_read(&mut reader, &mut sequence, &mut buf).await.map_err(|e| anyhow!("{e}"))?;
+                            if written.size().is_some() {
+                                writer.write_all(buf.filled()).await?;
+                            }
+                            if let ConnectionActivationState::Finalized {
+                                desktop_size,
                                 share_id,
+                                static_channel_chunk_size,
                                 enable_server_pointer,
                                 pointer_software_rendering,
-                                static_channel_chunk_size,
-                            ) {
-                                return Err(anyhow!("The server sent settings Komando can't use after changing the desktop."));
+                                ..
+                            } = sequence.connection_activation_state()
+                            {
+                                super::check_size(desktop_size.width.into(), desktop_size.height.into())?;
+                                image = DecodedImage::new(PixelFormat::BgrA32, desktop_size.width, desktop_size.height);
+                                link.draw(|p| p.resize(desktop_size.width.into(), desktop_size.height.into()))?;
+                                let (io, user) = (sequence.io_channel_id(), sequence.user_channel_id());
+                                if !stage.reactivate(
+                                    io,
+                                    user,
+                                    share_id,
+                                    enable_server_pointer,
+                                    pointer_software_rendering,
+                                    static_channel_chunk_size,
+                                ) {
+                                    return Err(anyhow!("The server sent settings Komando can't use after changing the desktop."));
+                                }
+                                break;
                             }
-                            break;
                         }
+                        anyhow::Ok(())
+                    };
+                    match tokio::time::timeout(REACTIVATION_TIMEOUT, reactivation).await {
+                        Ok(result) => result?,
+                        Err(_) => return Err(anyhow!("The server stopped responding while changing the desktop.")),
                     }
                 }
                 ActiveStageOutput::Terminate(reason) => {
@@ -456,27 +477,40 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
 /// Maximum queued UI input events drained into one RDP FastPath Input PDU batch.
 const INPUT_BATCH_MAX: usize = 64;
 
+/// How long the server has to finish activating again after it changed the desktop.
+const REACTIVATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The most one wheel event carries on the wire either way: IronRDP clamps to -256..=255, so
+/// larger turns are sent as several events instead of being cut short.
+const WHEEL_STEP_MAX: i16 = 255;
+
 /// Coalesce queued input events before encoding: consecutive pointer moves keep only the latest
-/// coordinates, consecutive wheel steps on the same axis combine their deltas, and consecutive
-/// resizes or clipboard offers keep only the latest value.
+/// coordinates, consecutive wheel steps on the same axis combine their deltas (each at most
+/// `WHEEL_STEP_MAX` either way, a larger turn split over several), and consecutive resizes or
+/// clipboard offers keep only the latest value.
 fn coalesce_inputs(events: &mut Vec<Input>) {
     let mut out: Vec<Input> = Vec::with_capacity(events.len());
     for event in events.drain(..) {
+        if let Input::Wheel { vertical, mut amount } = event {
+            while amount != 0 {
+                let step = amount.clamp(-WHEEL_STEP_MAX, WHEEL_STEP_MAX);
+                amount -= step;
+                match out.last_mut() {
+                    Some(Input::Wheel { vertical: v, amount: a }) if *v == vertical && (*a + step).abs() <= WHEEL_STEP_MAX => {
+                        *a += step;
+                        if *a == 0 {
+                            out.pop();
+                        }
+                    }
+                    _ => out.push(Input::Wheel { vertical, amount: step }),
+                }
+            }
+            continue;
+        }
         match (out.last_mut(), event) {
             (Some(Input::Pointer { x, y }), Input::Pointer { x: nx, y: ny }) => {
                 *x = nx;
                 *y = ny;
-            }
-            (Some(Input::Wheel { vertical: v1, amount: a1 }), Input::Wheel { vertical: v2, amount: a2 }) if *v1 == v2 => {
-                if let Some(sum) = a1.checked_add(a2) {
-                    if sum == 0 {
-                        out.pop();
-                    } else {
-                        *a1 = sum;
-                    }
-                } else {
-                    out.push(Input::Wheel { vertical: v2, amount: a2 });
-                }
             }
             (
                 Some(Input::Resize { width, height, scale_percent }),
@@ -664,5 +698,39 @@ mod tests {
         assert!(matches!(batch[2], Input::Wheel { vertical: true, amount: 120 }));
         assert!(matches!(batch[3], Input::Resize { width: 1280, height: 720, scale_percent: 150 }));
         assert!(matches!(&batch[4], Input::Clipboard(text) if text == "new"));
+    }
+
+    /// IronRDP clamps each wheel event to -256..=255: steps are combined only up to 255 either
+    /// way, and a larger turn is split, so no movement is lost.
+    #[test]
+    fn coalesce_inputs_keeps_wheel_steps_within_the_wire_range() {
+        use super::super::Input;
+        let wheels = |batch: &[Input]| -> Vec<(bool, i16)> {
+            batch
+                .iter()
+                .map(|e| match e {
+                    Input::Wheel { vertical, amount } => (*vertical, *amount),
+                    _ => panic!("only wheel steps expected"),
+                })
+                .collect()
+        };
+        let mut batch = vec![
+            Input::Wheel { vertical: true, amount: 120 },
+            Input::Wheel { vertical: true, amount: 120 },
+            Input::Wheel { vertical: true, amount: 120 },
+        ];
+        super::coalesce_inputs(&mut batch);
+        assert_eq!(wheels(&batch), [(true, 240), (true, 120)]);
+
+        let mut batch = vec![Input::Wheel { vertical: false, amount: -600 }];
+        super::coalesce_inputs(&mut batch);
+        assert_eq!(wheels(&batch), [(false, -255), (false, -255), (false, -90)]);
+
+        let mut batch =
+            vec![Input::Wheel { vertical: true, amount: i16::MAX }, Input::Wheel { vertical: true, amount: i16::MIN }];
+        super::coalesce_inputs(&mut batch);
+        let total: i32 = wheels(&batch).iter().map(|&(_, a)| i32::from(a)).sum();
+        assert_eq!(total, i32::from(i16::MAX) + i32::from(i16::MIN));
+        assert!(wheels(&batch).iter().all(|&(_, a)| (-255..=255).contains(&a) && a != 0));
     }
 }

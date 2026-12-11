@@ -10,9 +10,10 @@
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::import::{Found, FoundGroup, FoundHost};
+use crate::import::{Found, FoundGroup, FoundHost, LeftOut};
 use crate::model::{
-    AgentUse, Host, Inherited, JumpHost, Library, PortForward, Project, StartupCommand, default_port, is_false, is_true, resolve, yes,
+    AgentUse, Desktop, Host, Inherited, JumpHost, Library, PortForward, Project, Protocol, StartupCommand, default_port, is_false,
+    is_true, resolve, yes,
 };
 
 /// The file name extension of a Project File.
@@ -84,6 +85,84 @@ struct SharedHost {
     /// the person importing it has keys of their own.
     #[serde(default, skip_serializing_if = "is_false")]
     agent_off: bool,
+    /// Its SSH terminal and SFTP files; off for a Telnet device, a file server or a desktop.
+    /// Files from before other Sessions were shared have neither, and so only SSH.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    terminal: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    files: bool,
+    /// The Session a click opens. Left out: SSH.
+    #[serde(default, skip_serializing_if = "Protocol::is_ssh")]
+    opens: Protocol,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    telnet: Option<SharedTelnet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ftp: Option<SharedFtp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rdp: Option<SharedDesktop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vnc: Option<SharedDesktop>,
+}
+
+/// A Telnet terminal. Port 0: the default.
+#[derive(Debug, Serialize, Deserialize)]
+struct SharedTelnet {
+    #[serde(default)]
+    port: u16,
+}
+
+/// An FTP Session without its password.
+#[derive(Debug, Serialize, Deserialize)]
+struct SharedFtp {
+    #[serde(default)]
+    port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    tls: bool,
+}
+
+/// A Remote Desktop without its password.
+#[derive(Debug, Serialize, Deserialize)]
+struct SharedDesktop {
+    #[serde(default)]
+    port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    domain: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    through_ssh: bool,
+    /// Set up but switched off.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    enabled: bool,
+}
+
+impl SharedDesktop {
+    fn from_desktop(desktop: &Desktop, enabled: bool) -> Self {
+        Self {
+            port: desktop.port,
+            user: desktop.user.clone(),
+            domain: desktop.domain.clone(),
+            through_ssh: desktop.through_ssh,
+            enabled,
+        }
+    }
+
+    fn to_desktop(&self, protocol: Protocol) -> Desktop {
+        let text = |value: &Option<String>| value.as_ref().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        Desktop {
+            port: or_default_port(self.port, protocol),
+            user: text(&self.user).filter(|_| protocol == Protocol::Rdp),
+            domain: text(&self.domain).filter(|_| protocol == Protocol::Rdp),
+            through_ssh: self.through_ssh,
+            ..Desktop::new(protocol)
+        }
+    }
+}
+
+fn or_default_port(port: u16, protocol: Protocol) -> u16 {
+    if port == 0 { protocol.default_port() } else { port }
 }
 
 /// A Jump Host without its password: asked when connecting, like any Jump Host without one.
@@ -122,7 +201,7 @@ fn shareable(commands: &[StartupCommand]) -> Vec<StartupCommand> {
 }
 
 /// What a Project File of `project` holds: the Project's name, look and defaults, and its
-/// Hosts with their addresses, users, Jump Hosts, Startup Commands and Port Forwards. No Credential, and no
+/// Hosts with their addresses, users, Sessions, Jump Hosts, Startup Commands and Port Forwards. No Credential, and no
 /// Local Shells (they are this PC's programs). None if the Project isn't in the Library.
 pub fn write(library: &Library, project_id: &str) -> Option<String> {
     let project = library.project(project_id)?;
@@ -155,6 +234,17 @@ pub fn write(library: &Library, project_id: &str) -> Option<String> {
                 port_forwards: host.port_forwards.clone(),
                 forward_agent: host.forward_agent,
                 agent_off: host.agent == AgentUse::Off,
+                terminal: host.terminal,
+                files: host.files,
+                opens: host.opens,
+                telnet: host.telnet.then(|| SharedTelnet { port: host.telnet_port }),
+                ftp: host.ftp.then(|| SharedFtp {
+                    port: host.ftp_server.port,
+                    user: host.ftp_server.user.clone(),
+                    tls: host.ftp_server.tls,
+                }),
+                rdp: host.rdp.as_ref().map(|d| SharedDesktop::from_desktop(d, host.rdp_enabled)),
+                vnc: host.vnc.as_ref().map(|d| SharedDesktop::from_desktop(d, host.vnc_enabled)),
             })
             .collect(),
     };
@@ -217,12 +307,31 @@ pub fn read(text: &str, is_icon: &dyn Fn(&str) -> bool) -> Result<Found> {
         host.use_project_forwards = shared_host.use_project_forwards;
         host.port_forwards = shared_host.port_forwards.iter().filter(|f| usable(f)).cloned().collect();
         host.forward_agent = shared_host.forward_agent;
+        host.terminal = shared_host.terminal;
+        host.files = shared_host.files;
+        host.opens = shared_host.opens;
+        if let Some(telnet) = &shared_host.telnet {
+            host.telnet = true;
+            host.telnet_port = or_default_port(telnet.port, Protocol::Telnet);
+        }
+        if let Some(ftp) = &shared_host.ftp {
+            host.ftp = true;
+            host.ftp_server.port = or_default_port(ftp.port, Protocol::Ftp);
+            host.ftp_server.user = ftp.user.clone().filter(|u| !u.trim().is_empty());
+            host.ftp_server.tls = ftp.tls;
+        }
+        host.rdp = shared_host.rdp.as_ref().map(|d| d.to_desktop(Protocol::Rdp));
+        host.rdp_enabled = shared_host.rdp.as_ref().is_none_or(|d| d.enabled);
+        host.vnc = shared_host.vnc.as_ref().map(|d| d.to_desktop(Protocol::Vnc));
+        host.vnc_enabled = shared_host.vnc.as_ref().is_none_or(|d| d.enabled);
         let resolved = resolve(&host, &project);
+        let (protocol, port, user, left_out) = session_of(&host, resolved.user);
         hosts.push(FoundHost {
             name: host.name,
             address: host.address,
-            port: host.port,
-            user: resolved.user,
+            protocol,
+            port,
+            user,
             icon: icon(&shared_host.icon),
             color: shared_host.color.clone(),
             jump_hosts: Some(resolved.jump_hosts.into_iter().map(|r| r.jump).collect()),
@@ -230,8 +339,7 @@ pub fn read(text: &str, is_icon: &dyn Fn(&str) -> bool) -> Result<Found> {
             port_forwards: Some(resolved.port_forwards),
             forward_agent: Some(resolved.forward_agent),
             agent_off: shared_host.agent_off,
-            left_out: vec![],
-            ..Default::default()
+            left_out,
         });
     }
     if hosts.is_empty() {
@@ -252,6 +360,43 @@ pub fn read(text: &str, is_icon: &dyn Fn(&str) -> bool) -> Result<Found> {
         }],
         notes,
     })
+}
+
+/// The Session a shared Host comes over as, with its port and user, and what of the Host's other
+/// Sessions doesn't come over. An import adds one Session per Host: SSH when the Host offers its
+/// terminal or files (`ssh_user` is its user there), otherwise the one a click opens.
+fn session_of(host: &Host, ssh_user: Option<String>) -> (Protocol, u16, Option<String>, Vec<LeftOut>) {
+    let ssh = host.offers(Protocol::Ssh) || host.offers(Protocol::Sftp) || host.sessions().is_empty();
+    let protocol = if ssh { Protocol::Ssh } else { host.opens_with() };
+    let mut left = vec![];
+    for other in host.sessions().into_iter().filter(|p| !matches!(p, Protocol::Ssh | Protocol::Sftp) && *p != protocol) {
+        let port = match other {
+            Protocol::Telnet => host.telnet_port,
+            Protocol::Ftp => host.ftp_server.port,
+            _ => host.desktop(other).map_or(other.default_port(), |d| d.port),
+        };
+        left.push(LeftOut::new(format!("{} session", other.label()), format!("port {port}")));
+    }
+    let (port, user) = match protocol {
+        Protocol::Telnet => (host.telnet_port, None),
+        Protocol::Ftp => {
+            if !host.ftp_server.tls {
+                left.push(LeftOut::new("FTP encryption", "off: TLS stays required until you switch it off"));
+            }
+            (host.ftp_server.port, host.ftp_server.user.clone())
+        }
+        Protocol::Rdp | Protocol::Vnc => {
+            let desktop = host.desktop(protocol).cloned().unwrap_or_else(|| Desktop::new(protocol));
+            // An RDP account in a domain is typed as `DOMAIN\user`.
+            let user = match (desktop.user, desktop.domain) {
+                (Some(user), Some(domain)) if !user.contains('\\') => Some(format!("{domain}\\{user}")),
+                (user, _) => user,
+            };
+            (desktop.port, user.filter(|_| protocol == Protocol::Rdp))
+        }
+        Protocol::Ssh | Protocol::Sftp => (host.port, ssh_user),
+    };
+    (protocol, port, user, left)
 }
 
 /// Whether a Port Forward from a file can open: a port to listen on, and an address unless
@@ -393,6 +538,62 @@ mod tests {
         let host = group.hosts[0].startup_commands.as_ref().unwrap();
         assert!(host.iter().all(|c| !c.command.chars().any(char::is_control)), "{host:?}");
         assert!(host.contains(&StartupCommand::new("uptime")), "{host:?}");
+    }
+
+    #[test]
+    fn telnet_ftp_and_desktop_hosts_stay_what_they_are() {
+        let mut lib = library();
+        let mut switch = Host::new("switch", "10.0.0.2");
+        (switch.terminal, switch.files, switch.telnet) = (false, false, true);
+        (switch.telnet_port, switch.opens) = (2323, Protocol::Telnet);
+        let mut nas = Host::new("nas", "nas.lan");
+        (nas.terminal, nas.files, nas.ftp, nas.opens) = (false, false, true, Protocol::Ftp);
+        nas.ftp_server.user = Some("backup".into());
+        nas.ftp_server.credential = Some("cred-ftp".into());
+        nas.ftp_server.tls = false;
+        let mut desk = Host::new("desk", "desk.lan");
+        (desk.terminal, desk.files, desk.opens) = (false, false, Protocol::Rdp);
+        desk.rdp = Some(Desktop {
+            port: 3390,
+            user: Some("alice".into()),
+            domain: Some("ACME".into()),
+            credential: Some("cred-rdp".into()),
+            ..Desktop::new(Protocol::Rdp)
+        });
+        desk.vnc = Some(Desktop { port: 5901, credential: Some("cred-vnc".into()), ..Desktop::new(Protocol::Vnc) });
+        let mut kiosk = Host::new("kiosk", "kiosk.lan");
+        (kiosk.terminal, kiosk.files, kiosk.opens) = (false, false, Protocol::Vnc);
+        kiosk.vnc = Some(Desktop { through_ssh: true, ..Desktop::new(Protocol::Vnc) });
+        for host in [switch, nas, desk, kiosk] {
+            lib.projects[0].hosts.push(host.id.clone());
+            lib.hosts.push(host);
+        }
+        let text = write(&lib, &lib.projects[0].id).unwrap();
+        assert!(!text.contains("cred-") && !text.contains("credential"), "{text}");
+        let found = read(&text, &any_icon).unwrap();
+        let session = |name: &str| {
+            let host = found.groups[0].hosts.iter().find(|h| h.name == name).unwrap();
+            (host.protocol, host.port, host.user.clone())
+        };
+        assert_eq!(session("web"), (Protocol::Ssh, 22, Some("deploy".into())), "older hosts stay SSH");
+        assert_eq!(session("switch"), (Protocol::Telnet, 2323, None));
+        assert_eq!(session("nas"), (Protocol::Ftp, 21, Some("backup".into())));
+        assert_eq!(session("desk"), (Protocol::Rdp, 3390, Some("ACME\\alice".into())));
+        assert_eq!(session("kiosk"), (Protocol::Vnc, 5900, None));
+        let left = |name: &str| found.groups[0].hosts.iter().find(|h| h.name == name).unwrap().left_out.clone();
+        assert_eq!(left("desk"), [LeftOut::new("VNC session", "port 5901")]);
+        assert!(left("nas").iter().any(|l| l.setting == "FTP encryption"));
+
+        // Imported, each opens its own Session, not SSH.
+        let mut imported = Library::default();
+        let plan = crate::import::plan(&found, &imported);
+        let picked: Vec<Vec<bool>> = found.groups.iter().map(|g| vec![true; g.hosts.len()]).collect();
+        crate::import::apply(&found, &plan, &picked, &mut imported);
+        let host = |name: &str| imported.hosts.iter().find(|h| h.name == name).unwrap();
+        assert!(host("switch").telnet && !host("switch").terminal && host("switch").telnet_port == 2323);
+        assert!(host("nas").ftp && host("nas").opens == Protocol::Ftp);
+        assert_eq!(host("desk").rdp.as_ref().map(|d| d.port), Some(3390));
+        assert_eq!(host("kiosk").opens, Protocol::Vnc);
     }
 
     #[test]
