@@ -1,0 +1,5255 @@
+{
+  "date": "2026-12-11",
+  "dates": {
+    "komando": "2026-12-11",
+    "wt": {
+      "startup": "2026-11-27",
+      "idle": "2026-11-27",
+      "throughput": "2026-12-11"
+    },
+    "tabby": {
+      "startup": "2026-11-27",
+      "idle": "2026-11-27",
+      "throughput": "2026-12-11"
+    },
+    "mobaxterm": "2026-12-11"
+  },
+  "memory_unit": "bytes; MB in the README means 1,000,000 bytes",
+  "summary": {
+    "komando": {
+      "startup": {
+        "median": 140.31090000003132,
+        "min": 138.97109999999202,
+        "max": 142.6509000000351,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10
+      },
+      "throughput": {
+        "median": 0.48677169999996295,
+        "min": 0.34765790000005836,
+        "max": 0.625710599999934,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10,
+        "megabytes_per_second": 207.03453384822427
+      },
+      "idle_1": {
+        "median": 22179840,
+        "min": 22102016,
+        "max": 22478848,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 1
+      },
+      "idle_10": {
+        "median": 30908416,
+        "min": 30498816,
+        "max": 31215616,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 1
+      }
+    },
+    "wt": {
+      "startup": {
+        "median": 232.91220000004387,
+        "min": 217.08799999998973,
+        "max": 246.48960000001807,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10
+      },
+      "throughput": {
+        "median": 1.7160438499998918,
+        "min": 1.2616969999999128,
+        "max": 3.575089700000035,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10,
+        "megabytes_per_second": 58.72725921310598
+      },
+      "idle_1": {
+        "median": 31514624,
+        "min": 31383552,
+        "max": 31813632,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 3
+      },
+      "idle_10": {
+        "median": 131559424,
+        "min": 130318336,
+        "max": 132382720,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 21
+      }
+    },
+    "tabby": {
+      "startup": {
+        "median": 704.6512000000007,
+        "min": 679.5848000000433,
+        "max": 715.0907999999845,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10
+      },
+      "throughput": {
+        "median": 3.687245149999967,
+        "min": 3.6659305999999106,
+        "max": 3.834538500000008,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10,
+        "megabytes_per_second": 27.331665755937305
+      },
+      "idle_1": {
+        "median": 319729664,
+        "min": 318795776,
+        "max": 320831488,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 5
+      },
+      "idle_10": {
+        "median": 383840256,
+        "min": 378273792,
+        "max": 386043904,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 5
+      }
+    },
+    "mobaxterm": {
+      "startup": {
+        "median": 389.67949999999973,
+        "min": 386.18380000002617,
+        "max": 1300.1970999999912,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10
+      },
+      "throughput": {
+        "median": 42.97637479999992,
+        "min": 39.95495329999994,
+        "max": 47.92445810000004,
+        "launches": 1,
+        "samples_per_launch": 1,
+        "runs": 10,
+        "megabytes_per_second": 2.344975639964872
+      },
+      "idle_1": {
+        "median": 70217728,
+        "min": 70049792,
+        "max": 70299648,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 7
+      },
+      "idle_10": {
+        "median": 112275456,
+        "min": 112074752,
+        "max": 112619520,
+        "launches": 3,
+        "samples_per_launch": 5,
+        "runs": 15,
+        "process_count": 16
+      }
+    }
+  },
+  "trials": [
+    {
+      "id": "komando-startup-ae6d7799",
+      "app": "komando",
+      "mode": "startup",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "milliseconds": 140.48159999998688,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        },
+        {
+          "milliseconds": 141.624199999967,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        },
+        {
+          "milliseconds": 140.50720000000183,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        },
+        {
+          "milliseconds": 139.62910000003603,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        },
+        {
+          "milliseconds": 140.23999999994885,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        },
+        {
+          "milliseconds": 140.2574000000527,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        },
+        {
+          "milliseconds": 140.36440000000994,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        },
+        {
+          "milliseconds": 142.6509000000351,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        },
+        {
+          "milliseconds": 138.97109999999202,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        },
+        {
+          "milliseconds": 139.92510000002767,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ]
+        }
+      ],
+      "connections": [],
+      "errors": []
+    },
+    {
+      "id": "komando-throughput-56491d9e",
+      "app": "komando",
+      "mode": "throughput",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "run": 1,
+          "seconds": 0.5042985999999701,
+          "sent_seconds": 0.44484639999996034,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 2,
+          "seconds": 0.4676554000000124,
+          "sent_seconds": 0.4037683000000243,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 3,
+          "seconds": 0.4271214999999984,
+          "sent_seconds": 0.4072750000000269,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 4,
+          "seconds": 0.5468062999999574,
+          "sent_seconds": 0.5277952999999798,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 5,
+          "seconds": 0.40794530000005125,
+          "sent_seconds": 0.3876516000000265,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 6,
+          "seconds": 0.46924479999995583,
+          "sent_seconds": 0.3752615999999307,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 7,
+          "seconds": 0.5219270999999708,
+          "sent_seconds": 0.47103819999995267,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 8,
+          "seconds": 0.5367281000000048,
+          "sent_seconds": 0.49852740000005724,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 9,
+          "seconds": 0.34765790000005836,
+          "sent_seconds": 0.3364848000001075,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 10,
+          "seconds": 0.625710599999934,
+          "sent_seconds": 0.5499040999999352,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "komando-idle-450bd80f",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 22409216,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22380544,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22147072,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22478848,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22384640,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "komando-idle-1cbc0dbf",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 22208512,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22179840,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22192128,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22167552,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22171648,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "komando-idle-bbfe7100",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 22163456,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22118400,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22102016,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22155264,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 22130688,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "komando-idle-1baab219",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 30498816,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 30511104,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 30511104,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 30507008,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 30519296,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "komando-idle-8a62764a",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 30871552,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 30892032,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 30908416,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 30998528,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 30924800,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "komando-idle-36eb3e2f",
+      "app": "komando",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 31207424,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31186944,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31215616,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31166464,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31203328,
+          "process_count": 1,
+          "windows": [
+            [
+              1296,
+              808
+            ]
+          ],
+          "processes": [
+            "benchmark_client.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            856,
+            720
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "wt-startup-f07e6f7b",
+      "app": "wt",
+      "mode": "startup",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "milliseconds": 227.11680000008982,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        },
+        {
+          "milliseconds": 232.08820000002106,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        },
+        {
+          "milliseconds": 234.8107999999911,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        },
+        {
+          "milliseconds": 233.81639999990966,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        },
+        {
+          "milliseconds": 217.08799999998973,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        },
+        {
+          "milliseconds": 220.4825000000028,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        },
+        {
+          "milliseconds": 231.70070000003307,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        },
+        {
+          "milliseconds": 233.73620000006667,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        },
+        {
+          "milliseconds": 234.07209999993484,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        },
+        {
+          "milliseconds": 246.48960000001807,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ]
+        }
+      ],
+      "connections": [],
+      "errors": []
+    },
+    {
+      "id": "wt-throughput-74563cf8",
+      "app": "wt",
+      "mode": "throughput",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "run": 1,
+          "seconds": 1.5887584999998126,
+          "sent_seconds": 1.5780338999998094,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 2,
+          "seconds": 2.4288461999999527,
+          "sent_seconds": 2.4178095999998277,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 3,
+          "seconds": 3.575089700000035,
+          "sent_seconds": 3.5643170999999256,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 4,
+          "seconds": 1.2616969999999128,
+          "sent_seconds": 1.2514702999999372,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 5,
+          "seconds": 2.9350812000000133,
+          "sent_seconds": 2.8723933999999645,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 6,
+          "seconds": 1.4793336000000181,
+          "sent_seconds": 1.4467168999999558,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 7,
+          "seconds": 2.459278399999903,
+          "sent_seconds": 2.4481223999998747,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 8,
+          "seconds": 1.843329199999971,
+          "sent_seconds": 1.7936317999999574,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 9,
+          "seconds": 1.5254719999998088,
+          "sent_seconds": 1.5143961999999647,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 10,
+          "seconds": 1.4429163000002063,
+          "sent_seconds": 1.431469800000059,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "wt-idle-a8e476e1",
+      "app": "wt",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 31629312,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31514624,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31514624,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31514624,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31514624,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "wt-idle-6280ad5b",
+      "app": "wt",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 31813632,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31698944,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31698944,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31698944,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31698944,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "wt-idle-c9e01f86",
+      "app": "wt",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 31502336,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31387648,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31383552,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31387648,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 31383552,
+          "process_count": 3,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "wt-idle-63914ab8",
+      "app": "wt",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 131694592,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 131559424,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 131559424,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 131559424,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 131559424,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "wt-idle-a58a5246",
+      "app": "wt",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 130453504,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 130318336,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 130318336,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 130318336,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 130318336,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "wt-idle-be61e186",
+      "app": "wt",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 132382720,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 132247552,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 132247552,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 132247552,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 132247552,
+          "process_count": 21,
+          "windows": [
+            [
+              903,
+              704
+            ]
+          ],
+          "processes": [
+            "WindowsTerminal.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe",
+            "OpenConsole.exe",
+            "ssh.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        },
+        {
+          "user": "bench",
+          "terminal": [
+            107,
+            40,
+            640,
+            480
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "tabby-startup-14cdd24f",
+      "app": "tabby",
+      "mode": "startup",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "milliseconds": 712.9437999999482,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        },
+        {
+          "milliseconds": 702.5578000000223,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        },
+        {
+          "milliseconds": 715.0907999999845,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        },
+        {
+          "milliseconds": 706.7445999999791,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        },
+        {
+          "milliseconds": 696.1552000000211,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        },
+        {
+          "milliseconds": 688.2319000000052,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        },
+        {
+          "milliseconds": 713.0211999999574,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        },
+        {
+          "milliseconds": 699.2894999999635,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        },
+        {
+          "milliseconds": 714.3965999999864,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        },
+        {
+          "milliseconds": 679.5848000000433,
+          "windows": [
+            [
+              1298,
+              810
+            ]
+          ]
+        }
+      ],
+      "connections": [],
+      "errors": []
+    },
+    {
+      "id": "tabby-throughput-d98efc70",
+      "app": "tabby",
+      "mode": "throughput",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "run": 1,
+          "seconds": 3.834538500000008,
+          "sent_seconds": 1.4607444999999188,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 2,
+          "seconds": 3.7378360999998677,
+          "sent_seconds": 1.2589179999999942,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 3,
+          "seconds": 3.672739800000045,
+          "sent_seconds": 1.5367017000000942,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 4,
+          "seconds": 3.6901348000001235,
+          "sent_seconds": 1.5543010999999751,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 5,
+          "seconds": 3.6695564999999988,
+          "sent_seconds": 1.5151127000001452,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 6,
+          "seconds": 3.6737284999999247,
+          "sent_seconds": 2.0257658000000447,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 7,
+          "seconds": 3.6843554999998105,
+          "sent_seconds": 1.800452899999982,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 8,
+          "seconds": 3.7002138000000286,
+          "sent_seconds": 1.8681073000000197,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 9,
+          "seconds": 3.733558500000072,
+          "sent_seconds": 1.7700042999999823,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 10,
+          "seconds": 3.6659305999999106,
+          "sent_seconds": 1.3987904999999046,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "tabby-idle-f2bcb6c9",
+      "app": "tabby",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 319078400,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 318795776,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 318795776,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 318861312,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 318865408,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "tabby-idle-57f4de18",
+      "app": "tabby",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 320008192,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 319713280,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 319717376,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 319729664,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 319733760,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "tabby-idle-78bbfacf",
+      "app": "tabby",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 320663552,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 319758336,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 320827392,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 320827392,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 320831488,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "tabby-idle-86dc217c",
+      "app": "tabby",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 384393216,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 383877120,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 383827968,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 383832064,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 383840256,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench1",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench2",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench3",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench4",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench5",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench6",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench7",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench8",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench9",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "tabby-idle-dedf1ec0",
+      "app": "tabby",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 379322368,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 378273792,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 378273792,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 378273792,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 378273792,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench1",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench2",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench3",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench4",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench5",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench6",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench7",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench8",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench9",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "tabby-idle-bf64fe0d",
+      "app": "tabby",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 386043904,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 385687552,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 385691648,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 385699840,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        },
+        {
+          "private_working_set_bytes": 385708032,
+          "process_count": 5,
+          "windows": [
+            [
+              911,
+              759
+            ]
+          ],
+          "processes": [
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe",
+            "Tabby.exe"
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench1",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench2",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench3",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench4",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench5",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench6",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench7",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench8",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench9",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": []
+    },
+    {
+      "id": "mobaxterm-startup-97f65c8f",
+      "app": "mobaxterm",
+      "mode": "startup",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "milliseconds": 1300.1970999999912,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 433.54729999998654,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 389.3967999999859,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 391.16890000002513,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 386.8138999999928,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 389.81169999999565,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 389.5473000000038,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 388.0159000000276,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 390.4493000000002,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        },
+        {
+          "milliseconds": 386.18380000002617,
+          "windows": [
+            [
+              1280,
+              800
+            ]
+          ]
+        }
+      ],
+      "connections": [],
+      "errors": [],
+      "side_channels": []
+    },
+    {
+      "id": "mobaxterm-throughput-8d176027",
+      "app": "mobaxterm",
+      "mode": "throughput",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "run": 1,
+          "seconds": 40.05276230000004,
+          "sent_seconds": 39.2105626,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 2,
+          "seconds": 40.64093920000005,
+          "sent_seconds": 39.89111619999994,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 3,
+          "seconds": 39.95495329999994,
+          "sent_seconds": 38.92746299999999,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 4,
+          "seconds": 40.238463000000024,
+          "sent_seconds": 38.60959779999996,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 5,
+          "seconds": 44.05413229999999,
+          "sent_seconds": 41.80376430000001,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 6,
+          "seconds": 47.92445810000004,
+          "sent_seconds": 45.430337399999985,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 7,
+          "seconds": 47.81556920000003,
+          "sent_seconds": 44.65878250000003,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 8,
+          "seconds": 45.720109800000046,
+          "sent_seconds": 43.019298500000104,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 9,
+          "seconds": 43.01455899999996,
+          "sent_seconds": 41.34343059999992,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        },
+        {
+          "run": 10,
+          "seconds": 42.93819059999987,
+          "sent_seconds": 39.80366379999987,
+          "bytes": 100778552,
+          "cursor_reply": "\u001b[40;1R"
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-7d5c809c",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 70299648,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37281792,
+            23977984,
+            3563520,
+            1503232,
+            1499136,
+            1236992,
+            1236992
+          ]
+        },
+        {
+          "private_working_set_bytes": 70299648,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37281792,
+            23977984,
+            3563520,
+            1503232,
+            1499136,
+            1236992,
+            1236992
+          ]
+        },
+        {
+          "private_working_set_bytes": 70299648,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37281792,
+            23977984,
+            3563520,
+            1503232,
+            1499136,
+            1236992,
+            1236992
+          ]
+        },
+        {
+          "private_working_set_bytes": 70299648,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37281792,
+            23977984,
+            3563520,
+            1503232,
+            1499136,
+            1236992,
+            1236992
+          ]
+        },
+        {
+          "private_working_set_bytes": 70299648,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37281792,
+            23977984,
+            3563520,
+            1503232,
+            1499136,
+            1236992,
+            1236992
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-312f3377",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 70049792,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37036032,
+            23973888,
+            3559424,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 70049792,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37036032,
+            23973888,
+            3559424,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 70049792,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37036032,
+            23973888,
+            3559424,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 70049792,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37036032,
+            23973888,
+            3559424,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 70049792,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37036032,
+            23973888,
+            3559424,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-8d77289f",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 1,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 70217728,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37117952,
+            24064000,
+            3559424,
+            1503232,
+            1495040,
+            1236992,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 70217728,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37117952,
+            24064000,
+            3559424,
+            1503232,
+            1495040,
+            1236992,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 70217728,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37117952,
+            24064000,
+            3559424,
+            1503232,
+            1495040,
+            1236992,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 70217728,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37117952,
+            24064000,
+            3559424,
+            1503232,
+            1495040,
+            1236992,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 70217728,
+          "process_count": 7,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            37117952,
+            24064000,
+            3559424,
+            1503232,
+            1495040,
+            1236992,
+            1241088
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-0ea4a6d3",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 112619520,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49975296,
+            23977984,
+            3420160,
+            3289088,
+            3284992,
+            3305472,
+            3284992,
+            3293184,
+            3284992,
+            3305472,
+            3293184,
+            3424256,
+            1503232,
+            1499136,
+            1241088,
+            1236992
+          ]
+        },
+        {
+          "private_working_set_bytes": 112619520,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49975296,
+            23977984,
+            3420160,
+            3289088,
+            3284992,
+            3305472,
+            3284992,
+            3293184,
+            3284992,
+            3305472,
+            3293184,
+            3424256,
+            1503232,
+            1499136,
+            1241088,
+            1236992
+          ]
+        },
+        {
+          "private_working_set_bytes": 112619520,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49975296,
+            23977984,
+            3420160,
+            3289088,
+            3284992,
+            3305472,
+            3284992,
+            3293184,
+            3284992,
+            3305472,
+            3293184,
+            3424256,
+            1503232,
+            1499136,
+            1241088,
+            1236992
+          ]
+        },
+        {
+          "private_working_set_bytes": 112619520,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49975296,
+            23977984,
+            3420160,
+            3289088,
+            3284992,
+            3305472,
+            3284992,
+            3293184,
+            3284992,
+            3305472,
+            3293184,
+            3424256,
+            1503232,
+            1499136,
+            1241088,
+            1236992
+          ]
+        },
+        {
+          "private_working_set_bytes": 112619520,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49975296,
+            23977984,
+            3420160,
+            3289088,
+            3284992,
+            3305472,
+            3284992,
+            3293184,
+            3284992,
+            3305472,
+            3293184,
+            3424256,
+            1503232,
+            1499136,
+            1241088,
+            1236992
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench1",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench2",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench3",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench4",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench5",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench6",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench7",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench8",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench9",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-bbb78a9b",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 112275456,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49594368,
+            23969792,
+            3424256,
+            3284992,
+            3297280,
+            3297280,
+            3297280,
+            3309568,
+            3305472,
+            3297280,
+            3297280,
+            3420160,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 112275456,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49594368,
+            23969792,
+            3424256,
+            3284992,
+            3297280,
+            3297280,
+            3297280,
+            3309568,
+            3305472,
+            3297280,
+            3297280,
+            3420160,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 112275456,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49594368,
+            23969792,
+            3424256,
+            3284992,
+            3297280,
+            3297280,
+            3297280,
+            3309568,
+            3305472,
+            3297280,
+            3297280,
+            3420160,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 112275456,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49594368,
+            23969792,
+            3424256,
+            3284992,
+            3297280,
+            3297280,
+            3297280,
+            3309568,
+            3305472,
+            3297280,
+            3297280,
+            3420160,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 112275456,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49594368,
+            23969792,
+            3424256,
+            3284992,
+            3297280,
+            3297280,
+            3297280,
+            3309568,
+            3305472,
+            3297280,
+            3297280,
+            3420160,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench1",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench2",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench3",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench4",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench5",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench6",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench7",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench8",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench9",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-f9a48b32",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 10,
+      "server": "2.24.1",
+      "runs": [
+        {
+          "private_working_set_bytes": 112074752,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49369088,
+            24006656,
+            3407872,
+            3321856,
+            3289088,
+            3293184,
+            3289088,
+            3284992,
+            3305472,
+            3297280,
+            3297280,
+            3432448,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 112074752,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49369088,
+            24006656,
+            3407872,
+            3321856,
+            3289088,
+            3293184,
+            3289088,
+            3284992,
+            3305472,
+            3297280,
+            3297280,
+            3432448,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 112074752,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49369088,
+            24006656,
+            3407872,
+            3321856,
+            3289088,
+            3293184,
+            3289088,
+            3284992,
+            3305472,
+            3297280,
+            3297280,
+            3432448,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 112074752,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49369088,
+            24006656,
+            3407872,
+            3321856,
+            3289088,
+            3293184,
+            3289088,
+            3284992,
+            3305472,
+            3297280,
+            3297280,
+            3432448,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        },
+        {
+          "private_working_set_bytes": 112074752,
+          "process_count": 16,
+          "windows": [
+            [
+              1253,
+              1008
+            ]
+          ],
+          "processes": [
+            "MobaXterm.exe",
+            "XWin_MobaX.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MoTTY.exe",
+            "MobaSCPRi.exe",
+            "MobaSCP.exe",
+            "conhost.exe",
+            "conhost.exe"
+          ],
+          "process_bytes": [
+            49369088,
+            24006656,
+            3407872,
+            3321856,
+            3289088,
+            3293184,
+            3289088,
+            3284992,
+            3305472,
+            3297280,
+            3297280,
+            3432448,
+            1503232,
+            1495040,
+            1241088,
+            1241088
+          ]
+        }
+      ],
+      "connections": [
+        {
+          "user": "bench0",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench1",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench2",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench3",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench4",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench5",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench6",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench7",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench8",
+          "terminal": [
+            107,
+            42,
+            0,
+            0
+          ]
+        },
+        {
+          "user": "bench9",
+          "terminal": [
+            107,
+            40,
+            0,
+            0
+          ]
+        }
+      ],
+      "errors": [],
+      "side_channels": [
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef",
+        "while true; do sleep 1;head -v -n 8 /proc/meminfo; head -v -n 2 /proc/stat /proc/version /proc/uptime /proc/loadavg /proc/sys/fs/file-nr /proc/sys/kernel/hostname; tail -v -n 32 /proc/net/dev;echo '==> /proc/df <==';df -l;echo '==> /proc/who <==';who;echo '==> /proc/end <==';echo '##Moba##'; done",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS;cd '.';cd '.';cd '.';pwd;ls -la",
+        "unset LANG LANGUAGE LC_CTYPE LC_COLLATE LC_MONETARY LC_NUMERIC LC_TIME LC_MESSAGES LC_ALL HUMAN_BLOCKS LS_COLORS; echo $$;ps -ef"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+{
+  "note": "Trials taken on 2026-12-11 but not used in results.json.",
+  "trials": [
+    {
+      "id": "komando-throughput-f77da518",
+      "why": "check: a second Komando throughput trial after the idle launches, to see whether the first one was noise",
+      "app": "komando",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        0.5344254000001456,
+        0.6182143999999425,
+        0.6243179999999029,
+        0.454039800000146,
+        0.8662716999999702,
+        0.7974393000001783,
+        0.5011560999998892,
+        0.6911047999999482,
+        0.546395000000075,
+        0.7791016000001036
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "wt-throughput-7172c384",
+      "why": "check: Windows Terminal throughput, to see whether the machine was slower than on 2026-11-27; taken before the Windows Terminal and Tabby throughput trials that are used",
+      "app": "wt",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [
+        1.9744399999999587,
+        2.1915514999998322,
+        1.8541936999999962,
+        1.7657460000000356,
+        1.8557620000001407,
+        2.5152771999999004,
+        1.5969780000000355,
+        1.2257325999999011,
+        1.5753000999998221,
+        1.3417537000000266
+      ],
+      "unit": "seconds",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "mobaxterm-idle-62c9c1fb",
+      "why": "check: the first MobaXterm trial with a 240-pixel sidebar, taken before the throughput run and out of the usual order",
+      "app": "mobaxterm",
+      "mode": "idle",
+      "sessions": 1,
+      "values": [
+        70172672,
+        70172672,
+        70172672,
+        70172672,
+        70172672
+      ],
+      "unit": "private_working_set_bytes",
+      "terminal": [
+        107,
+        40
+      ]
+    },
+    {
+      "id": "mobaxterm-throughput-c5672f4a",
+      "why": "incomplete: with a 300-pixel sidebar MobaXterm reported 100 x 40, not 107 x 40, and the trial stopped before its first run",
+      "app": "mobaxterm",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [],
+      "unit": "seconds",
+      "terminal": [
+        100,
+        40
+      ]
+    },
+    {
+      "id": "tabby-throughput-b2976a4b",
+      "why": "incomplete: in an 892 x 748 window Tabby reported 106 x 40, not 107 x 40, and the trial stopped before its first run",
+      "app": "tabby",
+      "mode": "throughput",
+      "sessions": 1,
+      "values": [],
+      "unit": "seconds",
+      "terminal": [
+        106,
+        40
+      ]
+    }
+  ]
+}
