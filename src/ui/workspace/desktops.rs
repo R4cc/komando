@@ -283,6 +283,7 @@ impl Workspace {
         Some(format!("{}:{}{}", host.address, remote.port, if remote.through_ssh { " via SSH" } else { "" }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn remember_desktop_password(
         &mut self,
         host_id: &str,

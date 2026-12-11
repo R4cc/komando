@@ -237,7 +237,7 @@ pub fn write(library: &Library, project_id: &str) -> Option<String> {
                 terminal: host.terminal,
                 files: host.files,
                 opens: host.opens,
-                telnet: host.telnet.then(|| SharedTelnet { port: host.telnet_port }),
+                telnet: host.telnet.then_some(SharedTelnet { port: host.telnet_port }),
                 ftp: host.ftp.then(|| SharedFtp {
                     port: host.ftp_server.port,
                     user: host.ftp_server.user.clone(),
