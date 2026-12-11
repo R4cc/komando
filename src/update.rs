@@ -69,10 +69,33 @@ pub fn current_version_text() -> String {
     CURRENT.to_owned()
 }
 
-fn stable_version_is_newer(version: Version, current: &str) -> bool {
+/// `"v1.0.0-rc2"` → `Some(2)`. `None` for a final version or any other suffix.
+fn release_candidate(text: &str) -> Option<u64> {
+    let text = text.trim().trim_start_matches('v');
+    let text = text.split_once('+').map_or(text, |(version, _)| version);
+    let number = text.split_once('-')?.1.strip_prefix("rc")?;
+    if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+/// Where `text` sorts among the versions sharing its number: release candidates in order, then
+/// the final version. Any other suffix ("-beta", "-dev") sorts first.
+fn prerelease_rank(text: &str) -> u64 {
+    let text = text.trim().trim_start_matches('v');
+    let text = text.split_once('+').map_or(text, |(version, _)| version);
+    match release_candidate(text) {
+        Some(candidate) => candidate,
+        None if text.contains('-') => 0,
+        None => u64::MAX,
+    }
+}
+
+/// Whether the release tagged `tag` (version `version`) is newer than the running `current`.
+fn release_is_newer(version: Version, tag: &str, current: &str) -> bool {
     let current_version = parse_version(current).expect("valid current version");
-    let without_build_metadata = current.split_once('+').map_or(current, |(version, _)| version);
-    version > current_version || (version == current_version && without_build_metadata.contains('-'))
+    (version, prerelease_rank(tag)) > (current_version, prerelease_rank(current))
 }
 
 /// A file attached to a release.
@@ -93,6 +116,8 @@ pub struct Asset {
 #[derive(Debug, Clone)]
 pub struct Release {
     pub version: Version,
+    /// `N` of a `-rcN` tag.
+    pub candidate: Option<u64>,
     pub tag: String,
     /// The release page, for "What's new".
     pub url: String,
@@ -110,7 +135,7 @@ pub struct Release {
 
 impl Release {
     pub fn is_newer(&self) -> bool {
-        stable_version_is_newer(self.version, &current_version_text())
+        release_is_newer(self.version, &self.tag, &current_version_text())
     }
 
     /// A published release may still be building. Only offer an update once this copy's
@@ -146,7 +171,10 @@ impl Release {
 
     pub fn version_text(&self) -> String {
         let (a, b, c) = self.version;
-        format!("{a}.{b}.{c}")
+        match self.candidate {
+            Some(candidate) => format!("{a}.{b}.{c}-rc{candidate}"),
+            None => format!("{a}.{b}.{c}"),
+        }
     }
 
     /// A few bounded, plain-text highlights for the sidebar tooltip. Wrapped Markdown
@@ -441,7 +469,13 @@ fn parse_release(release: ApiRelease) -> Result<Release> {
     }
     let version =
         parse_version(&release.tag_name).ok_or_else(|| anyhow!("The latest release has an unexpected tag, {}.", release.tag_name))?;
+    let candidate = release_candidate(&release.tag_name);
+    // Rebuilt from the parsed numbers, never the tag itself, as it goes into names and links.
     let (a, b, c) = version;
+    let version_text = match candidate {
+        Some(candidate) => format!("{a}.{b}.{c}-rc{candidate}"),
+        None => format!("{a}.{b}.{c}"),
+    };
     let exact = |name: String| release.assets.iter().find(|asset| asset.name == name).cloned();
     // Only the versioned names: releases before 0.9.7 also had unversioned copies, but they
     // weren't signed and are older than this program.
@@ -453,18 +487,19 @@ fn parse_release(release: ApiRelease) -> Result<Release> {
     };
     Ok(Release {
         version,
+        candidate,
         tag: release.tag_name.clone(),
         // Opened in the browser: only ever a release page of this repository on GitHub.
         url: if is_release_page_url(&release.html_url) {
             release.html_url.clone()
         } else {
-            format!("https://github.com/{REPO}/releases/tag/v{a}.{b}.{c}")
+            format!("https://github.com/{REPO}/releases/tag/v{version_text}")
         },
         notes: release.body.clone().unwrap_or_default(),
-        exe: signed(format!("Komando-{a}.{b}.{c}-x64.exe")),
-        msi: signed(format!("Komando-{a}.{b}.{c}-x64.msi")),
-        tarball: signed(format!("Komando-{a}.{b}.{c}-linux-x86_64.tar.gz")),
-        dmg: signed(format!("Komando-{a}.{b}.{c}-macos-arm64.dmg")),
+        exe: signed(format!("Komando-{version_text}-x64.exe")),
+        msi: signed(format!("Komando-{version_text}-x64.msi")),
+        tarball: signed(format!("Komando-{version_text}-linux-x86_64.tar.gz")),
+        dmg: signed(format!("Komando-{version_text}-macos-arm64.dmg")),
     })
 }
 
@@ -1041,9 +1076,19 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
 
     #[test]
     fn release_candidate_can_update_to_the_final_release() {
-        assert!(stable_version_is_newer((1, 0, 0), "1.0.0-rc1"));
-        assert!(!stable_version_is_newer((0, 11, 1), "1.0.0-rc1"));
-        assert!(!stable_version_is_newer((1, 0, 0), "1.0.0+build-1"));
+        assert!(release_is_newer((1, 0, 0), "v1.0.0", "1.0.0-rc1"));
+        assert!(!release_is_newer((0, 11, 1), "v0.11.1", "1.0.0-rc1"));
+        assert!(!release_is_newer((1, 0, 0), "v1.0.0", "1.0.0+build-1"));
+        assert!(!release_is_newer((1, 0, 0), "v1.0.0-rc1", "1.0.0-rc1"), "the same candidate isn't an update");
+        assert!(release_is_newer((1, 0, 0), "v1.0.0-rc2", "1.0.0-rc1"));
+        assert!(release_is_newer((1, 0, 0), "v1.0.0-rc10", "1.0.0-rc9"), "candidates compare as numbers");
+        assert!(!release_is_newer((1, 0, 0), "v1.0.0-rc1", "1.0.0"), "a final release isn't replaced by its candidate");
+        assert!(release_is_newer((1, 0, 0), "v1.0.0-rc1", "0.11.1"));
+        assert!(!release_is_newer((1, 0, 0), "v1.0.0-beta", "1.0.0-rc1"));
+
+        let promoted = parse_release(api("v1.0.0-rc1", &["Komando-1.0.0-rc1-x64.msi", "Komando-1.0.0-x64.msi"])).unwrap();
+        assert_eq!(promoted.version_text(), "1.0.0-rc1");
+        assert_eq!(promoted.msi.unwrap().name, "Komando-1.0.0-rc1-x64.msi", "the candidate's own file, not the copy for 0.11");
         let mut candidate = api("v1.0.0-rc1", &[]);
         candidate.prerelease = true;
         assert!(parse_release(candidate).is_err());

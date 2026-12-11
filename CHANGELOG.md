@@ -8,6 +8,7 @@ All notable changes to Komando are listed here. The format follows
 
 ### Fixed
 
+- **Updates:** A release candidate no longer offers itself as an update. Update messages show the full version, such as 1.0.0-rc2.
 - **Vault and credentials:**
   - Remembering an SSH password when signing in while the vault was locked no longer overwrites a host's saved private key.
   - Remembering a remote desktop (RDP/VNC) password now verifies the host's address and port against the connection that signed in, both when the vault is unlocked and after unlocking it.
