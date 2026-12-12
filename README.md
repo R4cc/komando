@@ -48,13 +48,14 @@ file from **Assets**:
 
 ## Getting started
 
-1. Start Komando. The first time you are presented with a welcome tour to show you the basics.
-2. Add a host, enter its address, then click **Add host**.
+1. In the welcome tour, choose **Add host** or **Import hosts**. To work locally, choose
+   **Skip tour** and open a shell from the sidebar.
+2. To add a host, enter a name and the server's address, then click **Add host**.
 3. Click the host to connect. Komando asks for the host's user name and password. Tick
    **Remember for this host** to save the password in the vault.
 
 To sign in with a key or an SSH agent instead, open the host's **Sign-in** tab. For a remote
-desktop, right-click the host and choose **Set up RDP…** or **Set up VNC…**
+desktop, click **+** beside the host's tabs and choose **Set up RDP…** or **Set up VNC…**
 ([guide](docs/remote-desktop.md)).
 
 After that, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> finds any host from a few letters of

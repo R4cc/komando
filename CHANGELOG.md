@@ -8,6 +8,8 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- **Welcome tour:** Add or import hosts from the first step, or skip ahead to a local shell.
+  The full tour in Settings → About includes guides to the minimap and remote desktops.
 - **Command history:** Changing the filter takes you to the newest matching command.
 - **Terminal settings:** Searching for a font takes less work on each keystroke, especially with
   many fonts installed.

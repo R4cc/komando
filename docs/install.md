@@ -72,9 +72,10 @@ Komando checks for new versions by asking GitHub for the latest release.
 
 ## First start
 
-1. **The welcome tour** opens on a fresh install. It sets your theme and creates the master
-   password for the vault; every step can be skipped. **Settings → About** replays it. If you
-   skip the vault, Komando asks for a master password the first time it saves a password or key.
+1. **The welcome tour** lets you add or import hosts right away. Choose **Next** to review
+   preferences or **Skip tour** to open a local shell from the sidebar. If you skip vault setup,
+   Komando asks for a master password when you first save a password or key.
+   **Settings → About → Welcome tour** includes guides to the minimap and remote desktops.
 2. **Click Add host**, give the host a name and the server's address, and click
    **Add host**. Your first host goes into a new project. The host's **Sign-in** tab sets a key,
    an SSH agent or a fixed user name.

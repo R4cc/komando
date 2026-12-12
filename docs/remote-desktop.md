@@ -2,9 +2,9 @@
 
 ## Set one up
 
-Click **+** beside a host's tabs, or right-click the host, and choose **Set up RDP…** or
-**Set up VNC…** to set its port, account and vault password. Once it's saved, the desktop is one
-of the host's tabs.
+Click **+** beside a host's tabs and choose **Set up RDP…** or **Set up VNC…**. Check the
+port and sign-in details, then click **Save**. The desktop appears as a tab on the host.
+Komando saves any password you enter here in the vault.
 
 To change a protocol later, or switch it off, edit the host and go to **Sessions**. There you can
 also choose what a click on the host opens, and switch off the terminal of Windows hosts that

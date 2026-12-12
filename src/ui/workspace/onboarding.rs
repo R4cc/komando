@@ -1,9 +1,8 @@
 //! The welcome tour: a short guide in a dialog the first time Komando starts.
 //!
-//! It walks through the settings worth choosing straight away, creates the master password,
-//! and shows what is easy to miss: importing from another client, the minimap, remote desktops
-//! and a handful of smaller features. Every step can be skipped, and the whole tour too (✕,
-//! Escape or "Skip tour"); either way it is not shown again. Settings → About replays it.
+//! Start with a host, an import or a local shell. Preferences and the vault are optional.
+//! Replaying the tour from Settings → About also covers the minimap and remote desktops.
+//! Closing or skipping the tour marks it as seen.
 //!
 //! It is offered only on a fresh install: once a Vault, a Project or a Host exists, Komando was
 //! already in use, and the tour is marked as seen without being shown.
@@ -11,62 +10,66 @@
 use super::*;
 use super::settings::group;
 use super::vault::{field_note, no_recovery_warning};
-use crate::model::MinimapPlacement;
 
-/// The tour's steps, in order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Step {
+    Welcome,
     Essentials,
     Vault,
-    Import,
     Minimap,
     RemoteDesktop,
-    More,
+    Sessions,
 }
 
 /// The welcome tour's height on every step (as the tabbed forms do).
 const TOUR_HEIGHT: f32 = 600.;
 
 impl Step {
-    pub(super) const ALL: [Step; 6] =
-        [Self::Essentials, Self::Vault, Self::Import, Self::Minimap, Self::RemoteDesktop, Self::More];
+    fn sequence(replay: bool) -> &'static [Self] {
+        if replay {
+            &[Self::Welcome, Self::Essentials, Self::Vault, Self::Minimap, Self::RemoteDesktop, Self::Sessions]
+        } else {
+            &[Self::Welcome, Self::Essentials, Self::Vault, Self::Sessions]
+        }
+    }
 
     fn icon(self) -> &'static str {
         match self {
+            Self::Welcome => "square-terminal",
             Self::Essentials => "settings-2",
             Self::Vault => "lock-keyhole",
-            Self::Import => "import",
             Self::Minimap => "map",
             Self::RemoteDesktop => "monitor",
-            Self::More => "sparkles",
+            Self::Sessions => "sparkles",
         }
     }
 
     fn title(self) -> &'static str {
         match self {
-            Self::Essentials => "Welcome to Komando",
-            Self::Vault => "Create your master password",
-            Self::Import => "Bring your hosts with you",
-            Self::Minimap => "The minimap",
-            Self::RemoteDesktop => "Remote desktops over RDP and VNC",
-            Self::More => "A few more things",
+            Self::Welcome => "Welcome to Komando",
+            Self::Essentials => "Your preferences",
+            Self::Vault => "Save passwords and keys",
+            Self::Minimap => "Find your place in long output",
+            Self::RemoteDesktop => "Open a remote desktop",
+            Self::Sessions => "Working in a session",
         }
     }
 
     fn subtitle(self) -> &'static str {
         match self {
-            Self::Essentials => "First, the settings worth choosing right away. Everything here can be changed later in Settings.",
-            Self::Vault => "Server passwords, key files and desktop passwords are kept in an encrypted vault on this PC, locked with one master password.",
-            Self::Import => "Coming from another SSH client? Import your hosts instead of typing them in again.",
-            Self::Minimap => "All of a session's output in miniature, beside the terminal, so you can see where you are and jump anywhere.",
-            Self::RemoteDesktop => "A host can have a graphical desktop as well as its terminal, opened right next to it.",
-            Self::More => "Shortcuts and features worth knowing.",
+            Self::Welcome => "Open a terminal here or connect to a remote computer. Choose Next to review your settings first.",
+            Self::Essentials => "Changes take effect right away. You can adjust them later in Settings.",
+            Self::Vault => "Saving passwords and keys is optional. Komando encrypts them in a vault on this computer.",
+            Self::Minimap => "The minimap shows a small copy of your terminal output along the right edge.",
+            Self::RemoteDesktop => "If a host supports RDP or VNC, you can open its desktop in a tab next to the terminal.",
+            Self::Sessions => "Projects group your hosts in the sidebar. Click a host to connect, then use its tabs to switch sessions.",
         }
     }
 }
 
 /// Where the tour is, and its master password fields.
 pub(super) struct Tour {
+    steps: &'static [Step],
     step: usize,
     password: Entity<InputState>,
     confirm: Entity<InputState>,
@@ -78,16 +81,19 @@ pub(super) struct Tour {
 pub(super) const USAGE_PING_LABEL: &str = "Share usage statistics";
 
 /// What the usage ping sends, under its switch.
-pub(super) const USAGE_PING_HINT: &str = "Daily usage ping, operating system, app version and approximate location.";
+pub(super) const USAGE_PING_HINT: &str =
+    "If enabled, Komando sends its version and your operating system to Aptabase once a day. \
+     Aptabase estimates your country and region from your IP address.";
 
 /// What it leaves out, below `USAGE_PING_HINT`.
-pub(super) const USAGE_PING_LEFT_OUT: &str = "No terminal commands, credentials, SSH hosts or persistent device identifiers are collected.";
+pub(super) const USAGE_PING_LEFT_OUT: &str =
+    "Usage statistics exclude terminal commands and output, credentials, hosts and persistent device IDs.";
 
 /// What Komando sends and keeps, linked below the usage ping's switch.
 pub(super) const PRIVACY_URL: &str = "https://github.com/R4cc/komando/blob/main/docs/privacy.md";
 
 /// The question after the first tour: share usage statistics or not. Off until switched on;
-/// nothing changes until "Finish setup", and closing it any other way leaves the ping off.
+/// nothing changes until confirmed, and closing it any other way leaves the ping off.
 pub(super) struct UsageConsent {
     share: bool,
     /// What the tour was closed to show, shown once this is answered.
@@ -123,7 +129,8 @@ impl Workspace {
             self._subscriptions.push(sub);
         }
         self.w.unlock = None;
-        self.w.overlay = Some(Overlay::Tour(Tour { step: 0, password, confirm, error: None }));
+        let steps = Step::sequence(self.settings.onboarded);
+        self.w.overlay = Some(Overlay::Tour(Tour { steps, step: 0, password, confirm, error: None }));
         window.focus(&self.w.focus, cx);
         cx.notify();
     }
@@ -146,7 +153,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// "Finish setup": keep the choice, and send today's ping if it is on.
+    /// Keep the choice and send today's ping if it is on.
     fn finish_usage_consent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Overlay::UsageConsent(consent)) = &self.w.overlay else { return };
         self.settings.usage_ping = consent.share;
@@ -170,9 +177,9 @@ impl Workspace {
     fn tour_go(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
         let needs_password = !self.vault_exists;
         let Some(tour) = self.tour_mut() else { return };
-        tour.step = step.min(Step::ALL.len() - 1);
+        tour.step = step.min(tour.steps.len() - 1);
         tour.error = None;
-        if Step::ALL[tour.step] == Step::Vault && needs_password {
+        if tour.steps[tour.step] == Step::Vault && needs_password {
             let password = tour.password.clone();
             password.update(cx, |input, cx| input.focus(window, cx));
         } else {
@@ -242,8 +249,8 @@ impl Workspace {
     }
 
     pub(super) fn render_tour(&self, tour: &Tour, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let step = Step::ALL[tour.step];
-        let count = Step::ALL.len();
+        let step = tour.steps[tour.step];
+        let count = tour.steps.len();
         let last = tour.step + 1 == count;
 
         let header = div()
@@ -268,12 +275,12 @@ impl Workspace {
             );
 
         let body = match step {
+            Step::Welcome => self.tour_welcome(p, cx),
             Step::Essentials => self.tour_essentials(p, cx),
             Step::Vault => self.tour_vault(tour, p, cx),
-            Step::Import => self.tour_import(p, cx),
             Step::Minimap => self.tour_minimap(p, cx),
             Step::RemoteDesktop => self.tour_remote_desktop(p),
-            Step::More => self.tour_more(p, cx),
+            Step::Sessions => self.tour_sessions(p, cx),
         };
 
         // One dot per step; the current one is a longer bar. A click goes to that step. Each dot
@@ -284,7 +291,7 @@ impl Workspace {
                 .id(("tour-dot", i))
                 .group("tour-dot")
                 .role(gpui::Role::Button)
-                .aria_label(format!("Step {}: {}", i + 1, Step::ALL[i].title()))
+                .aria_label(format!("Step {}: {}", i + 1, tour.steps[i].title()))
                 .px(px(3.))
                 .py(px(9.))
                 .rounded_full()
@@ -311,7 +318,7 @@ impl Workspace {
             button("tour-create-vault", "Create vault", ButtonKind::Primary, p)
                 .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.tour_create_vault(window, cx)))
         } else if last {
-            button("tour-done", "Start using Komando", ButtonKind::Primary, p)
+            button("tour-done", "Finish tour", ButtonKind::Primary, p)
                 .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::Nothing, window, cx)))
         } else {
             icon_text_button("tour-next", "arrow-right", "Next", ButtonKind::Primary, p)
@@ -393,7 +400,7 @@ impl Workspace {
                     .text_size(px(13.))
                     .line_height(px(19.))
                     .text_color(p.text_muted)
-                    .child("Share limited usage statistics to help us understand how many people use Komando and which platforms to support."),
+                    .child("Sharing is off by default. Usage statistics help us estimate how many people use Komando on each platform."),
             );
         let privacy = div()
             .id("usage-consent-privacy")
@@ -421,12 +428,20 @@ impl Workspace {
                     .gap(px(6.))
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(USAGE_PING_LABEL))
                     .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(USAGE_PING_HINT))
-                    .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(format!("{USAGE_PING_LEFT_OUT} You can change this preference at any time in Settings.")))
+                    .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(format!(
+                        "{USAGE_PING_LEFT_OUT} You can change this in Settings → Security & privacy."
+                    )))
                     .child(div().pt(px(4.)).flex().child(privacy)),
             )
             .child(div().flex_shrink_0().child(toggle));
+        // Keep the destination clear when a first-run action leads here before opening its page.
+        let finish = match consent.then {
+            TourThen::AddConnection => "Continue to host setup",
+            TourThen::Settings(SettingsSection::Import) => "Continue to import",
+            _ => "Finish setup",
+        };
         let footer = div().flex().justify_end().px(px(24.)).py(px(14.)).child(
-            button("usage-consent-finish", "Finish setup", ButtonKind::Secondary, p)
+            button("usage-consent-finish", finish, ButtonKind::Secondary, p)
                 .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.finish_usage_consent(window, cx))),
         );
         div()
@@ -467,25 +482,21 @@ impl Workspace {
                 p,
                 "palette",
                 "Theme",
-                if cfg!(windows) {
-                    "Dark, light, or follow Windows. More themes in Settings → Appearance."
-                } else {
-                    "Dark, light, or follow the system. More themes in Settings → Appearance."
-                },
+                "Choose dark or light, or match your system.",
                 theme,
             ),
             tour_row(
                 p,
                 "scroll-text",
                 "Keep command history",
-                "Saves the commands you type in each host's sessions on this PC, with their date, time and address: your own record of what you ran where. Stored in plain text. Right-click a host to see it.",
+                "Save SSH commands in plain text on this computer. Right-click a host to see its history.",
                 Self::setting_switch("tour-history", "Keep command history", history, p, cx, |s, on| s.command_history = on, Self::apply_terminal_settings),
             ),
             tour_row(
                 p,
                 "clipboard-paste",
                 "Copy on select, paste on right-click",
-                "As in PuTTY: selecting text copies it, a right-click pastes. Off, use Ctrl+Shift+C and Ctrl+Shift+V.",
+                "Ctrl+Shift+C and Ctrl+Shift+V work with either setting.",
                 Self::setting_switch(
                     "tour-putty",
                     "Copy on select, paste on right-click",
@@ -500,7 +511,7 @@ impl Workspace {
                 p,
                 "triangle-alert",
                 "Ask before pasting several lines",
-                "A pasted block runs line by line on the server. Komando shows it to you first.",
+                "Review the text first. Each line could run as a separate command.",
                 Self::setting_switch(
                     "tour-paste",
                     "Ask before pasting several lines",
@@ -519,15 +530,15 @@ impl Workspace {
                 Self::setting_switch("tour-updates", "Check for updates", updates, p, cx, |s, on| s.check_for_updates = on, Self::save_settings_and_notify),
             ),
         ];
-        // The tray icon is Windows only (see `Settings` → Behavior).
-        if cfg!(windows) {
+        // Leave the Windows tray preference for the full tour and Settings → General.
+        if cfg!(windows) && self.settings.onboarded {
             rows.insert(
                 4,
                 tour_row(
                     p,
                     "minimize-2",
                     "Minimize to tray",
-                    "A minimized Komando leaves the taskbar and waits in the notification area, sessions still connected.",
+                    "When minimized, Komando moves to the notification area. Sessions stay connected.",
                     Self::setting_switch(
                         "tour-tray",
                         "Minimize to tray",
@@ -557,7 +568,7 @@ impl Workspace {
                     .child(tour_text(
                         p,
                         "Lock the vault after",
-                        "How long the vault stays unlocked without use. Open sessions stay connected when it locks.",
+                        "Choose how long the vault stays unlocked while idle. Sessions stay connected when it locks.",
                     ))
                     .child(div().flex().child(auto_lock))
                     .into_any_element(),
@@ -579,7 +590,7 @@ impl Workspace {
                 .child(tour_text(
                     p,
                     "Your vault is ready",
-                    "Tick \"Remember\" when Komando asks for a server's password, and it is saved here. Lock it any time with Ctrl+Shift+L.",
+                    "Choose “Remember for this host” when you sign in to save an SSH password. Ctrl+Shift+L locks the vault.",
                 ))
                 .into_any_element()
         } else {
@@ -596,15 +607,15 @@ impl Workspace {
                 .child(message)
                 .child(no_recovery_warning(p))
                 .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(
-                    "Not now? Komando asks for one the first time it saves a password or key.",
+                    "Choose “Not now” to set up the vault the first time you save a password or key.",
                 ))
                 .into_any_element()
         };
         div().flex().flex_col().gap(px(16.)).child(state).child(auto_lock).into_any_element()
     }
 
-    fn tour_import(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let source = |icon: &str, name: &str, about: &str| {
+    fn tour_welcome(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let path = |icon: &str, name: &str, about: &str| {
             div()
                 .flex()
                 .items_start()
@@ -620,39 +631,24 @@ impl Workspace {
             .child(group(
                 p,
                 vec![
-                    source(
-                        "app:tabby",
-                        "Tabby",
-                        "SSH and Telnet hosts with their names, addresses, ports, users, icons and login scripts. Tabby's groups become projects.",
+                    path(
+                        "server",
+                        "Connect to a remote computer",
+                        "Choose Add host, then enter a name and the computer's address. Click the saved host in the sidebar to connect.",
                     ),
-                    source(
-                        "app:mobaxterm",
-                        "MobaXterm",
-                        "SSH, Telnet, FTP, RDP and VNC hosts with their names, addresses, ports and users. MobaXterm's folders become projects.",
+                    path(
+                        "import",
+                        "Import saved hosts",
+                        "Import from your SSH config, another client or a shared project. Review the hosts before saving. Passwords and keys stay behind.",
                     ),
-                    source(
-                        "folder-input",
-                        "A shared project file",
-                        "A .komando file a colleague made with Share project…: a project and its hosts, without passwords.",
+                    path(
+                        "square-terminal",
+                        "Work on this computer",
+                        "Choose Skip tour, then open a local shell from the sidebar to run commands on this computer.",
                     ),
                 ],
             ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(
-                        icon_text_button("tour-open-import", "import", "Import hosts now", ButtonKind::Primary, p).on_click(
-                            cx.listener_in(|this, _: &ClickEvent, window, cx| {
-                                this.tour_finish(TourThen::Settings(SettingsSection::Import), window, cx)
-                            }),
-                        ),
-                    )
-                    .child(div().flex_1().min_w_0().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(
-                        "You pick what comes over and review it before anything is saved. Later: Settings → Import.",
-                    )),
-            )
+            .child(self.tour_actions(p, cx))
             .into_any_element()
     }
 
@@ -668,10 +664,6 @@ impl Workspace {
             |s, placement| s.minimap_placement = placement,
             Self::apply_terminal_settings,
         );
-        let placement_hint = match placement {
-            MinimapPlacement::Beside => "A column of its own, always shown, as in VS Code. Output never runs underneath it.",
-            MinimapPlacement::Over => "The terminal keeps its full width. Rest the pointer on the thin handle at its right edge to open the minimap.",
-        };
         div()
             .flex()
             .flex_col()
@@ -685,9 +677,8 @@ impl Workspace {
                     .text_size(px(12.5))
                     .line_height(px(18.))
                     .text_color(p.text_muted)
-                    .child(bullet(p, "Each line of output is a thin stripe in its own colors, highlights included, so errors and long blocks stand out."))
-                    .child(bullet(p, "The lighter box is what's on screen: drag it to scroll, or click anywhere on the minimap to jump there."))
-                    .child(bullet(p, "Search results show on it too, so you can see at a glance where every match is.")),
+                    .child(bullet(p, "Click a colored line to jump to it, or drag the box to scroll."))
+                    .child(bullet(p, "Press Ctrl+Shift+F to search. The minimap marks the matching lines.")),
             )
             .child(group(
                 p,
@@ -695,16 +686,20 @@ impl Workspace {
                     tour_row(
                         p,
                         "map",
-                        "Show the minimap",
-                        "Beside every terminal.",
-                        Self::setting_switch("tour-minimap", "Show the minimap", on, p, cx, |s, on| s.minimap = on, Self::apply_terminal_settings),
+                        "Minimap",
+                        "Show an overview when there's enough output to scroll.",
+                        Self::setting_switch("tour-minimap", "Minimap", on, p, cx, |s, on| s.minimap = on, Self::apply_terminal_settings),
                     ),
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(10.))
                         .when(!on, |el| el.opacity(0.5))
-                        .child(tour_text(p, "Where it goes", placement_hint))
+                        .child(tour_text(
+                            p,
+                            "Minimap placement",
+                            "Keep it beside the output, or show it over the output when you hover at the right edge.",
+                        ))
                         .child(div().flex().child(placement_choice))
                         .into_any_element(),
                 ],
@@ -743,26 +738,30 @@ impl Workspace {
             .child(group(
                 p,
                 vec![
-                    step(1, "Choose a remote desktop", "Click + beside the host's tabs at the top, or right-click the host, and choose Set up RDP… or Set up VNC… to enter its settings. Edit host… → Sessions has them too."),
+                    step(
+                        1,
+                        "Choose RDP or VNC",
+                        "Click + beside the host's tabs and choose “Set up RDP…” or “Set up VNC…”.",
+                    ),
                     step(
                         2,
-                        "Set its port and password",
-                        "RDP for Windows and xrdp, VNC for Linux desktops and macOS screen sharing. Connect straight to the address, or through the host's SSH session so nothing travels unencrypted. A password typed there is saved in your vault.",
+                        "Check the connection settings",
+                        "Check the port and choose a direct connection or SSH. Komando saves any password you enter here in the vault.",
                     ),
                     step(
                         3,
-                        "Open it beside the terminal",
-                        "The desktop is a tab of the host's, next to its terminal and files: click it to open it, or to switch between them. Drag the tab out of the window to give the desktop a window of its own, or choose what a click on the host opens in Edit host… → Sessions.",
+                        "Open the desktop",
+                        "Save your settings, then click the RDP or VNC tab. Drag the tab out to open it in a separate window.",
                     ),
                 ],
             ))
             .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(
-                "Scaling, picture quality, full screen and keys such as Ctrl+Alt+Del are in the toolbar above the desktop. Defaults for every host: Settings → Remote desktop.",
+                "Use the toolbar above the desktop to change the zoom or enter full screen.",
             ))
             .into_any_element()
     }
 
-    fn tour_more(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn tour_sessions(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         // Two columns of plain entries, spaced apart rather than boxed: 2 × 284 + 16 fills the
         // 584px between the tour's side padding.
         let tip = |icon: &str, title: &str, keys: Option<&str>, about: &str| {
@@ -795,34 +794,40 @@ impl Workspace {
             .flex_wrap()
             .gap_x(px(16.))
             .gap_y(px(18.))
-            .child(tip("search", "Quick connect", Some("Ctrl+Shift+K"), "Find any host or local shell by name, address, user or project. Ctrl+Enter opens another session."))
-            .child(tip("plus", "Several sessions", Some("Ctrl+Shift+T"), "Ctrl+click a host, or click + beside its tabs, for another terminal on it. Each gets a tab at the top."))
-            .child(tip("list-tree", "Sidebar by keyboard", Some("Ctrl+Shift+H"), "Arrows move and fold, Enter connects, Ctrl+Enter opens another session, F2 edits, Shift+F10 opens the menu, Escape goes back."))
-            .child(tip("folder-tree", "Files", Some("Ctrl+Shift+E"), "Browse, upload and download over SFTP in the host's Files tab. Ctrl+Shift+E switches between its terminal and its files."))
-            .child(tip("columns-2", "Split view", None, "Drag a host or a tab onto the terminal to open it beside the session you're in."))
-            .child(tip("highlighter", "Highlights", None, "Errors, warnings, addresses and more are colored in the output. Edit the rules in Settings → Highlight rules."))
-            .child(tip("waypoints", "Jump hosts", None, "Reach hosts behind a bastion: add jump hosts in a host's or a project's form."))
-            .child(tip("terminal", "Startup commands", None, "Lines Komando types once the shell is ready, such as sudo -i, set per project or host."));
+            .child(tip("search", "Quick connect", Some("Ctrl+Shift+K"), "Type part of a host or shell name, then press Enter."))
+            .child(tip("folder-tree", "Files", Some("Ctrl+Shift+E"), "Switch between the SSH terminal and the file browser."))
+            .child(tip("map", "Find text", Some("Ctrl+Shift+F"), "Search terminal output. The minimap marks matching lines."))
+            .child(tip("columns-2", "Split view", None, "Drag a host or tab onto the terminal to see two sessions side by side."));
         div()
             .flex()
             .flex_col()
             .gap(px(18.))
             .child(tips)
+            .child(self.tour_actions(p, cx))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        icon_text_button("tour-add-host", "plus", "Add your first host", ButtonKind::Secondary, p).on_click(cx.listener_in(
-                            |this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::AddConnection, window, cx),
-                        )),
-                    )
-                    .child(
-                        icon_text_button("tour-import", "import", "Import hosts", ButtonKind::Secondary, p).on_click(cx.listener_in(
-                            |this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::Settings(SettingsSection::Import), window, cx),
-                        )),
-                    ),
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(p.text_muted)
+                    .child("The full tour in Settings → About also shows how to use the minimap and set up a remote desktop."),
+            )
+            .into_any_element()
+    }
+
+    fn tour_actions(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                icon_text_button("tour-add-host", "plus", "Add host", ButtonKind::Secondary, p).on_click(cx.listener_in(
+                    |this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::AddConnection, window, cx),
+                )),
+            )
+            .child(
+                icon_text_button("tour-import", "import", "Import hosts", ButtonKind::Secondary, p).on_click(cx.listener_in(
+                    |this, _: &ClickEvent, window, cx| this.tour_finish(TourThen::Settings(SettingsSection::Import), window, cx),
+                )),
             )
             .into_any_element()
     }
@@ -1037,6 +1042,13 @@ mod tests {
     }
 
     #[test]
+    fn the_first_tour_leads_with_connections_and_saves_detailed_guides_for_replay() {
+        use Step::*;
+        assert_eq!(Step::sequence(false), [Welcome, Essentials, Vault, Sessions]);
+        assert_eq!(Step::sequence(true), [Welcome, Essentials, Vault, Minimap, RemoteDesktop, Sessions]);
+    }
+
+    #[test]
     fn a_tour_seen_once_is_not_offered_again() {
         let settings = Settings { onboarded: true, ..Settings::default() };
         assert_eq!(should_offer(&settings, &Library::default(), false), Some(false));
@@ -1102,6 +1114,19 @@ mod usage_consent_tests {
             assert!(this.settings.usage_ping);
             assert!(Settings::load(dir).0.usage_ping, "the choice is saved");
             assert!(matches!(this.w.page, Page::Settings(SettingsSection::Import)));
+        });
+    }
+
+    #[test]
+    fn add_host_from_the_welcome_step_continues_after_the_usage_question() {
+        on_a_fresh_install(|this, dir, window, cx| {
+            this.start_tour(window, cx);
+            this.tour_finish(TourThen::AddConnection, window, cx);
+            assert!(matches!(this.w.overlay, Some(Overlay::UsageConsent(_))));
+            this.finish_usage_consent(window, cx);
+            assert!(matches!(this.w.overlay, Some(Overlay::HostForm(_))));
+            assert!(!Vault::exists(dir));
+            assert!(!this.settings.usage_ping);
         });
     }
 
