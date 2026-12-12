@@ -582,6 +582,8 @@ impl FileBrowser {
         self.rows.clear();
         self.selected.clear();
         self.anchor = None;
+        self.cursor = None;
+        self.select_after_load = None;
     }
 
     fn entries(&self) -> &[Entry] {
@@ -763,40 +765,15 @@ impl FileBrowser {
                 self.dir_access = listing.access;
                 self.listing = Some(listing);
                 self.load_error = None;
-                // Keep only selections that still exist. Skip building a HashSet over every entry
-                // when nothing is selected (the common case when opening a new folder).
-                let entries = self.listing.as_deref().map_or(&[][..], |l| l.entries.as_slice());
-                let select = if !self.selected.is_empty() {
-                    let present: HashSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
-                    self.selected.retain(|p| present.contains(p.as_str()));
-                    match self.select_after_load.take() {
-                        Some(path) if present.contains(path.as_str()) => Some(path),
-                        Some(path) => {
-                            if kept {
-                                self.select_after_load = Some(path);
-                            }
-                            None
-                        }
-                        None => None,
-                    }
-                } else {
-                    match self.select_after_load.take() {
-                        Some(path) if entries.iter().any(|e| e.path == path) => Some(path),
-                        Some(path) => {
-                            if kept {
-                                self.select_after_load = Some(path);
-                            }
-                            None
-                        }
-                        None => None,
-                    }
-                };
-                if let Some(path) = select {
-                    self.selected = HashSet::from([path.clone()]);
-                    self.anchor = Some(path);
-                    self.cursor = None;
-                }
                 self.update_rows();
+                let entries = self.listing.as_deref().map_or(&[][..], |l| l.entries.as_slice());
+                if restore_selection(entries, &self.rows, &mut self.selected, self.select_after_load.as_deref()) {
+                    self.anchor = self.select_after_load.take();
+                    self.cursor = None;
+                } else if !kept {
+                    // A cached listing may predate the file. Give the fresh listing a chance.
+                    self.select_after_load = None;
+                }
                 self.scroll_to_selection();
                 if !kept {
                     if std::mem::take(&mut self.refresh_after_load) {
@@ -814,6 +791,9 @@ impl FileBrowser {
                     (Some(_), History::Stay) | (None, _) => {
                         self.load_error = Some(err);
                         self.listing = None;
+                        self.selected.clear();
+                        self.anchor = None;
+                        self.cursor = None;
                         self.update_rows();
                     }
                     // Going somewhere else failed: stay here and say why.
@@ -914,6 +894,9 @@ impl FileBrowser {
             let (a, b) = (&entries[ia], &entries[ib]);
             // Folders first, whichever way the list is sorted.
             let dirs = b.is_dir().cmp(&a.is_dir());
+            if !dirs.is_eq() {
+                return dirs;
+            }
             let by_name = || natural_cmp(&a.name, &b.name);
             let order = match key {
                 SortKey::Name => by_name(),
@@ -921,7 +904,7 @@ impl FileBrowser {
                 SortKey::Modified => a.mtime.cmp(&b.mtime).then_with(by_name),
                 SortKey::Perms => modes[ia].cmp(&modes[ib]).then_with(by_name),
             };
-            dirs.then(if asc { order } else { order.reverse() })
+            if asc { order } else { order.reverse() }
         });
         self.rows = rows;
     }
@@ -934,12 +917,11 @@ impl FileBrowser {
 
     pub fn set_show_hidden(&mut self, show: bool, cx: &mut Context<Self>) {
         self.show_hidden = show;
+        self.update_rows();
         if !show && !self.selected.is_empty() {
             let entries = self.listing.as_deref().map_or(&[][..], |l| l.entries.as_slice());
-            let visible: HashSet<&str> = entries.iter().filter(|e| !e.is_hidden()).map(|e| e.path.as_str()).collect();
-            self.selected.retain(|p| visible.contains(p.as_str()));
+            restore_selection(entries, &self.rows, &mut self.selected, None);
         }
-        self.update_rows();
         cx.emit(BrowserEvent::ShowHidden(show));
         cx.notify();
     }
@@ -1129,20 +1111,17 @@ impl FileBrowser {
     }
 
     fn open_selection(&mut self, cx: &mut Context<Self>) {
-        let selection = self.selection();
+        let mut selection = self.selection();
         match selection.as_slice() {
-            [entry] => {
-                let entry = entry.clone();
-                self.open_entry(&entry, cx);
-            }
+            [entry] => self.open_entry(entry, cx),
             [] => {}
-            many => {
-                let files: Vec<Entry> = many.iter().filter(|e| !e.is_dir()).cloned().collect();
-                if files.is_empty() {
+            _ => {
+                selection.retain(|e| !e.is_dir());
+                if selection.is_empty() {
                     self.notify_info("Enter downloads the selected files. Use Download for folders.", cx);
                     return;
                 }
-                self.download(files, false, cx);
+                self.download(selection, false, cx);
             }
         }
     }
@@ -1780,13 +1759,13 @@ impl FileBrowser {
                 true
             }
             ("f2", false, false, false) => {
-                if let [entry] = self.selection().as_slice() {
-                    self.start_rename(entry.path.clone(), window, cx);
+                if self.selected.len() == 1 && let Some(path) = self.selected.iter().next() {
+                    self.start_rename(path.clone(), window, cx);
                 }
                 true
             }
             ("delete", false, false, false) => {
-                let paths = self.selection().into_iter().map(|e| e.path).collect();
+                let paths = self.selected_entries().map(|e| e.path.clone()).collect();
                 self.ask_delete(paths, cx);
                 true
             }
@@ -2014,6 +1993,23 @@ fn names_in(dir: &str, cwd: Option<&str>, entries: &[Entry], existing: &[String]
         taken.extend(entries.iter().map(|e| e.name.clone()));
     }
     taken
+}
+
+/// Select the requested path if visible, otherwise keep only selections still on screen.
+/// A single selection needs no temporary set of every path in the folder.
+fn restore_selection(entries: &[Entry], rows: &[usize], selected: &mut HashSet<String>, target: Option<&str>) -> bool {
+    let visible = || rows.iter().map(|&i| entries[i].path.as_str());
+    if let Some(path) = target && visible().any(|p| p == path) {
+        *selected = HashSet::from([path.to_string()]);
+        return true;
+    }
+    if selected.len() <= 1 {
+        selected.retain(|path| visible().any(|p| p == path));
+    } else {
+        let paths: HashSet<&str> = visible().collect();
+        selected.retain(|path| paths.contains(path.as_str()));
+    }
+    false
 }
 
 /// Case-insensitive, with numbers compared by value ("file2" before "file10"). Walks both names
@@ -3748,6 +3744,22 @@ mod tests {
         for name in ["/tmp/a\x15touch pwned #", "/tmp/a\nb", "/tmp/\x1b[A", "/tmp/a\x7f"] {
             assert_eq!(cd_command(name), None, "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_refresh_only_selects_visible_rows() {
+        let attrs = russh_sftp::protocol::FileAttributes::empty();
+        let me = Identity::default();
+        let entries = [sftp_entry(".cache", &attrs, &me), sftp_entry("docs", &attrs, &me)];
+        let mut selected = HashSet::from(["/.cache".into(), "/docs".into(), "/gone".into()]);
+        assert!(!restore_selection(&entries, &[1], &mut selected, Some("/.cache")));
+        assert_eq!(selected, HashSet::from(["/docs".into()]));
+        assert!(restore_selection(&entries, &[1, 0], &mut selected, Some("/.cache")));
+        assert_eq!(selected, HashSet::from(["/.cache".into()]));
+        assert!(!restore_selection(&entries, &[1], &mut selected, None));
+        assert!(selected.is_empty());
+        assert!(!restore_selection(&entries, &[1], &mut selected, Some("/.cache")));
+        assert!(selected.is_empty());
     }
 
     #[test]

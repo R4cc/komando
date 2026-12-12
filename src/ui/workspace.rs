@@ -549,7 +549,7 @@ pub struct Workspace {
     presentation_slider: Option<Entity<SliderState>>,
     font_input: Option<Entity<InputState>>,
     /// The fonts installed, listed once the font field is first used.
-    font_names: Option<Vec<String>>,
+    font_names: Option<settings::FontNames>,
     /// The font field's suggestions are open, and which one the arrow keys are on.
     font_suggest: Option<usize>,
     /// Settings → Appearance with Mode set to System: show the theme of the mode Windows is

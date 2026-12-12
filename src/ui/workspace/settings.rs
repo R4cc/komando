@@ -18,14 +18,14 @@ mod shells;
 mod terminal;
 mod terminal_input;
 
-use terminal::{FontWeightKind, font_matches};
+use terminal::FontWeightKind;
 
 // The rest of the workspace reaches these through `settings::`.
 pub(super) use about::VERSION;
 pub(super) use appearance::ThemePreview;
 pub(super) use search::SettingsSearch;
 pub(super) use shells::ShellEditor;
-pub(super) use terminal::MINIMAP_PLACEMENTS;
+pub(super) use terminal::{FontNames, MINIMAP_PLACEMENTS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SettingsSection {
@@ -251,18 +251,14 @@ impl Workspace {
                 if matches!(event, InputEvent::Change | InputEvent::Focus) {
                     if this.font_names.is_none() {
                         crate::ensure_all_bundled_fonts(cx);
-                        let mut names = window.text_system().all_font_names();
-                        names.retain(|n| !n.starts_with('.'));
-                        names.sort_by_key(|n| n.to_lowercase());
-                        names.dedup();
-                        this.font_names = Some(names);
+                        this.font_names = Some(FontNames::new(window.text_system().all_font_names()));
                     }
                     this.font_suggest = Some(0);
                     cx.notify();
                 }
                 if let (InputEvent::PressEnter { .. }, Some(i)) = (event, this.font_suggest) {
                     let query = input.read(cx).value().to_string();
-                    if let Some(name) = font_matches(this.font_names.as_deref().unwrap_or_default(), &query).get(i).cloned() {
+                    if let Some(name) = this.font_names.as_ref().and_then(|names| names.matches(&query).nth(i)) {
                         input.update(cx, |f, cx| f.set_value(name, window, cx));
                     }
                 }

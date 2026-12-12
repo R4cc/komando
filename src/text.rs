@@ -5,6 +5,16 @@ pub fn plural(n: usize, what: &str) -> String {
     if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
 }
 
+/// Search for an already lowercased query without allocating a copy of each ASCII candidate.
+pub(crate) fn contains_ignore_case(text: &str, needle: &str) -> bool {
+    let Some((&first, rest)) = needle.as_bytes().split_first() else { return true };
+    if text.is_ascii() {
+        return text.as_bytes().windows(needle.len())
+            .any(|w| w[0].to_ascii_lowercase() == first && w[1..].eq_ignore_ascii_case(rest));
+    }
+    text.to_lowercase().contains(needle)
+}
+
 /// Unix seconds as a local date and time, "2026-11-25 14:03". `None` for a time past what a
 /// date can hold.
 pub fn local_date_time(unix: i64) -> Option<String> {

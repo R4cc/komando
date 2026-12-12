@@ -6,10 +6,19 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Command history:** Changing the filter takes you to the newest matching command.
+- **Terminal settings:** Searching for a font takes less work on each keystroke, especially with
+  many fonts installed.
+
 ### Fixed
 
 - **Terminal:** The cursor no longer jumps back and forth on its line while a spinner runs, such as
   `npm install` in a Windows shell.
+- **Quick connect:** Pasted destinations now match even with surrounding spaces or an explicit
+  default port, such as `ops@web.lan:22`.
+- **File browser:** Refreshing a folder no longer counts hidden or missing items as selected.
 
 ## [1.0.0-rc2] - 2026-12-11
 

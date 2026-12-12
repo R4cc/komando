@@ -589,6 +589,11 @@ impl Quality {
 }
 
 impl Host {
+    /// The part of the route inherited from the Project, before this Host's own Jump Hosts.
+    pub(crate) fn project_jumps<'a>(&self, project: &'a Project) -> &'a [JumpHost] {
+        if self.use_project_jump_hosts { &project.jump_hosts } else { &[] }
+    }
+
     /// The Credentials this Host refers to, in sidebar order: its own SSH Credential (not an
     /// inherited one), its FTP server's, its Remote Desktops' (RDP, then VNC), then its Jump
     /// Hosts'.
@@ -1093,11 +1098,10 @@ pub fn resolve(host: &Host, project: &Project) -> ResolvedHost {
         (Inherited::Project, Some(c)) => (Some(c.clone()), CredentialSource::Project),
         (Inherited::Project, None) => (None, CredentialSource::None),
     };
-    let project_jumps = project
-        .jump_hosts
+    let project_jumps = host
+        .project_jumps(project)
         .iter()
         .enumerate()
-        .filter(|_| host.use_project_jump_hosts)
         .map(|(i, jump)| RouteJump { owner: JumpOwner::Project(project.id.clone(), i), jump: jump.clone() });
     let own_jumps =
         host.jump_hosts.iter().enumerate().map(|(i, jump)| RouteJump { owner: JumpOwner::Host(host.id.clone(), i), jump: jump.clone() });
