@@ -6,6 +6,11 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Terminal:** The cursor no longer jumps back and forth on its line while a spinner runs, such as
+  `npm install` in a Windows shell.
+
 ## [1.0.0-rc2] - 2026-12-11
 
 ### Fixed

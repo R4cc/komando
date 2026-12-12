@@ -804,6 +804,35 @@ fn cursor_snap<T: alacritty_terminal::event::EventListener>(
     })
 }
 
+/// The cursor to draw: `cursor`, or where it was drawn (`drawn`) while output that moved it
+/// along its row may still bring it back (see `CURSOR_SETTLE`).
+fn settle_cursor(
+    cursor: Option<CursorSnap>,
+    drawn: Option<CursorSnap>,
+    now: Option<Instant>,
+    moved: &mut Option<Instant>,
+) -> Option<CursorSnap> {
+    let (Some(k), Some(was), Some(now)) = (cursor, drawn, now) else {
+        *moved = None;
+        return cursor;
+    };
+    if k.row != was.row || k.col == was.col || k.shape != was.shape {
+        *moved = None;
+        return cursor;
+    }
+    let since = *moved.get_or_insert(now);
+    if now.duration_since(since) >= CURSOR_SETTLE {
+        *moved = None;
+        return cursor;
+    }
+    Some(CursorSnap { col: was.col, wide: was.wide, ..k })
+}
+
+/// Whether the drawn cursor lags the terminal's (see `settle_cursor`), so another frame is due.
+pub(super) fn cursor_settling(cache: &GridCache) -> bool {
+    cache.cursor_moved.is_some()
+}
+
 /// The terminal font at one size: what the grid is measured and laid out with.
 pub(super) struct GridFont {
     family: SharedString,
@@ -863,7 +892,16 @@ pub(super) struct GridLook<'a> {
     /// Typing drawn ahead of the server's echo (Predictive Echo): these cells dimmed, and the
     /// cursor where the typing has got to.
     pub(super) prediction: Option<&'a super::predict::Overlay>,
+    /// The time now, when output that moves the cursor along its row may be drawn a moment
+    /// late (see `CURSOR_SETTLE`); `None` while the user is typing, so the cursor keeps up.
+    pub(super) settle_cursor: Option<Instant>,
 }
+
+/// How long the cursor stays drawn where it was when output moves it along its row. A
+/// spinner's frames often come in two writes: ConPTY (a Windows shell, local or over SSH)
+/// sends npm's `\r` about 15 ms before the next frame's character, so without this the cursor
+/// flicks to the start of the line and back on every frame.
+const CURSOR_SETTLE: Duration = Duration::from_millis(60);
 
 thread_local! {
     /// Glyph cache shared by every `TerminalView` on the UI thread: all views draw with the
@@ -897,6 +935,8 @@ pub(super) struct GridCache {
     /// The selection and cursor (with focus) that `rows` show.
     selection: Option<SelectionRange>,
     cursor: Option<(Option<CursorSnap>, bool)>,
+    /// Since when the cursor in the terminal has been elsewhere on its row than the one drawn.
+    cursor_moved: Option<Instant>,
     /// The current search match that `rows` show.
     current_match: Vec<(i32, Range<usize>)>,
     /// The typing ahead of the echo that `rows` show.
@@ -925,6 +965,7 @@ impl GridCache {
             looked: None,
             selection: None,
             cursor: None,
+            cursor_moved: None,
             current_match: Vec::new(),
             prediction: None,
             dirty: Vec::new(),
@@ -946,6 +987,7 @@ impl GridCache {
         self.looked = None;
         self.selection = None;
         self.cursor = None;
+        self.cursor_moved = None;
         self.current_match = Vec::new();
         self.prediction = None;
         self.dirty = Vec::new();
@@ -1029,6 +1071,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         looked,
         selection,
         cursor: last_cursor,
+        cursor_moved,
         current_match,
         prediction,
         dirty,
@@ -1090,6 +1133,8 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
             && let Some(row) = predicted_row(p)
         {
             *k = CursorSnap { row, col: p.cursor, wide: false, ..*k };
+        } else {
+            cursor = settle_cursor(cursor, last_cursor.and_then(|(k, _)| k), look.settle_cursor, cursor_moved);
         }
         let cursor_state = (cursor, look.focused);
         if all {
@@ -1477,5 +1522,42 @@ pub(super) fn paint_prim(window: &mut Window, prim: &Prim, color: Hsla) {
     };
     if let Ok(path) = path.build() {
         window.paint_path(path, color);
+    }
+}
+
+#[cfg(test)]
+mod cursor_settle_tests {
+    use super::*;
+
+    fn at(row: i32, col: usize) -> Option<CursorSnap> {
+        Some(CursorSnap { row, col, shape: CursorShape::Beam, wide: false, color: Rgb { r: 0, g: 0, b: 0 } })
+    }
+
+    #[test]
+    fn a_spinner_returning_the_cursor_to_its_row_start_and_back_does_not_move_it() {
+        let t0 = Instant::now();
+        let mut moved = None;
+        // ConPTY's `\r`, then the next frame's character 15 ms later.
+        assert!(settle_cursor(at(3, 0), at(3, 1), Some(t0), &mut moved) == at(3, 1));
+        let back = t0 + Duration::from_millis(15);
+        assert!(settle_cursor(at(3, 1), at(3, 1), Some(back), &mut moved) == at(3, 1));
+        assert_eq!(moved, None);
+    }
+
+    #[test]
+    fn a_cursor_that_stays_moved_is_drawn_there_after_the_settle_time() {
+        let t0 = Instant::now();
+        let mut moved = None;
+        assert!(settle_cursor(at(3, 0), at(3, 5), Some(t0), &mut moved) == at(3, 5));
+        assert!(settle_cursor(at(3, 0), at(3, 5), Some(t0 + CURSOR_SETTLE), &mut moved) == at(3, 0));
+        assert_eq!(moved, None);
+    }
+
+    #[test]
+    fn typing_and_moves_to_another_row_show_at_once() {
+        let mut moved = None;
+        assert!(settle_cursor(at(3, 6), at(3, 5), None, &mut moved) == at(3, 6));
+        assert!(settle_cursor(at(4, 0), at(3, 5), Some(Instant::now()), &mut moved) == at(4, 0));
+        assert_eq!(moved, None);
     }
 }

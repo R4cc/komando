@@ -981,6 +981,10 @@ impl Render for TerminalView {
         let grid_font = self.grid_font.clone();
         let marked = self.marked.clone();
         let prediction = self.predictor.overlay();
+        // Right after a key the cursor follows the echo at once; otherwise output may move it
+        // along its row a moment late, so a spinner doesn't make it jump.
+        let now = Instant::now();
+        let settle_cursor = (!self.activity.last_input.is_some_and(|t| now.duration_since(t) < ECHO)).then_some(now);
         let input_view = cx.entity();
         let input_focus = self.focus.clone();
         let highlighter = self.highlighter(cx);
@@ -1121,8 +1125,12 @@ impl Render for TerminalView {
                     current_match: &current_match,
                     match_foreground: search_colors.current_text,
                     prediction: prediction.as_ref(),
+                    settle_cursor,
                 };
                 layout_grid(&term, &*text_system, &look, &mut grid_cache.borrow_mut());
+                if grid::cursor_settling(&grid_cache.borrow()) {
+                    window.request_animation_frame();
+                }
                 // Search matches: over the cells' backgrounds and the selection, under the text.
                 // The current one is solid, its text recolored to read on it; the others are a
                 // light tint with an edge, so their text keeps its own colors.
