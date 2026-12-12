@@ -12,7 +12,7 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
-    core::{PCWSTR, w},
+    core::w,
 };
 
 const SUBCLASS_ID: usize = 0x4b4f4e;
@@ -78,7 +78,7 @@ impl Notifications {
         data.uCallbackMessage = NOTIFICATION_MESSAGE;
         data.hIcon = unsafe {
             GetModuleHandleW(None)
-                .and_then(|module| LoadIconW(Some(module.into()), PCWSTR(1usize as *const u16)))
+                .and_then(|module| LoadIconW(Some(module.into()), super::APP_ICON_RESOURCE))
         }?;
         write_text(&mut data.szTip, &format!("Komando — {label}"));
         anyhow::ensure!(

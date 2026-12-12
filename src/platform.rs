@@ -252,6 +252,10 @@ pub fn live_resize() -> bool {
     false
 }
 
+/// MAKEINTRESOURCEW(1) names the icon embedded by build.rs. Windows reads the numeric ID only.
+#[cfg(windows)]
+const APP_ICON_RESOURCE: windows::core::PCWSTR = windows::core::PCWSTR(std::ptr::without_provenance(1));
+
 #[cfg(windows)]
 pub mod crash;
 #[cfg(windows)]

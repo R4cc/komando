@@ -1469,18 +1469,18 @@ impl Shaper for gpui::WindowTextSystem {
 
 /// Shape one cell's text in a style.
 fn shape_cluster(ctx: &RowContext, style: usize, text: &str) -> Box<[CachedGlyph]> {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     SHAPED.with(|n| n.set(n.get() + 1));
     ctx.shaper.shape(&ctx.fonts[style], ctx.font_size, text)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {
-    /// Clusters shaped on this thread, for tests and benchmarks of the glyph cache.
+    /// Clusters shaped on this thread for the Linux rendering benchmark.
     static SHAPED: Cell<usize> = const { Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn shaped_count() -> usize {
     SHAPED.with(Cell::get)
 }
