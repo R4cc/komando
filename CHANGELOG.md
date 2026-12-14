@@ -21,6 +21,8 @@ All notable changes to Komando are listed here. The format follows
 - **Quick connect:** Pasted destinations now match even with surrounding spaces or an explicit
   default port, such as `ops@web.lan:22`.
 - **File browser:** Refreshing a folder no longer counts hidden or missing items as selected.
+- **Reconnect:** Reconnecting a session that's still connected now leaves "Disconnected at" and
+  "Reconnected at" lines in the terminal, as reconnecting after a dropped connection already did.
 
 ## [1.0.0-rc2] - 2026-12-11
 

@@ -826,6 +826,9 @@ impl TerminalView {
             sink.replace();
         }
         self.end_attempt();
+        // A shell still open ended without saying so: say it here, once the closed attempt's
+        // output is no longer heard, so the next sign-in records the reconnect.
+        crate::session::ssh::ConnectLog::replaced(self.term.clone(), self.proxy.clone());
     }
 
     /// The connection attempt is over, though it may still be signing in: what it sends is no

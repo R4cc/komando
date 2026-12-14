@@ -152,6 +152,18 @@ impl ConnectLog {
     /// The shell opened: from now on the Session is connected.
     pub(crate) fn shell_opened(&self) {
         self.shell_open.store(true, Ordering::Relaxed);
+        if self.proxy.is_current() {
+            *self.proxy.connect_open.lock().unwrap() = Some(self.tag);
+        }
+    }
+
+    /// The connection of the shell open in `term` is closed for a new one, as Reconnect does
+    /// while it's connected: say it ended, as a drop would, so the output shows where the
+    /// reconnect happened then too. `proxy` is the terminal's own: the closed attempt is no
+    /// longer heard.
+    pub(crate) fn replaced(term: SharedTerm, proxy: EventProxy) {
+        let Some(tag) = proxy.connect_open.lock().unwrap().take() else { return };
+        Self::new(term, proxy).tagged(tag).ended(LogKind::Step, "Closed to reconnect.");
     }
 
     pub(crate) fn is_shell_open(&self) -> bool {
@@ -170,6 +182,7 @@ impl ConnectLog {
             return;
         }
         *self.last_end.lock().unwrap() = Some(Ended { kind, reason: reason.to_string(), at: chrono::Local::now() });
+        self.proxy.connect_open.lock().unwrap().take();
         {
             let mut term = self.term.lock();
             let mut parser: Processor = Processor::new();
@@ -2861,6 +2874,40 @@ mod tests {
         assert_eq!(lines[0], "ana@web01:~$");
         assert!(lines[1].starts_with("SSH ✕ Disconnected at ") && lines[1].ends_with(": The server stopped answering."), "{lines:?}");
         assert!(lines[2].starts_with("SSH ✓ Reconnected at "), "{lines:?}");
+    }
+
+    #[test]
+    fn reconnecting_an_open_shell_records_when_it_was_closed_and_reconnected() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let terminal = EventProxy::new(tx);
+        let term = new_term(GridSize { cols: 60, rows: 20, cell_width: 9, cell_height: 18 }, 100, terminal.clone());
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+
+        let open = ConnectLog::new(term.clone(), terminal.attempt());
+        open.line(LogKind::Step, "Connecting to web01");
+        open.clear();
+        open.shell_opened();
+        parser.advance(&mut *term.lock(), b"ana@web01:~$ ");
+
+        // Reconnect while connected: the old attempt is no longer heard, the terminal says it.
+        terminal.end_attempt();
+        ConnectLog::replaced(term.clone(), terminal.clone());
+        let next = ConnectLog::new(term.clone(), terminal.attempt());
+        next.line(LogKind::Good, "Signed in to web01 as ana");
+        next.clear();
+        let lines: Vec<String> = scrollback_text(&*term.lock()).lines().map(str::to_string).collect();
+        assert_eq!(lines[0], "ana@web01:~$");
+        assert!(lines[1].starts_with("SSH · Disconnected at ") && lines[1].ends_with(": Closed to reconnect."), "{lines:?}");
+        assert!(lines[2].starts_with("SSH ✓ Reconnected at "), "{lines:?}");
+        assert_eq!(lines.len(), 3, "{lines:?}");
+
+        // A shell that already said it ended isn't said to end again.
+        next.shell_opened();
+        next.ended(LogKind::Fail, "Connection reset by peer");
+        let before = scrollback_text(&*term.lock());
+        terminal.end_attempt();
+        ConnectLog::replaced(term.clone(), terminal.clone());
+        assert_eq!(scrollback_text(&*term.lock()), before);
     }
 
     #[test]
