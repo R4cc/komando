@@ -140,13 +140,34 @@ pub(crate) struct Ended {
 }
 
 impl ConnectLog {
+    /// A log for `proxy`'s attempt. The terminal remembers its tag, to tag what it says itself.
     pub(crate) fn new(term: SharedTerm, proxy: EventProxy) -> Self {
+        *proxy.connect_tag.lock().unwrap() = Some("SSH");
         Self { term, lines: proxy.connect_log.clone(), last_end: proxy.connect_ended.clone(), proxy, shell_open: Arc::default(), tag: "SSH" }
     }
 
     /// Its lines tagged with `tag` instead of "SSH".
     pub(crate) fn tagged(self, tag: &'static str) -> Self {
+        *self.proxy.connect_tag.lock().unwrap() = Some(tag);
         Self { tag, ..self }
+    }
+
+    /// The terminal ended the connection itself (Disconnect), so the closed attempt can't say
+    /// so: say it as that attempt's log would, tagged the same, then `enter`, how to connect
+    /// again. A shell that was open is recorded as ended, so the next sign-in keeps when it was
+    /// disconnected and when it reconnected. Returns false in a terminal no backend wrote a log
+    /// in (a local shell), which says it itself. `proxy` is the terminal's own.
+    pub(crate) fn closed_by_terminal(term: SharedTerm, proxy: EventProxy, kind: LogKind, reason: &str, enter: &str) -> bool {
+        let Some(tag) = *proxy.connect_tag.lock().unwrap() else { return false };
+        let open = proxy.connect_open.lock().unwrap().is_some();
+        let log = Self::new(term, proxy).tagged(tag);
+        if open {
+            log.ended(kind, reason);
+        } else {
+            log.line(kind, &if reason.is_empty() { "Disconnected".to_string() } else { format!("Disconnected: {reason}") });
+        }
+        log.line(LogKind::Step, enter);
+        true
     }
 
     /// The shell opened: from now on the Session is connected.
@@ -2908,6 +2929,38 @@ mod tests {
         terminal.end_attempt();
         ConnectLog::replaced(term.clone(), terminal.clone());
         assert_eq!(scrollback_text(&*term.lock()), before);
+    }
+
+    #[test]
+    fn a_session_disconnected_by_the_user_says_so_tagged_and_records_the_reconnect() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let terminal = EventProxy::new(tx);
+        let term = new_term(GridSize { cols: 60, rows: 20, cell_width: 9, cell_height: 18 }, 100, terminal.clone());
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        // A local shell's terminal has no log to tag its end like.
+        assert!(!ConnectLog::closed_by_terminal(term.clone(), terminal.clone(), LogKind::Step, "Session closed.", "Press Enter"));
+
+        let open = ConnectLog::new(term.clone(), terminal.attempt()).tagged("Telnet");
+        open.shell_opened();
+        parser.advance(&mut *term.lock(), b"ana@web01:~$ ");
+        terminal.end_attempt();
+        assert!(ConnectLog::closed_by_terminal(
+            term.clone(), terminal.clone(), LogKind::Step, "Session closed.", "Press Enter to reconnect"
+        ));
+        let text = scrollback_text(&*term.lock());
+        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+        assert_eq!(lines, ["ana@web01:~$", "Telnet · Disconnected: Session closed.", "Telnet · Press Enter to reconnect"]);
+
+        // Reconnecting says nothing more about the closed shell; signing in records it.
+        ConnectLog::replaced(term.clone(), terminal.clone());
+        assert_eq!(scrollback_text(&*term.lock()), text);
+        let next = ConnectLog::new(term.clone(), terminal.attempt()).tagged("Telnet");
+        next.line(LogKind::Good, "Connected to web01");
+        next.clear();
+        let lines: Vec<String> = scrollback_text(&*term.lock()).lines().map(|l| l.trim_end().to_string()).collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[1].starts_with("Telnet · Disconnected at ") && lines[1].ends_with(": Session closed."), "{lines:?}");
+        assert!(lines[2].starts_with("Telnet ✓ Reconnected at "), "{lines:?}");
     }
 
     #[test]

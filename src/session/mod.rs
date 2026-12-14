@@ -417,6 +417,9 @@ pub struct EventProxy {
     /// The log tag of the shell open in this terminal, while one is: a reconnect that replaces
     /// it says it ended (see `ssh::ConnectLog::replaced`).
     connect_open: Arc<Mutex<Option<&'static str>>>,
+    /// The tag of the connection log a backend writes in this terminal ("SSH", "Telnet", …),
+    /// once one has: what the terminal itself says about the connection is tagged the same.
+    connect_tag: Arc<Mutex<Option<&'static str>>>,
     /// The text a Startup Command waits for, watched in the output as it arrives.
     wait: Arc<Mutex<Option<wait_for::WaitFor>>>,
     /// Whether `wait` holds one, so output is only looked at while something waits.
@@ -450,6 +453,7 @@ impl EventProxy {
             connect_log: Arc::default(),
             connect_ended: Arc::default(),
             connect_open: Arc::default(),
+            connect_tag: Arc::default(),
             wait: Arc::default(),
             waiting: Arc::default(),
             window_active: tokio::sync::watch::channel(false).0,
