@@ -14,7 +14,7 @@ All notable changes to Komando are listed here. The format follows
 - **Terminal settings:** Searching for a font takes less work on each keystroke, especially with
   many fonts installed.
 - **Highlights:** The default set colors "exited" red again, such as a container's `Exited (137)`
-  status. systemd's `active (exited)` stays green.
+  status. systemd's `active (exited)` stays green and `code=exited` stays plain.
 
 ### Fixed
 

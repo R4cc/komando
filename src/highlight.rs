@@ -44,7 +44,7 @@ const MUTED_DEFAULT_SET: &str = include_str!("../assets/highlights/muted-default
 const VIVID_DEFAULT_SET: &str = include_str!("../assets/highlights/vivid-default.json");
 /// The rule the current bundled set added last: a saved default set without it may be an
 /// unedited copy of an earlier bundle.
-const NEWEST_DEFAULT_RULE: &str = r"\bexited\b";
+const NEWEST_DEFAULT_RULE: &str = r"(?:^|[^=\w])(exited)\b";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HighlightSet {
@@ -1243,8 +1243,8 @@ mod tests {
             ("× httpd.service loaded failed failed The Apache HTTP Server", "failed", "#FF4D4F"),
             ("   Main PID: 123 (code=exited, status=0/SUCCESS)", "status=0/SUCCESS", "#87C999"),
             ("   Main PID: 123 (code=exited, status=1/FAILURE)", "status=1/FAILURE", "#FF4D4F"),
-            ("   Main PID: 123 (code=exited, status=1/FAILURE)", "exited", "#FF4D4F"),
             ("Remote shell exited with code 1.", "exited", "#FF4D4F"),
+            ("exited", "exited", "#FF4D4F"),
             ("web  nginx  Exited (137) 2 hours ago", "Exited", "#FF4D4F"),
             ("type=AVC msg=audit(1:2): avc:  denied  { read } permissive=0", "avc:  denied", "#FF4D4F"),
             ("type=AVC msg=audit(1:2): avc:  denied  { read } permissive=1", "avc:  denied", "#FFAA00"),
@@ -1280,7 +1280,8 @@ mod tests {
         }
         for (line, plain) in [
             ("   Active: active (running)", "Active:"),
-            ("Main PID: 123 (code=exited, status=0/SUCCESS)", "code="),
+            ("Main PID: 123 (code=exited, status=0/SUCCESS)", "code=exited"),
+            ("   Main PID: 123 (code=exited, status=1/FAILURE)", "code=exited"),
             ("Nov 14 04:04:23 rhel-01 kernel: ACPI: INT_SRC_OVR", "ACPI: INT_SRC_OVR"),
             ("  Installing : httpd-2.4.62-1.el9.x86_64", "httpd-2.4.62-1.el9.x86_64"),
             ("health: starting", "health:"),
