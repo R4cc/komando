@@ -40,6 +40,11 @@ const DEFAULT_SET: &str = include_str!("../assets/highlights/default.json");
 /// Kept only to recognize saved, unedited copies when upgrading the bundled rules.
 const LEGACY_DEFAULT_SET: &str = include_str!("../assets/highlights/legacy-default.json");
 const MUTED_DEFAULT_SET: &str = include_str!("../assets/highlights/muted-default.json");
+/// The bundled set before it colored "exited".
+const VIVID_DEFAULT_SET: &str = include_str!("../assets/highlights/vivid-default.json");
+/// The rule the current bundled set added last: a saved default set without it may be an
+/// unedited copy of an earlier bundle.
+const NEWEST_DEFAULT_RULE: &str = r"\bexited\b";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HighlightSet {
@@ -907,20 +912,22 @@ pub fn load(dir: &Path) -> (Vec<HighlightSet>, Option<Unreadable>) {
             Ok((_, Ok(mut sets))) => {
                 // Compare the whole set, not just its id: toggles, renames, imported fields
                 // and edited rules all belong to the user and must survive an update.
-                // Fast-path past parsing the three bundled JSONs (~42 KiB) when no saved set
-                // can match the legacy ("ADJUSTED") or muted (#E2B365) default sets.
+                // Fast-path past parsing the bundled JSONs (~56 KiB) when no saved set can match
+                // an earlier default set: all of them lack the newest rule.
                 const DEFAULT_SET_ID: &str = "bd7f1935-5cd8-4330-a95a-f9088c85e282";
                 let may_upgrade = sets.iter().any(|s| {
-                    s.id == DEFAULT_SET_ID
-                        && (s.name == "ADJUSTED"
-                            || s.keywords.iter().any(|k| k.foreground_color.as_deref() == Some("#E2B365")))
+                    s.id == DEFAULT_SET_ID && !s.keywords.iter().any(|k| k.text == NEWEST_DEFAULT_RULE)
                 });
                 if may_upgrade
-                    && let (Ok(legacy), Ok(muted), Ok(bundled)) =
-                        (parse(LEGACY_DEFAULT_SET), parse(MUTED_DEFAULT_SET), parse(DEFAULT_SET))
+                    && let (Ok(legacy), Ok(muted), Ok(vivid), Ok(bundled)) = (
+                        parse(LEGACY_DEFAULT_SET),
+                        parse(MUTED_DEFAULT_SET),
+                        parse(VIVID_DEFAULT_SET),
+                        parse(DEFAULT_SET),
+                    )
                 {
                     for set in &mut sets {
-                        if legacy.first() == Some(set) || muted.first() == Some(set) {
+                        if [&legacy, &muted, &vivid].iter().any(|earlier| earlier.first() == Some(set)) {
                             *set = bundled[0].clone();
                         }
                     }
@@ -1236,6 +1243,9 @@ mod tests {
             ("× httpd.service loaded failed failed The Apache HTTP Server", "failed", "#FF4D4F"),
             ("   Main PID: 123 (code=exited, status=0/SUCCESS)", "status=0/SUCCESS", "#87C999"),
             ("   Main PID: 123 (code=exited, status=1/FAILURE)", "status=1/FAILURE", "#FF4D4F"),
+            ("   Main PID: 123 (code=exited, status=1/FAILURE)", "exited", "#FF4D4F"),
+            ("Remote shell exited with code 1.", "exited", "#FF4D4F"),
+            ("web  nginx  Exited (137) 2 hours ago", "Exited", "#FF4D4F"),
             ("type=AVC msg=audit(1:2): avc:  denied  { read } permissive=0", "avc:  denied", "#FF4D4F"),
             ("type=AVC msg=audit(1:2): avc:  denied  { read } permissive=1", "avc:  denied", "#FFAA00"),
             ("Current mode:                   enforcing", "enforcing", "#87C999"),
@@ -1270,7 +1280,7 @@ mod tests {
         }
         for (line, plain) in [
             ("   Active: active (running)", "Active:"),
-            ("Main PID: 123 (code=exited, status=0/SUCCESS)", "code=exited"),
+            ("Main PID: 123 (code=exited, status=0/SUCCESS)", "code="),
             ("Nov 14 04:04:23 rhel-01 kernel: ACPI: INT_SRC_OVR", "ACPI: INT_SRC_OVR"),
             ("  Installing : httpd-2.4.62-1.el9.x86_64", "httpd-2.4.62-1.el9.x86_64"),
             ("health: starting", "health:"),
@@ -1287,7 +1297,7 @@ mod tests {
     fn default_rules_do_not_match_inside_unrelated_words() {
         let sets = parse(DEFAULT_SET).unwrap();
         let h = Highlighter::from_sets(&sets, &[]);
-        for line in ["ERRATA", "TERROR", "WARNINGS", "information", "DEBUGGER", "isActive", "exited", "healthyish", "kernelish"] {
+        for line in ["ERRATA", "TERROR", "WARNINGS", "information", "DEBUGGER", "isActive", "unexited", "healthyish", "kernelish"] {
             assert!(h.styles(line).is_none(), "unexpected highlight in {line:?}");
         }
     }
@@ -1316,15 +1326,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("komando-highlights-{}", uuid::Uuid::new_v4()));
         let legacy = parse(LEGACY_DEFAULT_SET).unwrap();
         let muted = parse(MUTED_DEFAULT_SET).unwrap();
+        let vivid = parse(VIVID_DEFAULT_SET).unwrap();
         let bundled = parse(DEFAULT_SET).unwrap();
+        assert!(bundled[0].keywords.iter().any(|k| k.text == NEWEST_DEFAULT_RULE));
         assert_eq!(legacy[0].id, bundled[0].id, "disabled-set preferences must keep working");
         assert_eq!(load(&dir).0, bundled, "first run uses the current bundle");
         save(&dir, &legacy).unwrap();
         assert_eq!(load(&dir).0, bundled);
         save(&dir, &muted).unwrap();
         assert_eq!(load(&dir).0, bundled, "untouched muted defaults get the vivid palette");
+        save(&dir, &vivid).unwrap();
+        assert_eq!(load(&dir).0, bundled, "untouched vivid defaults get the exited rule");
 
-        for original in [&legacy[0], &muted[0]] {
+        for original in [&legacy[0], &muted[0], &vivid[0]] {
             let mut renamed = original.clone();
             renamed.name = "My Linux rules".into();
             let mut toggled = original.clone();
