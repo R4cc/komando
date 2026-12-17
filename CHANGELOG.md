@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc3] - 2026-12-17
+
 ### Added
 
 - **Icons:** Logos of hardware, network and storage brands for hosts and projects, such as Dell,
@@ -3210,7 +3212,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc2...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc3...HEAD
+[1.0.0-rc3]: https://github.com/R4cc/komando/compare/v1.0.0-rc2...v1.0.0-rc3
 [1.0.0-rc2]: https://github.com/R4cc/komando/compare/v1.0.0-rc1...v1.0.0-rc2
 [1.0.0-rc1]: https://github.com/R4cc/komando/compare/v0.11.1...v1.0.0-rc1
 [0.11.1]: https://github.com/R4cc/komando/compare/v0.11.0...v0.11.1
