@@ -18,7 +18,6 @@ All notable changes to Komando are listed here. The format follows
 
 - **Icon picker:** Below the suggestions, the picker now says how many icons there are and offers
   searches for hardware, network, storage, Linux and database icons.
-
 - **Welcome tour:** Add or import hosts from the first step, or skip ahead to a local shell.
   The full tour in Settings → About includes guides to the minimap and remote desktops.
 - **Command history:** Changing the filter takes you to the newest matching command.
