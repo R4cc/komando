@@ -2,7 +2,7 @@
 //! clipboard question and the disconnected banner.
 
 use super::*;
-use crate::session::ssh::{LogKind, note_line};
+use crate::session::ssh::{ConnectLog, LogKind, note_line};
 use crate::ui::widgets::{dialog_card, dialog_mono, dialog_text};
 use gpui::svg;
 use gpui_component::tooltip::Tooltip;
@@ -586,7 +586,8 @@ impl TerminalView {
     }
 
     /// The Session just disconnected. An SSH connection says so in its log, with how to
-    /// reconnect; for any other (a local shell that exited), say it here, below the output.
+    /// reconnect; when the terminal closed it (Disconnect), or for any other (a local shell that
+    /// exited), say it here, below the output.
     pub(super) fn tell_end(&self) {
         let Status::Disconnected(reason) = &self.status else { return };
         if self.tells_end || self.route.is_some() {
@@ -594,6 +595,11 @@ impl TerminalView {
         }
         let failed = !self.was_connected && !self.status.ended_by_user();
         let (kind, enter) = if failed { (LogKind::Fail, "Press Enter to retry") } else { (LogKind::Step, "Press Enter to reconnect") };
+        let reason = reason.trim();
+        // A connection that keeps a log (SSH, Telnet, Serial, FTP) says it there, tagged alike.
+        if ConnectLog::closed_by_terminal(self.term.clone(), self.proxy.clone(), kind, reason, enter) {
+            return;
+        }
         let mut term = self.term.lock();
         let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
         // A program that was running can't undo what it switched on any more.
@@ -604,7 +610,6 @@ impl TerminalView {
         if term.grid().cursor.point.column.0 > 0 {
             parser.advance(&mut *term, b"\r\n");
         }
-        let reason = reason.trim();
         let said = if reason.is_empty() { "Disconnected".to_string() } else { format!("Disconnected: {reason}") };
         parser.advance(&mut *term, note_line(None, kind, &said).as_bytes());
         parser.advance(&mut *term, note_line(None, LogKind::Step, enter).as_bytes());

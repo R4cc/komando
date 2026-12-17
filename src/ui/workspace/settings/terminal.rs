@@ -29,23 +29,27 @@ impl FontWeightKind {
     }
 }
 
-/// Installed fonts matching `query`, those starting with it first, at most ten. An exact
-/// match alone suggests nothing: there is nothing left to complete.
-pub(super) fn font_matches(names: &[String], query: &str) -> Vec<String> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() || names.iter().any(|n| n.to_lowercase() == q) {
-        return vec![];
+/// Installed font names, paired with the lowercase spelling used for sorting and searching.
+pub(in crate::ui::workspace) struct FontNames(Vec<(String, String)>);
+
+impl FontNames {
+    pub(super) fn new(names: Vec<String>) -> Self {
+        let mut names: Vec<_> = names.into_iter().filter(|n| !n.starts_with('.')).map(|n| (n.to_lowercase(), n)).collect();
+        names.sort_unstable();
+        names.dedup();
+        Self(names)
     }
-    let (mut starts, mut contains): (Vec<&String>, Vec<&String>) = (vec![], vec![]);
-    for name in names {
-        let lower = name.to_lowercase();
-        if lower.starts_with(&q) {
-            starts.push(name);
-        } else if lower.contains(&q) {
-            contains.push(name);
-        }
+
+    /// Up to ten suggestions, prefixes first. An exact match has nothing left to complete.
+    pub(super) fn matches(&self, query: &str) -> impl Iterator<Item = String> {
+        let q = query.trim().to_lowercase();
+        let start = self.0.partition_point(|(lower, _)| lower < &q);
+        let complete = q.is_empty() || self.0.get(start).is_some_and(|(lower, _)| lower == &q);
+        let prefix = q.clone();
+        let prefixes = self.0[start..].iter().take_while(move |(lower, _)| lower.starts_with(&prefix));
+        let others = self.0.iter().filter(move |(lower, _)| lower.contains(&q) && !lower.starts_with(&q));
+        prefixes.chain(others).take(if complete { 0 } else { 10 }).map(|(_, name)| name.clone())
     }
-    starts.into_iter().chain(contains).take(10).cloned().collect()
 }
 
 impl Workspace {
@@ -379,7 +383,7 @@ impl Workspace {
     fn font_field(&self, input: Option<AnyElement>, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let query = self.font_input.as_ref().map(|i| i.read(cx).value().to_string()).unwrap_or_default();
         let matches = match (self.font_suggest, &self.font_names) {
-            (Some(_), Some(names)) => font_matches(names, &query),
+            (Some(_), Some(names)) => names.matches(&query).collect(),
             _ => vec![],
         };
         let selected = self.font_suggest.unwrap_or(0).min(matches.len().saturating_sub(1));
@@ -441,7 +445,7 @@ impl Workspace {
                     "escape" => this.font_suggest = None,
                     "tab" => {
                         let query = this.font_input.as_ref().map(|f| f.read(cx).value().to_string()).unwrap_or_default();
-                        if let Some(name) = font_matches(this.font_names.as_deref().unwrap_or_default(), &query).get(i).cloned() {
+                        if let Some(name) = this.font_names.as_ref().and_then(|names| names.matches(&query).nth(i)) {
                             this.pick_font(name, window, cx);
                         }
                     }
@@ -472,15 +476,29 @@ impl Workspace {
 
 #[cfg(test)]
 mod font_matches_tests {
-    use super::font_matches;
+    use super::FontNames;
 
     #[test]
     fn fonts_starting_with_the_text_come_first() {
-        let names: Vec<String> = ["Cascadia Code", "Fira Code", "Fira Mono", "JetBrains Mono", "Source Code Pro"].map(String::from).into();
-        assert_eq!(font_matches(&names, "fira"), ["Fira Code", "Fira Mono"]);
-        assert_eq!(font_matches(&names, "code"), ["Cascadia Code", "Fira Code", "Source Code Pro"]);
-        assert_eq!(font_matches(&names, "MONO"), ["Fira Mono", "JetBrains Mono"]);
-        assert!(font_matches(&names, "  ").is_empty());
-        assert!(font_matches(&names, "fira code").is_empty(), "already complete");
+        let names = ["Fira Mono", "Cascadia Code", "Fira Code", "JetBrains Mono", "Source Code Pro", ".Mono", "Fira Mono"];
+        let fonts = FontNames::new(names.map(String::from).into());
+        let matches = |q| fonts.matches(q).collect::<Vec<_>>();
+        assert_eq!(matches("fira"), ["Fira Code", "Fira Mono"]);
+        assert_eq!(matches("code"), ["Cascadia Code", "Fira Code", "Source Code Pro"]);
+        assert_eq!(matches("MONO"), ["Fira Mono", "JetBrains Mono"]);
+        assert!(matches("  ").is_empty());
+        assert!(matches("fira code").is_empty(), "already complete");
+    }
+
+    #[test]
+    fn prefixes_come_before_earlier_substrings_and_the_list_is_limited() {
+        let mut names: Vec<_> = (0..20).map(|i| format!("A Mono {i:02}")).collect();
+        names.push("Mono Ä".into());
+        let fonts = FontNames::new(names);
+        let hits: Vec<_> = fonts.matches(" mono ").collect();
+        assert_eq!(hits.len(), 10);
+        assert_eq!(hits[0], "Mono Ä");
+        assert_eq!(hits[9], "A Mono 08");
+        assert!(fonts.matches("MONO ä").next().is_none());
     }
 }

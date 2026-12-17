@@ -283,6 +283,19 @@ fn icon_button_lit(
         .child(icon_el(icon, icon_size, if enabled { p.text_muted } else { disabled_color(p) }))
 }
 
+/// "12,345"
+pub fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A small rounded label after a name or a row, in `color`.
 pub fn tag(text: &str, color: Hsla, p: AppPalette) -> gpui::Div {
     div()

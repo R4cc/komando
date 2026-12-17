@@ -81,7 +81,7 @@ impl Workspace {
                     setting_row(
                         p,
                         "Welcome tour",
-                        "",
+                        "Replay the basics, plus guides to the minimap and remote desktops.",
                         button("replay-tour", "Show again", ButtonKind::Secondary, p)
                             .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.start_tour(window, cx)))
                             .into_any_element(),

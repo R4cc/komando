@@ -428,6 +428,16 @@
       "foregroundColor": "#FF4D4F"
     },
     {
+      "text": "(?:^|[^=\\w])(exited)\\b",
+      "enabled": true,
+      "isRegExp": true,
+      "isCaseSensitive": false,
+      "foreground": true,
+      "foregroundColor": "#FF4D4F",
+      "isMatchGroup": true,
+      "matchGroup": "1"
+    },
+    {
       "text": "\\b(?:WARNING|WARN|timed out|timeout|expired|NOT_READY|degraded|deprecated|deprecation|high load|throttling)\\b",
       "enabled": true,
       "isRegExp": true,

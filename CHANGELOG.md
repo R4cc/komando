@@ -6,6 +6,40 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc3] - 2026-12-17
+
+### Added
+
+- **Icons:** Logos of hardware, network and storage brands for hosts and projects, such as Dell,
+  HP, Lenovo, Supermicro, Wacom, Cisco, Fortinet, Synology and VMware. Search for a brand, or
+  for a kind like "hardware", "network" or "storage".
+
+### Changed
+
+- **Icon picker:** Below the suggestions, the picker now says how many icons there are and offers
+  searches for hardware, network, storage, Linux and database icons.
+
+- **Welcome tour:** Add or import hosts from the first step, or skip ahead to a local shell.
+  The full tour in Settings → About includes guides to the minimap and remote desktops.
+- **Command history:** Changing the filter takes you to the newest matching command.
+- **Terminal settings:** Searching for a font takes less work on each keystroke, especially with
+  many fonts installed.
+- **Highlights:** The default set colors "exited" red again, such as a container's `Exited (137)`
+  status. systemd's `active (exited)` stays green and `code=exited` stays plain.
+
+### Fixed
+
+- **Terminal:** The cursor no longer jumps back and forth on its line while a spinner runs, such as
+  `npm install` in a Windows shell.
+- **Quick connect:** Pasted destinations now match even with surrounding spaces or an explicit
+  default port, such as `ops@web.lan:22`.
+- **File browser:** Refreshing a folder no longer counts hidden or missing items as selected.
+- **Reconnect:** Reconnecting a session that's still connected, or one you disconnected, now
+  leaves "Disconnected at" and "Reconnected at" lines in the terminal, as reconnecting after a
+  dropped connection already did.
+- **Disconnect:** Disconnecting an SSH, Telnet, serial or FTP session now tags its "Disconnected"
+  lines with the connection type, like the rest of its connection log.
+
 ## [1.0.0-rc2] - 2026-12-11
 
 ### Fixed
@@ -3178,7 +3212,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc2...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc3...HEAD
+[1.0.0-rc3]: https://github.com/R4cc/komando/compare/v1.0.0-rc2...v1.0.0-rc3
 [1.0.0-rc2]: https://github.com/R4cc/komando/compare/v1.0.0-rc1...v1.0.0-rc2
 [1.0.0-rc1]: https://github.com/R4cc/komando/compare/v0.11.1...v1.0.0-rc1
 [0.11.1]: https://github.com/R4cc/komando/compare/v0.11.0...v0.11.1

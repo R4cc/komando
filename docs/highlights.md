@@ -21,8 +21,9 @@ custom sets; ordinary text and ANSI colors alone do not receive this extra empha
 The set covers:
 
 - **systemd and journal output:** service states, unit names, exit codes, failed jobs and
-  kernel diagnostics. `active (exited)` is a successful state; `inactive (dead)` and `Stopped`
-  are quiet states rather than failures. Zero-error counters do not turn red.
+  kernel diagnostics. `exited` is red, except in `active (exited)`, which is a successful state,
+  and in `code=exited`, where the `status=` value beside it shows the outcome. `inactive (dead)`
+  and `Stopped` are quiet states rather than failures. Zero-error counters do not turn red.
 - **SELinux and Audit:** AVC denials, policy errors, enforcing and permissive modes.
   A denial with `permissive=1` on the same row is amber because the operation was allowed;
   ordinary denials are red. See Red Hat's [SELinux troubleshooting guide](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/using_selinux/troubleshooting-problems-related-to-selinux_using-selinux).

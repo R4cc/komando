@@ -3,11 +3,12 @@
 use super::*;
 
 /// Under a new master password, the one sentence that must not be skimmed past.
-const NO_RECOVERY: &str = "There is no recovery: forget it and saved passwords are lost. Projects and hosts are kept.";
+const NO_RECOVERY: &str =
+    "If you forget your master password, Komando can't recover the passwords or keys in your vault. You keep your projects and hosts.";
 
 /// What a new master password is for, and the one rule it must follow (see `Vault::create`).
 pub(super) const MASTER_PASSWORD_HINT: &str =
-    "At least 8 characters. Protects the passwords and keys Komando saves; it is not a server's password.";
+    "Use at least 8 characters. This password unlocks your vault and is separate from your server login.";
 
 /// A line under a password field, with its icon: an error, or what the password is for.
 pub(super) fn field_note(icon: &str, text: impl IntoElement, color: Hsla) -> gpui::Div {

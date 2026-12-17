@@ -19,9 +19,10 @@ pub(super) struct HistoryPanel {
     entries: Vec<history::Entry>,
     /// What the list shows, for the filter (see `history::rows`).
     rows: Vec<Row>,
-    /// How many rows the list has unfiltered: its height, kept while filtering so the
-    /// dialog doesn't change size with each letter typed.
-    all_rows: usize,
+    /// Matching commands, excluding address headings. Count once per filter change.
+    shown: usize,
+    /// Height of the unfiltered list, kept while filtering.
+    height: f32,
     /// The Host's address now, to tell commands entered on an earlier one.
     current: String,
     scroll: UniformListScrollHandle,
@@ -30,16 +31,22 @@ pub(super) struct HistoryPanel {
 }
 
 impl HistoryPanel {
-    fn reload_all_rows(&mut self) {
-        self.all_rows = history::rows(&self.entries, &self.current, "").len();
-    }
-
     fn refresh(&mut self, cx: &App) {
-        let filter = self.filter.read(cx).value().to_string();
+        let filter = self.filter.read(cx).value();
         self.rows = history::rows(&self.entries, &self.current, &filter);
-        if filter.trim().is_empty() {
-            self.all_rows = self.rows.len();
-        }
+        let filtered = !filter.trim().is_empty();
+        self.shown = if filtered {
+            self.rows.iter().filter(|r| matches!(r, Row::Entry(_))).count()
+        } else {
+            self.entries.len()
+        };
+        // Once the commands alone fill the list, address headings can't make it taller.
+        self.height = if self.entries.len() as f32 * ROW_HEIGHT >= LIST_MAX_HEIGHT {
+            LIST_MAX_HEIGHT
+        } else {
+            let rows = if filtered { history::rows(&self.entries, &self.current, "").len() } else { self.rows.len() };
+            (rows as f32 * ROW_HEIGHT).clamp(ROW_HEIGHT * 3., LIST_MAX_HEIGHT)
+        };
     }
 }
 
@@ -59,6 +66,7 @@ impl Workspace {
                 && let Some(Overlay::History(panel)) = &mut this.w.overlay
             {
                 panel.refresh(cx);
+                panel.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
                 panel.confirm_clear = None;
                 cx.notify();
             }
@@ -70,7 +78,8 @@ impl Workspace {
             filter,
             entries: history::load(&self.data_dir, host_id),
             rows: vec![],
-            all_rows: 0,
+            shown: 0,
+            height: 0.,
             current,
             scroll: UniformListScrollHandle::new(),
             confirm_clear: None,
@@ -106,7 +115,6 @@ impl Workspace {
             if panel.entries.len() > history::MAX_ENTRIES {
                 panel.entries.remove(0);
             }
-            panel.reload_all_rows();
             panel.refresh(cx);
             cx.notify();
         }
@@ -145,7 +153,6 @@ impl Workspace {
                 && host_id.is_none_or(|id| panel.host_id == id)
             {
                 panel.entries.clear();
-                panel.all_rows = 0;
                 panel.refresh(cx);
             }
         }
@@ -167,9 +174,9 @@ impl Workspace {
     fn history_text(&self, cx: &App) -> Option<(String, String, usize)> {
         let panel = self.history_panel()?;
         let name = self.history_host_name(panel);
-        let filter = panel.filter.read(cx).value().to_string();
-        let shown = panel.rows.iter().filter(|r| matches!(r, Row::Entry(_))).count();
-        Some((name.clone(), history::export_text(&name, &panel.current, &panel.entries, &filter), shown))
+        let filter = panel.filter.read(cx).value();
+        let text = history::export_text(&name, &panel.current, &panel.entries, &filter);
+        Some((name, text, panel.shown))
     }
 
     fn copy_history_text(&mut self, cx: &mut Context<Self>) {
@@ -243,7 +250,7 @@ impl Workspace {
         let name = self.history_host_name(panel);
         let total = panel.entries.len();
         let filtered = !panel.filter.read(cx).value().trim().is_empty();
-        let shown = panel.rows.iter().filter(|r| matches!(r, Row::Entry(_))).count();
+        let shown = panel.shown;
         let summary = match (total, filtered) {
             (0, _) => "Nothing kept yet".to_string(),
             (1, false) => "1 command".to_string(),
@@ -251,7 +258,7 @@ impl Workspace {
             (1, true) => format!("{shown} of 1 command"),
             (n, true) => format!("{shown} of {n} commands"),
         };
-        let height = (panel.all_rows as f32 * ROW_HEIGHT).clamp(ROW_HEIGHT * 3., LIST_MAX_HEIGHT);
+        let height = panel.height;
         let list = if panel.rows.is_empty() {
             div()
                 .h(px(height))

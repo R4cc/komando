@@ -19,6 +19,8 @@ use anyhow::{Context as _, Result};
 use chrono::{DateTime, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 
+use crate::text::contains_ignore_case;
+
 /// Entries kept per Host; the oldest go first.
 pub const MAX_ENTRIES: usize = 10_000;
 /// A file this large is trimmed on the next append.
@@ -260,7 +262,7 @@ pub fn rows(entries: &[Entry], current: &str, filter: &str) -> Vec<Row> {
     let mut rows = if needle.is_empty() { Vec::with_capacity(entries.len()) } else { Vec::new() };
     let mut last_on: Option<&str> = None;
     for (i, entry) in entries.iter().enumerate().rev() {
-        if !matches(entry, &needle) {
+        if !contains_ignore_case(&entry.line, &needle) {
             continue;
         }
         if mixed && last_on != Some(entry.on.as_str()) {
@@ -293,7 +295,7 @@ pub fn export_text(host_name: &str, current: &str, entries: &[Entry], filter: &s
     if !mixed {
         text.push('\n');
     }
-    for entry in entries.iter().filter(|e| matches(e, &needle)) {
+    for entry in entries.iter().filter(|e| contains_ignore_case(&e.line, &needle)) {
         if mixed && last_on != Some(entry.on.as_str()) {
             let note = if entry.on == current { "" } else { " (an earlier address of this host)" };
             let _ = writeln!(text, "\n# On {}{note}", entry.on);
@@ -302,33 +304,6 @@ pub fn export_text(host_name: &str, current: &str, entries: &[Entry], filter: &s
         let _ = writeln!(text, "{}  {}", entry.at.format("%Y-%m-%d %H:%M:%S"), entry.line);
     }
     text
-}
-
-/// Whether an entry's line contains `needle`, which is lowercase (empty matches all). Pure
-/// ASCII lines (nearly all terminal commands) match in place without allocating a lowercased
-/// copy; non-ASCII lines fall back to full Unicode case folding.
-fn matches(entry: &Entry, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let line = entry.line.as_str();
-    if line.is_ascii() && needle.is_ascii() {
-        let hay = line.as_bytes();
-        let pat = needle.as_bytes();
-        if pat.len() > hay.len() {
-            return false;
-        }
-        let first = pat[0];
-        let rest = &pat[1..];
-        let last_start = hay.len() - pat.len();
-        for i in 0..=last_start {
-            if hay[i].to_ascii_lowercase() == first && hay[i + 1..i + pat.len()].eq_ignore_ascii_case(rest) {
-                return true;
-            }
-        }
-        return false;
-    }
-    line.to_lowercase().contains(needle)
 }
 
 mod rfc3339 {

@@ -183,6 +183,10 @@ pub(super) const SUGGESTED_ICONS: &[&str] = &[
     "flask-conical", "wrench", "zap", "radio-tower", "satellite", "warehouse",
 ];
 
+/// Searches offered under the suggestions, so the rest of the set is a click away.
+pub(super) const ICON_BROWSE: &[(&str, &str)] =
+    &[("Hardware", "hardware"), ("Network", "network"), ("Storage", "storage"), ("Linux", "linux"), ("Database", "database")];
+
 /// Most results shown at once; a more specific search narrows them down.
 const ICON_RESULTS: usize = 60;
 
@@ -267,7 +271,7 @@ pub(super) fn icon_picker(
             icons.insert(0, name.as_str());
         }
     let status = if !searching {
-        format!("{} icons", all_icons().len())
+        String::new()
     } else if total == 0 {
         format!("No icon matches \"{}\".", text.trim())
     } else if total > icons.len() {
@@ -306,6 +310,49 @@ pub(super) fn icon_picker(
             }))
             .child(icon_el(name, 16., if is_selected { color } else { p.text_muted }))
     }));
+    // Before a search, say how many icons there are past the suggestions and offer a few
+    // searches. The row keeps one height in every state.
+    let footer = div().h(px(24.)).flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().text_size(px(12.));
+    let footer = if searching {
+        footer.text_color(p.text_muted).child(div().min_w_0().truncate().child(status))
+    } else {
+        footer
+            .child(icon_el("search", 13., p.text_muted))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(p.text_muted)
+                    .child(format!("Search all {} icons, or browse", crate::ui::widgets::thousands(all_icons().len()))),
+            )
+            .children(ICON_BROWSE.iter().map(|&(label, term)| {
+                let query = query.clone();
+                div()
+                    .id(SharedString::from(format!("icon-browse-{term}")))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Search icons: {label}"))
+                    .tab_index(0)
+                    .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
+                    .flex_shrink_0()
+                    .h(px(22.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(p.corner(6.))
+                    .border_1()
+                    .border_color(p.border)
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener_in(move |_, _: &ClickEvent, window, cx| {
+                        query.update(cx, |input, cx| {
+                            input.set_value(term, window, cx);
+                            input.focus(window, cx);
+                        });
+                        cx.notify();
+                    }))
+                    .child(label)
+            }))
+    };
     div()
         .flex()
         .flex_col()
@@ -313,7 +360,7 @@ pub(super) fn icon_picker(
         .child(Input::new(query).prefix(icon_el("search", 14., p.text_faint)).cleanable(true))
         // Three rows; more results scroll.
         .child(div().id("icon-grid").max_h(px(126.)).overflow_y_scroll().child(grid))
-        .child(div().text_size(px(11.5)).text_color(p.text_faint).child(status))
+        .child(footer)
 }
 
 /// Over a host or project form being closed with changes: discard them, or go back to it.

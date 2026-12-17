@@ -348,7 +348,7 @@ mod system_proxy {
     fn query_string(name: PCWSTR) -> Option<String> {
         let mut bytes = 0u32;
         let probe = unsafe { RegGetValueW(HKEY_CURRENT_USER, SUBKEY, name, RRF_RT_REG_SZ, None, None, Some(&mut bytes)) };
-        if probe.is_err() || bytes < 2 || bytes > 64 * 1024 {
+        if probe.is_err() || !(2..=64 * 1024).contains(&bytes) {
             return None;
         }
         let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];

@@ -25,7 +25,7 @@ use super::{SEARCH_CONTEXT, SearchNewer, SearchOlder, TerminalView};
 use crate::search::{self, Matches, Query, Refreshed, Snapshot};
 use crate::theme::{AppPalette, Appearance};
 use crate::ui::minimap::SearchMarks;
-use crate::ui::widgets::icon_el;
+use crate::ui::widgets::{icon_el, thousands};
 
 /// Shortest wait between copying new output for an open search. A refresh that took longer
 /// waits four times as long, so a huge Scrollback receiving output isn't copied over and over.
@@ -572,17 +572,4 @@ fn toggle(id: &'static str, icon: &str, tip: &'static str, on: bool, p: AppPalet
         .when(!on, |el| el.hover(move |s| s.bg(p.hover)))
         .font_weight(crate::theme::MEDIUM)
         .child(icon_el(icon, 15., if on { p.active_text } else { p.text_muted }))
-}
-
-/// "12,345"
-fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }

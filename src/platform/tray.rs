@@ -122,7 +122,7 @@ impl State {
         unsafe {
             let module = GetModuleHandleW(None).ok()?;
             let (width, height) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-            let icon = LoadImageW(Some(module.into()), PCWSTR(1usize as *const u16), IMAGE_ICON, width, height, LR_SHARED).ok()?;
+            let icon = LoadImageW(Some(module.into()), super::APP_ICON_RESOURCE, IMAGE_ICON, width, height, LR_SHARED).ok()?;
             Some(HICON(icon.0))
         }
     }

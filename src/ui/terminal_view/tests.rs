@@ -345,6 +345,7 @@ impl Grid {
             current_match,
             match_foreground: MATCH_TEXT,
             prediction: prediction.as_ref(),
+            settle_cursor: None,
         };
         layout_grid(term, &FakeShaper, &look, cache);
         let mut laid_out: Vec<i32> = cache.snapshot.cells.iter().map(|c| c.row).collect();
@@ -758,6 +759,7 @@ fn bench_grid_frames_while_output_scrolls() {
                 current_match: &[],
                 match_foreground: MATCH_TEXT,
                 prediction: None,
+                settle_cursor: None,
             };
             let start = Instant::now();
             layout_grid(term, &FakeShaper, &look, cache);

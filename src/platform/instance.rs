@@ -166,7 +166,9 @@ impl WindowBinding {
                 SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, 0).as_bool(),
                 "Couldn't install the activation handler"
             );
-            if let Err(error) = SetPropW(hwnd, PCWSTR(key.as_ptr()), Some(HANDLE(1usize as *mut _))) {
+            // GetPropW only checks for the presence of this nonzero marker.
+            let marker = HANDLE(std::ptr::without_provenance_mut(1));
+            if let Err(error) = SetPropW(hwnd, PCWSTR(key.as_ptr()), Some(marker)) {
                 let _ = RemoveWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID);
                 return Err(error.into());
             }
