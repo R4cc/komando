@@ -189,7 +189,7 @@ impl Workspace {
 
     /// The search box of a form's icon picker.
     pub(super) fn new_icon_query(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search icons"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search icons by name or brand"));
         let sub = cx.subscribe_entered(&query, window, |_, _, event: &InputEvent, _, cx| {
             if let InputEvent::Change = event {
                 cx.notify();

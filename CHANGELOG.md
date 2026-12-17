@@ -6,7 +6,16 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Icons:** Logos of hardware, network and storage brands for hosts and projects, such as Dell,
+  HP, Lenovo, Supermicro, Wacom, Cisco, Fortinet, Synology and VMware. Search for a brand, or
+  for a kind like "hardware", "network" or "storage".
+
 ### Changed
+
+- **Icon picker:** Below the suggestions, the picker now says how many icons there are and offers
+  searches for hardware, network, storage, Linux and database icons.
 
 - **Welcome tour:** Add or import hosts from the first step, or skip ahead to a local shell.
   The full tour in Settings → About includes guides to the minimap and remote desktops.

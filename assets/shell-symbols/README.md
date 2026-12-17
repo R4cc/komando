@@ -5,6 +5,9 @@ The automatic shell icons use unmodified SVG symbols rather than resized applica
 - PowerShell: Tabler outline `brand-powershell`.
 - Command Prompt: Tabler outline `terminal-2`, a generic console symbol.
 - Linux / WSL: Simple Icons distribution marks, with Linux as the fallback.
+- Host and Project icons: Simple Icons hardware, network, storage and virtualization brand
+  marks (`BRANDS` in the script). They take the icon color the user picks, so they have no
+  accent pair. Brands Devicon already covers in color are left out.
 
 Tabler is pinned to [4581ad20d8d13e24f6c3be75caaea1c4ad6c4b35](https://github.com/tabler/tabler-icons/tree/4581ad20d8d13e24f6c3be75caaea1c4ad6c4b35),
 release v3.52.0. Its [MIT license](LICENSE-tabler) is bundled, including the copyright notice.

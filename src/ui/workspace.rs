@@ -1474,6 +1474,19 @@ mod icon_search_tests {
     }
 
     #[test]
+    fn hardware_brands_are_found_by_name_and_kind() {
+        for (query, expected) in [("wacom", "simpleicons:wacom"), ("dell", "simpleicons:dell"), ("hewlett", "simpleicons:hp"), ("juniper", "simpleicons:junipernetworks"), ("nas", "simpleicons:synology"), ("ipmi", "simpleicons:supermicro")] {
+            let (hits, _) = search_icons(query);
+            assert!(hits.contains(&expected), "{query}: {hits:?}");
+        }
+        // Every suggested search finds something.
+        for (_, term) in ICON_BROWSE {
+            assert!(search_icons(term).1 > 0, "{term}");
+        }
+        assert_eq!(crate::icons::label("simpleicons:junipernetworks"), "Juniper Networks (Simple Icons)");
+    }
+
+    #[test]
     fn exact_and_prefix_matches_come_first() {
         let (hits, total) = search_icons("database");
         assert_eq!(hits[0], "database");

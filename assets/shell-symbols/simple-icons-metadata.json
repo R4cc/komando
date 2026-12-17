@@ -93,5 +93,332 @@
     "title": "Linux",
     "hex": "FCC624",
     "source": "https://www.linuxfoundation.org/the-linux-mark/"
+  },
+  {
+    "title": "Dell",
+    "hex": "007DB8",
+    "source": "https://www.dell.com",
+    "guidelines": "https://brand.delltechnologies.com/logos/"
+  },
+  {
+    "title": "HP",
+    "hex": "0096D6",
+    "source": "https://brandcentral.hp.com/us/en/elements/hp-logo.html",
+    "guidelines": "https://brandcentral.hp.com/us/en/elements/hp-logo.html"
+  },
+  {
+    "title": "Lenovo",
+    "hex": "E2231A",
+    "source": "https://news.lenovo.com/press-kits/"
+  },
+  {
+    "title": "Supermicro",
+    "hex": "151F6D",
+    "source": "https://www.supermicro.com/manuals/supermicro_logo_guidelines.pdf"
+  },
+  {
+    "title": "Fujitsu",
+    "hex": "FF0000",
+    "source": "https://www.fujitsu.com/global/about/brandmanagement/logo/"
+  },
+  {
+    "title": "ASUS",
+    "hex": "000000",
+    "source": "https://www.asus.com"
+  },
+  {
+    "title": "Acer",
+    "hex": "83B81A",
+    "source": "https://www.acer.com"
+  },
+  {
+    "title": "MSI",
+    "hex": "FF0000",
+    "source": "https://www.msi.com/page/brochure",
+    "aliases": {
+      "aka": [
+        "Micro-Star International"
+      ]
+    }
+  },
+  {
+    "title": "Intel",
+    "hex": "0071C5",
+    "source": "https://www.intel.com/content/www/us/en/newsroom/resources/press-kits-intel-overview.html"
+  },
+  {
+    "title": "AMD",
+    "hex": "ED1C24",
+    "source": "https://www.amd.com"
+  },
+  {
+    "title": "NVIDIA",
+    "hex": "76B900",
+    "source": "https://www.nvidia.com/en-us"
+  },
+  {
+    "title": "Arm",
+    "hex": "0091BD",
+    "source": "https://www.arm.com",
+    "guidelines": "https://www.arm.com/company/policies/trademarks/guidelines-corporate-logo"
+  },
+  {
+    "title": "Qualcomm",
+    "hex": "3253DC",
+    "source": "https://www.qualcomm.com"
+  },
+  {
+    "title": "Broadcom",
+    "hex": "E31837",
+    "source": "https://www.broadcom.com/support",
+    "license": {
+      "type": "custom",
+      "url": "https://logorequest.broadcom.com/Home.aspx"
+    }
+  },
+  {
+    "title": "Hitachi",
+    "hex": "E60027",
+    "source": "https://commons.wikimedia.org/wiki/File:Hitachi_inspire_the_next-Logo.svg"
+  },
+  {
+    "title": "Toshiba",
+    "hex": "FF0000",
+    "source": "https://commons.wikimedia.org/wiki/File:Toshiba_logo.svg"
+  },
+  {
+    "title": "Samsung",
+    "hex": "1428A0",
+    "source": "https://www.samsung.com/us/about-us/brand-identity/logo/",
+    "guidelines": "https://www.samsung.com/us/about-us/brand-identity/logo/"
+  },
+  {
+    "title": "LG",
+    "hex": "A50034",
+    "source": "https://www.lg.com/global/our-brand/brand-expression/elements/logo/index.jsp",
+    "guidelines": "https://www.lg.com/global/our-brand/brand-expression/elements/logo/index.jsp"
+  },
+  {
+    "title": "Sony",
+    "hex": "FFFFFF",
+    "source": "https://www.sony.com"
+  },
+  {
+    "title": "Panasonic",
+    "hex": "0049AB",
+    "source": "https://www.panasonic.com",
+    "guidelines": "https://holdings.panasonic/global/terms-of-use.html"
+  },
+  {
+    "title": "Huawei",
+    "hex": "FF0000",
+    "source": "https://e.huawei.com/ph/material/partner/0a72728b864949c48b22106454352483",
+    "guidelines": "https://e.huawei.com/ph/material/partner/0a72728b864949c48b22106454352483"
+  },
+  {
+    "title": "Seagate",
+    "hex": "6EBE49",
+    "source": "https://branding.seagate.com/productpage/3fc51aba-c35a-4eff-a833-a258b0440bd2"
+  },
+  {
+    "title": "Kingston Technology",
+    "hex": "000000",
+    "source": "https://www.kingston.com",
+    "aliases": {
+      "aka": [
+        "Kingston"
+      ]
+    }
+  },
+  {
+    "title": "Wacom",
+    "hex": "000000",
+    "source": "https://support.wacom.com/hc/en-us"
+  },
+  {
+    "title": "Epson",
+    "hex": "003399",
+    "source": "https://global.epson.com/IR/library/"
+  },
+  {
+    "title": "Zebra Technologies",
+    "hex": "000000",
+    "source": "https://www.zebra.com"
+  },
+  {
+    "title": "Siemens",
+    "hex": "009999",
+    "source": "https://siemens.com"
+  },
+  {
+    "title": "Bosch",
+    "hex": "EA0016",
+    "source": "https://www.bosch.de"
+  },
+  {
+    "title": "Schneider Electric",
+    "hex": "3DCD58",
+    "source": "https://www.se.com/us/en/assets/739/media/202250/SE_logo-LIO-white_header.svg"
+  },
+  {
+    "title": "Cisco",
+    "hex": "1BA0D7",
+    "source": "https://www.cisco.com"
+  },
+  {
+    "title": "Juniper Networks",
+    "hex": "84B135",
+    "source": "https://www.juniper.net/us/en/company/press-center/images/image-library/logos/",
+    "guidelines": "https://www.juniper.net/us/en/company/press-center/images/image-library/logos/"
+  },
+  {
+    "title": "Fortinet",
+    "hex": "EE3124",
+    "source": "https://www.fortinet.com"
+  },
+  {
+    "title": "Palo Alto Networks",
+    "hex": "F04E23",
+    "source": "https://www.paloaltonetworks.com",
+    "guidelines": "https://www.paloaltonetworks.com/company/brand"
+  },
+  {
+    "title": "SonicWall",
+    "hex": "FF791A",
+    "source": "https://brandfolder.com/sonicwall/sonicwall-external"
+  },
+  {
+    "title": "F5",
+    "hex": "E4002B",
+    "source": "https://www.f5.com/company/news/press-kit"
+  },
+  {
+    "title": "Ubiquiti",
+    "hex": "0559C9",
+    "source": "https://www.ui.com"
+  },
+  {
+    "title": "MikroTik",
+    "hex": "293239",
+    "source": "https://mikrotik.com/aboutus"
+  },
+  {
+    "title": "TP-Link",
+    "hex": "4ACBD6",
+    "source": "https://www.tp-link.com"
+  },
+  {
+    "title": "NETGEAR",
+    "hex": "2C262D",
+    "source": "https://www.powershift.netgear.de/images/powershift/collateral/logos-visio-icons/brandguideline_partner_2018.pdf",
+    "guidelines": "https://www.netgear.com/about/trademarks"
+  },
+  {
+    "title": "Nokia",
+    "hex": "005AFF",
+    "source": "https://www.nokia.com"
+  },
+  {
+    "title": "Ericsson",
+    "hex": "0082F0",
+    "source": "https://www.ericsson.com/en/newsroom/media-kits/logo",
+    "guidelines": "https://mediabank.ericsson.net/admin/mb/?h=dbeb87a1bcb16fa379c0020bdf713872"
+  },
+  {
+    "title": "OpenWrt",
+    "hex": "00B5E2",
+    "source": "https://openwrt.org/docs/guide-graphic-designer/openwrt-logo",
+    "guidelines": "https://openwrt.org/docs/guide-graphic-designer/openwrt-logo"
+  },
+  {
+    "title": "Tailscale",
+    "hex": "242424",
+    "source": "https://tailscale.com/press"
+  },
+  {
+    "title": "OpenVPN",
+    "hex": "EA7E20",
+    "source": "https://openvpn.net",
+    "guidelines": "https://openvpn.net/legal"
+  },
+  {
+    "title": "Pi-hole",
+    "hex": "96060C",
+    "source": "https://docs.pi-hole.net",
+    "guidelines": "https://pi-hole.net/trademark-rules-and-brand-guidelines/"
+  },
+  {
+    "title": "Synology",
+    "hex": "B5B5B6",
+    "source": "https://www.synology.com/en-global/company/branding",
+    "guidelines": "https://www.synology.com/en-global/company/branding"
+  },
+  {
+    "title": "QNAP",
+    "hex": "0C2E82",
+    "source": "https://marketing.qnap.com/resource/qnap-logo-k100",
+    "guidelines": "https://marketing.qnap.com/resource/qnap-brand-logo-guideline",
+    "aliases": {
+      "aka": [
+        "Quality Network Appliance Provider"
+      ]
+    }
+  },
+  {
+    "title": "TrueNAS",
+    "hex": "0095D5",
+    "source": "https://www.truenas.com"
+  },
+  {
+    "title": "openmediavault",
+    "hex": "5DACDF",
+    "source": "https://github.com/openmediavault/openmediavault/blob/12f8ef70f19f967733b744d6fb6156a4181f1ddc/deb/openmediavault/workbench/src/favicon.svg"
+  },
+  {
+    "title": "Unraid",
+    "hex": "F15A2C",
+    "source": "https://unraid.net"
+  },
+  {
+    "title": "NetApp",
+    "hex": "0067C5",
+    "source": "https://www.netapp.com",
+    "guidelines": "https://www.netapp.com/company/legal/trademark-guidelines/"
+  },
+  {
+    "title": "VMware",
+    "hex": "607078",
+    "source": "https://myvmware.workspaceair.com"
+  },
+  {
+    "title": "Nutanix",
+    "hex": "024DA1",
+    "source": "https://www.nutanix.com/content/dam/nutanix/en/cmn/documents/nutanix-brandbook.pdf"
+  },
+  {
+    "title": "Citrix",
+    "hex": "452170",
+    "source": "https://brand.citrix.com"
+  },
+  {
+    "title": "Veeam",
+    "hex": "00B336",
+    "source": "https://www.veeam.com/newsroom/veeam-graphics.html"
+  },
+  {
+    "title": "FreeBSD",
+    "hex": "AB2B28",
+    "source": "https://www.freebsdfoundation.org/about/project/"
+  },
+  {
+    "title": "OpenBSD",
+    "hex": "F2CA30",
+    "source": "https://en.wikipedia.org/wiki/OpenBSD"
+  },
+  {
+    "title": "Home Assistant",
+    "hex": "18BCF2",
+    "source": "https://github.com/home-assistant/assets/blob/0f69676da79c3881e7dfca6d6c0a5739f88273d8/logo/home-assistant-logo.zip",
+    "guidelines": "https://design.home-assistant.io/#brand/logo"
   }
 ]

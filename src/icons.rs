@@ -10,6 +10,8 @@ pub use symbols::SYMBOLS;
 /// Theme-colored SVG symbols, separate from full-color Devicon artwork.
 pub struct SymbolIcon {
     pub id: &'static str,
+    /// The mark's name as its owner writes it, such as "Juniper Networks".
+    pub title: &'static str,
     pub search: &'static str,
     pub svg: &'static [u8],
     color_dark: Option<u32>,
@@ -92,7 +94,7 @@ pub fn find_app(id: &str) -> Option<&'static AppLogo> {
 pub fn label(id: &str) -> String {
     if id == "shell:cmd" { return "Command Prompt".into(); }
     if let Some(name) = id.strip_prefix("tabler:") { return format!("{} (Tabler outline)", name.replace('-', " ")); }
-    if let Some(name) = id.strip_prefix("simpleicons:") { return format!("{name} (Simple Icons)"); }
+    if id.starts_with("simpleicons:") && let Some(icon) = find_symbol(id) { return format!("{} (Simple Icons)", icon.title); }
     id.strip_prefix("devicon:").map(|name| format!("{name} (Devicon)")).unwrap_or_else(|| id.to_string())
 }
 
