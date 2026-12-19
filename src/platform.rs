@@ -3,6 +3,26 @@
 mod drag_preview;
 pub use drag_preview::DragPreview;
 
+/// MSIX installs get updates from the Store and run as the interactive user. Check the
+/// process identity, since a read-only program folder can also be an all-users MSI.
+#[cfg(windows)]
+pub fn is_packaged() -> bool {
+    use windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+
+    static PACKAGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PACKAGED.get_or_init(|| {
+        let mut length = 0;
+        // Only enable self-update and elevation when Windows confirms we are unpackaged.
+        unsafe { GetCurrentPackageFullName(&mut length, None) != APPMODEL_ERROR_NO_PACKAGE }
+    })
+}
+
+#[cfg(not(windows))]
+pub fn is_packaged() -> bool {
+    false
+}
+
 /// Tell Windows whether the window is dark. This picks the dark or light Mica tint and title
 /// bar. gpui sets it from the *system* theme; Komando's App Theme can differ from that.
 #[cfg(windows)]

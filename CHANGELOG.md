@@ -6,6 +6,11 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Windows:** Komando Terminal now supports MSIX packaging for the Microsoft Store. The Store
+  manages updates for these installations, and local shells run without administrator privileges.
+
 ### Changed
 
 - **Windows:** Update confirmations explain what Komando downloads and verifies, when it uses

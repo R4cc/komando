@@ -129,6 +129,33 @@ install for the current user only (no administrator rights) or for all users; fo
 installs, `msiexec /i Komando-0.2.0-x64.msi /qn` installs for the current user and adding `ALLUSERS=1`
 installs for all users.
 
+### Microsoft Store package
+
+The Windows release job saves an unsigned x64 MSIX as the `store-submission-<tag>` workflow
+artifact for seven days. Extract the artifact and upload the MSIX under **Komando Terminal →
+Packages** in Partner Center. The Store signs it for distribution. Keep the unsigned package
+out of the GitHub release downloads.
+
+To build locally, install the Windows SDK, Git Bash and `cargo-about`. Run from the repository
+root in PowerShell with Git Bash on PATH.
+
+```powershell
+cargo build --locked --release --bin komando
+$v = (Get-Item target\release\komando.exe).VersionInfo.ProductVersion
+bash packaging/third-party-notices.sh target/THIRD-PARTY-NOTICES.txt
+./packaging/build-msix.ps1 -Version $v -BinDir target\release -Notices target\THIRD-PARTY-NOTICES.txt `
+    -Out "target\msix\Komando-Terminal-$v-x64.msix"
+```
+
+[AppxManifest.xml](../packaging/AppxManifest.xml) uses the identity reserved in Partner Center.
+The [Store package version](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)
+must start above zero and end in zero. Minor zero is reserved for major release candidates,
+so `1.0.0-rc3` becomes `1.0.3.0`. Stable versions add one to the minor field, so `1.0.0`
+becomes `1.1.0.0`. The app still displays the Cargo version.
+
+Windows package identity tells Komando to use Store updates and disable **Run as administrator**.
+The manifest requests `runFullTrust` for the desktop executable, which runs as the signed-in user.
+
 ### Windows publisher signing
 
 The Windows packaging job supports [Microsoft Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations).
@@ -350,7 +377,7 @@ delay and `KOMANDO_STRESS_SLOW_KBPS` the slow link's speed in KiB/s (0 skips it)
 
 ### Updates
 
-Settings → About checks the latest GitHub release (`/repos/R4cc/komando/releases/latest`) and
+Outside the Microsoft Store, Settings → About checks the latest GitHub release (`/repos/R4cc/komando/releases/latest`) and
 installs it: a portable `komando.exe` in a writable folder is swapped in place (the old file is
 kept as `komando.exe.old` until the next start), an MSI install runs the new installer. An install
 for all users is the one under Program Files; one for a single user is in a writable folder too

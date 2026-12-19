@@ -227,6 +227,25 @@ jobs:
           certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
           files: ${{ github.workspace }}\target\release\komando.exe
 
+      # For manual submission to Partner Center only. Older tags predate the MSIX script.
+      - name: Build Microsoft Store package
+        id: store
+        if: hashFiles('packaging/build-msix.ps1') != ''
+        shell: pwsh
+        run: |
+          $v = $env:VERSION
+          ./packaging/build-msix.ps1 -Version $v -BinDir target\release -Notices THIRD-PARTY-NOTICES.txt -Out "Komando-Terminal-$v-x64.msix"
+
+      - name: Save Store submission
+        if: steps.store.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: store-submission-${{ inputs.tag }}
+          path: Komando-Terminal-${{ env.VERSION }}-x64.msix
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
       - name: Build MSI
         shell: pwsh
         run: |

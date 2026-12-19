@@ -9,6 +9,8 @@ use super::settings::VERSION;
 use crate::update::{self, InstallKind, Release};
 
 pub(super) enum UpdateState {
+    /// MSIX packages are managed by the Microsoft Store.
+    Store,
     Idle,
     Checking,
     UpToDate,
@@ -23,8 +25,8 @@ pub(super) enum UpdateState {
 const UPDATE_ICON: &str = "circle-fading-arrow-up";
 
 /// Linux and macOS have no in-place update yet: the update button opens the release page.
-/// `install_kind()` is `Unsupported` exactly off Windows. It isn't called here, since it probes
-/// the program's folder and the sidebar button is drawn on every redraw.
+/// Store installs never show the sidebar update button. For other copies, avoid probing the
+/// program's folder on every redraw.
 fn opens_release_page() -> bool {
     !cfg!(windows)
 }
@@ -46,6 +48,7 @@ const USAGE_PING_EVERY: Duration = Duration::from_secs(60 * 60);
 /// What checking for updates does, in Settings and in the welcome tour.
 pub(super) const UPDATE_CHECK_HINT: &str =
     "Look for a new version on GitHub when Komando starts. Nothing is downloaded or installed without asking.";
+pub(super) const STORE_UPDATE_HINT: &str = "The Microsoft Store manages updates for this installation.";
 
 impl Workspace {
     /// Send the usage ping shortly after start, then look again every hour (see `crate::usage`).
@@ -82,7 +85,7 @@ impl Workspace {
     /// Ask GitHub for the latest release. `quiet` (the check at startup) keeps failures off
     /// the page: being offline isn't worth a message.
     pub(super) fn check_for_updates(&mut self, quiet: bool, cx: &mut Context<Self>) {
-        if matches!(self.update, UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)) {
+        if matches!(self.update, UpdateState::Store | UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)) {
             return;
         }
         self.update = UpdateState::Checking;
@@ -400,6 +403,13 @@ impl Workspace {
     pub(super) fn render_updates(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let mb = |bytes: u64| format!("{:.1}", bytes as f64 / 1_000_000.0);
         let (label, hint, hint_color, control): (String, String, Hsla, AnyElement) = match &self.update {
+            UpdateState::Store => {
+                let open = button("update-store", "Open Microsoft Store", ButtonKind::Secondary, p)
+                    .on_click(|_, _, cx| cx.open_url("ms-windows-store://downloadsandupdates"));
+                return settings::group(p, vec![
+                    settings::setting_row(p, "Updates", STORE_UPDATE_HINT, open.into_any_element()),
+                ]);
+            }
             UpdateState::Idle => (
                 format!("Komando {VERSION}"),
                 "Check GitHub for a newer version.".into(),

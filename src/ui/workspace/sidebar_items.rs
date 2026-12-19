@@ -218,9 +218,12 @@ impl Workspace {
                 && !crate::elevate::is_elevated()
             {
                 let (project, name) = (project.as_ref().map(|p| p.id.clone()), shell.name.clone());
+                let enabled = !crate::platform::is_packaged();
                 menu = menu.separator().item(menu_item("Run as administrator", None, &ws, move |this, window, cx| {
-                    this.run_as_admin(project.clone(), name.clone(), window, cx)
-                }));
+                    if enabled {
+                        this.run_as_admin(project.clone(), name.clone(), window, cx);
+                    }
+                }).disabled(!enabled));
             }
             menu
         }

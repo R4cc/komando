@@ -8,10 +8,12 @@ computer.
 
 ### Update checks (on by default)
 
-A few seconds after it starts, Komando asks GitHub (`api.github.com`) for the latest release.
+Microsoft Store installations get updates through the Store and skip Komando's GitHub update checks.
+
+On other installations, a few seconds after it starts, Komando asks GitHub (`api.github.com`) for the latest release.
 Updates also download from GitHub, and nothing is installed without asking. GitHub sees the
 request like any other web request, including your IP address. Switch it off in
-**Settings → About → Check for updates**.
+**Settings → About → Check automatically**.
 
 ### Usage statistics (off unless you switch them on)
 
@@ -37,7 +39,8 @@ usage statistics**. Builds made without an Aptabase app key, such as your own bu
 
 Everything is in Komando's data folder: `%APPDATA%\Komando` on Windows, `~/.config/Komando` on
 Linux and `~/Library/Application Support/Komando` on macOS. **Settings → About → Open folder**
-opens it.
+opens it. For Microsoft Store installations, Windows can keep new files in a private folder
+for the app and remove them on uninstall. See [Where your data lives](install.md#where-your-data-lives).
 
 - **Settings, projects and hosts**, in TOML files.
 - **The vault**: saved passwords and keys, encrypted with your master password.

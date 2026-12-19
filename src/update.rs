@@ -631,7 +631,7 @@ pub const MANUAL_UPDATE: &str = "Download the new version from the release page.
 pub const MSI_MARKER: &str = "installed-with-msi.txt";
 
 pub fn install_kind() -> InstallKind {
-    if !cfg!(windows) {
+    if !cfg!(windows) || crate::platform::is_packaged() {
         return InstallKind::Unsupported;
     }
     let Ok(exe) = std::env::current_exe() else { return InstallKind::Installer { all_users: true } };
@@ -705,6 +705,9 @@ pub fn replace_exe(exe: &Path, new_exe: &Path) -> Result<()> {
 /// deleted while the process that was renamed to it is still running, so that removal is
 /// best effort and a later start finishes it.
 pub fn clean_up() {
+    if crate::platform::is_packaged() {
+        return;
+    }
     if let Ok(exe) = std::env::current_exe() {
         clean_up_portable(&exe);
     }

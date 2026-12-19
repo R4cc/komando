@@ -10,6 +10,9 @@ Get the latest release from the
 | **Linux** x86_64, X11 and Wayland | `Komando-<version>-linux-x86_64.tar.gz` | Run `./install.sh`, or `./komando` from the folder. |
 | **macOS 12+**, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
 
+The Microsoft Store edition requires Windows 11 x64. The Store manages updates and
+**Run as administrator** is disabled for local shells.
+
 ## Windows warns about a download
 
 [SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
@@ -63,7 +66,8 @@ are `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`.
 
 ## Updates
 
-- **Windows:** After you confirm, Komando downloads the EXE or MSI and verifies its size,
+- **Microsoft Store:** The Store manages updates. Open it from **Settings → About → Open Microsoft Store**.
+- **Windows MSI and portable EXE:** After you confirm, Komando downloads the EXE or MSI and verifies its size,
   SHA-256 checksum and Minisign signature. Portable copies replace the EXE and restart.
   For an MSI install, a PowerShell helper waits for Komando to close, rechecks the file,
   runs Windows Installer and reopens Komando. Only an all-users install needs administrator
@@ -71,7 +75,7 @@ are `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`.
 - **Linux and macOS:** Komando tells you when a new version is out and opens its release page.
   You install it yourself for now.
 
-To check only when you choose, turn off **Check automatically** in Settings → About.
+For downloads from GitHub, turn off **Check automatically** in Settings → About to check only when you choose.
 
 ## Import your hosts
 
@@ -106,6 +110,10 @@ To check only when you choose, turn off **Check automatically** in Settings → 
 
 Your projects, hosts, settings and the encrypted vault are all stored there.
 
+For Microsoft Store installations, [Windows can redirect new files](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes#appdata-operations-on-windows-10-version-1903-and-later)
+to a private folder and remove them when you uninstall the app. Back up your data before
+uninstalling.
+
 ## Uninstall
 
 - **Windows:** remove Komando under **Settings → Apps**, or delete a portable `komando.exe`.
@@ -116,6 +124,6 @@ Your projects, hosts, settings and the encrypted vault are all stored there.
   - `~/.local/share/icons/hicolor/512x512/apps/komando.png`
 - **macOS:** drag Komando from Applications to the Trash.
 
-Your hosts, settings and vault stay in the [data folder](#where-your-data-lives). Delete that
-folder too to remove them. On Linux and macOS, terminal output copied as a `.txt` file is kept in
+For installations from GitHub, your hosts, settings and vault stay in the [data folder](#where-your-data-lives).
+Delete that folder too to remove them. On Linux and macOS, terminal output copied as a `.txt` file is kept in
 `~/.cache/Komando` or `~/Library/Caches/Komando`.
