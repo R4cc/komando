@@ -8,6 +8,8 @@
 //! into and which hosts are already there. `apply` adds the hosts the user picked. Secrets
 //! never come over (see docs/adr/0008-importing-from-tabby.md).
 
+use std::collections::HashMap;
+
 use crate::model::{AgentUse, Desktop, Host, Inherited, JumpHost, Library, PortForward, Project, ProjectId, Protocol, StartupCommand, resolve};
 use crate::theme::PROJECT_COLORS;
 
@@ -118,8 +120,7 @@ pub enum Target {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Duplicate {
     No,
-    /// A Host with the same name, protocol, address, port, user, Jump Hosts and Startup
-    /// Commands is in the Library: its Host and Project.
+    /// A Host with the same name, login and known SSH settings is in the Library.
     InKomando { host: String, project: String },
     /// A host with all the same settings was listed earlier in the same group, under this name.
     Earlier { host: String },
@@ -131,9 +132,11 @@ impl Duplicate {
     }
 }
 
-/// What tells two sessions apart for duplicates: protocol, destination and account.
-#[derive(PartialEq)]
+/// Narrow down candidates by name, protocol, destination and account before comparing
+/// settings that the import file may leave unspecified.
+#[derive(PartialEq, Eq, Hash)]
 struct Login {
+    name: String,
     protocol: Protocol,
     address: String,
     port: u16,
@@ -141,47 +144,55 @@ struct Login {
 }
 
 impl Login {
-    fn new(protocol: Protocol, address: &str, port: u16, user: Option<&str>) -> Self {
-        Self { protocol, address: address.trim().to_ascii_lowercase(), port, user: user.map(str::to_string) }
+    fn new(name: &str, protocol: Protocol, address: &str, port: u16, user: Option<&str>) -> Self {
+        Self {
+            name: name.trim().to_lowercase(),
+            protocol,
+            address: address.trim().to_ascii_lowercase(),
+            port,
+            user: user.map(str::to_string),
+        }
+    }
+
+    fn found(host: &FoundHost) -> Self {
+        // A Telnet device signs in at its own prompt: its user isn't kept.
+        let user = host.user.as_deref().filter(|_| host.protocol != Protocol::Telnet);
+        Self::new(&host.name, host.protocol, &host.address, host.port, user)
     }
 }
 
-/// Everything about a host the duplicate check compares. A host made by duplicating another
-/// one and then changing its name, address, user, Jump Hosts or anything else is not the same
-/// host. Against the Library, Jump Hosts and Startup Commands the file doesn't know (None)
-/// match any; between two hosts of the same file they must be the same.
-struct Fingerprint {
-    name: String,
-    login: Login,
+/// Between two profiles in a file, even which settings are known must agree.
+#[derive(Default, PartialEq)]
+struct SshSettings {
     jump_hosts: Option<Vec<JumpHost>>,
     startup_commands: Option<Vec<StartupCommand>>,
+    port_forwards: Option<Vec<PortForward>>,
+    forward_agent: Option<bool>,
+    agent_off: bool,
 }
 
-impl Fingerprint {
+impl SshSettings {
     fn found(host: &FoundHost) -> Self {
-        let ssh = host.protocol.is_ssh();
-        // A Telnet device signs in at its own prompt: its user isn't kept (see `apply`).
-        let user = host.user.as_deref().filter(|_| host.protocol != Protocol::Telnet);
+        if !host.protocol.is_ssh() {
+            return Self::default();
+        }
         Self {
-            name: host.name.trim().to_lowercase(),
-            login: Login::new(host.protocol, &host.address, host.port, user),
-            jump_hosts: host.jump_hosts.as_ref().filter(|_| ssh).map(|route| route.iter().map(without_credential).collect()),
-            startup_commands: host.startup_commands.clone().filter(|_| ssh),
+            jump_hosts: host.jump_hosts.as_ref().map(|route| route.iter().map(without_credential).collect()),
+            startup_commands: host.startup_commands.clone(),
+            port_forwards: host.port_forwards.clone(),
+            forward_agent: host.forward_agent,
+            agent_off: host.agent_off,
         }
     }
 
-    fn matches(&self, other: &Fingerprint, exact: bool) -> bool {
-        fn same<T: PartialEq>(a: &Option<T>, b: &Option<T>, exact: bool) -> bool {
-            match (a, b) {
-                (Some(a), Some(b)) => a == b,
-                (None, None) => true,
-                _ => !exact,
-            }
-        }
-        self.name == other.name
-            && self.login == other.login
-            && same(&self.jump_hosts, &other.jump_hosts, exact)
-            && same(&self.startup_commands, &other.startup_commands, exact)
+    /// Against the Library, compare only settings the file specifies. An importer can
+    /// explicitly disable the SSH Agent, but otherwise leaves the choice to Komando.
+    fn matches_saved(&self, saved: &Self) -> bool {
+        (self.jump_hosts.is_none() || self.jump_hosts == saved.jump_hosts)
+            && (self.startup_commands.is_none() || self.startup_commands == saved.startup_commands)
+            && (self.port_forwards.is_none() || self.port_forwards == saved.port_forwards)
+            && (self.forward_agent.is_none() || self.forward_agent == saved.forward_agent)
+            && (!self.agent_off || saved.agent_off)
     }
 }
 
@@ -189,94 +200,89 @@ fn same_name(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
-/// Match what was found against the Library: the Project each group goes into and which
-/// hosts are already there. A host counts as already there only when a Host, in whichever
-/// Project, has all the same settings: name, protocol, address, port, user, and the Jump
-/// Hosts and Startup Commands it connects with. A host counts as listed twice only when an
-/// earlier host of the same group has all the same settings, those left in the other client
-/// included.
-pub fn plan(found: &Found, library: &Library) -> Plan {
-    let existing: Vec<(Fingerprint, &str, &str)> = library
-        .projects
-        .iter()
-        .flat_map(|project| {
-            library.hosts_of(project).flat_map(move |host| {
-                let resolved = resolve(host, project);
-                let name = host.name.trim().to_lowercase();
-                let user = resolved.user.clone();
-                let mut prints = vec![Fingerprint {
-                    name: name.clone(),
-                    login: Login::new(Protocol::Ssh, &host.address, host.port, user.as_deref()),
-                    jump_hosts: Some(resolved.jump_hosts.iter().map(|r| without_credential(&r.jump)).collect()),
-                    startup_commands: Some(resolved.startup_commands.clone()),
-                }];
-                for protocol in host.desktops() {
-                    let desktop = host.desktop(protocol).unwrap();
-                    let account = match protocol {
-                        Protocol::Rdp => desktop.user.as_ref().or(user.as_ref()).map(|user| match &desktop.domain {
-                            Some(domain) if !domain.is_empty() && !user.contains('\\') && !user.contains('@') => format!("{domain}\\{user}"),
-                            _ => user.clone(),
-                        }),
-                        _ => None,
-                    };
-                    prints.push(Fingerprint {
-                        name: name.clone(),
-                        login: Login::new(protocol, &host.address, desktop.port, account.as_deref()),
-                        jump_hosts: None,
-                        startup_commands: None,
-                    });
-                }
-                if host.telnet {
-                    prints.push(Fingerprint {
-                        name: name.clone(),
-                        login: Login::new(Protocol::Telnet, &host.address, host.telnet_port, None),
-                        jump_hosts: None,
-                        startup_commands: None,
-                    });
-                }
-                if host.ftp {
-                    prints.push(Fingerprint {
-                        name: name.clone(),
-                        login: Login::new(Protocol::Ftp, &host.address, host.ftp_server.port, host.ftp_server.user.as_deref()),
-                        jump_hosts: None,
-                        startup_commands: None,
-                    });
-                }
-                prints.into_iter().map(move |print| (print, host.name.as_str(), project.name.as_str()))
-            })
-        })
-        .collect();
-    let mut seen: Vec<(Fingerprint, &[LeftOut], &str, &str)> = vec![];
-    let groups = found
-        .groups
-        .iter()
-        .map(|group| {
-            let target = match library.projects.iter().find(|p| same_name(&p.name, &group.name)) {
-                Some(project) => Target::Existing { id: project.id.clone(), name: project.name.clone() },
-                None => Target::New,
+/// Keep every candidate in Library order. A Host shared by two Projects can inherit
+/// different settings from each of them.
+fn saved_logins(library: &Library) -> HashMap<Login, Vec<(SshSettings, &str, &str)>> {
+    let indices = library.host_indices();
+    let mut existing = HashMap::with_capacity(library.hosts.len());
+    for project in &library.projects {
+        for id in &project.hosts {
+            let Some(&index) = indices.get(id.as_str()) else { continue };
+            let host = &library.hosts[index];
+            let resolved = resolve(host, project);
+            let mut add = |protocol, port, user: Option<&str>, settings| {
+                let login = Login::new(&host.name, protocol, &host.address, port, user);
+                let candidates = existing.entry(login).or_insert_with(|| Vec::with_capacity(1));
+                candidates.push((settings, host.name.as_str(), project.name.as_str()));
             };
-            let hosts = group
-                .hosts
-                .iter()
-                .map(|host| {
-                    let print = Fingerprint::found(host);
-                    let duplicate = if let Some((_, name, project)) = existing.iter().find(|(existing, _, _)| existing.matches(&print, false))
-                    {
-                        Duplicate::InKomando { host: name.to_string(), project: project.to_string() }
-                    } else if let Some((_, _, _, name)) = seen.iter().find(|(earlier, left_out, in_group, _)| {
-                        same_name(in_group, &group.name) && *left_out == host.left_out.as_slice() && earlier.matches(&print, true)
-                    }) {
-                        Duplicate::Earlier { host: name.to_string() }
-                    } else {
-                        Duplicate::No
-                    };
-                    seen.push((print, &host.left_out, &group.name, &host.name));
-                    duplicate
-                })
-                .collect();
-            PlannedGroup { target, hosts }
-        })
-        .collect();
+            add(Protocol::Ssh, host.port, resolved.user.as_deref(), SshSettings {
+                jump_hosts: Some(resolved.jump_hosts.iter().map(|r| without_credential(&r.jump)).collect()),
+                startup_commands: Some(resolved.startup_commands),
+                port_forwards: Some(resolved.port_forwards),
+                forward_agent: Some(resolved.forward_agent),
+                agent_off: resolved.agent == AgentUse::Off,
+            });
+            for protocol in host.desktops() {
+                let desktop = host.desktop(protocol).unwrap();
+                let account = match protocol {
+                    Protocol::Rdp => desktop.user.as_ref().or(resolved.user.as_ref()).map(|user| match &desktop.domain {
+                        Some(domain) if !domain.is_empty() && !user.contains('\\') && !user.contains('@') => format!("{domain}\\{user}"),
+                        _ => user.clone(),
+                    }),
+                    _ => None,
+                };
+                add(protocol, desktop.port, account.as_deref(), SshSettings::default());
+            }
+            if host.telnet {
+                add(Protocol::Telnet, host.telnet_port, None, SshSettings::default());
+            }
+            if host.ftp {
+                add(Protocol::Ftp, host.ftp_server.port, host.ftp_server.user.as_deref(), SshSettings::default());
+            }
+        }
+    }
+
+    existing
+}
+
+/// Match each group to a Project and each host to the first matching saved or earlier host.
+pub fn plan(found: &Found, library: &Library) -> Plan {
+    let existing = saved_logins(library);
+    let mut projects = HashMap::new();
+    for project in &library.projects {
+        projects.entry(project.name.trim().to_lowercase()).or_insert(project);
+    }
+
+    type Earlier<'a> = HashMap<Login, Vec<(SshSettings, &'a [LeftOut], &'a str)>>;
+    let mut seen: HashMap<String, Earlier<'_>> = HashMap::new();
+    let mut groups = Vec::with_capacity(found.groups.len());
+    for group in &found.groups {
+        let name = group.name.trim().to_lowercase();
+        let target = match projects.get(&name) {
+            Some(project) => Target::Existing { id: project.id.clone(), name: project.name.clone() },
+            None => Target::New,
+        };
+        let earlier = seen.entry(name).or_default();
+        let mut hosts = Vec::with_capacity(group.hosts.len());
+        for host in &group.hosts {
+            let login = Login::found(host);
+            let settings = SshSettings::found(host);
+            if let Some(saved) = existing.get(&login)
+                && let Some((_, name, project)) = saved.iter().find(|(s, _, _)| settings.matches_saved(s))
+            {
+                hosts.push(Duplicate::InKomando { host: name.to_string(), project: project.to_string() });
+                continue;
+            }
+            let candidates = earlier.entry(login).or_insert_with(|| Vec::with_capacity(1));
+            if let Some((_, _, name)) = candidates.iter().find(|(s, left, _)| *s == settings && *left == host.left_out) {
+                hosts.push(Duplicate::Earlier { host: name.to_string() });
+            } else {
+                candidates.push((settings, &host.left_out, &host.name));
+                hosts.push(Duplicate::No);
+            }
+        }
+        groups.push(PlannedGroup { target, hosts });
+    }
     Plan { groups }
 }
 
@@ -573,6 +579,49 @@ mod tests {
                 Duplicate::Earlier { host: "db".into() },
             ]
         );
+    }
+
+    #[test]
+    fn duplicate_checks_compare_known_ssh_settings_including_project_defaults() {
+        let mut lib = library();
+        lib.projects[0].port_forwards.push(PortForward::socks(1080));
+        lib.projects[0].forward_agent = true;
+        let original = found_host("web01", "web01.lan", Some("deploy"));
+        let changed = FoundHost { port_forwards: Some(vec![]), ..original.clone() };
+        let found = Found {
+            groups: vec![group("Imported", None, vec![
+                original.clone(),
+                FoundHost { port_forwards: Some(vec![PortForward::socks(1080)]), forward_agent: Some(true), ..original.clone() },
+                changed.clone(),
+                FoundHost { forward_agent: Some(false), ..original.clone() },
+                FoundHost { agent_off: true, ..original },
+                changed,
+            ])],
+            notes: vec![],
+        };
+        let existing = Duplicate::InKomando { host: "web01".into(), project: "Atlas".into() };
+        let first = plan(&found, &lib);
+        assert_eq!(first.groups[0].hosts, [
+            existing.clone(), existing, Duplicate::No, Duplicate::No, Duplicate::No,
+            Duplicate::Earlier { host: "web01".into() },
+        ]);
+        let picked = first.groups[0].hosts.iter().map(|d| !d.is_duplicate()).collect();
+        assert_eq!(apply(&found, &first, &[picked], &mut lib).hosts, 3);
+        assert!(plan(&found, &lib).groups[0].hosts.iter().all(|d| matches!(d, Duplicate::InKomando { .. })));
+    }
+
+    #[test]
+    fn repeated_group_names_share_the_first_matching_profile() {
+        let host = found_host("Web", "web.lan", None);
+        let found = Found {
+            groups: vec![
+                group("Büro", None, vec![host.clone()]),
+                group(" BÜRO ", None, vec![FoundHost { name: "WEB".into(), ..host.clone() }, host]),
+            ],
+            notes: vec![],
+        };
+        let earlier = Duplicate::Earlier { host: "Web".into() };
+        assert_eq!(plan(&found, &Library::default()).groups[1].hosts, [earlier.clone(), earlier]);
     }
 
     #[test]

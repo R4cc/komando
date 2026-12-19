@@ -8,7 +8,14 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- **Import:** Komando reads OpenSSH configurations and checks large host lists for duplicates faster.
 - Updated dependencies.
+
+### Fixed
+
+- **Import:** Komando no longer leaves hosts unchecked as duplicates when their port forwards
+  or agent forwarding settings differ, or when the file explicitly disables the SSH agent
+  for a host that uses it.
 
 ## [1.0.0-rc3] - 2026-12-17
 
