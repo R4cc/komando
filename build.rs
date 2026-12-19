@@ -157,6 +157,10 @@ fn main() {
             res.set_icon("assets/icon.ico");
             res.set("ProductName", "Komando");
             res.set("FileDescription", "Komando");
+            res.set("CompanyName", "Komando");
+            res.set("InternalName", "komando");
+            res.set("OriginalFilename", "komando.exe");
+            res.set("Comments", env!("CARGO_PKG_DESCRIPTION"));
             res.compile().expect("embedding Windows resources");
         }
     }

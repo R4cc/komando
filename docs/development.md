@@ -2,9 +2,8 @@
 
 ## Build it yourself on Windows
 
-A build from source never carries the internet download mark, so Windows SmartScreen doesn't
-warn. You need about 10 GB of free disk space; the first build takes 15 to 30 minutes, later
-builds a minute or two.
+You need about 10 GB of free disk space. The first build takes 15 to 30 minutes. Later builds
+take a minute or two.
 
 1. Install the tools (PowerShell, once):
 
@@ -102,15 +101,12 @@ only accepts updates signed with that key. A lost key can't be replaced through 
 everyone would have to download the next version by hand. A new key pair is made with
 `minisign -G -p packaging/release-key.pub -s ~/.minisign/komando-release.key`.
 
-Publishing a release queues a second Release workflow run on the default branch (`develop`).
-That run checks out `refs/tags/<tag>` and verifies its Cargo version before building, so it
-builds the tagged commit on `main`. Running the workflow on one branch lets successive releases update and reuse the same Rust dependency
-cache: GitHub prevents one tag from restoring another tag's cache. Manual runs on other refs
-also queue the build on the default branch. Look for the **Build release** jobs in the queued
-run; the initial **Queue build on default branch** job only dispatches it.
+Publishing a release queues the Release workflow on `main`. That run checks that the tagged
+commit is on `main` and verifies its Cargo version. The Windows build passes the executable
+to a separate packaging job. Only the packaging job can request the Windows signing identity.
 
 The first release with a new compiler or dependency set can still be slow. Shipping builds
-keep thin LTO and the release profile's optimization settings. CI uses `cargo build --profile ci`
+use the release profile's optimization settings. CI uses `cargo build --profile ci`
 and `cargo test --profile ci`: Komando is unoptimized, dependencies retain the dev profile's
 optimizations, and assertions and overflow checks remain enabled. Local `cargo build` and
 `cargo test --lib` keep their existing profiles. Besides the unit tests, CI runs the integration
@@ -132,6 +128,36 @@ the CI program in `target\ci`, so a mistake in the installer shows up before a r
 install for the current user only (no administrator rights) or for all users; for scripted
 installs, `msiexec /i Komando-0.2.0-x64.msi /qn` installs for the current user and adding `ALLUSERS=1`
 installs for all users.
+
+### Windows publisher signing
+
+The Windows packaging job supports [Microsoft Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations).
+It signs and timestamps `komando.exe` before WiX embeds it, then signs the completed MSI.
+The portable download is a copy of that same EXE. The job checks both files for a valid
+Authenticode signature, timestamp and expected publisher before uploading either one.
+The offline Minisign step still covers the final downloads.
+
+1. Create a **Public Trust** profile for the verified publisher. Grant the Azure application
+   the **Artifact Signing Certificate Profile Signer** role scoped to that profile.
+2. Restrict the `windows-release` GitHub environment to `main` and require review before signing.
+   [Configure GitHub OIDC](https://github.com/Azure/artifact-signing-action/blob/v2.0.0/docs/OIDC.md)
+   for that environment. Check the exact subject issued for this repository and environment
+   when creating the federated credential. No certificate, client secret or Minisign key
+   needs to be uploaded to GitHub.
+3. Set these **repository Actions variables** together before publishing a release.
+
+   | Variable | Value |
+   |---|---|
+   | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | Identifiers for the Azure login |
+   | `WINDOWS_SIGNING_ENDPOINT` | Regional HTTPS endpoint for the account |
+   | `WINDOWS_SIGNING_ACCOUNT` | Artifact Signing account name |
+   | `WINDOWS_SIGNING_PROFILE` | Public Trust certificate profile name |
+   | `WINDOWS_SIGNING_PUBLISHER` | Full, exact `SignerCertificate.Subject` from a verified sample signed with this profile |
+
+With all four `WINDOWS_SIGNING_*` variables absent, the job warns and produces files without
+Authenticode signatures. Partial configuration or a signing or verification error stops Windows
+publication. A publisher signature identifies the publisher. [SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+can still warn about a new file.
 
 ## Icon artwork and local shells
 

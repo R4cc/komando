@@ -8,6 +8,11 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- **Windows:** Update confirmations explain what Komando downloads and verifies, when it uses
+  PowerShell and Windows Installer, and whether administrator approval is needed. Settings →
+  About links to the release notes and manual downloads.
+- **Windows:** File properties now identify the original executable and describe Komando.
+  The installer includes links to the project, support and updates.
 - **Import:** Komando reads OpenSSH configurations and checks large host lists for duplicates faster.
 - Updated dependencies.
 

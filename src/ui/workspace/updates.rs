@@ -117,8 +117,8 @@ impl Workspace {
         let open = self.sessions.iter().filter(|s| s.is_live()).count();
         let sessions = match open {
             0 => String::new(),
-            1 => " The open session closes; connect again after the restart.".into(),
-            n => format!(" The {n} open sessions close; connect again after the restart."),
+            1 => " The open session will close. Reconnect after the restart.".into(),
+            n => format!(" All {n} open sessions in this window will close. Reconnect after the restart."),
         };
         let (title, body, action) = match (&self.update, &kind) {
             (UpdateState::Available(release), InstallKind::Unsupported) => {
@@ -127,14 +127,18 @@ impl Workspace {
             }
             (UpdateState::Available(release), InstallKind::Portable { .. }) => (
                 format!("Update to Komando {}?", release.version_text()),
-                format!("Komando downloads the update, then closes and restarts to finish.{sessions}"),
+                format!(
+                    "Komando downloads the portable EXE from GitHub and verifies its release signature. \
+                     It then replaces the current EXE and restarts.{sessions}"
+                ),
                 ConfirmAction::InstallUpdate,
             ),
             (UpdateState::Available(release), InstallKind::Installer { all_users }) => (
                 format!("Update to Komando {}?", release.version_text()),
                 format!(
-                    "Komando downloads the update, then closes to install it{} and reopens when it's done.{sessions}",
-                    if *all_users { " (Windows asks for administrator rights)" } else { "" },
+                    "Komando downloads the MSI from GitHub, verifies its release signature and closes. \
+                     A PowerShell helper runs Windows Installer{} and reopens Komando.{sessions}",
+                    if *all_users { " for all users (requires administrator approval)" } else { " for your account" },
                 ),
                 ConfirmAction::InstallUpdate,
             ),
@@ -486,6 +490,7 @@ impl Workspace {
             }
             _ => None,
         };
+        let notes_label = if cfg!(windows) { "Release notes and downloads on GitHub" } else { "What's new" };
         let auto = self.settings.check_for_updates;
         let status_row = div()
             .flex()
@@ -506,7 +511,7 @@ impl Workspace {
                             div()
                                 .id("update-notes")
                                 .role(gpui::Role::Link)
-                                .aria_label("What's new")
+                                .aria_label(notes_label)
                                 .tab_index(0)
                                 .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
                                 .text_size(px(12.))
@@ -514,7 +519,7 @@ impl Workspace {
                                 .cursor_pointer()
                                 .hover(|s| s.underline())
                                 .on_click(move |_, _, cx| cx.open_url(&url))
-                                .child("What's new"),
+                                .child(notes_label),
                         )
                     }),
             )

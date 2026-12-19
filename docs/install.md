@@ -10,17 +10,26 @@ Get the latest release from the
 | **Linux** x86_64, X11 and Wayland | `Komando-<version>-linux-x86_64.tar.gz` | Run `./install.sh`, or `./komando` from the folder. |
 | **macOS 12+**, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
 
-## Windows SmartScreen warns about the portable EXE
+## Windows warns about a download
 
-Komando isn't code-signed yet. Right-click the file → **Properties** → tick **Unblock** → **OK**,
-or run this in PowerShell from its folder:
+[SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+can warn about unfamiliar files, even signed ones. Check the EXE or MSI under **Properties →
+Digital Signatures** or run this in PowerShell from the download folder, using the exact filename.
 
 ```powershell
-Unblock-File .\Komando-*-x64.exe
+Get-AuthenticodeSignature -LiteralPath .\Komando-1.0.0-rc3-x64.msi |
+    Select-Object Status, @{Name='Publisher'; Expression={$_.SignerCertificate.Subject}}
 ```
 
-If your company blocks unknown programs entirely (AppLocker), this won't help. You can
-[build Komando yourself](development.md#build-it-yourself-on-windows) instead.
+`NotSigned` means Windows has no verified publisher for that file.
+[Verify the separate Minisign signature](#check-a-download)
+before running a download. Stop if verification fails, the publisher is unexpected, or your
+security software reports a threat. On a managed PC, follow your organization's policy.
+
+For a suspected false positive, record the security product, detection name, version and
+SHA-256 hash (run `Get-FileHash -LiteralPath .\Komando-1.0.0-rc3-x64.msi`). Report it to the
+vendor or [open an issue](https://github.com/R4cc/komando/issues/new) without private paths or
+host details. Microsoft also accepts [Defender reports](https://www.microsoft.com/en-us/wdsi/filesubmission).
 
 ## macOS says Komando can't be opened
 
@@ -54,11 +63,15 @@ are `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`.
 
 ## Updates
 
-- **Windows:** Komando offers new versions and installs them after you confirm.
+- **Windows:** After you confirm, Komando downloads the EXE or MSI and verifies its size,
+  SHA-256 checksum and Minisign signature. Portable copies replace the EXE and restart.
+  For an MSI install, a PowerShell helper waits for Komando to close, rechecks the file,
+  runs Windows Installer and reopens Komando. Only an all-users install needs administrator
+  approval. For a manual update, use **Release notes and downloads on GitHub** in Settings → About.
 - **Linux and macOS:** Komando tells you when a new version is out and opens its release page.
   You install it yourself for now.
 
-Komando checks for new versions by asking GitHub for the latest release.
+To check only when you choose, turn off **Check automatically** in Settings → About.
 
 ## Import your hosts
 

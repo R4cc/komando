@@ -42,9 +42,9 @@ file from **Assets**:
 | Linux x86_64 | `Komando-<version>-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`. |
 | macOS 12+, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
 
-> Komando isn't code-signed yet, so Windows SmartScreen and macOS warn on first launch. The
-> [install guide](docs/install.md) shows how to get past that, how to verify a download's
-> signature, what Linux needs (glibc 2.35 or later) and how to uninstall.
+> Windows SmartScreen and macOS may warn on first launch. The [install guide](docs/install.md)
+> explains how to check the publisher and verify the release signature, what Linux needs
+> (glibc 2.35 or later) and how to uninstall.
 
 ## Getting started
 
