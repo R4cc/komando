@@ -19,6 +19,8 @@ Fixes go into the next release. Only the
   hosts file or project exports.
 - Server fingerprints are checked on every SSH connection. If a key changed, Komando warns you and
   connects only if you decide to trust the new one.
+- An FTP server's TLS certificate has to be vouched for by an authority your system trusts, or be one
+  you chose to trust. A remote desktop's certificate is always one you chose to trust.
 - Updates on Windows install only if they are signed with the project's release key, which isn't
   kept on GitHub ([check a download yourself](docs/install.md#check-a-download)).
 - [Privacy](docs/privacy.md) lists everything Komando sends and keeps.
