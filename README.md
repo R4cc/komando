@@ -44,7 +44,8 @@ file from **Assets**:
 
 > Komando isn't code-signed yet, so Windows SmartScreen and macOS warn on first launch. The
 > [install guide](docs/install.md) shows how to get past that, how to verify a download's
-> signature, what Linux needs (glibc 2.35 or later) and how to uninstall.
+> signature, what Linux needs (glibc 2.35 or later) and how to uninstall. Administrators can read
+> [Komando on company computers](docs/deployment.md).
 
 ## Getting started
 

@@ -63,10 +63,11 @@ impl Workspace {
                 p,
                 super::super::onboarding::USAGE_PING_LABEL,
                 &format!("{} {}", super::super::onboarding::USAGE_PING_HINT, super::super::onboarding::USAGE_PING_LEFT_OUT),
-                Self::setting_switch(
+                Self::managed_switch(
+                    crate::policy::current().disable_usage_statistics,
                     "usage-ping",
                     super::super::onboarding::USAGE_PING_LABEL,
-                    self.settings.usage_ping,
+                    self.settings.usage_ping && !crate::policy::current().disable_usage_statistics,
                     p,
                     cx,
                     |s, on| s.usage_ping = on,

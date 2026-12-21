@@ -97,7 +97,7 @@ impl Workspace {
         let count = sessions.len();
         // Beside the Session shown, unless that is the one this would show.
         let can_split = self.sessions.can_place(key, None, Side::Right);
-        let history = self.settings.command_history;
+        let history = self.keeps_command_history();
         let completion_ids: Vec<usize> = sessions.iter().map(|s| s.id()).collect();
         let linked = linked.is_some();
         let serial = self.serial_menu_items(key, cx);

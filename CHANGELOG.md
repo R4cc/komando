@@ -6,12 +6,26 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Backups:** Komando keeps a copy of your hosts and projects from each of the last seven days you
+  used it. If the file is damaged, for example after a power cut, it goes back to the newest copy
+  and tells you, instead of starting with an empty list.
+- **Company computers:** Administrators can switch off updates, usage statistics and command history
+  for everyone, with Group Policy on Windows or a file on Linux and macOS. The
+  [deployment guide](docs/deployment.md) covers this, silent installs and network access.
+- **Downloads:** Releases now carry a build attestation, so you can check that a file was built by
+  GitHub from Komando's source.
+
 ### Changed
 
+- **Windows:** The program's file properties now name its publisher, copyright and original file name.
 - Updated dependencies.
 
 ### Fixed
 
+- **Startup (Windows):** A data file that a virus scanner has open for a moment is read again, not
+  treated as broken.
 - **Import:** An SSH config that includes a folder of files, such as `Include config.d/*`, now also
   brings in files that are symbolic links, as dotfile managers make them.
 - **Import:** A jump host with port 0 in a shared project now gets the default port, as hosts do.

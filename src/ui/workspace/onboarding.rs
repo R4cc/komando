@@ -136,14 +136,14 @@ impl Workspace {
     }
 
     /// The tour was closed, finished or skipped: don't offer it again. True the first time,
-    /// when the usage question follows (see `ask_usage_consent`).
+    /// when the usage question follows (see `ask_usage_consent`), unless a policy answers it.
     pub(super) fn tour_closed(&mut self, cx: &mut Context<Self>) -> bool {
         if self.settings.onboarded {
             return false;
         }
         self.settings.onboarded = true;
         self.save_settings(cx);
-        true
+        !crate::policy::current().disable_usage_statistics
     }
 
     /// Ask whether to share usage statistics, with the switch off.
@@ -472,11 +472,12 @@ impl Workspace {
                 this.set_app_theme([AppThemeSetting::Dark, AppThemeSetting::Light, AppThemeSetting::System][i], window, cx);
             },
         );
-        let history = s.command_history;
+        let policy = crate::policy::current();
+        let history = self.keeps_command_history();
         let putty = s.pointer.putty_style();
         let paste = s.pointer.confirm_multiline_paste;
         let tray = s.minimize_to_tray;
-        let updates = s.check_for_updates;
+        let updates = s.check_for_updates && !policy.disable_updates;
         let mut rows = vec![
             tour_row(
                 p,
@@ -490,7 +491,16 @@ impl Workspace {
                 "scroll-text",
                 "Keep command history",
                 "Save SSH commands in plain text on this computer. Right-click a host to see its history.",
-                Self::setting_switch("tour-history", "Keep command history", history, p, cx, |s, on| s.command_history = on, Self::apply_terminal_settings),
+                Self::managed_switch(
+                    policy.disable_command_history,
+                    "tour-history",
+                    "Keep command history",
+                    history,
+                    p,
+                    cx,
+                    |s, on| s.command_history = on,
+                    Self::apply_terminal_settings,
+                ),
             ),
             tour_row(
                 p,
@@ -527,7 +537,16 @@ impl Workspace {
                 "refresh-cw",
                 "Check for updates",
                 super::updates::UPDATE_CHECK_HINT,
-                Self::setting_switch("tour-updates", "Check for updates", updates, p, cx, |s, on| s.check_for_updates = on, Self::save_settings_and_notify),
+                Self::managed_switch(
+                    policy.disable_updates,
+                    "tour-updates",
+                    "Check for updates",
+                    updates,
+                    p,
+                    cx,
+                    |s, on| s.check_for_updates = on,
+                    Self::save_settings_and_notify,
+                ),
             ),
         ];
         // Leave the Windows tray preference for the full tour and Settings → General.
@@ -1128,6 +1147,24 @@ mod usage_consent_tests {
             assert!(!Vault::exists(dir));
             assert!(!this.settings.usage_ping);
         });
+    }
+
+    #[test]
+    fn policies_apply_on_top_of_the_settings() {
+        use crate::policy::{Policy, TEST_POLICY};
+        TEST_POLICY.set(Policy { disable_updates: true, disable_usage_statistics: true, disable_command_history: true });
+        on_a_fresh_install(|this, dir, window, cx| {
+            this.settings.command_history = true;
+            this.start_tour(window, cx);
+            this.tour_finish(TourThen::Settings(SettingsSection::About), window, cx);
+            assert!(this.w.overlay.is_none(), "no usage question");
+            assert!(matches!(this.w.page, Page::Settings(SettingsSection::About)));
+            this.check_for_updates(false, cx);
+            assert!(matches!(this.update, super::super::updates::UpdateState::Idle), "GitHub isn't asked");
+            assert!(!this.keeps_command_history());
+            assert!(Settings::load(dir).0.command_history, "the user's own choice is kept");
+        });
+        TEST_POLICY.set(Policy::default());
     }
 
     #[test]

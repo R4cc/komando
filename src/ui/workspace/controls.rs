@@ -113,16 +113,21 @@ pub(super) fn segmented<L: Into<SharedString> + Clone>(
 
 /// An on/off switch, 32×18.
 pub(super) fn switch(id: SharedString, label: impl Into<SharedString>, on: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
-    switch_with(id, label.into(), on, false, p)
+    switch_with(id, label.into(), on, false, true, p)
+}
+
+/// A [`switch`] that is off and can't be switched on.
+pub(super) fn disabled_switch(id: SharedString, label: impl Into<SharedString>, p: AppPalette) -> gpui::Stateful<gpui::Div> {
+    switch_with(id, label.into(), false, false, false, p)
 }
 
 /// A smaller, neutral switch for long lists (single highlight rules), so the brand-colored
 /// switches of the settings that matter more stand out.
 pub(super) fn small_switch(id: SharedString, label: impl Into<SharedString>, on: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
-    switch_with(id, label.into(), on, true, p)
+    switch_with(id, label.into(), on, true, true, p)
 }
 
-fn switch_with(id: SharedString, label: SharedString, on: bool, small: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
+fn switch_with(id: SharedString, label: SharedString, on: bool, small: bool, enabled: bool, p: AppPalette) -> gpui::Stateful<gpui::Div> {
     let (w, h, knob) = if small { (26., 14., 10.) } else { (32., 18., 14.) };
     // The off track has to be visible on its own, not only through the knob's position.
     let off = p.border;
@@ -132,14 +137,18 @@ fn switch_with(id: SharedString, label: SharedString, on: bool, small: bool, p: 
         .role(gpui::Role::Switch)
         .aria_label(label)
         .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-        .tab_index(0)
-        .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
+        .map(|el| {
+            if enabled {
+                el.tab_index(0).focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus)).cursor_pointer()
+            } else {
+                el.opacity(0.5).cursor_default()
+            }
+        })
         .w(px(w))
         .h(px(h))
         .flex_shrink_0()
         .p(px(2.))
         .rounded_full()
-        .cursor_pointer()
         .bg(if on { on_color } else { off })
         .flex()
         .when(on, |el| el.justify_end())

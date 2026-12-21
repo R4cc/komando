@@ -40,6 +40,8 @@ Linux and `~/Library/Application Support/Komando` on macOS. **Settings → About
 opens it.
 
 - **Settings, projects and hosts**, in TOML files.
+- **Backups** of your projects and hosts from the last seven days you used Komando (`backups`). A host
+  you delete stays in them until they are replaced. They hold no passwords or keys.
 - **The vault**: saved passwords and keys, encrypted with your master password.
 - **Trusted server keys** (`known_hosts`) and trusted remote desktop certificates.
 - **Command history**, if switched on: the commands you type in each host's sessions, in plain
@@ -48,6 +50,11 @@ opens it.
 
 None of it leaves your computer unless you share it yourself, for example by exporting a
 project.
+
+## On a company computer
+
+Your organization can switch off update checks, usage statistics and command history for you. The
+setting then says it is managed by your organization ([details](deployment.md#policies)).
 
 ## Questions
 

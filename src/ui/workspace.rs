@@ -744,7 +744,13 @@ impl Loaded {
         // What the file holds once loaded (a file that couldn't be read was moved aside), read
         // without another window saving it in between.
         let library_path = data_dir.join(Library::FILE);
-        let load = || (Library::load(data_dir), crate::model::file_revision(&library_path));
+        let load = || {
+            let loaded = Library::load(data_dir);
+            if loaded.1.is_none() {
+                crate::backup::refresh(data_dir);
+            }
+            (loaded, crate::model::file_revision(&library_path))
+        };
         let ((library, library_unreadable), library_revision) =
             crate::model::with_file_lock(&library_path, || Ok(load())).unwrap_or_else(|err| {
                 log::warn!("Loading the Library without its lock: {err:#}");
@@ -1000,7 +1006,7 @@ impl Workspace {
             this.show_toast_for(unreadable.join(" "), Duration::from_secs(20), cx);
         }
         // Look for a new version shortly after start, without getting in the way of it.
-        if this.settings.check_for_updates && !matches!(this.update, UpdateState::Failed(_)) {
+        if this.settings.check_for_updates && !crate::policy::current().disable_updates && !matches!(this.update, UpdateState::Failed(_)) {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let _ = this.update(cx, |this, cx| this.check_for_updates(true, cx));

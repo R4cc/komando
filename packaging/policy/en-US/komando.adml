@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>Komando</displayName>
+  <description>Policies for the Komando terminal</description>
+  <resources>
+    <stringTable>
+      <string id="Komando">Komando</string>
+      <string id="SUPPORTED_KOMANDO">Komando on Windows 11, versions after 1.0.0-rc3</string>
+      <string id="DisableUpdates">Disable updates</string>
+      <string id="DisableUpdates_Explain">Komando never asks GitHub for new versions and never installs one. Use this when you roll out new versions yourself.
+
+If you disable or don't configure this policy, users choose whether Komando checks for updates.</string>
+      <string id="DisableUsageStatistics">Disable usage statistics</string>
+      <string id="DisableUsageStatistics_Explain">Komando never sends its daily usage ping and doesn't ask users about it.
+
+If you disable or don't configure this policy, the ping is off until a user switches it on.</string>
+      <string id="DisableCommandHistory">Disable command history</string>
+      <string id="DisableCommandHistory_Explain">Komando doesn't save the commands users type in sessions. Commands saved earlier stay until the user deletes them.
+
+If you disable or don't configure this policy, users choose whether commands are saved.</string>
+    </stringTable>
+  </resources>
+</policyDefinitionResources>
