@@ -198,3 +198,15 @@ async fn a_failed_control_connection_does_not_reduce_the_pool_capacity() {
     assert_eq!(ftp.permits.available_permits(), MAX_CONNECTIONS - 1);
     server_task.abort();
 }
+
+/// A listing without an end was collected until the time ran out, however much came.
+#[tokio::test]
+async fn a_listing_without_an_end_stops_at_the_limit() {
+    let lines = |text: &'static str, max_lines, max_bytes| async move { read_listing(text.as_bytes(), max_lines, max_bytes).await };
+    assert_eq!(lines("a\r\n\r\nb\nc", 3, 9).await.unwrap(), ["a", "b", "c"]);
+    for too_large in [lines("a\nb\nc", 2, 100).await, lines("abcdefghij", 10, 9).await] {
+        assert_eq!(ftp_error(too_large.unwrap_err()).message, "This folder has too many items to list");
+    }
+    let endless = BufReader::new(tokio::io::repeat(b'\n'));
+    assert!(tokio::time::timeout(Duration::from_secs(20), read_listing(endless, 10, 1024 * 1024)).await.unwrap().is_err());
+}

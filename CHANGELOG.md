@@ -22,8 +22,25 @@ All notable changes to Komando are listed here. The format follows
 - **Windows:** The program's file properties now name its publisher, copyright and original file name.
 - Updated dependencies.
 
+### Security
+
+- **Pasting:** Control characters are left out of what you paste. In some shells they could run a
+  command at once, without the question about several lines and even with bracketed paste on.
+- **Host keys:** A revoked key stays refused when `known_hosts` holds text in an old encoding. Such a
+  file used to be ignored as a whole. If your OpenSSH `known_hosts` can't be read, the connection
+  log now says so.
+- **Opening files:** Double-clicking a remote script, such as `.sh`, `.pl` or `.rb`, shows it in its
+  folder on Windows too, and more file types that can run something do the same.
+- **Sudo password:** The hint now names the account whose password Enter sends, so you notice when
+  the question comes from another server you went on to.
+- **Signing in:** A question from the server now starts with which server asks, and can't be made to
+  look like one of Komando's own.
+- **Untrusted servers:** A server can no longer fill the memory with an endless folder, command
+  output, remote desktop clipboard or run of accents, nor open channels Komando didn't ask for.
+
 ### Fixed
 
+- **SSH:** A server that sends a lot right as you sign in no longer drops the connection.
 - **Startup (Windows):** A data file that a virus scanner has open for a moment is read again, not
   treated as broken.
 - **Import:** An SSH config that includes a folder of files, such as `Include config.d/*`, now also

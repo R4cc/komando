@@ -251,7 +251,7 @@ fn a_password_then_a_one_time_code() {
     let (port, _server) = start(Mode::PasswordThenCode);
     let outcome = sign_in("code", port, Some(Secret::Password { password: PASSWORD.into() }), &[(CODE, false)]);
     assert!(outcome.signed_in, "ended: {:?}", outcome.ended);
-    let code = Asked { label: "Verification code (alice@127.0.0.1)".into(), secret: true, remember: None, error: None };
+    let code = Asked { label: "alice@127.0.0.1 asks: Verification code".into(), secret: true, remember: None, error: None };
     assert_eq!(outcome.asked, [code]);
 }
 

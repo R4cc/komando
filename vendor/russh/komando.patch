@@ -330,7 +330,7 @@ index 5b7a676..1b1b046 100644
  
                  let (channel, channel_ref) = Channel::new(
 diff --git a/src/client/mod.rs b/src/client/mod.rs
-index 442f1c7..d5642a4 100644
+index 442f1c7..6710d07 100644
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
 @@ -42,6 +42,7 @@ use std::pin::Pin;
@@ -547,7 +547,7 @@ index 442f1c7..d5642a4 100644
          pin!(reading);
  
          #[allow(clippy::panic)] // false positive in select! macro
-@@ -1429,54 +1529,114 @@ impl Session {
+@@ -1429,54 +1529,116 @@ impl Session {
              // application output in its bounded receivers while a channel is
              // window-blocked.
              let can_receive_outbound = !self.kex.active() && !self.common.has_any_pending_data();
@@ -658,12 +658,14 @@ index 442f1c7..d5642a4 100644
 +                        // Komando patch: when `BufReader` already holds another full 32 KiB+
 +                        // packet in userspace RAM and nothing needs flushing, decrypt and
 +                        // dispatch up to 8 packets per select turn to amortize select overhead.
++                        // Signing in ends the batch: the flush below completes that state, and no
++                        // packet may be handled before it.
 +                        if batch >= 8
 +                            || self.common.disconnected
 +                            || self.kex.active()
 +                            || stream_read.buffer().len() < 36 * 1024
 +                            || !self.common.packet_writer.buffer().buffer.is_empty()
-+                            || self.common.encrypted.as_ref().is_some_and(|e| !e.write.is_empty() || e.rekey_wanted)
++                            || self.common.encrypted.as_ref().is_some_and(|e| !e.write.is_empty() || e.rekey_wanted || !matches!(e.state, EncryptedState::Authenticated))
 +                        {
 +                            break;
 +                        }
@@ -694,7 +696,7 @@ index 442f1c7..d5642a4 100644
                  }
                  () = &mut keepalive_timer => {
                      keepalive_elapsed = true;
-@@ -1542,12 +1702,14 @@ impl Session {
+@@ -1542,12 +1704,14 @@ impl Session {
              };
  
              self.flush()?;
@@ -715,7 +717,7 @@ index 442f1c7..d5642a4 100644
  
              if let Some(ref mut enc) = self.common.encrypted
                  && let EncryptedState::InitCompression = enc.state
-@@ -1567,13 +1729,20 @@ impl Session {
+@@ -1567,13 +1731,20 @@ impl Session {
                  // data from it.
                  self.common.alive_timeouts = 0;
              }
@@ -737,7 +739,7 @@ index 442f1c7..d5642a4 100644
              }
              if !keepalive_elapsed
                  && let (futures::future::Either::Right(ref mut sleep), Some(d)) = (
-@@ -1581,7 +1750,12 @@ impl Session {
+@@ -1581,7 +1752,12 @@ impl Session {
                      self.common.config.inactivity_timeout,
                  )
              {
@@ -751,7 +753,7 @@ index 442f1c7..d5642a4 100644
              }
          }
  
-@@ -1648,6 +1822,16 @@ impl Session {
+@@ -1648,6 +1824,16 @@ impl Session {
                  let id = self.channel_open_session()?;
                  self.channels.insert(id, channel_ref);
              }
@@ -768,7 +770,7 @@ index 442f1c7..d5642a4 100644
              Msg::ChannelOpenX11 {
                  originator_address,
                  originator_port,
-@@ -1901,6 +2085,7 @@ impl Session {
+@@ -1901,6 +2087,7 @@ impl Session {
                  .is_some_and(|enc| matches!(enc.state, EncryptedState::Authenticated))
      }
  
@@ -952,19 +954,35 @@ index 9f9f15b..96087b1 100644
          // One packet's worth of nesting; without the guard this aborts on stack overflow.
          let deep = nested_cert(2848);
 diff --git a/src/keys/known_hosts.rs b/src/keys/known_hosts.rs
-index d0e0ba4..8af44d0 100644
+index d0e0ba4..6812247 100644
 --- a/src/keys/known_hosts.rs
 +++ b/src/keys/known_hosts.rs
-@@ -84,19 +84,26 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
+@@ -72,7 +72,9 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
+     } else {
+         return Ok(vec![]);
+     };
+-    let mut buffer = String::new();
++    // Komando patch: read bytes, so one that isn't UTF-8 (a comment in an old encoding) doesn't
++    // end the scan before the host's own line.
++    let mut bytes = Vec::new();
+ 
+     let host_port = if port == 22 {
+         Cow::Borrowed(host)
+@@ -82,32 +84,75 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
+     debug!("host_port = {host_port:?}");
+     let mut line = 1;
      let mut matches = vec![];
-     while f.read_line(&mut buffer)? > 0 {
+-    while f.read_line(&mut buffer)? > 0 {
++    while f.read_until(b'\n', &mut bytes)? > 0 {
          {
 -            if buffer.as_bytes().first() == Some(&b'#') {
+-                buffer.clear();
++            let buffer = String::from_utf8_lossy(&bytes);
 +            // Komando patch: tolerate arbitrary whitespace/tabs, skip comments/@markers, and
 +            // skip unparseable lines instead of aborting the whole known_hosts scan.
 +            let trimmed = buffer.trim();
 +            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('@') {
-                 buffer.clear();
++                bytes.clear();
 +                line += 1;
                  continue;
              }
@@ -985,7 +1003,10 @@ index d0e0ba4..8af44d0 100644
                  }
              }
          }
-@@ -106,8 +113,43 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
+-        buffer.clear();
++        bytes.clear();
+         line += 1;
+     }
      Ok(matches)
  }
  
@@ -1029,7 +1050,7 @@ index d0e0ba4..8af44d0 100644
          if entry.starts_with("|1|") {
              let mut parts = entry.split('|').skip(2);
              let Some(Ok(salt)) = parts.next().map(|p| BASE64_MIME.decode(p.as_bytes())) else {
-@@ -116,16 +158,44 @@ fn match_hostname(host: &str, pattern: &str) -> bool {
+@@ -116,16 +161,44 @@ fn match_hostname(host: &str, pattern: &str) -> bool {
              let Some(Ok(hash)) = parts.next().map(|p| BASE64_MIME.decode(p.as_bytes())) else {
                  continue;
              };

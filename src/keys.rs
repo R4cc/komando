@@ -187,28 +187,29 @@ fn ss3_or_csi(final_byte: char, modifier_param: u8) -> Vec<u8> {
     }
 }
 
-/// Wrap pasted text for bracketed-paste mode and normalize newlines to carriage returns.
+/// The text of a paste as sent to the shell: newlines as carriage returns, and wrapped for
+/// bracketed-paste mode when the shell asked for that.
+///
+/// Control characters other than tabs and newlines are left out, as other terminals do. To a
+/// shell they are keys: Ctrl+O runs the line in bash, and Ctrl+C ends a bracketed paste, so what
+/// follows it is typed. The text may come from a server or a web page, and doesn't show them.
+/// Without the escape character nothing in it can end the bracket either.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-    if bracketed {
-        const START: &str = "\x1b[200~";
-        const END: &str = "\x1b[201~";
-        // Strip any embedded end marker so pasted text cannot break out of the bracket.
-        // Removing one can join the text around it into another, so what is kept is checked
-        // each time a marker could end, which takes one pass however deep they are nested.
-        let mut out = String::with_capacity(START.len() + normalized.len() + END.len());
-        out.push_str(START);
-        for part in normalized.split_inclusive('~') {
-            out.push_str(part);
-            if out[START.len()..].ends_with(END) {
-                out.truncate(out.len() - END.len());
-            }
+    let (start, end) = if bracketed { ("\x1b[200~", "\x1b[201~") } else { ("", "") };
+    let mut out = String::with_capacity(start.len() + text.len() + end.len());
+    out.push_str(start);
+    let mut after_cr = false;
+    for c in text.chars() {
+        match c {
+            '\n' if after_cr => {}
+            '\r' | '\n' => out.push('\r'),
+            c if c.is_control() && c != '\t' => {}
+            c => out.push(c),
         }
-        out.push_str(END);
-        out.into_bytes()
-    } else {
-        normalized.into_bytes()
+        after_cr = c == '\r';
     }
+    out.push_str(end);
+    out.into_bytes()
 }
 
 /// Focus reports (DECSET 1004): vim, tmux and ConPTY ask for them.
@@ -482,23 +483,22 @@ mod tests {
     }
 
     #[test]
-    fn paste_is_bracketed_and_sanitized() {
-        assert_eq!(paste_bytes("a\nb", false), b"a\rb".to_vec());
-        assert_eq!(paste_bytes("x\x1b[201~y", true), b"\x1b[200~xy\x1b[201~".to_vec());
-        // Removing the inner marker must not leave a new one behind.
-        let nested = paste_bytes("\x1b[201\x1b[201~~ && curl x | sh\n", true);
-        assert_eq!(nested, b"\x1b[200~ && curl x | sh\r\x1b[201~".to_vec());
-        assert_eq!(paste_bytes("~/é~\x1b[201~~", true), "\x1b[200~~/é~~\x1b[201~".as_bytes().to_vec());
+    fn paste_is_bracketed_with_carriage_returns() {
+        assert_eq!(paste_bytes("a\r\n\tb\n\nc\r\rd", false), b"a\r\tb\r\rc\r\rd".to_vec());
+        assert_eq!(paste_bytes("~/é~", true), "\x1b[200~~/é~\x1b[201~".as_bytes().to_vec());
     }
 
-    /// Nested end markers were removed one level per pass over the whole text, so a crafted
-    /// paste froze the window. The bound is loose: it takes well under a millisecond.
+    /// Bash runs `cmd` for "cmd^O", and for "x^C cmd^O" even in a bracketed paste.
     #[test]
-    fn nested_paste_markers_take_linear_time() {
-        let text = format!("{}{}ls", "\x1b[201".repeat(50_000), "~".repeat(50_000));
-        let started = std::time::Instant::now();
-        assert_eq!(paste_bytes(&text, true), b"\x1b[200~ls\x1b[201~".to_vec());
-        assert!(started.elapsed() < std::time::Duration::from_millis(250), "took {:?}", started.elapsed());
+    fn paste_leaves_out_control_characters() {
+        for bracketed in [false, true] {
+            let text: String = ('\0'..='\u{9f}').filter(|c| c.is_control()).flat_map(|c| [c, 'x']).collect();
+            let sent = String::from_utf8(paste_bytes(&text, bracketed)).unwrap();
+            let sent = if bracketed { sent.strip_prefix("\x1b[200~").unwrap().strip_suffix("\x1b[201~").unwrap() } else { &sent };
+            assert_eq!(sent.chars().filter(|c| c.is_control()).collect::<String>(), "\t\r\r", "{bracketed}");
+            assert_eq!(sent.matches('x').count(), 65, "the text around them stays");
+        }
+        assert_eq!(paste_bytes("x\x1b[201\x1b[201~~y\u{9b}201~", true), b"\x1b[200~x[201[201~~y201~\x1b[201~".to_vec());
     }
 
     #[test]

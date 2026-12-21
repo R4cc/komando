@@ -62,6 +62,12 @@ pub(super) async fn run(target: Target, link: &mut Link) -> Result<String> {
     sign_in(link, attempt, active).await
 }
 
+/// The largest message a channel such as the clipboard's may send. Without a limit a server could
+/// announce one of up to 4 GiB, and it is collected in memory. It is far above the clipboard text
+/// Komando takes (`MAX_CLIPBOARD_BYTES`): more than that is ignored there, more than this ends
+/// the connection.
+const MAX_CHANNEL_MESSAGE: usize = 64 * 1024 * 1024;
+
 enum Failure {
     /// The server refused the user name or password: ask again.
     SignIn(String),
@@ -89,6 +95,7 @@ async fn connect(
     let (cliprdr, clipboard) = Clipboard::new(target.clipboard);
     let mut connector =
         ClientConnector::new(config, target.route.local_address()).with_static_channel(channels).with_static_channel(cliprdr);
+    connector.static_channels.set_max_message_size(MAX_CHANNEL_MESSAGE);
 
     let should_upgrade = within(ironrdp_tokio::connect_begin(&mut framed, &mut connector)).await?.map_err(failure)?;
     let (stream, leftover) = framed.into_inner();

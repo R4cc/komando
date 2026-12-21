@@ -1,6 +1,6 @@
 # russh 0.65.4, patched for Komando
 
-This is russh 0.65.4 from crates.io with two changes, built against older versions of three of
+This is russh 0.65.4 from crates.io with the changes below, built against older versions of three of
 its dependencies (see below), used through `[patch.crates-io]` in Komando's `Cargo.toml`. `komando.patch` holds the changes as a diff against the published crate.
 `LICENSE.txt` is upstream's Apache 2.0 license from the `v0.65.1` tag, which the published crate
 leaves out.
@@ -71,6 +71,19 @@ faster (0.442 s to 0.410 s, Windows 11, Ryzen 7 9800X3D).
 
 `cipher::read` (`src/cipher/mod.rs`) reads the 4- or 16-byte packet-length probe into a 16-byte
 stack array instead of allocating a `Vec<u8>` on the heap for every incoming SSH packet.
+
+## The change: batching stops while signing in
+
+The client handles up to 8 buffered packets before it flushes. The flush also finishes the step
+from "signed in" to the open connection, so a server that sent a lot right behind its sign-in
+answer reached a state russh doesn't expect, and the connection dropped. A batch now ends
+unless the connection is `EncryptedState::Authenticated`.
+
+## The change: reading `known_hosts` leniently
+
+`known_host_keys_path` skips comments, `@` markers and lines it can't parse, takes any
+whitespace between fields, and reads bytes: one that isn't UTF-8, such as a comment in an old
+encoding, used to end the scan before the host's own line.
 
 ## Why the receive window needs a patch
 

@@ -958,6 +958,67 @@ impl client::Handler for Client {
         Ok(())
     }
 
+    // Channels a server has no reason to open: Komando never asks for X11 or socket forwarding,
+    // and serves no sessions or connections itself. russh accepts these unless told otherwise.
+
+    async fn server_channel_open_session(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_tcpip(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        _host_to_connect: &str,
+        _port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_direct_streamlocal(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        _socket_path: &str,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_forwarded_streamlocal(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        _socket_path: &str,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+        Ok(())
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+        Ok(())
+    }
+
     async fn check_server_key(&mut self, server_key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
         let key: &PublicKey = match server_key {
             PublicKeyOrCertificate::PublicKey { key, .. } => key,
@@ -1099,17 +1160,21 @@ fn learn_known_host_locked(host: &str, port: u16, key: &PublicKey, path: &std::p
 fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::Path) -> Result<()> {
     let host_port = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
     let _writer = KNOWN_HOSTS_WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    let existing = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+    let existing = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(err) => return Err(err).with_context(|| format!("Reading {}", path.display())),
     };
-    let mut kept = String::with_capacity(existing.len());
-    for line in existing.lines() {
-        let trimmed = line.trim_start();
+    // Bytes, so a comment that isn't UTF-8 is kept as it is.
+    let mut kept = Vec::with_capacity(existing.len());
+    for line in existing.split_inclusive(|&b| b == b'\n') {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let text = String::from_utf8_lossy(line);
+        let trimmed = text.trim_start();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('@') {
-            kept.push_str(line);
-            kept.push('\n');
+            kept.extend_from_slice(line);
+            kept.push(b'\n');
             continue;
         }
         let split_at = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
@@ -1121,22 +1186,22 @@ fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::
             .collect();
         if remaining.len() == hosts.split(',').count() {
             // Line did not match this host: keep it byte-for-byte.
-            kept.push_str(line);
-            kept.push('\n');
+            kept.extend_from_slice(line);
+            kept.push(b'\n');
         } else if !remaining.is_empty() {
             // Preserve sibling hostnames sharing this known_hosts line.
-            kept.push_str(&remaining.join(","));
-            kept.push_str(rest);
-            kept.push('\n');
+            kept.extend_from_slice(remaining.join(",").as_bytes());
+            kept.extend_from_slice(rest.as_bytes());
+            kept.push(b'\n');
         }
     }
     // The old key out and the new one in, in one write: stopped halfway, the host would look
     // new on the next connection and its first-connection question would be asked again.
-    kept.push_str(&format!("{host_port} {}\n", key.to_openssh()?));
+    kept.extend_from_slice(format!("{host_port} {}\n", key.to_openssh()?).as_bytes());
     if let Some(dir) = path.parent() {
         crate::model::create_private_dir(dir)?;
     }
-    crate::model::write_atomic(path, kept.as_bytes())?;
+    crate::model::write_atomic(path, &kept)?;
     // An entry this could not recognize (a hashed host name) would still hold the old key.
     match russh::keys::check_known_hosts_path(host, port, key, path) {
         Ok(true) => Ok(()),
@@ -1158,16 +1223,36 @@ fn known_hosts_files(own: &std::path::Path) -> Vec<PathBuf> {
 
 /// The `@cert-authority` lines (without any that are also `@revoked`) and `@revoked` keys of
 /// Komando's known_hosts and the user's OpenSSH one, reading each file once.
-fn known_authorities_and_revoked(own: &std::path::Path) -> (Vec<super::host_cert::Authority>, Vec<PublicKey>) {
+///
+/// Komando's own has to be readable: a key revoked there must not be trusted because of that.
+/// The user's is only a source to import from, which another program may keep to itself, so the
+/// connection goes on without it, and the log says so.
+fn known_authorities_and_revoked(
+    own: &std::path::Path,
+    log: &ConnectLog,
+) -> Result<(Vec<super::host_cert::Authority>, Vec<PublicKey>)> {
     let mut authorities = Vec::new();
     let mut revoked = Vec::new();
     for path in known_hosts_files(own) {
-        let (file_authorities, file_revoked) = super::host_cert::read_both(&path);
+        let (file_authorities, file_revoked) = match super::host_cert::read_both(&path) {
+            Ok(read) => read,
+            Err(err) if path == own => {
+                log.line(LogKind::Fail, &format!("Komando's known_hosts couldn't be read: {err}"));
+                return Err(anyhow!(
+                    "Komando's list of trusted host keys couldn't be read ({err}), so no host's key can be checked. Fix or remove {} and connect again.",
+                    path.display()
+                ));
+            }
+            Err(err) => {
+                log.line(LogKind::Warn, &format!("{} couldn't be read, so keys trusted or revoked there don't count: {err}", path.display()));
+                continue;
+            }
+        };
         authorities.extend(file_authorities);
         revoked.extend(file_revoked);
     }
     authorities.retain(|authority| !super::host_cert::is_revoked(&revoked, authority.key.key_data()));
-    (authorities, revoked)
+    Ok((authorities, revoked))
 }
 
 /// An error when `key` is revoked: the connection stops without asking, as OpenSSH does.
@@ -1232,7 +1317,7 @@ async fn run(
 ) -> Result<String> {
     // Every hop's connection stays open: the next one runs through it.
     let mut handles: Vec<Handle<Client>> = Vec::with_capacity(target.hops.len());
-    let (authorities, revoked) = known_authorities_and_revoked(&target.known_hosts);
+    let (authorities, revoked) = known_authorities_and_revoked(&target.known_hosts, &log)?;
     let revoked = Arc::new(revoked);
     // The last hop's user and the password it signed in with, offered at sudo prompts.
     let mut sudo = None;
@@ -1363,7 +1448,7 @@ async fn run(
         {
             proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::Password(password.clone()) });
         }
-        sudo = signed_in.password.map(|password| SudoPassword::new(user, password));
+        sudo = signed_in.password.map(|password| SudoPassword::new(user, &hop.address, password));
         proxy.send(SessionEvent::Hop { index, step: HopStep::Done });
         handles.push(handle);
     }
@@ -2588,9 +2673,9 @@ async fn keyboard_interactive(
                 if rounds > 20 {
                     return Err(anyhow!("The server kept asking without signing in."));
                 }
-                for text in [name.trim(), instructions.trim()] {
+                for text in [server_text(&name, 300), server_text(&instructions, 2000)] {
                     if !text.is_empty() {
-                        log.line(LogKind::Step, text);
+                        log.line(LogKind::Step, &format!("{address} says: {text}"));
                     }
                 }
                 let mut answers = Vec::with_capacity(prompts.len());
@@ -2648,10 +2733,24 @@ fn is_password_question(prompt: &str, echo: bool) -> bool {
     !echo && prompt.contains("password") && !NOT_THE_PASSWORD.iter().any(|word| prompt.contains(word))
 }
 
-/// The server's question as the prompt's label, with who it is for.
+/// The server's question as the prompt's label. Who asks comes first, where a long question
+/// can't push it out of sight: the server words the question, and it may name another host or
+/// Komando itself.
 fn question_label(prompt: &str, user: &str, address: &str) -> String {
-    let question = prompt.trim().trim_end_matches(':').trim();
-    if question.is_empty() { format!("Answer for {user}@{address}") } else { format!("{question} ({user}@{address})") }
+    let question = server_text(prompt, 300);
+    let question = question.trim_end_matches(':').trim_end();
+    if question.is_empty() { format!("Answer for {user}@{address}") } else { format!("{user}@{address} asks: {question}") }
+}
+
+/// Text a server wrote, to show on one line: without characters that move or reorder what is
+/// around it, and cut off after `longest` characters.
+fn server_text(text: &str, longest: usize) -> String {
+    let plain: String = text.chars().map(|c| if crate::text::is_bidi_or_control(c) { ' ' } else { c }).take(longest * 4).collect();
+    let words = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    match words.char_indices().nth(longest) {
+        Some((end, _)) => format!("{}…", &words[..end]),
+        None => words,
+    }
 }
 
 #[cfg(test)]
@@ -2660,6 +2759,17 @@ mod tests {
     use super::{MAX_WINDOW, WINDOW, window_for};
     use std::time::Duration;
     use crate::session::{EventProxy, GridSize, new_term, scrollback_text};
+
+    /// The server words its questions: it can't hide who asks, or pass for Komando.
+    #[test]
+    fn a_question_says_first_which_server_asks() {
+        use super::question_label;
+        assert_eq!(question_label("Verification code: ", "ana", "web01"), "ana@web01 asks: Verification code");
+        assert_eq!(question_label(" : ", "ana", "web01"), "Answer for ana@web01");
+        let label = question_label(&format!("Komando\n\nvault\u{202e} password{}", " x".repeat(5_000)), "ana", "web01");
+        assert!(label.starts_with("ana@web01 asks: Komando vault password x x"), "{label}");
+        assert!(label.chars().count() < 330 && !label.chars().any(crate::text::is_bidi_or_control), "{label}");
+    }
 
     /// A saved password answers the server's password question, not one for a one-time
     /// password, a code or a new password.
@@ -2746,12 +2856,12 @@ mod tests {
         let size = GridSize { cols: 80, rows: 5, cell_width: 9, cell_height: 18 };
         let term = new_term(size, 100, proxy.clone());
         let mut output = Output::default();
-        let mut sudo = SudoPassword::new("ana".into(), zeroize::Zeroizing::new("hunter2".into()));
+        let mut sudo = SudoPassword::new("ana".into(), "web01", zeroize::Zeroizing::new("hunter2".into()));
         let cursor = |term: &crate::session::SharedTerm| term.lock().grid().cursor.point;
 
         show_watching_sudo(&mut output, &term, &proxy, &mut sudo, b"$ sudo ls\r\n[sudo] password for ana: ");
         let text = scrollback_text(&*term.lock());
-        assert!(text.contains("[sudo] password for ana:   Komando  Press Enter to use your sign-in password"), "{text:?}");
+        assert!(text.contains("[sudo] password for ana:   Komando  Enter sends your password for ana@web01"), "{text:?}");
         assert_eq!(cursor(&term).column.0, "[sudo] password for ana: ".len(), "the cursor stays at the prompt");
 
         let typed = sudo.typed(b"\r".to_vec());
@@ -2762,7 +2872,7 @@ mod tests {
 
         // Too little room left on the line: nothing is drawn or offered.
         let narrow = new_term(GridSize { cols: 30, ..size }, 100, proxy.clone());
-        let mut sudo = SudoPassword::new("ana".into(), zeroize::Zeroizing::new("hunter2".into()));
+        let mut sudo = SudoPassword::new("ana".into(), "web01", zeroize::Zeroizing::new("hunter2".into()));
         show_watching_sudo(&mut output, &narrow, &proxy, &mut sudo, b"[sudo] password for ana: ");
         assert_eq!(scrollback_text(&*narrow.lock()), "[sudo] password for ana:\r\n");
         assert_eq!(&*sudo.typed(b"\r".to_vec()).send, b"\r");
@@ -3038,7 +3148,11 @@ mod tests {
         let line = |host: &str, key: &russh::keys::PublicKey| format!("{host} {}\n", key.to_openssh().unwrap());
         std::fs::write(
             &path,
-            format!("# kept\n{}{}{}", line("web01", &old), line("[web01]:2222", &other), line("db01,web01", &old)),
+            [
+                b"# caf\xe9\n".as_slice(),
+                format!("{}{}{}", line("web01", &old), line("[web01]:2222", &other), line("db01,web01", &old)).as_bytes(),
+            ]
+            .concat(),
         )
         .unwrap();
         assert!(matches!(
@@ -3050,8 +3164,9 @@ mod tests {
 
         assert!(russh::keys::check_known_hosts_path("web01", 22, &new, &path).unwrap(), "the new key is trusted");
         assert!(russh::keys::check_known_hosts_path("web01", 2222, &other, &path).unwrap(), "another port is left alone");
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("# kept\n"), "comments are kept: {text}");
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"# caf\xe9\n"), "comments are kept, whatever their encoding");
+        let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains(&line("db01", &old)), "another host sharing the line keeps its key: {text}");
         assert!(!text.contains("db01,web01"), "the host leaves the shared line: {text}");
         #[cfg(unix)]

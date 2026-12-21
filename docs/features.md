@@ -132,7 +132,7 @@ clipboard and certificate checks. See [Remote desktops](remote-desktop.md).
   master password. It locks itself after a time you choose, while your sessions stay connected.
 - **Saves passwords for you** once they work, for one host or the whole project.
 - **Sudo without retyping.** After a password sign-in, when `sudo` asks for that password, a
-  hint appears; press Enter and Komando types it. Any other key dismisses the hint.
+  hint names the account; press Enter and Komando types it. Any other key dismisses the hint.
 - **Server fingerprints checked.** New hosts ask for your trust, changed keys are blocked, and
   your OpenSSH `known_hosts` is honored.
 - **OpenSSH and PuTTY (`.ppk`) keys** both work.

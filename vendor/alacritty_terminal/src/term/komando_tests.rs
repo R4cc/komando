@@ -463,3 +463,13 @@ fn assert_reads_the_same(a: &Term<VoidListener>, b: &Term<VoidListener>, context
         assert_eq!(row_a, row_b, "line {line}: {context}");
     }
 }
+
+#[test]
+fn a_cell_keeps_a_bounded_number_of_combining_characters() {
+    let mut term = Term::new(Config::default(), &TermSize::new(4, 2), VoidListener);
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, format!("e{}x", "\u{301}".repeat(10_000)).as_bytes());
+    let row = &term.grid[Line(0)];
+    assert_eq!(row[Column(0)].zerowidth().map(<[char]>::len), Some(32));
+    assert_eq!((row[Column(0)].c, row[Column(1)].c), ('e', 'x'));
+}

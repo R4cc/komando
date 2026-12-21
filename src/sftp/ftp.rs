@@ -303,6 +303,40 @@ async fn timed<T>(future: impl Future<Output = FtpResult<T>>) -> FtpResult<T> {
         .unwrap_or_else(|_| Err(FtpError::ConnectionError(std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out"))))
 }
 
+/// The most of one folder's listing that is read. A folder this large is of no use in a list,
+/// and a server that never stops sending must not fill the memory.
+const LISTING_LINES: usize = 1_000_000;
+const LISTING_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The lines a listing `command` sends for the current folder.
+async fn listed(stream: &mut Stream, command: &str) -> FtpResult<Vec<String>> {
+    let (_, data) = stream.custom_data_command(command, &[Status::AboutToSend, Status::AlreadyOpen]).await?;
+    let mut data = tokio::io::BufReader::new(data);
+    let lines = read_listing(&mut data, LISTING_LINES, LISTING_BYTES).await?;
+    data.into_inner().finish().await?;
+    Ok(lines)
+}
+
+/// The lines of `data`, without empty ones. More than `max_lines` or `max_bytes` is an error.
+async fn read_listing(data: impl tokio::io::AsyncBufRead + Unpin, max_lines: usize, max_bytes: u64) -> FtpResult<Vec<String>> {
+    use tokio::io::AsyncBufReadExt as _;
+    let too_large = || FtpError::ConnectionError(std::io::ErrorKind::FileTooLarge.into());
+    let mut data = data.take(max_bytes + 1);
+    let (mut lines, mut line) = (Vec::new(), Vec::new());
+    while data.read_until(b'\n', &mut line).await.map_err(FtpError::ConnectionError)? > 0 {
+        if data.limit() == 0 || lines.len() == max_lines {
+            return Err(too_large());
+        }
+        let text = line.strip_suffix(b"\n").unwrap_or(&line);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        if !text.is_empty() {
+            lines.push(String::from_utf8_lossy(text).into_owned());
+        }
+        line.clear();
+    }
+    Ok(lines)
+}
+
 /// What a listing entry is before links are looked into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Seen {
@@ -498,7 +532,7 @@ impl Ftp {
 
     async fn list_current_on(&self, c: &mut Conn<'_>, dir: &str) -> Result<(Vec<Raw>, Access), OpError> {
         if self.features.mlsd {
-            let result = timed(c.mlsd(None)).await;
+            let result = timed(listed(c, "MLSD")).await;
             let lines = c.settle(result).map_err(|err| ftp_error(err).at(dir))?;
             let mut access = Access::UNKNOWN;
             let mut entries = Vec::with_capacity(lines.len());
@@ -521,7 +555,7 @@ impl Ftp {
     /// leave hidden files out of a plain LIST.
     async fn list_lines(&self, c: &mut Conn<'_>, dir: &str) -> Result<Vec<String>, OpError> {
         if self.dash_a.load(Ordering::Relaxed) != DASH_A_NO {
-            let result = timed(c.list(Some("-a"))).await;
+            let result = timed(listed(c, "LIST -a")).await;
             match c.settle(result) {
                 // A server that took "-a" for a name may list nothing: not trusted until it
                 // has listed something.
@@ -536,7 +570,7 @@ impl Ftp {
                 Err(err) => return Err(ftp_error(err).at(dir)),
             }
         }
-        let result = timed(c.list(None)).await;
+        let result = timed(listed(c, "LIST")).await;
         c.settle(result).map_err(|err| ftp_error(err).at(dir))
     }
 
@@ -1177,6 +1211,9 @@ fn ftp_error(err: FtpError) -> OpError {
         FtpError::UnexpectedResponse(reply) => reply_error(&reply),
         FtpError::ConnectionError(err) if err.kind() == std::io::ErrorKind::TimedOut => {
             OpError::new(ErrorKind::Connection, "The server stopped responding")
+        }
+        FtpError::ConnectionError(err) if err.kind() == std::io::ErrorKind::FileTooLarge => {
+            OpError::new(ErrorKind::Other, super::download_watch::TOO_MANY_ITEMS)
         }
         FtpError::ConnectionError(_) => OpError::connection(),
         FtpError::DataConnectionAlreadyOpen => OpError::new(ErrorKind::Connection, err.to_string()),
