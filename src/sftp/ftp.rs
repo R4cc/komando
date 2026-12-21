@@ -167,9 +167,11 @@ pub async fn sign_in(stream: &mut Stream, login: &Login, features: &Features) ->
         Err(err) => return Err(Refusal::Unreachable(format!("The connection dropped while signing in: {}", describe(&err)))),
     }
     // A file arrives as it is, never with its line endings changed.
-    timed(stream.transfer_type(FileType::Binary))
-        .await
-        .map_err(|err| Refusal::Other(format!("The server refused binary transfers: {}", describe(&err))))?;
+    match timed(stream.transfer_type(FileType::Binary)).await {
+        Ok(()) => {}
+        Err(FtpError::UnexpectedResponse(reply)) => return Err(Refusal::Other(format!("The server refused binary transfers: {}", reply_text(&reply)))),
+        Err(err) => return Err(Refusal::Unreachable(format!("The connection dropped while setting it up: {}", describe(&err)))),
+    }
     if features.utf8 {
         // Refused is fine (names stay as they are); a reply that never came could still arrive
         // and be read as the next command's, so that connection isn't used.

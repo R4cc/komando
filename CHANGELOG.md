@@ -10,6 +10,17 @@ All notable changes to Komando are listed here. The format follows
 
 - Updated dependencies.
 
+### Fixed
+
+- **Import:** An SSH config that includes a folder of files, such as `Include config.d/*`, now also
+  brings in files that are symbolic links, as dotfile managers make them.
+- **Import:** A jump host with port 0 in a shared project now gets the default port, as hosts do.
+- **Terminal:** Pasting text crafted with many nested paste markers no longer freezes the window.
+- **Transfers:** The time left goes from seconds to "about 1 min left", and from minutes to
+  "about 1 h left", without showing 60 seconds or 60 minutes first.
+- **FTP:** A connection that drops right after signing in is reported as dropped, not as the
+  server refusing binary transfers.
+
 ## [1.0.0-rc3] - 2026-12-17
 
 ### Added

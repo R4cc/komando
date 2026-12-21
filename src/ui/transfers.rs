@@ -217,8 +217,9 @@ fn time_left(remaining: u64, speed: f64) -> String {
     let secs = (remaining as f64 / speed).ceil() as u64;
     match secs {
         0..=9 => "a few seconds left".into(),
-        10..=59 => format!("{} s left", secs.div_ceil(5) * 5),
-        60..=3599 => format!("about {} min left", secs.div_ceil(60)),
+        // Up to where rounding up reaches the next unit: "about 1 min left", not "60 s left".
+        10..=55 => format!("{} s left", secs.div_ceil(5) * 5),
+        56..=3540 => format!("about {} min left", secs.div_ceil(60)),
         _ => {
             let mins = secs.div_ceil(60);
             match mins % 60 {
@@ -1624,8 +1625,12 @@ mod tests {
     fn time_left_gets_rounder_the_further_off_it_is() {
         assert_eq!(time_left(5, 1.), "a few seconds left");
         assert_eq!(time_left(11, 1.), "15 s left");
+        assert_eq!(time_left(55, 1.), "55 s left");
+        assert_eq!(time_left(56, 1.), "about 1 min left");
         assert_eq!(time_left(60, 1.), "about 1 min left");
         assert_eq!(time_left(61, 1.), "about 2 min left");
+        assert_eq!(time_left(3540, 1.), "about 59 min left");
+        assert_eq!(time_left(3541, 1.), "about 1 h left");
         assert_eq!(time_left(3600, 1.), "about 1 h left");
         assert_eq!(time_left(4800, 1.), "about 1 h 20 min left");
     }

@@ -128,6 +128,33 @@ async fn a_stalled_or_dropped_ftp_download_releases_the_connection_for_retry() {
     }
 }
 
+/// A connection lost after the sign-in was reported as the server refusing binary transfers,
+/// which isn't retried.
+#[tokio::test]
+async fn a_connection_lost_while_setting_up_is_not_a_refusal() {
+    for answer in [None, Some("504 Not here\r\n")] {
+        let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = Server { address: "127.0.0.1".into(), port: control.local_addr().unwrap().port(), tls: None };
+        let server_task = tokio::spawn(async move {
+            let mut socket = BufReader::new(control.accept().await.unwrap().0);
+            socket.write_all(b"220 Ready\r\n").await.unwrap();
+            for reply in [Some("331 Password please\r\n"), Some("230 Welcome\r\n"), answer] {
+                socket.read_line(&mut String::new()).await.unwrap();
+                let Some(reply) = reply else { return };
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let mut stream = connect(&server).await.unwrap();
+        let login = Login { user: "alice".into(), password: Zeroizing::new("secret".into()) };
+        let refusal = sign_in(&mut stream, &login, &Features::default()).await.unwrap_err();
+        match answer {
+            None => assert!(matches!(refusal, Refusal::Unreachable(_)), "{refusal:?}"),
+            Some(_) => assert!(matches!(refusal, Refusal::Other(_)), "{refusal:?}"),
+        }
+        server_task.await.unwrap();
+    }
+}
+
 #[test]
 fn ftp_data_failures_are_transient_but_authentication_and_storage_failures_are_permanent() {
     for (status, retryable) in [

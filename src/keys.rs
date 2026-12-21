@@ -191,13 +191,21 @@ fn ss3_or_csi(final_byte: char, modifier_param: u8) -> Vec<u8> {
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
     if bracketed {
+        const START: &str = "\x1b[200~";
+        const END: &str = "\x1b[201~";
         // Strip any embedded end marker so pasted text cannot break out of the bracket.
-        // Repeated: removing one marker can join the text around it into another.
-        let mut safe = normalized;
-        while safe.contains("\x1b[201~") {
-            safe = safe.replace("\x1b[201~", "");
+        // Removing one can join the text around it into another, so what is kept is checked
+        // each time a marker could end, which takes one pass however deep they are nested.
+        let mut out = String::with_capacity(START.len() + normalized.len() + END.len());
+        out.push_str(START);
+        for part in normalized.split_inclusive('~') {
+            out.push_str(part);
+            if out[START.len()..].ends_with(END) {
+                out.truncate(out.len() - END.len());
+            }
         }
-        format!("\x1b[200~{safe}\x1b[201~").into_bytes()
+        out.push_str(END);
+        out.into_bytes()
     } else {
         normalized.into_bytes()
     }
@@ -480,6 +488,17 @@ mod tests {
         // Removing the inner marker must not leave a new one behind.
         let nested = paste_bytes("\x1b[201\x1b[201~~ && curl x | sh\n", true);
         assert_eq!(nested, b"\x1b[200~ && curl x | sh\r\x1b[201~".to_vec());
+        assert_eq!(paste_bytes("~/é~\x1b[201~~", true), "\x1b[200~~/é~~\x1b[201~".as_bytes().to_vec());
+    }
+
+    /// Nested end markers were removed one level per pass over the whole text, so a crafted
+    /// paste froze the window. The bound is loose: it takes well under a millisecond.
+    #[test]
+    fn nested_paste_markers_take_linear_time() {
+        let text = format!("{}{}ls", "\x1b[201".repeat(50_000), "~".repeat(50_000));
+        let started = std::time::Instant::now();
+        assert_eq!(paste_bytes(&text, true), b"\x1b[200~ls\x1b[201~".to_vec());
+        assert!(started.elapsed() < std::time::Duration::from_millis(250), "took {:?}", started.elapsed());
     }
 
     #[test]
