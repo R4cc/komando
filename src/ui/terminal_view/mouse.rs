@@ -34,11 +34,6 @@ impl TerminalView {
         (GridPoint::new(Line(row as i32 - offset), Column(col)), side)
     }
 
-    /// The link under the pointer, if any.
-    ///
-    /// `grid_point` locks the terminal itself, so it has to run before the lock here is taken:
-    /// `link_at(&*self.term.lock(), self.grid_point(..))` locked it twice on the UI thread, and
-    /// the terminal's mutex isn't reentrant, so the window hung for good.
     /// The rules coloring this terminal's output: none while its highlighting is off. The
     /// empty set is shared, so the grid sees the same one from frame to frame.
     pub(super) fn highlighter(&self, cx: &App) -> Arc<highlight::Highlighter> {
@@ -58,6 +53,11 @@ impl TerminalView {
         }
     }
 
+    /// The link under the pointer, if any.
+    ///
+    /// `grid_point` locks the terminal itself, so it has to run before the lock here is taken:
+    /// `link_at(&*self.term.lock(), self.grid_point(..))` locked it twice on the UI thread, and
+    /// the terminal's mutex isn't reentrant, so the window hung for good.
     fn link_under(&self, position: gpui::Point<Pixels>) -> Option<TermLink> {
         let at = self.grid_point(position).0;
         link_at(&*self.term.lock(), at)

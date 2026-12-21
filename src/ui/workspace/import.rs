@@ -982,7 +982,7 @@ fn setting_row(icon: Option<(&str, Hsla)>, setting: String, detail: String, p: A
                 .flex_col()
                 .text_size(px(12.))
                 .text_color(if left_out { p.text_faint } else { p.text })
-                .children(detail.lines().map(|line| div().child(line.to_string())).collect::<Vec<_>>()),
+                .children(detail.lines().map(|line| div().child(line.to_string()))),
         )
 }
 

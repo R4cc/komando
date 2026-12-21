@@ -1478,8 +1478,7 @@ impl FileBrowser {
                 from.into_iter().chain(to.as_deref())
             })
             .collect();
-        let changed: Vec<String> = changed.into_iter().map(str::to_string).collect();
-        self.changing(&changed.iter().map(String::as_str).collect::<Vec<_>>());
+        self.changing(&changed);
         let source = cx.entity().downgrade();
         let host = self.host_label.clone();
         let (name, is_dir) = match items.as_slice() {

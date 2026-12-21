@@ -311,9 +311,9 @@ impl Workspace {
     }
 
     pub(super) fn open_local(&mut self, project_id: Option<String>, shell: LocalShell, window: &mut Window, cx: &mut Context<Self>) {
-        let item = ItemKey::Shell { project: project_id.clone(), name: shell.name.clone() };
+        let item = ItemKey::Shell { project: project_id, name: shell.name.clone() };
         let kind = SessionKind::Local { shell: shell.clone() };
-        let view = self.add_session(item, kind.clone(), &shell.name, window, cx);
+        let view = self.add_session(item, kind, &shell.name, window, cx);
         self.start_when_sized(&view, cx);
     }
 
