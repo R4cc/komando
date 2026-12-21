@@ -881,6 +881,12 @@ impl TerminalView {
 
 }
 
+/// The line the cursor is on, as it shows.
+fn cursor_line<T>(term: &alacritty_terminal::Term<T>) -> String {
+    let row = &term.grid()[term.grid().cursor.point.line];
+    (0..term.columns()).map(|c| row[Column(c)].c).collect()
+}
+
 /// How the clipboard question describes `text`: its size ("12 characters", "3 lines"), and its
 /// start on one line, with line breaks shown as ⏎ and other control characters as their
 /// symbols (␍, ␛): pasted, a carriage return runs what comes before it, so it must show.
@@ -891,14 +897,14 @@ fn clipboard_preview(text: &str) -> (String, String) {
     } else {
         crate::ui::widgets::plural(text.chars().count(), "character")
     };
-    if text.chars().skip(200).any(|c| c.is_control() || matches!(c, '\r' | '\n')) {
+    if text.chars().skip(200).any(crate::text::is_bidi_or_control) {
         summary.push_str(" (contains control characters)");
     }
     let symbol = |c: char| match c {
         '\n' => '⏎',
         '\u{7f}' => '␡',
         c if (c as u32) < 0x20 => char::from_u32(0x2400 + c as u32).unwrap_or('�'),
-        c if c.is_control() => '�',
+        c if crate::text::is_bidi_or_control(c) => '�',
         c => c,
     };
     let preview: String = text.chars().take(200).map(symbol).collect();
@@ -1004,9 +1010,7 @@ impl Render for TerminalView {
         let password_prompt = caps_lock && focused && self.status == Status::Connected && {
             let term = self.term.lock();
             !term.mode().contains(TermMode::ALT_SCREEN) && {
-                let row = &term.grid()[term.grid().cursor.point.line];
-                let line: String = (0..term.columns()).map(|c| row[Column(c)].c).collect();
-                asks_for_password(&line)
+                asks_for_password(&cursor_line(&term))
             }
         };
         let (minimap_column, minimap_overlay) = if !self.minimap {

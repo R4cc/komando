@@ -147,7 +147,7 @@ impl Workspace {
     }
 
     fn load_project_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.import = match share::read_file(&path, &is_icon) {
+        self.import = match share::read_file(&path, &is_icon).map(Found::without_unusable_addresses) {
             Err(err) => ImportFlow::Failed { from: Source::ProjectFile, path, error: format!("{err:#}") },
             Ok(found) => self.selection(Source::ProjectFile, path, found),
         };
@@ -172,7 +172,7 @@ impl Workspace {
             ),
             _ => (tabby::read(&path, &is_icon), "There are no SSH or Telnet profiles in this file."),
         };
-        self.import = match read {
+        self.import = match read.map(Found::without_unusable_addresses) {
             Err(err) if err.is::<tabby::Encrypted>() => ImportFlow::Encrypted { path },
             Err(err) => ImportFlow::Failed { from, path, error: format!("{err:#}") },
             Ok(found) if found.groups.is_empty() => {

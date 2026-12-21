@@ -35,8 +35,18 @@ All notable changes to Komando are listed here. The format follows
   the question comes from another server you went on to.
 - **Signing in:** A question from the server now starts with which server asks, and can't be made to
   look like one of Komando's own.
+- **Imported hosts:** A host whose address isn't one host name, such as one with a line break or a
+  `*`, is left out of an import, and Komando doesn't connect to one. Trusting its key could have
+  made Komando trust that key for every host.
+- **Imported hosts:** Hosts imported into a project you already have no longer open that project's
+  port forwards, unless the file says so.
+- **Terminal here:** A folder name that could run as a command in PowerShell, `cmd.exe` or `csh` is
+  no longer typed into those shells. Nor is anything typed while the terminal asks for a password.
+- **Clipboard:** The question about a program writing to the clipboard shows hidden characters that
+  would change the order of the text.
 - **Untrusted servers:** A server can no longer fill the memory with an endless folder, command
-  output, remote desktop clipboard or run of accents, nor open channels Komando didn't ask for.
+  output, remote desktop clipboard or run of accents, nor open channels Komando didn't ask for or
+  forwarded connections without a limit.
 
 ### Fixed
 
@@ -49,6 +59,8 @@ All notable changes to Komando are listed here. The format follows
 - **Terminal:** Pasting text crafted with many nested paste markers no longer freezes the window.
 - **Transfers:** The time left goes from seconds to "about 1 min left", and from minutes to
   "about 1 h left", without showing 60 seconds or 60 minutes first.
+- **FTP:** Downloading a folder no longer follows links to other folders on any server, so a link
+  back to a folder above it can't keep the download going without an end.
 - **FTP:** A connection that drops right after signing in is reported as dropped, not as the
   server refusing binary transfers.
 

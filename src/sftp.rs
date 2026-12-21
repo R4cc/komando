@@ -834,6 +834,15 @@ impl Remote {
         }
     }
 
+    /// Whether the server's shell takes POSIX quotes as they are meant; false when it can't be
+    /// asked. An FTP server has no shell.
+    pub async fn has_posix_shell(&self) -> bool {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.is_posix_shell().await,
+            Backend::Ftp(_) => false,
+        }
+    }
+
     /// Download a file or folder into `local_dir`. Returns where it was saved.
     pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
         self.download_attempt(remote_path, local_dir, progress, &mut DownloadState::default()).await
@@ -1534,13 +1543,14 @@ impl Sftp {
     }
 
     /// Whether the remote exec shell handles POSIX/fish single-quoted arguments literally
-    /// (without expanding `$HOME` or `!` history, and without leaving literal quotes as `cmd.exe` does).
+    /// (without expanding `$HOME` or `!` history, and without leaving literal quotes as `cmd.exe` does)
+    /// and `'\''` as a quote, which PowerShell reads otherwise even where it finds a `printf`.
     async fn is_posix_shell(&self) -> bool {
         *self
             .posix_shell
             .get_or_init(|| async {
-                match tokio::time::timeout(OPEN_TIMEOUT, self.exec("printf '%s' 'a$HOME!b'")).await {
-                    Ok(Ok(out)) => out.code == Some(0) && out.stdout == "a$HOME!b",
+                match tokio::time::timeout(OPEN_TIMEOUT, self.exec("printf '%s' 'a$HOME!b'\\''c'")).await {
+                    Ok(Ok(out)) => out.code == Some(0) && out.stdout == "a$HOME!b'c",
                     _ => false,
                 }
             })
@@ -1694,6 +1704,7 @@ impl Sftp {
         // A level of folders at a time: list them, delete their files as they are found. Then
         // the folders themselves, deepest level first.
         let mut levels = vec![vec![path.to_string()]];
+        let mut plan = PlanSize::default();
         loop {
             let level = levels.last().expect("starts with one");
             let below: Vec<Vec<String>> = futures::stream::iter(level.clone())
@@ -1715,6 +1726,7 @@ impl Sftp {
                 .try_collect()
                 .await?;
             let below: Vec<String> = below.into_iter().flatten().collect();
+            plan.add(below.iter().map(String::as_str))?;
             if below.is_empty() {
                 break;
             }
@@ -2402,6 +2414,23 @@ async fn all<F: Future<Output = Result<(), OpError>>>(jobs: impl IntoIterator<It
     futures::stream::iter(jobs).buffer_unordered(at_once).try_collect::<Vec<()>>().await.map(drop)
 }
 
+/// What a list of a folder's contents takes in memory, roughly. A server can make up folders
+/// without an end.
+#[derive(Default)]
+struct PlanSize(usize);
+
+impl PlanSize {
+    const LIMIT: usize = 1024 * 1024 * 1024;
+
+    fn add<'a>(&mut self, paths: impl Iterator<Item = &'a str>) -> Result<(), OpError> {
+        self.0 += paths.map(|path| 2 * path.len() + 128).sum::<usize>();
+        if self.0 > Self::LIMIT {
+            return Err(OpError::new(ErrorKind::Other, "This folder has too many items to work through at once"));
+        }
+        Ok(())
+    }
+}
+
 /// Plan a folder download, starting more listings as soon as any of them finishes.
 /// `list` gives each child as a path relative to the root, with `None` for folders.
 async fn walk_download_dirs<T, F>(
@@ -2418,16 +2447,11 @@ where
     let mut queued = VecDeque::new();
     let mut active = futures::stream::FuturesUnordered::new();
     active.push(list(String::new()));
-    // What the plan takes in memory, roughly. A server can make up folders without an end.
-    const PLAN_LIMIT: usize = 1024 * 1024 * 1024;
-    let mut planned = 0usize;
+    let mut plan = PlanSize::default();
     while let Some(result) = active.next().await {
         let checked = result.and_then(|entries| {
             progress.check()?;
-            planned += entries.iter().map(|(rel, _)| 2 * rel.len() + 128).sum::<usize>();
-            if planned > PLAN_LIMIT {
-                return Err(OpError::new(ErrorKind::Other, "This folder has too many items to download at once"));
-            }
+            plan.add(entries.iter().map(|(rel, _)| rel.as_str()))?;
             Ok(entries)
         });
         let entries = match checked {

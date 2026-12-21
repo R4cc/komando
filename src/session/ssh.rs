@@ -871,6 +871,8 @@ pub(crate) struct Client {
     clock: ConnectClock,
     /// The Remote forwards this connection asked the server for. Empty on Jump Hosts.
     remote_forwards: super::forward::RemoteForwards,
+    /// Room for forwarded agent channels: each opens a connection to the agent here.
+    agent_channels: Arc<tokio::sync::Semaphore>,
     /// Agent Forwarding is on for this connection: the agent its channels go to. Only ever
     /// the Host's own connection.
     forward_agent: Option<Agent>,
@@ -927,13 +929,20 @@ impl client::Handler for Client {
         reply: client::ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        match self.forward_agent.clone() {
-            Some(agent) => {
+        let Some(agent) = self.forward_agent.clone() else {
+            reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
+            return Ok(());
+        };
+        match self.agent_channels.clone().try_acquire_owned() {
+            Ok(slot) => {
                 reply.accept().await;
                 let binding = self.binding.get().cloned();
-                tokio::spawn(async move { agent.relay(channel, binding).await });
+                tokio::spawn(async move {
+                    agent.relay(channel, binding).await;
+                    drop(slot);
+                });
             }
-            None => reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await,
+            Err(_) => reply.reject(russh::ChannelOpenFailure::ResourceShortage).await,
         }
         Ok(())
     }
@@ -1020,6 +1029,8 @@ impl client::Handler for Client {
     }
 
     async fn check_server_key(&mut self, server_key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        // Before any question: its answer would be saved under this address.
+        refuse_unusable_address(&self.host)?;
         let key: &PublicKey = match server_key {
             PublicKeyOrCertificate::PublicKey { key, .. } => key,
             PublicKeyOrCertificate::Certificate(cert) => return self.check_certificate(cert),
@@ -1143,7 +1154,20 @@ fn learn_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::Pa
 /// Komando's known_hosts happens whole, or one could put back a key another just replaced.
 static KNOWN_HOSTS_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Forwarded agent connections at a time: the server decides how many it opens. Room for a tool
+/// that signs in to many servers at once from there.
+const MAX_AGENT_CHANNELS: usize = 128;
+
+/// Refuse an address that `known_hosts` would read as other than this one host.
+fn refuse_unusable_address(host: &str) -> Result<()> {
+    if crate::text::names_one_host(host) {
+        return Ok(());
+    }
+    Err(anyhow!("\"{}\" isn't a usable host name. Correct the address in Edit host and connect again.", server_text(host, 100)))
+}
+
 fn learn_known_host_locked(host: &str, port: u16, key: &PublicKey, path: &std::path::Path) -> Result<()> {
+    refuse_unusable_address(host)?;
     if let Some(dir) = path.parent() {
         crate::model::create_private_dir(dir)?;
     }
@@ -1158,6 +1182,7 @@ fn learn_known_host_locked(host: &str, port: u16, key: &PublicKey, path: &std::p
 /// checked before the user's OpenSSH known_hosts, so a key that changed there is replaced too,
 /// without touching that file.
 fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::Path) -> Result<()> {
+    refuse_unusable_address(host)?;
     let host_port = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
     let _writer = KNOWN_HOSTS_WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let existing = match std::fs::read(path) {
@@ -1358,6 +1383,7 @@ async fn run(
             clock: clock.clone(),
             remote_forwards: if is_host { remote_forwards.clone() } else { Default::default() },
             forward_agent: if is_host && target.forward_agent { target.agent.clone() } else { None },
+            agent_channels: Arc::new(tokio::sync::Semaphore::new(MAX_AGENT_CHANNELS)),
             binding: binding.clone(),
             dropped: dropped.clone(),
         };
@@ -2847,6 +2873,24 @@ mod tests {
             }
         }));
         assert_eq!(stalled, None);
+    }
+
+    /// Regression: an address from an imported file could hold a line break or a pattern, and
+    /// trusting that one host's key wrote an authority or key for every host.
+    #[test]
+    fn a_key_is_only_saved_for_one_real_host() {
+        let dir = std::env::temp_dir().join(format!("komando-known-hosts-{}", crate::model::new_id()));
+        let path = dir.join("known_hosts");
+        let key = russh::keys::PrivateKey::from(russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[7; 32])).public_key().clone();
+        for host in ["app\n@cert-authority *", "app\r@cert-authority *", "*", "web0?", "web01,db01", "web01 x", "@revoked", "#web", "|1|a|b", "!web", ""] {
+            assert!(super::learn_known_host(host, 22, &key, &path).is_err(), "{host:?} learned");
+            assert!(super::replace_known_host(host, 22, &key, &path).is_err(), "{host:?} replaced");
+        }
+        assert!(!path.exists() || std::fs::read(&path).unwrap().is_empty());
+        for host in ["web01.lan", "10.0.0.5", "fe80::1%eth0", "web_01", "b\u{fc}ro.example"] {
+            super::learn_known_host(host, 22, &key, &path).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

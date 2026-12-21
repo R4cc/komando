@@ -580,46 +580,8 @@ impl Ftp {
         let (dir, mut raws, _) = self.list_on(c, path).await?;
         if self.features.mlsd {
             // `list_on` left the connection in the folder.
-            let lines = self.list_lines(c, &dir).await?;
-            let mut confirmed_dirs = std::collections::HashSet::new();
-            let mut link_names = std::collections::HashSet::new();
-            let mut link_lines: Vec<&String> = Vec::new();
-            for line in &lines {
-                if let Some(parsed) = parse_list_line(line) {
-                    match parsed.seen {
-                        Seen::Link => {
-                            link_names.insert(parsed.name);
-                            link_lines.push(line);
-                        }
-                        Seen::Dir => {
-                            confirmed_dirs.insert(parsed.name);
-                        }
-                        _ => {}
-                    }
-                } else if line.trim_start().starts_with('l') {
-                    // Fallback for non-standard `ls -l` symlink lines ListParser couldn't parse.
-                    link_lines.push(line);
-                }
-            }
-            let mut named = String::new();
+            let confirmed_dirs = mark_links(&mut raws, &self.list_lines(c, &dir).await?);
             for raw in &mut raws {
-                if link_names.contains(&raw.name) {
-                    raw.seen = Seen::Link;
-                    continue;
-                }
-                if !link_lines.is_empty() {
-                    // A link's name is what comes before " -> " in its LIST line, as far as the
-                    // parser can tell; a name that itself holds " -> " is cut short there. So a
-                    // name is found in the line instead, followed by the arrow.
-                    named.clear();
-                    named.push(' ');
-                    named.push_str(&raw.name);
-                    named.push_str(" -> ");
-                    if link_lines.iter().any(|line| line.contains(named.as_str())) {
-                        raw.seen = Seen::Link;
-                        continue;
-                    }
-                }
                 // MLSD reports symlinks to folders as `type=dir`. Without positive evidence from
                 // LIST that this entry is a real directory (e.g. LIST omitted a hidden entry),
                 // never descend into it during recursive deletion.
@@ -699,10 +661,12 @@ impl Ftp {
         // Folders are emptied from the top down, then removed from the bottom up.
         let mut queue = vec![path.to_string()];
         let mut folders = vec![];
+        let mut plan = crate::sftp::PlanSize::default();
         while let Some(dir) = queue.pop() {
             for raw in self.list_unfollowed_on(&mut c, &dir).await? {
                 let child = join(&dir, &raw.name);
                 if raw.seen == Seen::Dir {
+                    plan.add(std::iter::once(child.as_str()))?;
                     queue.push(child);
                 } else {
                     let result = timed(c.rm(child.as_str())).await;
@@ -942,7 +906,16 @@ impl Ftp {
             c.settle(result).map_err(|err| ftp_error(err).at(&dir))?;
             // PWD is only needed to show the resolved path in the File Browser. Every
             // job here uses an absolute path, even when the previous listing followed a link.
-            let (raws, _) = self.list_current_on(&mut c, &dir).await?;
+            let (mut raws, _) = self.list_current_on(&mut c, &dir).await?;
+            // A link to a folder isn't followed: one to a folder above it would never end. Where
+            // LIST can't tell, a folder is taken for one, rather than left out unseen.
+            if self.features.mlsd && raws.iter().any(|raw| raw.seen == Seen::Dir) {
+                match self.list_lines(&mut c, &dir).await {
+                    Ok(lines) => drop(mark_links(&mut raws, &lines)),
+                    Err(err) if err.kind == ErrorKind::Connection => return Err(err),
+                    Err(err) => log::debug!("LIST of {dir}, to tell links from folders: {err}"),
+                }
+            }
             let mut children = Vec::with_capacity(raws.len());
             for mut raw in raws {
                 progress.check()?;
@@ -1471,6 +1444,49 @@ fn ftp_time(value: &str) -> Option<chrono::NaiveDateTime> {
     };
     let time = chrono::NaiveTime::from_hms_nano_opt(d2(8), d2(10), d2(12), nanos)?;
     Some(chrono::NaiveDateTime::new(date, time))
+}
+
+/// Marks the entries of an MLSD listing that the same folder's LIST `lines` show as links.
+/// Returns the names LIST shows as folders.
+fn mark_links(raws: &mut [Raw], lines: &[String]) -> std::collections::HashSet<String> {
+    let mut confirmed_dirs = std::collections::HashSet::new();
+    let mut link_names = std::collections::HashSet::new();
+    let mut link_lines: Vec<&String> = Vec::new();
+    for line in lines {
+        if let Some(parsed) = parse_list_line(line) {
+            match parsed.seen {
+                Seen::Link => {
+                    link_names.insert(parsed.name);
+                    link_lines.push(line);
+                }
+                Seen::Dir => {
+                    confirmed_dirs.insert(parsed.name);
+                }
+                _ => {}
+            }
+        } else if line.trim_start().starts_with('l') {
+            // Fallback for non-standard `ls -l` symlink lines ListParser couldn't parse.
+            link_lines.push(line);
+        }
+    }
+    let mut named = String::new();
+    for raw in raws {
+        if link_names.contains(&raw.name) {
+            raw.seen = Seen::Link;
+        } else if !link_lines.is_empty() {
+            // A link's name is what comes before " -> " in its LIST line, as far as the
+            // parser can tell; a name that itself holds " -> " is cut short there. So a
+            // name is found in the line instead, followed by the arrow.
+            named.clear();
+            named.push(' ');
+            named.push_str(&raw.name);
+            named.push_str(" -> ");
+            if link_lines.iter().any(|line| line.contains(named.as_str())) {
+                raw.seen = Seen::Link;
+            }
+        }
+    }
+    confirmed_dirs
 }
 
 /// One line of a LIST, in the Unix `ls -l` style or the Windows `dir` style. `None` for lines
