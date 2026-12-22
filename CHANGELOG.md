@@ -6,13 +6,31 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Company computers:** Six more policies. Administrators can switch off saved passwords, Telnet, FTP,
+  outdated SSH encryption and accepting changed host keys, and limit how long the vault stays
+  unlocked. The [deployment guide](docs/deployment.md#policies) lists them all.
+- **Downloads:** Releases now come with a software bill of materials for each platform, so companies
+  can check what is built in.
+
 ### Changed
 
+- **SSH:** Komando no longer uses outdated encryption (SHA-1 and CBC) without asking. Some old switches and
+  controllers support nothing newer. When you connect to one, Komando asks once and remembers your
+  answer. To be asked again, use **Forget all** in Settings → Security & privacy.
+- **Command history** is off for new installations, as it is saved in plain text. Switch it on in
+  Settings → Terminal. If you already use Komando, your setting stays as it is.
 - **License:** Companies of any size can now use Komando for their internal business operations for
   free, under the PolyForm Internal Use License 1.0.0. IT service providers and freelancers can
   use it to manage their customers' servers. Noncommercial use and sharing stay covered by
   the PolyForm Noncommercial License 1.0.0. Selling Komando, or using its code in a product you
   sell, is still not permitted.
+
+### Security
+
+- **SSH:** Took over the security fix russh 0.66 made for host certificates. Komando already refused
+  the certificates it is about, so earlier versions weren't affected.
 
 ## [1.0.0-rc4] - 2026-12-22
 
