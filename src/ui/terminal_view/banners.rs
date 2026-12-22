@@ -263,9 +263,12 @@ impl TerminalView {
     pub fn cancel_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.prompt {
             Some(ActivePrompt::Input { .. }) => self.answer_input(false, window, cx),
-            Some(ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. }) => {
-                self.answer_host_key(false, window, cx)
-            }
+            Some(
+                ActivePrompt::HostKey { .. }
+                | ActivePrompt::HostKeyChanged { .. }
+                | ActivePrompt::Outdated { .. }
+                | ActivePrompt::Certificate { .. },
+            ) => self.answer_host_key(false, window, cx),
             Some(_) => self.dismiss(window, cx),
             None => {}
         }
@@ -361,6 +364,30 @@ impl TerminalView {
                         .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(false, window, cx)))
                         .into_any_element(),
                     button("hkc-replace", "Replace key and connect", ButtonKind::Danger, p)
+                        .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(true, window, cx)))
+                        .into_any_element(),
+                ],
+            ),
+            ActivePrompt::Outdated { algorithms, .. } => card(
+                &match &hop_name {
+                    Some(name) => format!("{name} only supports outdated encryption"),
+                    None => "This server only supports outdated encryption".to_string(),
+                },
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(text(
+                        "Someone on the network could break it and read or change what is sent, passwords included. This is common on old switches and controllers. Update the server's software if you can, and connect only over a network you trust. Komando remembers your choice for this server.".into(),
+                    ))
+                    .child(text("The best it offers:".into()))
+                    .child(mono(algorithms.join(", ")))
+                    .into_any_element(),
+                vec![
+                    button("od-cancel", "Don't connect", ButtonKind::Ghost, p)
+                        .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(false, window, cx)))
+                        .into_any_element(),
+                    button("od-connect", "Connect anyway", ButtonKind::Danger, p)
                         .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(true, window, cx)))
                         .into_any_element(),
                 ],

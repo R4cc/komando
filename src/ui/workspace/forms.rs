@@ -579,6 +579,17 @@ impl Workspace {
     }
 }
 
+/// The hint of a password field in a form where a policy keeps passwords out of the Vault.
+const PASSWORD_ASKED: &str = "Asked when connecting. Your organization doesn't allow saving passwords.";
+
+/// The field for a password a form saves in the Vault: disabled where a policy rules that out.
+fn saved_password_input(input: &Entity<InputState>, p: AppPalette) -> AnyElement {
+    if crate::policy::current().disable_saved_passwords {
+        return Input::new(input).disabled(true).into_any_element();
+    }
+    crate::ui::widgets::password_input(input, p).into_any_element()
+}
+
 /// A choice picked with a segmented control, written back into the host form with `set`.
 /// Picking one answers the form's complaint, as typing does.
 fn host_choice<T: Copy + PartialEq + 'static>(

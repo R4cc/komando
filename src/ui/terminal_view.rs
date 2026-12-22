@@ -222,6 +222,8 @@ enum ActivePrompt {
         openssh: bool,
         reply: Option<oneshot::Sender<bool>>,
     },
+    /// The server supports nothing but the outdated `algorithms`.
+    Outdated { algorithms: Vec<String>, reply: Option<oneshot::Sender<bool>> },
     Certificate { fingerprint: String, previous: Option<String>, reply: Option<oneshot::Sender<bool>> },
     Input {
         label: String,
@@ -843,6 +845,7 @@ impl TerminalView {
                 ActivePrompt::Input { .. }
                     | ActivePrompt::HostKey { .. }
                     | ActivePrompt::HostKeyChanged { .. }
+                    | ActivePrompt::Outdated { .. }
                     | ActivePrompt::Certificate { .. }
                     | ActivePrompt::ConfirmPaste { .. }
             )

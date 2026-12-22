@@ -44,6 +44,8 @@ pub struct Target {
     pub certificates: PathBuf,
     /// The Host has Jump Hosts, which FTP doesn't go through: the log says so.
     pub skips_jump_hosts: bool,
+    /// A typed password may be kept in the Vault: not where a policy rules it out.
+    pub save_password: bool,
 }
 
 /// How the loop ends on `Command::Replace`.
@@ -185,8 +187,12 @@ async fn sign_in(target: &Target, proxy: &EventProxy, log: &ConnectLog) -> Resul
             None if fallback => Zeroizing::new(ANONYMOUS_PASSWORD.to_string()),
             None => {
                 let label = format!("Password for {name}@{}", target.address);
-                let answer = ask(proxy, &label, true, Some(remember), error.take()).await.ok_or_else(|| anyhow!(CANCELED))?;
-                remember = answer.remember;
+                let can_remember = target.save_password.then_some(remember);
+                let answer = ask(proxy, &label, true, can_remember, error.take()).await.ok_or_else(|| anyhow!(CANCELED))?;
+                // Without the box, the tick for the user name stays.
+                if target.save_password {
+                    remember = answer.remember;
+                }
                 typed_password = true;
                 password = Some(answer.value.clone());
                 answer.value
@@ -207,7 +213,7 @@ async fn sign_in(target: &Target, proxy: &EventProxy, log: &ConnectLog) -> Resul
                 if remember && typed_user {
                     proxy.send(SessionEvent::Remember { hop: 0, at: at.clone(), what: Remembered::User(name) });
                 }
-                if remember && typed_password {
+                if remember && typed_password && target.save_password {
                     proxy.send(SessionEvent::Remember { hop: 0, at, what: Remembered::Password(login.password.clone()) });
                 }
                 return Ok(Ftp::new(server, login, features, stream).await);

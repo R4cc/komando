@@ -8,6 +8,7 @@
   <supportedOn>
     <definitions>
       <definition name="SUPPORTED_KOMANDO" displayName="$(string.SUPPORTED_KOMANDO)" />
+      <definition name="SUPPORTED_KOMANDO_RC4" displayName="$(string.SUPPORTED_KOMANDO_RC4)" />
     </definitions>
   </supportedOn>
   <categories>
@@ -31,6 +32,43 @@
       <supportedOn ref="SUPPORTED_KOMANDO" />
       <enabledValue><decimal value="1" /></enabledValue>
       <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableSavedPasswords" class="Both" displayName="$(string.DisableSavedPasswords)" explainText="$(string.DisableSavedPasswords_Explain)" key="Software\Policies\Komando" valueName="DisableSavedPasswords">
+      <parentCategory ref="Komando" />
+      <supportedOn ref="SUPPORTED_KOMANDO_RC4" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableTelnet" class="Both" displayName="$(string.DisableTelnet)" explainText="$(string.DisableTelnet_Explain)" key="Software\Policies\Komando" valueName="DisableTelnet">
+      <parentCategory ref="Komando" />
+      <supportedOn ref="SUPPORTED_KOMANDO_RC4" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableFtp" class="Both" displayName="$(string.DisableFtp)" explainText="$(string.DisableFtp_Explain)" key="Software\Policies\Komando" valueName="DisableFtp">
+      <parentCategory ref="Komando" />
+      <supportedOn ref="SUPPORTED_KOMANDO_RC4" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableOutdatedSsh" class="Both" displayName="$(string.DisableOutdatedSsh)" explainText="$(string.DisableOutdatedSsh_Explain)" key="Software\Policies\Komando" valueName="DisableOutdatedSsh">
+      <parentCategory ref="Komando" />
+      <supportedOn ref="SUPPORTED_KOMANDO_RC4" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableChangedHostKeys" class="Both" displayName="$(string.DisableChangedHostKeys)" explainText="$(string.DisableChangedHostKeys_Explain)" key="Software\Policies\Komando" valueName="DisableChangedHostKeys">
+      <parentCategory ref="Komando" />
+      <supportedOn ref="SUPPORTED_KOMANDO_RC4" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="VaultAutoLock" class="Both" displayName="$(string.VaultAutoLock)" explainText="$(string.VaultAutoLock_Explain)" presentation="$(presentation.VaultAutoLock)" key="Software\Policies\Komando">
+      <parentCategory ref="Komando" />
+      <supportedOn ref="SUPPORTED_KOMANDO_RC4" />
+      <elements>
+        <decimal id="VaultAutoLockMinutes" valueName="VaultAutoLockMinutes" required="true" minValue="5" maxValue="10080" />
+      </elements>
     </policy>
   </policies>
 </policyDefinitions>

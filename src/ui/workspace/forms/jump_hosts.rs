@@ -230,6 +230,8 @@ impl Workspace {
             let password = row.password_open.then(|| {
                 let hint = if has_saved {
                     "A password is saved in the vault. Type a new one to replace it when you save."
+                } else if crate::policy::current().disable_saved_passwords {
+                    PASSWORD_ASKED
                 } else {
                     "Saved in the vault, encrypted, when you save. Leave empty to be asked when you connect."
                 };
@@ -243,7 +245,7 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(div().flex_1().min_w_0().child(super::super::password_input(&row.password, p)))
+                            .child(div().flex_1().min_w_0().child(saved_password_input(&row.password, p)))
                             .when(has_saved, |el| {
                                 el.child(
                                     button((prefix, 102 + key * 4), "Forget saved password", ButtonKind::Ghost, p).on_click(cx.listener_in(

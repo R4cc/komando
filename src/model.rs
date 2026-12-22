@@ -1612,8 +1612,8 @@ pub struct Settings {
     pub cursor_blink: bool,
     /// Show the command rail: a mark at the terminal's left edge for each line entered.
     pub command_rail: bool,
-    /// Keep the Command History: each Host's entered commands, with their time, on this PC.
-    /// Off, nothing is recorded.
+    /// Keep the Command History: each Host's entered commands, with their time, on this PC, in
+    /// plain text. Off unless switched on, as commands can hold secrets.
     pub command_history: bool,
     /// Show the minimap: the Scrollback in miniature on the terminal's right edge.
     pub minimap: bool,
@@ -1867,7 +1867,7 @@ impl Default for Settings {
             cursor_shape: TerminalCursor::Line,
             cursor_blink: true,
             command_rail: true,
-            command_history: true,
+            command_history: false,
             minimap: true,
             minimap_placement: MinimapPlacement::Beside,
             minimap_delay_ms: 300,

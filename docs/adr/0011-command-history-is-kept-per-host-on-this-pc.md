@@ -7,8 +7,9 @@ status: accepted
 A shell's `history` is shared by everyone who signs in as that user, so after someone else has
 worked on a server it no longer tells you what you did there. Komando keeps its own Command
 History for each Host instead: every line entered at a prompt in the Host's SSH Sessions, with
-its time. It is on by default and can be switched off (then nothing is recorded) or deleted in
-Settings → Security.
+its time. It is off until switched on in Settings → Terminal, where it can also be deleted. It was
+on by default until 1.0.0-rc4: commands can hold secrets, and saving them in plain text should be
+the user's own choice.
 
 It is filled from the Command Marks, which read the entered line off the screen once the shell
 has moved past it. Nothing is run or read on the host for it, a password typed without echo

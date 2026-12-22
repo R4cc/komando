@@ -6,6 +6,7 @@
     <stringTable>
       <string id="Komando">Komando</string>
       <string id="SUPPORTED_KOMANDO">Komando on Windows 11, versions after 1.0.0-rc3</string>
+      <string id="SUPPORTED_KOMANDO_RC4">Komando on Windows 11, versions after 1.0.0-rc4</string>
       <string id="DisableUpdates">Disable updates</string>
       <string id="DisableUpdates_Explain">Komando never asks GitHub for new versions and never installs one. Use this when you roll out new versions yourself.
 
@@ -18,6 +19,35 @@ If you disable or don't configure this policy, the ping is off until a user swit
       <string id="DisableCommandHistory_Explain">Komando doesn't save the commands users type in sessions. Commands saved earlier stay until the user deletes them.
 
 If you disable or don't configure this policy, users choose whether commands are saved.</string>
+      <string id="DisableSavedPasswords">Disable saved passwords</string>
+      <string id="DisableSavedPasswords_Explain">Komando doesn't save passwords in the vault. Users type them for each connection, or sign in with a key or an SSH agent. Keys can still be saved, and passwords saved earlier stay and still work.
+
+If you disable or don't configure this policy, users choose whether a password is saved.</string>
+      <string id="DisableTelnet">Disable Telnet</string>
+      <string id="DisableTelnet_Explain">Komando doesn't open Telnet sessions, which send everything unencrypted, passwords included.
+
+If you disable or don't configure this policy, users can open Telnet sessions.</string>
+      <string id="DisableFtp">Disable FTP</string>
+      <string id="DisableFtp_Explain">Komando doesn't open FTP sessions, with or without TLS. SFTP isn't affected.
+
+If you disable or don't configure this policy, users can open FTP sessions.</string>
+      <string id="DisableOutdatedSsh">Disable outdated SSH encryption</string>
+      <string id="DisableOutdatedSsh_Explain">Komando doesn't connect to SSH servers that only offer outdated encryption, such as SHA-1 key exchange or CBC ciphers, and doesn't sign in with SHA-1 signatures. Old network devices may need an update first.
+
+If you disable or don't configure this policy, Komando asks once for each such server.</string>
+      <string id="DisableChangedHostKeys">Disable accepting changed host keys</string>
+      <string id="DisableChangedHostKeys_Explain">When an SSH server's host key is no longer the trusted one, Komando refuses to connect and doesn't offer to trust the new key. Someone has to remove the old key first, in Settings or in the known_hosts file.
+
+If you disable or don't configure this policy, users can choose to trust the new key after a warning.</string>
+      <string id="VaultAutoLock">Limit how long the vault stays unlocked</string>
+      <string id="VaultAutoLock_Explain">The vault locks after at most this many minutes without use. Users can choose a shorter time, but not a longer one or "Until restart". Open sessions stay connected.
+
+If you disable or don't configure this policy, users choose the time.</string>
     </stringTable>
+    <presentationTable>
+      <presentation id="VaultAutoLock">
+        <decimalTextBox refId="VaultAutoLockMinutes" defaultValue="15">Lock after at most (minutes):</decimalTextBox>
+      </presentation>
+    </presentationTable>
   </resources>
 </policyDefinitionResources>

@@ -135,10 +135,14 @@ clipboard and certificate checks. See [Remote desktops](remote-desktop.md).
   hint names the account; press Enter and Komando types it. Any other key dismisses the hint.
 - **Server fingerprints checked.** New hosts ask for your trust, changed keys are blocked, and
   your OpenSSH `known_hosts` is honored.
+- **Outdated encryption only where you allow it.** Old network devices often support nothing newer
+  than SHA-1 or CBC. Komando asks before it connects to one, once per server.
 - **OpenSSH and PuTTY (`.ppk`) keys** both work.
 - **SSH agents.** Sign in with keys that stay in `ssh-agent`, Pageant, 1Password, Bitwarden,
   KeePassXC, Secretive or a YubiKey. Agent forwarding is off unless you switch it on for a project
   or host.
+- **Policies for company computers.** Administrators can switch off saved passwords, Telnet, FTP and
+  more, and limit how long the vault stays unlocked ([details](deployment.md#policies)).
 
 ## Appearance
 

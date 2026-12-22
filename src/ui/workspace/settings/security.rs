@@ -4,6 +4,34 @@
 use super::*;
 
 impl Workspace {
+    /// How many servers may use outdated encryption, and a button to ask about them again. Under
+    /// a policy none may, whatever was allowed before.
+    fn outdated_ssh_control(&self, allowed: usize, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        let note = |text: String| div().text_size(px(12.)).text_color(p.text_muted).child(text);
+        if crate::policy::current().disable_outdated_ssh {
+            return note(crate::policy::MANAGED.into()).into_any_element();
+        }
+        let forget = crate::ui::widgets::button_enabled("outdated-ssh-forget", "Forget all", ButtonKind::Secondary, allowed > 0, p).on_click(
+            cx.listener_in(move |this, _: &ClickEvent, _, cx| {
+                if allowed > 0 && !this.prompt_open(cx) {
+                    this.w.overlay = Some(Overlay::Confirm {
+                        title: "Forget servers with outdated encryption?".into(),
+                        body: format!("Komando asks again before connecting to {}.", crate::ui::widgets::plural(allowed, "server")),
+                        action: ConfirmAction::ForgetOutdated,
+                    });
+                    cx.notify();
+                }
+            }),
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(note(crate::ui::widgets::plural(allowed, "server")))
+            .child(forget)
+            .into_any_element()
+    }
+
     pub(super) fn settings_security(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let known_hosts = self.data_dir.join("known_hosts");
         let agent_hint = if cfg!(windows) {
@@ -14,9 +42,11 @@ impl Workspace {
              or none to sign in without one."
         };
         let agent_input = self.ssh_agent_input.clone().map(|i| Input::new(&i).font_family(p.mono_family).into_any_element());
-        let trusted_rdp = std::fs::read_to_string(self.data_dir.join(crate::desktop::trust::FILE))
-            .map(|text| text.lines().filter(|l| !l.trim().is_empty()).count())
-            .unwrap_or(0);
+        let lines_in = |file: &str| {
+            std::fs::read_to_string(self.data_dir.join(file)).map(|text| text.lines().filter(|l| !l.trim().is_empty()).count()).unwrap_or(0)
+        };
+        let trusted_rdp = lines_in(crate::desktop::trust::FILE);
+        let outdated = lines_in(crate::session::outdated::FILE);
 
         let sign_in = group(p, vec![setting_row(p, "SSH agent", agent_hint, div().w(px(260.)).children(agent_input).into_any_element())]);
         let trusted = group(
@@ -54,6 +84,12 @@ impl Workspace {
                             }
                         }))
                         .into_any_element(),
+                ),
+                setting_row(
+                    p,
+                    "Outdated SSH encryption",
+                    "Komando asks before it connects to a server that supports nothing newer than SHA-1 or CBC, and remembers the ones you allow.",
+                    self.outdated_ssh_control(outdated, p, cx),
                 ),
             ],
         );

@@ -1267,9 +1267,9 @@ impl DesktopView {
                             .child(text(format!("Remote desktop ({protocol}) · {}", self.target)))
                             .when_some(user.clone(), |el, user| el.child(Input::new(&user)))
                             .child(password_input(password, p))
-                            .child({
+                            .when(!crate::policy::current().disable_saved_passwords, |el| {
                                 let view = cx.entity().downgrade();
-                                crate::ui::widgets::labeled_checkbox("rd-remember", "Remember in vault", ticked, p, move |clicked, window, cx| {
+                                el.child(crate::ui::widgets::labeled_checkbox("rd-remember", "Remember in vault", ticked, p, move |clicked, window, cx| {
                                     let _ = view.update(cx, |this, cx| {
                                         if let Some(ActivePrompt::SignIn { remember, .. }) = this.prompt.as_mut() {
                                             *remember = !*remember;
@@ -1280,7 +1280,7 @@ impl DesktopView {
                                         }
                                         cx.notify();
                                     });
-                                })
+                                }))
                             })
                             .into_any_element(),
                         // A wrong password shows beside the buttons, so they don't move.

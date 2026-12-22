@@ -145,6 +145,9 @@ fn session_about(protocol: Protocol) -> &'static str {
 
 /// What a kind of Session is set to, in a line under its name in the list.
 fn session_line(form: &HostForm, protocol: Protocol, cx: &App) -> SharedString {
+    if crate::policy::current().blocks(protocol) {
+        return crate::policy::MANAGED.into();
+    }
     if !form_on(form, protocol) {
         return "Off".into();
     }
@@ -248,9 +251,11 @@ impl Workspace {
                 this.toggle_form_menu(event, window, cx, move |mut menu| {
                     menu = menu.min_w(px(200.));
                     for protocol in missing {
-                        menu = menu.item(menu_item(protocol.session_label(), Some(protocol.icon()), &ws, move |this, _, cx| {
+                        let blocked = crate::policy::current().blocks(protocol);
+                        let item = menu_item(protocol.session_label(), Some(protocol.icon()), &ws, move |this, _, cx| {
                             this.change_form_sessions(cx, |form| add_form_session(form, protocol))
-                        }));
+                        });
+                        menu = menu.item(item.disabled(blocked));
                     }
                     menu
                 });
@@ -304,7 +309,7 @@ impl Workspace {
     /// on the Host opens it, and a menu to make it do so or to remove it. Picked, it is drawn
     /// as the form's rail draws its page.
     fn session_item(&self, form: &HostForm, protocol: Protocol, picked: bool, wide: bool, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let on = form_on(form, protocol);
+        let on = form_on(form, protocol) && !crate::policy::current().blocks(protocol);
         let default = on && form.opens == protocol;
         // After a failed save, the ones to fix say so.
         let problem = on && form.error.is_some() && session_problem(form, protocol, cx).is_some();
@@ -405,7 +410,8 @@ impl Workspace {
     /// The picked kind of Session: what it is and its switch, then its settings, titled and
     /// grouped as the form's other pages are.
     fn session_detail(&self, form: &HostForm, protocol: Protocol, project: Option<&Project>, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let on = form_on(form, protocol);
+        let managed = crate::policy::current().blocks(protocol);
+        let on = form_on(form, protocol) && !managed;
         let name = protocol.session_label();
         let id = format!("{protocol:?}");
         let enabled = switch(format!("hf-session-on-{id}").into(), format!("{name} enabled"), on, p).on_click(cx.listener_in(
@@ -416,6 +422,7 @@ impl Workspace {
                 })
             },
         ));
+        let enabled = if managed { super::super::controls::disabled_switch(format!("hf-session-on-{id}").into(), format!("{name}. {}", crate::policy::MANAGED), p) } else { enabled };
         // The switch on the name's line, so what it is for has the whole width below them.
         let title = div()
             .flex()
@@ -439,7 +446,9 @@ impl Workspace {
                     .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(p.text_muted).child(session_about(protocol))),
             );
         let mut blocks = vec![];
-        if !on {
+        if managed {
+            blocks.push(note_line("shield", &format!("Your organization doesn't allow {name} sessions. The host's settings for it are kept."), p));
+        } else if !on {
             blocks.push(note_line("power", &format!("Switched off: the host has no {name} tab. Its settings are kept for switching it back on."), p));
         } else {
             blocks.push(settings_block("Opening", p, group(p, vec![self.default_row(form, protocol, p, cx)])));
@@ -610,6 +619,7 @@ impl Workspace {
         let protocol = row.protocol;
         let password_hint = match (&row.saved, row.forget_saved) {
             (Some(_), false) => "Saved in your vault. Type a new one to replace it.",
+            _ if crate::policy::current().disable_saved_passwords => PASSWORD_ASKED,
             _ => "Asked when connecting, unless you type it here to save it in your vault.",
         };
         let account = div()
@@ -629,7 +639,7 @@ impl Workspace {
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(div().flex_1().min_w_0().child(crate::ui::widgets::password_input(&row.password, p)))
+                    .child(div().flex_1().min_w_0().child(saved_password_input(&row.password, p)))
                     .when(row.saved.is_some() && !row.forget_saved, |el| {
                         el.child(button(("hf-desktop-forget", index), "Forget", ButtonKind::Ghost, p).on_click(cx.listener_in(
                             move |this, _: &ClickEvent, _, cx| {

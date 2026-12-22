@@ -148,7 +148,13 @@ impl TerminalView {
     fn prompt_holds_keys(&self) -> bool {
         matches!(
             self.prompt,
-            Some(ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. } | ActivePrompt::ConfirmPaste { .. })
+            Some(
+                ActivePrompt::HostKey { .. }
+                    | ActivePrompt::HostKeyChanged { .. }
+                    | ActivePrompt::Outdated { .. }
+                    | ActivePrompt::Certificate { .. }
+                    | ActivePrompt::ConfirmPaste { .. }
+            )
         )
     }
 

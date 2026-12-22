@@ -669,6 +669,9 @@ impl Workspace {
             SignIn::Project => "The project has no saved key or password, so a password is asked when you connect.",
             SignIn::Saved => "Keeps the key or password already saved in the vault for this host.",
             SignIn::KeyFile => "The key is copied into the vault, encrypted. The file itself isn't needed afterwards.",
+            SignIn::Ask if crate::policy::current().disable_saved_passwords => {
+                "A password is asked each time, even if the project has one saved."
+            }
             SignIn::Ask => "A password is asked each time, even if the project has one saved. Komando offers to save it for this host.",
         };
         stacked("Key or password", hint, p)

@@ -86,6 +86,7 @@ impl Workspace {
     pub(super) fn ftp_connection(&self, row: &FtpRow, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let password_hint = match (&row.saved, row.forget_saved) {
             (Some(_), false) => "Saved in your vault. Type a new one to replace it.",
+            _ if crate::policy::current().disable_saved_passwords => PASSWORD_ASKED,
             _ => "Asked when connecting, unless you type it here to save it in your vault. Anonymous needs none.",
         };
         let account = div()
@@ -102,7 +103,7 @@ impl Workspace {
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(div().flex_1().min_w_0().child(crate::ui::widgets::password_input(&row.password, p)))
+                    .child(div().flex_1().min_w_0().child(saved_password_input(&row.password, p)))
                     .when(row.saved.is_some() && !row.forget_saved, |el| {
                         el.child(button("hf-ftp-forget", "Forget", ButtonKind::Ghost, p).on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| {
                             this.update_ftp_row(|row| row.forget_saved = true);

@@ -23,7 +23,7 @@ use alacritty_terminal::vte::ansi::Processor;
 use anyhow::{Context as _, Result, anyhow};
 use futures::channel::oneshot;
 use russh::client::{self, AuthResult, Handle};
-use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::client::KeyboardInteractiveAuthResponse;
 use russh::{ChannelMsg, Disconnect, MethodKind, MethodSet, Pty};
 use tokio::sync::mpsc;
@@ -31,8 +31,9 @@ use tokio::sync::mpsc;
 use super::agent::Agent;
 use super::pace::Pace;
 use super::sudo::SudoPassword;
-use super::{Answer, EventProxy, GridSize, HopStep, InputSink, Prompt, Remembered, SessionEvent, SharedTerm, Status};
+use super::{Answer, EventProxy, GridSize, HopStep, InputSink, Prompt, Remembered, SessionEvent, SharedTerm, Status, outdated};
 use crate::model::AgentUse;
+use crate::policy::Policy;
 use crate::vault::Secret;
 use zeroize::Zeroizing;
 
@@ -77,6 +78,8 @@ pub struct Target {
     /// An automatic retry after the connection was lost: the lines earlier attempts left in
     /// the output are erased first, so minutes of retrying don't fill it with them.
     pub retry: bool,
+    /// What the organization that manages this computer has switched off.
+    pub policy: Policy,
 }
 
 /// One Host on the way.
@@ -445,15 +448,25 @@ fn window_for(round_trip: Duration) -> u32 {
     WINDOW * steps as u32
 }
 
+/// What one hop's connection offers the server beyond the usual.
+#[derive(Default)]
+struct Offer {
+    /// Ask for a host certificate ahead of a plain key: only when a trusted authority covers the
+    /// host, since a certificate from anyone else would be refused (see `host_cert`).
+    certificates: bool,
+    /// The user allowed algorithms no longer considered safe for this server (see `outdated`).
+    outdated: bool,
+    /// Types of Host Key to ask for ahead of the others.
+    known_keys: Vec<Algorithm>,
+}
+
 /// The client settings for one hop's connection, with a window of `window` bytes: what its SFTP
 /// channels and, on a Jump Host's connection, the tunnel onward get. The shell's channel has a
-/// paced window of its own instead (see `shell`). With `certificates`, the server is asked for
-/// a host certificate ahead of a plain key: only when a trusted authority covers the host,
-/// since a certificate from anyone else would be refused (see `host_cert`). `compression` is
-/// what the hop offers to compress with, best first (see [`compression_for`]).
+/// paced window of its own instead (see `shell`). `compression` is what the hop offers to
+/// compress with, best first (see [`compression_for`]).
 fn client_config(
     window: u32,
-    certificates: bool,
+    offer: &Offer,
     files_only: bool,
     compression: &'static [russh::compression::Name],
 ) -> Arc<client::Config> {
@@ -468,10 +481,11 @@ fn client_config(
         // Komando's 8 MiB SSH window on high-bandwidth links and causes unnecessary backpressure.
         channel_buffer_size: 256,
         preferred: russh::Preferred {
-            kex: std::borrow::Cow::Borrowed(KEX),
-            cipher: std::borrow::Cow::Borrowed(ciphers()),
-            mac: std::borrow::Cow::Borrowed(MACS),
-            host_key_certificates: if certificates { russh::Preferred::DEFAULT.key } else { std::borrow::Cow::Borrowed(&[]) },
+            kex: outdated::kex(offer.outdated).into(),
+            cipher: outdated::ciphers(offer.outdated).into(),
+            mac: outdated::macs(offer.outdated).into(),
+            key: outdated::host_keys(offer.outdated, &offer.known_keys).into(),
+            host_key_certificates: if offer.certificates { outdated::host_keys(offer.outdated, &[]).into() } else { (&[]).into() },
             compression: std::borrow::Cow::Borrowed(compression),
             ..Default::default()
         },
@@ -534,64 +548,6 @@ pub(crate) fn compression_for(mode: crate::model::SshCompression, setup: Duratio
         SshCompression::Auto if setup >= COMPRESS_FROM => COMPRESSED,
         SshCompression::Auto => PLAIN,
     }
-}
-
-/// The key exchanges to offer, best first: russh's defaults, then what network gear such as
-/// Cisco switches offers instead (NIST-curve ECDH, and Diffie-Hellman group 14 with SHA-1 on
-/// older firmware). The server picks the first of ours it also has, so a server with a modern
-/// key exchange still gets it, and the exchange hash protects the choice from tampering.
-/// Last, for the oldest firmware: group exchange with SHA-1, and group 1 (1024-bit, weak, but
-/// all some switches, UPS cards and out-of-band controllers have).
-const KEX: &[russh::kex::Name] = {
-    use russh::kex::*;
-    &[
-        MLKEM768X25519_SHA256,
-        CURVE25519,
-        CURVE25519_PRE_RFC_8731,
-        DH_GEX_SHA256,
-        DH_G18_SHA512,
-        DH_G17_SHA512,
-        DH_G16_SHA512,
-        DH_G15_SHA512,
-        DH_G14_SHA256,
-        ECDH_SHA2_NISTP256,
-        ECDH_SHA2_NISTP384,
-        ECDH_SHA2_NISTP521,
-        DH_G14_SHA1,
-        DH_GEX_SHA1,
-        DH_G1_SHA1,
-        EXTENSION_SUPPORT_AS_CLIENT,
-        EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
-    ]
-};
-
-/// The MACs to offer, best first: russh's defaults, then HMAC-SHA1, the only one older Cisco
-/// firmware has. Only used with a cipher that isn't AEAD (CTR or CBC).
-const MACS: &[russh::mac::Name] = {
-    use russh::mac::*;
-    &[HMAC_SHA512_ETM, HMAC_SHA256_ETM, HMAC_SHA512, HMAC_SHA256, HMAC_SHA1_ETM, HMAC_SHA1]
-};
-
-/// The ciphers to offer, best first. russh puts ChaCha20-Poly1305 first, as OpenSSH does; with
-/// AES instructions in the CPU (every PC that runs Windows 11 has them), AES-GCM decrypts
-/// several times faster and is just as safe, so it goes first there. The server still picks
-/// ChaCha20 if it doesn't offer AES-GCM.
-fn ciphers() -> &'static [russh::cipher::Name] {
-    use russh::cipher::{
-        AES_128_CBC, AES_128_CTR, AES_128_GCM, AES_192_CBC, AES_192_CTR, AES_256_CBC, AES_256_CTR, AES_256_GCM,
-        CHACHA20_POLY1305,
-    };
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("aes") && std::arch::is_x86_feature_detected!("pclmulqdq") {
-        return &[
-            AES_256_GCM, AES_128_GCM, CHACHA20_POLY1305, AES_256_CTR, AES_192_CTR, AES_128_CTR,
-            AES_256_CBC, AES_192_CBC, AES_128_CBC,
-        ];
-    }
-    &[
-        CHACHA20_POLY1305, AES_256_GCM, AES_128_GCM, AES_256_CTR, AES_192_CTR, AES_128_CTR,
-        AES_256_CBC, AES_192_CBC, AES_128_CBC,
-    ]
 }
 
 /// How long a hop's connection may go without any write making progress before it counts as
@@ -869,6 +825,8 @@ pub(crate) struct Client {
     hop: usize,
     /// Paused while the Host Key question waits for an answer.
     clock: ConnectClock,
+    /// A policy keeps the user from trusting another key once one is trusted.
+    keep_host_keys: bool,
     /// The Remote forwards this connection asked the server for. Empty on Jump Hosts.
     remote_forwards: super::forward::RemoteForwards,
     /// Room for forwarded agent channels: each opens a connection to the agent here.
@@ -1064,6 +1022,10 @@ impl client::Handler for Client {
                     return Ok(true);
                 }
                 Ok(false) => {}
+                Err(russh::keys::Error::KeyChanged { .. }) if self.keep_host_keys => {
+                    self.log.line(LogKind::Fail, "Host key changed since you trusted it");
+                    return Err(self.host_key_kept("has changed"));
+                }
                 Err(russh::keys::Error::KeyChanged { .. }) => {
                     self.log.line(LogKind::Fail, "Host key changed since you trusted it: waiting for you to decide");
                     let previous = russh::keys::known_hosts::known_host_keys_path(&self.host, self.port, path)
@@ -1115,6 +1077,12 @@ impl client::Handler for Client {
         other_types.sort();
         other_types.dedup();
         let expected_cert = !self.authorities.is_empty();
+        // Another way to stand in for a server with a trusted key: present one of a type that
+        // isn't trusted yet, or a plain key in place of its certificate.
+        if self.keep_host_keys && (expected_cert || !other_types.is_empty()) {
+            self.log.line(LogKind::Fail, "This host presented a key that isn't the trusted one");
+            return Err(self.host_key_kept("isn't the one trusted for it"));
+        }
         if expected_cert {
             self.log.line(LogKind::Warn, "A certificate authority is trusted for this host, yet it presented an unsigned host key: waiting for you to decide");
         } else if other_types.is_empty() {
@@ -1291,6 +1259,14 @@ fn refuse_revoked(revoked: &[PublicKey], key: &russh::keys::ssh_key::public::Key
 }
 
 impl Client {
+    /// The error when a policy keeps the user from trusting another key for this host.
+    fn host_key_kept(&self, what: &str) -> anyhow::Error {
+        anyhow!(
+            "The host key of {} {what}. Connection blocked: your organization doesn't allow trusting a new one here. Ask your administrator to check the server.",
+            self.host
+        )
+    }
+
     /// A host certificate: trusted when one of the host's authorities signed it for this host
     /// and it is in date. Otherwise the connection stops; there is no key to fall back on that
     /// the user could compare.
@@ -1316,6 +1292,55 @@ impl Client {
             }
         }
     }
+}
+
+/// The types of the keys trusted for `hop` in Komando's known_hosts and the user's OpenSSH one.
+fn known_key_types(known_hosts: &std::path::Path, hop: &Hop) -> Vec<Algorithm> {
+    known_hosts_files(known_hosts)
+        .iter()
+        .filter_map(|path| russh::keys::known_hosts::known_host_keys_path(&hop.address, hop.port, path).ok())
+        .flatten()
+        .map(|(_, key)| key.algorithm())
+        .collect()
+}
+
+/// `hop` has none of the algorithms Komando offers, only outdated ones: go on with them if the
+/// user says so, now and from then on. An error when they don't, or a policy rules it out.
+async fn allow_outdated(
+    policy: &Policy,
+    allowed: &std::path::Path,
+    hop: &Hop,
+    algorithms: Vec<String>,
+    proxy: &EventProxy,
+    log: &ConnectLog,
+) -> Result<()> {
+    let offered = algorithms.join(", ");
+    if policy.disable_outdated_ssh {
+        log.line(LogKind::Fail, &format!("The server only supports outdated encryption: {offered}"));
+        return Err(anyhow!(
+            "{} only supports outdated encryption ({offered}), which your organization doesn't allow.",
+            hop.address
+        ));
+    }
+    log.line(LogKind::Warn, &format!("The server only supports outdated encryption ({offered}): waiting for you to decide"));
+    let (reply, answer) = oneshot::channel();
+    proxy.send(SessionEvent::Prompt(Prompt::Outdated { algorithms, reply }));
+    if !answer.await.unwrap_or(false) {
+        return Err(anyhow!("{} only supports outdated encryption ({offered}), which you didn't allow.", hop.address));
+    }
+    // Still good for this connection: the next one asks again.
+    if let Err(err) = outdated::allow(allowed, &hop.address, hop.port) {
+        log::warn!("Couldn't remember that outdated encryption is allowed for {}: {err}", hop.address);
+    }
+    log.line(LogKind::Warn, "Connecting again with outdated encryption");
+    Ok(())
+}
+
+/// The algorithm to sign in with for an RSA key: the best the server says it takes. Servers
+/// that don't say, or take nothing better, get SHA-1, unless a policy rules that out.
+async fn rsa_hash(handle: &Handle<Client>, policy: &Policy) -> Result<Option<HashAlg>> {
+    let hash = handle.best_supported_rsa_hash().await?.flatten();
+    Ok(hash.or(policy.disable_outdated_ssh.then_some(HashAlg::Sha512)))
 }
 
 /// Ask the user, with `clock` stopped until they answer.
@@ -1370,17 +1395,17 @@ async fn run(
         let binding = Arc::new(OnceLock::new());
         let host_authorities: Vec<PublicKey> =
             super::host_cert::for_host(&authorities, &hop.address, hop.port).into_iter().cloned().collect();
-        let certificates = !host_authorities.is_empty();
-        let handler = Client {
+        let handler = || Client {
             host: hop.address.clone(),
             port: hop.port,
-            authorities: host_authorities,
+            authorities: host_authorities.clone(),
             revoked: revoked.clone(),
             known_hosts: target.known_hosts.clone(),
             proxy: proxy.clone(),
             log: log.clone(),
             hop: index,
             clock: clock.clone(),
+            keep_host_keys: target.policy.disable_changed_host_keys,
             remote_forwards: if is_host { remote_forwards.clone() } else { Default::default() },
             forward_agent: if is_host && target.forward_agent { target.agent.clone() } else { None },
             agent_channels: Arc::new(tokio::sync::Semaphore::new(MAX_AGENT_CHANNELS)),
@@ -1389,55 +1414,74 @@ async fn run(
         };
         let timed_out = || anyhow::Error::new(super::Lost(format!("{}{}:{}", super::TIMED_OUT, hop.address, hop.port)));
         let is_jump = index + 1 < target.hops.len();
-        let mut handle = match handles.last() {
-            None => clock
-                .limit(CONNECT_TIMEOUT, async {
-                    let (stream, handshake) = open_tcp_timed(&hop.address, hop.port).await?;
-                    // Bound stalled writes on blackholed links.
-                    let stream = WriteTimeout::new(stream, write_stall_limit(target.files_only));
-                    let window = if is_jump { MAX_WINDOW } else { WINDOW };
-                    host_window = window;
-                    let compression = compression_for(target.compression, handshake);
-                    log::debug!("connected to {} in {handshake:?}: compression {:?}", describe(hop), compression.first());
-                    client::connect_stream(client_config(window, certificates, target.files_only, compression), stream, handler).await
-                })
-                .await
-                .ok_or_else(timed_out)??,
-            Some(through) => {
-                let via = &target.hops[index - 1].name;
-                let opening = std::time::Instant::now();
-                let tunnel = tokio::time::timeout(
-                    CONNECT_TIMEOUT,
-                    through.channel_open_direct_tcpip(hop.address.as_str(), hop.port as u32, "127.0.0.1", 0),
-                )
-                .await
-                .map_err(|_| timed_out())?
-                .map_err(|err| {
-                    let lost = super::transport_lost(&err);
-                    let why = format!("{via} couldn't open a tunnel to {}:{}: {err}", hop.address, hop.port);
-                    // The Host behind it is down or out of reach, as when it restarts.
-                    if lost { anyhow::Error::new(super::Lost(why)) } else { anyhow!(why) }
-                })?;
-                // The Jump Host answers once its own connection onwards is up: about a round
-                // trip from here to this hop.
-                let round_trip = opening.elapsed();
-                let window = if is_jump { MAX_WINDOW } else { window_for(round_trip) };
-                host_window = window;
-                let compression = compression_for(target.compression, round_trip);
-                log::debug!(
-                    "tunnel to {} opened in {round_trip:?}: window {} KiB, compression {:?}",
-                    describe(hop),
-                    window / 1024,
-                    compression.first()
-                );
-                let config = client_config(window, certificates, target.files_only, compression);
-                let stream = WriteTimeout::new(tunnel.into_stream(), write_stall_limit(target.files_only));
-                clock
-                    .limit(CONNECT_TIMEOUT, client::connect_stream(config, stream, handler))
+        // Reach the hop and exchange keys with it, over its own network connection or a tunnel
+        // through the hop before. Returns the window its connection got too.
+        let reach = async |offer: Offer| -> Result<(Handle<Client>, u32)> {
+            let Some(through) = handles.last() else {
+                return clock
+                    .limit(CONNECT_TIMEOUT, async {
+                        let (stream, handshake) = open_tcp_timed(&hop.address, hop.port).await?;
+                        // Bound stalled writes on blackholed links.
+                        let stream = WriteTimeout::new(stream, write_stall_limit(target.files_only));
+                        let window = if is_jump { MAX_WINDOW } else { WINDOW };
+                        let compression = compression_for(target.compression, handshake);
+                        log::debug!("connected to {} in {handshake:?}: compression {:?}", describe(hop), compression.first());
+                        let config = client_config(window, &offer, target.files_only, compression);
+                        Ok((client::connect_stream(config, stream, handler()).await?, window))
+                    })
                     .await
-                    .ok_or_else(timed_out)??
-            }
+                    .ok_or_else(timed_out)?;
+            };
+            let via = &target.hops[index - 1].name;
+            let opening = std::time::Instant::now();
+            let tunnel = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                through.channel_open_direct_tcpip(hop.address.as_str(), hop.port as u32, "127.0.0.1", 0),
+            )
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(|err| {
+                let lost = super::transport_lost(&err);
+                let why = format!("{via} couldn't open a tunnel to {}:{}: {err}", hop.address, hop.port);
+                // The Host behind it is down or out of reach, as when it restarts.
+                if lost { anyhow::Error::new(super::Lost(why)) } else { anyhow!(why) }
+            })?;
+            // The Jump Host answers once its own connection onwards is up: about a round
+            // trip from here to this hop.
+            let round_trip = opening.elapsed();
+            let window = if is_jump { MAX_WINDOW } else { window_for(round_trip) };
+            let compression = compression_for(target.compression, round_trip);
+            log::debug!(
+                "tunnel to {} opened in {round_trip:?}: window {} KiB, compression {:?}",
+                describe(hop),
+                window / 1024,
+                compression.first()
+            );
+            let config = client_config(window, &offer, target.files_only, compression);
+            let stream = WriteTimeout::new(tunnel.into_stream(), write_stall_limit(target.files_only));
+            let connecting = client::connect_stream(config, stream, handler());
+            let handle = clock.limit(CONNECT_TIMEOUT, connecting).await.ok_or_else(timed_out)??;
+            Ok((handle, window))
         };
+        // Only where a changed key can't be accepted: a server that got another type of key
+        // since must be recognized by the one trusted.
+        let known_keys = match target.policy.disable_changed_host_keys {
+            true => known_key_types(&target.known_hosts, hop),
+            false => vec![],
+        };
+        let certificates = !host_authorities.is_empty();
+        let offer = |outdated| Offer { certificates, outdated, known_keys: known_keys.clone() };
+        let allowed_outdated = outdated::beside(&target.known_hosts);
+        let allowed = !target.policy.disable_outdated_ssh && outdated::is_allowed(&allowed_outdated, &hop.address, hop.port);
+        let (mut handle, window) = match reach(offer(allowed)).await {
+            Err(err) if !allowed && let Some(algorithms) = outdated::only_offers(&err) => {
+                allow_outdated(&target.policy, &allowed_outdated, hop, algorithms, &proxy, &log).await?;
+                proxy.send(SessionEvent::Hop { index, step: HopStep::Reaching });
+                reach(offer(true)).await?
+            }
+            reached => reached?,
+        };
+        host_window = window;
         if let Some(context) = handle.agent_session_binding() {
             let _ = binding.set(context.clone());
         }
@@ -1457,7 +1501,12 @@ async fn run(
         let agent_use = if is_host { target.host_agent.clone() } else { AgentUse::Any };
         let agent = target.agent.as_ref().filter(|_| agent_use != AgentUse::Off);
         let signed_in = clock
-            .limit(SIGN_IN_TIMEOUT, authenticate(&mut handle, &user, &hop.address, hop.secret.as_ref(), agent, &agent_use, &proxy, &log, &clock))
+            .limit(
+                SIGN_IN_TIMEOUT,
+                authenticate(
+                    &mut handle, &user, &hop.address, hop.secret.as_ref(), agent, &agent_use, &target.policy, &proxy, &log, &clock,
+                ),
+            )
             .await
             .ok_or_else(|| super::Lost(format!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port)))??;
         log.line(LogKind::Good, &format!("Signed in to {} as {user}", hop.name));
@@ -2329,6 +2378,7 @@ struct PasswordState<'a> {
     remember: bool,
     /// A typed password may be remembered: not after a saved key, which it would replace in
     /// the Vault (or, for a Project's key, override on the Host) when the server asks for both.
+    /// Nor where a policy keeps passwords out of the Vault.
     can_remember: bool,
     /// Why the last try failed, shown with the next question.
     last_error: Option<String>,
@@ -2374,6 +2424,7 @@ async fn authenticate(
     secret: Option<&Secret>,
     agent: Option<&Agent>,
     agent_use: &AgentUse,
+    policy: &Policy,
     proxy: &EventProxy,
     log: &ConnectLog,
     clock: &ConnectClock,
@@ -2385,7 +2436,7 @@ async fn authenticate(
     let mut state = PasswordState {
         saved,
         remember: false,
-        can_remember: !matches!(secret, Some(Secret::PrivateKey { .. })),
+        can_remember: !matches!(secret, Some(Secret::PrivateKey { .. })) && !policy.disable_saved_passwords,
         last_error: None,
         agent_next: false,
         signed_in: SignedIn { password: None, remember: false },
@@ -2405,7 +2456,7 @@ async fn authenticate(
         };
         match decoded {
             Ok(private_key) => {
-                let hash = handle.best_supported_rsa_hash().await?.flatten();
+                let hash = rsa_hash(handle, policy).await?;
                 let result = handle
                     .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(private_key), hash))
                     .await?;
@@ -2447,7 +2498,7 @@ async fn authenticate(
             && (state.saved.is_none() || !takes_password)
             && let Some(agent) = agent.take()
         {
-            match agent_keys(handle, user, address, agent, agent_use, log, clock).await? {
+            match agent_keys(handle, user, address, agent, agent_use, policy, log, clock).await? {
                 // Nothing to offer: on to the rest.
                 None => {}
                 Some(Step::Done) => return Ok(state.signed_in),
@@ -2497,12 +2548,14 @@ async fn authenticate(
 
 /// Sign in with the SSH Agent's keys, one after another, until the server takes one. `None`:
 /// there was no key to offer (no agent running, or not the key chosen for this Host).
+#[allow(clippy::too_many_arguments)]
 async fn agent_keys(
     handle: &mut Handle<Client>,
     user: &str,
     address: &str,
     agent: &Agent,
     agent_use: &AgentUse,
+    policy: &Policy,
     log: &ConnectLog,
     clock: &ConnectClock,
 ) -> Result<Option<Step>> {
@@ -2536,7 +2589,7 @@ async fn agent_keys(
         }
         _ => log.line(LogKind::Step, &format!("Signing in as {user} with the SSH agent's keys ({})", keys.len())),
     }
-    let hash = handle.best_supported_rsa_hash().await?.flatten();
+    let hash = rsa_hash(handle, policy).await?;
     let mut refused = None;
     let mut offered = 0;
     for key in &keys {
@@ -2968,7 +3021,7 @@ mod tests {
 
     #[test]
     fn compression_is_asked_for_on_slow_links_or_when_switched_on() {
-        use super::{client_config, compression_for};
+        use super::{Offer, client_config, compression_for};
         use crate::model::SshCompression;
         use russh::compression::{NONE, ZLIB_LEGACY};
         let ms = Duration::from_millis;
@@ -2986,7 +3039,7 @@ mod tests {
         ] {
             assert_eq!(compression_for(mode, setup), wanted, "{mode:?} after {setup:?}");
             // What the hop's connection offers the server, in that order.
-            let config = client_config(WINDOW, false, false, compression_for(mode, setup));
+            let config = client_config(WINDOW, &Offer::default(), false, compression_for(mode, setup));
             assert_eq!(&config.preferred.compression[..], wanted, "{mode:?} after {setup:?}");
         }
     }
@@ -3007,14 +3060,14 @@ mod tests {
 
     #[test]
     fn a_dead_shell_link_is_given_up_in_under_a_minute() {
-        use super::{client_config, keepalive};
+        use super::{Offer, client_config, keepalive};
         // russh gives up when the interval after `max` unanswered questions runs out.
         let silence = |(interval, max): (Duration, usize)| interval * (max as u32 + 1);
         assert_eq!(silence(keepalive(false)), Duration::from_secs(45));
         assert!(silence(keepalive(false)) < Duration::from_secs(60));
         assert!(keepalive(false).0 <= Duration::from_secs(15), "often enough to keep NATs from forgetting the connection");
         assert_eq!(silence(keepalive(true)), Duration::from_secs(80), "Files Sessions as before");
-        let config = client_config(WINDOW, false, false, &[]);
+        let config = client_config(WINDOW, &Offer::default(), false, &[]);
         assert_eq!((config.keepalive_interval, config.keepalive_max), (Some(Duration::from_secs(15)), 2));
     }
 

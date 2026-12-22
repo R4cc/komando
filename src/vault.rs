@@ -231,6 +231,7 @@ impl Vault {
 
     /// Store a new Credential and return its id.
     pub fn add(&mut self, credential: Credential) -> Result<CredentialId> {
+        refuse_password(&credential)?;
         self.change(|contents| {
             let id = new_id();
             contents.credentials.insert(id.clone(), credential);
@@ -241,6 +242,7 @@ impl Vault {
     /// Replace the secret of an existing Credential (e.g. after a password change).
     /// Every Host that shares it picks up the new secret.
     pub fn replace(&mut self, id: &str, credential: Credential) -> Result<()> {
+        refuse_password(&credential)?;
         self.change(|contents| match contents.credentials.get_mut(id) {
             Some(previous) => {
                 *previous = credential;
@@ -253,6 +255,7 @@ impl Vault {
     /// Replace an existing password Credential in place, checking the latest on-disk Vault so
     /// remembering a password never overwrites a saved private key.
     pub fn replace_password(&mut self, id: &str, credential: Credential) -> Result<ReplacePassword> {
+        refuse_password(&credential)?;
         let _turn = take_turn(&self.path)?;
         let mut contents = self.latest()?;
         match contents.credentials.get_mut(id) {
@@ -279,6 +282,15 @@ impl Vault {
             Ok(())
         })
     }
+}
+
+/// An error for a password where a policy keeps them out of the Vault. Every way of saving one
+/// ends here, whatever the page it was typed on offered.
+fn refuse_password(credential: &Credential) -> Result<()> {
+    if matches!(credential.secret, Secret::Password { .. }) && crate::policy::current().disable_saved_passwords {
+        bail!(crate::policy::NO_SAVED_PASSWORDS);
+    }
+    Ok(())
 }
 
 /// Outcome of replacing a password Credential in place.
@@ -346,6 +358,23 @@ mod tests {
         drop(v);
         let v = Vault::unlock(&dir, "correct horse").unwrap();
         assert_eq!(v.get(&id), Some(&password("hunter2")));
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_policy_keeps_passwords_out_but_not_keys() {
+        use crate::policy::{Policy, TEST_POLICY};
+        let dir = temp_dir();
+        let mut v = Vault::create(&dir, "correct horse").unwrap();
+        let earlier = v.add(password("hunter2")).unwrap();
+        TEST_POLICY.set(Policy { disable_saved_passwords: true, ..Policy::default() });
+        assert!(v.add(password("new")).is_err());
+        assert!(v.replace(&earlier, password("new")).is_err());
+        assert!(v.replace_password(&earlier, password("new")).is_err());
+        assert_eq!(v.get(&earlier), Some(&password("hunter2")), "one saved earlier stays");
+        let key = Credential { label: "ops".into(), secret: Secret::PrivateKey { key: "KEY".into(), passphrase: None } };
+        assert!(v.add(key).is_ok());
+        TEST_POLICY.set(Policy::default());
         fs::remove_dir_all(dir).ok();
     }
 

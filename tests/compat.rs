@@ -164,7 +164,7 @@ impl Running {
     /// Answer what a session asks the user, as a person would.
     fn handle(&mut self, event: SessionEvent) {
         match event {
-            SessionEvent::Prompt(Prompt::HostKey { reply, .. }) => {
+            SessionEvent::Prompt(Prompt::HostKey { reply, .. } | Prompt::Outdated { reply, .. }) => {
                 let _ = reply.send(true);
             }
             SessionEvent::Status(komando::session::Status::Disconnected(_)) => self.ended = true,
@@ -514,7 +514,7 @@ fn compat_ssh_session_against_a_local_sshd() {
 
 /// A server that offers only what an older Cisco switch does: NIST-curve ECDH, or
 /// Diffie-Hellman group 14, group exchange or group 1 with SHA-1; an RSA host key signed with
-/// SHA-1, AES-CBC and HMAC-SHA1. Komando falls back to these when the server has nothing better.
+/// SHA-1, AES-CBC and HMAC-SHA1. Komando asks before using these when the server has nothing better.
 #[test]
 #[ignore]
 fn compat_ssh_session_with_cisco_style_algorithms() {

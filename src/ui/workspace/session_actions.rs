@@ -443,6 +443,13 @@ impl Workspace {
             // Events of an earlier attempt in this terminal, still signing in, are not heard.
             (v.term(), v.proxy().attempt(), v.grid_size(), v.is_reconnecting())
         };
+        // Here, where every Session of a Host starts or reconnects, however it was opened.
+        if crate::policy::current().blocks(kind.protocol()) {
+            view.update(cx, |v, _| v.begin_connect(None, vec![], false));
+            let reason = format!("Your organization doesn't allow {} sessions.", kind.protocol().session_label());
+            proxy.send(session::SessionEvent::Status(Status::Disconnected(reason)));
+            return;
+        }
         let sink = match kind {
             SessionKind::Local { shell } => {
                 view.update(cx, |v, _| v.begin_connect(None, vec![], false));
@@ -517,6 +524,7 @@ impl Workspace {
                     files_only,
                     compression: self.settings.ssh_compression,
                     retry,
+                    policy: crate::policy::current(),
                 };
                 let sink = ssh::spawn(target, size, term, proxy);
                 if files_only && let (Some(project_id), Some(route)) = (project_id, route) {
@@ -561,6 +569,7 @@ impl Workspace {
                     password,
                     certificates: self.data_dir.join(crate::sftp::ftp::tls::FILE),
                     skips_jump_hosts: !resolved.jump_hosts.is_empty(),
+                    save_password: !crate::policy::current().disable_saved_passwords,
                 };
                 Some(session::ftp::spawn(target, term, proxy))
             }

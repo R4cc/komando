@@ -52,8 +52,12 @@ for the app and remove them on uninstall. See [Where your data lives](install.md
   **Lock the vault after** to **Until restart** to keep none.
 - **Trusted server keys** (`known_hosts`) and the certificates you chose to trust for remote desktops
   (`rdp_certificates`) and FTP servers (`ftp_certificates`).
-- **Command history**, if switched on: the commands you type in each host's sessions, in plain
-  text. Switch it off or delete it in **Settings → Terminal**.
+- **Command history**, if switched on: the commands you type in each host's SSH sessions, in plain
+  text. It is off unless you switch it on in **Settings → Terminal**, where you can also delete it.
+  Up to 1.0.0-rc4 it was on from the start, and it stays on after an update from one of those
+  versions.
+- **Servers you allowed outdated SSH encryption for** (`outdated_ssh_servers`): their addresses.
+  Forget them in **Settings → Security & privacy**.
 - **Logs** (`logs/komando.log`), for troubleshooting.
 
 None of it leaves your computer unless you share it yourself, for example by exporting a
@@ -61,8 +65,8 @@ project.
 
 ## On a company computer
 
-Your organization can switch off update checks, usage statistics and command history for you. The
-setting then says it is managed by your organization ([details](deployment.md#policies)).
+Your organization can switch off update checks, usage statistics, command history and other
+features for you. The setting then says it is managed by your organization ([details](deployment.md#policies)).
 
 ## Questions
 

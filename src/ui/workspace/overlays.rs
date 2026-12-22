@@ -283,6 +283,14 @@ impl Workspace {
                 self.focus_active(window, cx);
                 return;
             }
+            ConfirmAction::ForgetOutdated => {
+                match std::fs::remove_file(self.data_dir.join(crate::session::outdated::FILE)) {
+                    Ok(()) => self.show_toast("Servers allowed to use outdated encryption forgotten.", cx),
+                    Err(err) => self.show_toast(format!("Couldn't forget the servers: {err}"), cx),
+                }
+                self.focus_active(window, cx);
+                return;
+            }
             ConfirmAction::InstallUpdate => {
                 self.install_update(cx);
                 self.focus_active(window, cx);
@@ -327,6 +335,7 @@ impl Workspace {
             | ConfirmAction::InstallUpdate
             | ConfirmAction::RestartForUpdate
             | ConfirmAction::ForgetCertificates
+            | ConfirmAction::ForgetOutdated
             | ConfirmAction::Disconnect(_)
             | ConfirmAction::Close(_)
             | ConfirmAction::CloseAll(_)
@@ -705,7 +714,7 @@ impl Workspace {
                         ConfirmAction::Close(_) | ConfirmAction::CloseAll(_) | ConfirmAction::CloseRow { .. } => "Close",
                         ConfirmAction::InstallUpdate => "Update and restart",
                         ConfirmAction::RestartForUpdate => "Restart now",
-                        ConfirmAction::ForgetCertificates => "Forget all",
+                        ConfirmAction::ForgetCertificates | ConfirmAction::ForgetOutdated => "Forget all",
                         _ => "Delete",
                     }, if matches!(action, ConfirmAction::InstallUpdate | ConfirmAction::RestartForUpdate) {
                         // Nothing is lost for good: the restart is what was asked for.
