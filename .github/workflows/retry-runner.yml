@@ -1,0 +1,40 @@
+name: Retry missing runner
+
+# GitHub sometimes has no macOS runner free. It then drops the job after 15 minutes without
+# running any of it, and the whole run counts as failed. This starts such a job again, up to three
+# times. A job that did run and failed is left alone. Runs from develop, the default branch, for
+# runs on every branch.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    name: Start dropped jobs again
+    # A run superseded by a newer push ends as "cancelled", not "failure".
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start dropped jobs again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          # No steps and no runner: the job never started.
+          job=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '
+            [.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0 and (.runner_name // "") == "")][0].id // empty')
+          if [[ -z "$job" ]]; then echo "Every job got a runner; nothing to retry."; exit 0; fi
+          # In CI, an old run started again would cancel the newer one of its branch.
+          newest=$(gh run list --workflow "$WORKFLOW_ID" --branch "$BRANCH" --limit 1 --json databaseId --jq '.[0].databaseId')
+          if [[ "$newest" != "$RUN_ID" ]]; then echo "Run $newest is newer; not retrying."; exit 0; fi
+          # The job and those that need it, not other jobs that failed.
+          gh api --method POST "repos/$GH_REPO/actions/jobs/$job/rerun"
+          echo "Started job $job again."

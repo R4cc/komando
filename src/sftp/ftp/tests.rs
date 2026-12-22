@@ -436,7 +436,9 @@ mod fake {
                     Some(Node::File(bytes)) => {
                         let start = std::mem::take(&mut offset);
                         let mut payload = bytes[start..].to_vec();
-                        let cut = fs.interrupt.take();
+                        // Only a file longer than the cut is cut off: files of a selection are fetched
+                        // at once, so a small one asked for first would use up the interruption.
+                        let cut = fs.interrupt.take_if(|cut| payload.len() > *cut);
                         if let Some(cut) = cut {
                             payload.truncate(cut);
                         }
