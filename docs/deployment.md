@@ -5,8 +5,9 @@ For administrators who review Komando, roll it out or manage it.
 ## Before you start
 
 - **License:** companies of any size can use Komando for their internal business operations for
-  free, under the [PolyForm Internal Use License 1.0.0](../LICENSE). It doesn't permit selling
-  Komando or distributing it outside your company. Noncommercial use and sharing are covered by the
+  free, under the [PolyForm Internal Use License 1.0.0](../LICENSE). An
+  additional permission covers work for customers, such as managing their servers. Selling Komando
+  or distributing it outside your company isn't permitted. Noncommercial use and sharing are covered by the
   PolyForm Noncommercial License 1.0.0, in the same file.
 - **Code signing:** the Windows files have no Authenticode signature and the macOS app isn't
   notarized. Application control such as AppLocker or App Control for Business needs a rule by file

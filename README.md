@@ -238,7 +238,8 @@ Its own code is under your choice of two [licenses](LICENSE), whose terms are wh
 
 - **PolyForm Noncommercial 1.0.0:** use, change and share it for noncommercial purposes.
 - **PolyForm Internal Use 1.0.0:** use and change it for your company's internal business
-  operations, without distributing it to others.
+  operations, without distributing it to others. An additional permission covers paid work for
+  customers, such as managing their servers.
 
 Third-party dependencies, and the vendored code, fonts and icons in
 `vendor/` and `assets/`, keep their own licenses. Every download includes
