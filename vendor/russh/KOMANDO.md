@@ -79,6 +79,22 @@ from "signed in" to the open connection, so a server that sent a lot right behin
 answer reached a state russh doesn't expect, and the connection dropped. A batch now ends
 unless the connection is `EncryptedState::Authenticated`.
 
+## Fixes taken over from newer releases
+
+russh 0.66 moves to an `ssh-key` that IronRDP's pins don't allow yet (see above), so these are
+backported. Upstream's commits apply as they are, but for
+one call in `tests/test_cert_role.rs`:
+
+- `56299d6` (0.66.0, [GHSA-x27v-4rm5-89m6](https://github.com/Eugeny/russh/security/advisories/GHSA-x27v-4rm5-89m6),
+  high): a user certificate is refused as a server's host key, and a host certificate for a
+  user's sign-in. `src/session/host_cert.rs` already checked the first.
+- `53a05d2` (0.66.2): a zlib stream that ends inside a packet is an error instead of a cut-off
+  message.
+
+Left out: GHSA-x28r-6p66-v6mv (0.66.0, low), in the SSH agent server, which Komando doesn't use.
+`vendor/advisories.toml` lists both advisories for `tools/check-vendored-advisories.py`; its entries
+end with 0.65.4.
+
 ## The change: reading `known_hosts` leniently
 
 `known_host_keys_path` skips comments, `@` markers and lines it can't parse, takes any
@@ -103,7 +119,7 @@ defaults need NASM on Windows):
 cargo test --manifest-path vendor/russh/Cargo.toml --no-default-features --features ring,rsa,flate2 --lib
 ```
 
-`tests::compress::compress_local_test` fails on Windows with or without this change.
+`tests::compress::compress_local_test` fails on Windows and Linux with or without this change.
 
 ## Why the receive window needs a patch
 

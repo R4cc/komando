@@ -174,7 +174,7 @@ jobs:
 
   # A crate whose license can't be listed would otherwise first fail the release.
   notices:
-    name: Third-party notices
+    name: Third-party notices and SBOM
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -185,6 +185,10 @@ jobs:
           toolchain: stable
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: cargo-about@0.9.3
+          tool: cargo-about@0.9.3,cargo-cyclonedx@0.5.10
       - name: Write notices
         run: ./packaging/third-party-notices.sh THIRD-PARTY-NOTICES.txt
+      - name: Write software bills of materials
+        run: |
+          mkdir sbom
+          ./packaging/sbom.sh 0.0.0 sbom

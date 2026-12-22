@@ -1,8 +1,19 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index beb602e..c09d66b 100644
+index beb602e..f46c036 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -297,7 +297,7 @@ features = ["ecdh"]
+@@ -147,6 +147,10 @@ path = "tests/test_mlkem_kex.rs"
+ name = "test_rekey_strict_kex"
+ path = "tests/test_rekey_strict_kex.rs"
+ 
++[[test]]
++name = "test_cert_role"
++path = "tests/test_cert_role.rs"
++
+ [[test]]
+ name = "test_server_cert"
+ path = "tests/test_server_cert.rs"
+@@ -297,7 +301,7 @@ features = ["ecdh"]
  version = "0.13"
  
  [dependencies.pkcs1]
@@ -11,7 +22,7 @@ index beb602e..c09d66b 100644
  optional = true
  
  [dependencies.pkcs5]
-@@ -325,7 +325,7 @@ version = "0.17.14"
+@@ -325,7 +329,7 @@ version = "0.17.14"
  optional = true
  
  [dependencies.rsa]
@@ -20,7 +31,7 @@ index beb602e..c09d66b 100644
  optional = true
  
  [dependencies.russh-cryptovec]
-@@ -367,7 +367,7 @@ version = "0.3"
+@@ -367,7 +371,7 @@ version = "0.3"
  features = ["bytes"]
  
  [dependencies.ssh-key]
@@ -467,8 +478,26 @@ index 5b7a676..1b1b046 100644
                  };
  
                  let (channel, channel_ref) = Channel::new(
+diff --git a/src/client/kex.rs b/src/client/kex.rs
+index 1987f47..979be4d 100644
+--- a/src/client/kex.rs
++++ b/src/client/kex.rs
+@@ -337,7 +337,12 @@ impl ClientKex {
+                 let server_host_key_blob = Bytes::decode(r)?;
+                 let server_host_certificate = if names.host_key_is_certificate {
+                     crate::keys::key::check_cert_nesting(&server_host_key_blob)?;
+-                    Some(Certificate::from_bytes(&server_host_key_blob)?)
++                    let certificate = Certificate::from_bytes(&server_host_key_blob)?;
++                    if !certificate.cert_type().is_host() {
++                        debug!("server presented a non-host certificate as its host key");
++                        return Err(Error::UnknownKey);
++                    }
++                    Some(certificate)
+                 } else {
+                     None
+                 };
 diff --git a/src/client/mod.rs b/src/client/mod.rs
-index 442f1c7..2f5ea20 100644
+index 442f1c7..12631cd 100644
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
 @@ -42,6 +42,7 @@ use std::pin::Pin;
@@ -891,6 +920,16 @@ index 442f1c7..2f5ea20 100644
      fn rekey_time_remaining(&self) -> Option<Duration> {
          if cfg!(target_arch = "wasm32") || !self.automatic_rekey_allowed() {
              return None;
+@@ -2578,7 +2740,8 @@ mod tests {
+ 
+         let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+         encoder.write_all(&payload).unwrap();
+-        let compressed = encoder.finish().unwrap();
++        encoder.flush().unwrap();
++        let compressed = encoder.get_ref().clone();
+         assert!(compressed.len() < 256 * 1024);
+         compressed
+     }
 diff --git a/src/client/session.rs b/src/client/session.rs
 index b18c052..43d3342 100644
 --- a/src/client/session.rs
@@ -981,6 +1020,77 @@ index b18c052..43d3342 100644
      pub fn channel_open_x11(
          &mut self,
          originator_address: &str,
+diff --git a/src/compression.rs b/src/compression.rs
+index 744865e..2f2b1d9 100644
+--- a/src/compression.rs
++++ b/src/compression.rs
+@@ -181,7 +181,8 @@ mod tests {
+         let payload = vec![b'A'; MAXIMUM_DECOMPRESSED_PACKET_LEN];
+         let mut encoder = ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+         encoder.write_all(&payload).unwrap();
+-        let compressed = encoder.finish().unwrap();
++        encoder.flush().unwrap();
++        let compressed = encoder.get_ref().clone();
+ 
+         let mut decompressor = Decompress::Zlib(flate2::Decompress::new(true));
+         let mut output = Vec::new();
+@@ -190,6 +191,42 @@ mod tests {
+         assert_eq!(decompressed.len(), MAXIMUM_DECOMPRESSED_PACKET_LEN);
+     }
+ 
++    #[test]
++    fn stream_end_inside_a_packet_is_rejected() {
++        // SSH keeps one zlib stream per direction and ends each packet with a
++        // partial flush. A packet that ends the stream, with or without bytes
++        // after the end, must be an error rather than a truncated payload.
++        let message = b"\x5e\0\0\0\0\0\0\0\x05hello";
++        for trailing in [true, false] {
++            let mut encoder = ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
++            let mut decompressor = Decompress::None;
++            Compression::Zlib.init_decompress(&mut decompressor);
++            for _ in 0..2 {
++                let start = encoder.get_ref().len();
++                encoder.write_all(message).unwrap();
++                encoder.flush().unwrap();
++                let packet = encoder.get_ref()[start..].to_vec();
++                let mut output = Vec::new();
++                let decompressed = decompressor.decompress(&packet, &mut output).unwrap();
++                assert_eq!(decompressed, message);
++            }
++            let start = encoder.get_ref().len();
++            encoder.write_all(message).unwrap();
++            let mut packet = encoder.finish().unwrap()[start..].to_vec();
++            if trailing {
++                let mut more = ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
++                more.write_all(b"WORLD!").unwrap();
++                packet.extend(more.finish().unwrap());
++            }
++            let mut output = Vec::new();
++            let result = decompressor.decompress(&packet, &mut output);
++            assert!(
++                matches!(result, Err(crate::Error::Inconsistent)),
++                "trailing {trailing}: {result:?}"
++            );
++        }
++    }
++
+     #[test]
+     fn oversized_decompressed_packet_is_rejected() {
+         let payload = vec![b'A'; MAXIMUM_DECOMPRESSED_PACKET_LEN + 1024];
+@@ -398,7 +435,12 @@ impl Decompress {
+                                 output.resize(next_len, 0);
+                             }
+                         }
+-                        _ => break,
++                        // SSH keeps one zlib stream per direction for the
++                        // whole session (RFC 4253 section 6.2), so a stream
++                        // end inside a packet is invalid.
++                        flate2::Status::StreamEnd => {
++                            return Err(crate::Error::Inconsistent);
++                        }
+                     }
+                 }
+                 let n_out_ = z.total_out() as usize - n_out;
 diff --git a/src/keys/format/mod.rs b/src/keys/format/mod.rs
 index 517b712..09f7316 100644
 --- a/src/keys/format/mod.rs
@@ -1243,10 +1353,23 @@ index 5bb73a1..fcabab3 100644
  
  impl ChannelParams {
 diff --git a/src/server/encrypted.rs b/src/server/encrypted.rs
-index 559771e..375dfa7 100644
+index 559771e..443b601 100644
 --- a/src/server/encrypted.rs
 +++ b/src/server/encrypted.rs
-@@ -2134,6 +2134,7 @@ impl Session {
+@@ -1186,6 +1186,12 @@ impl Encrypted {
+                 let pubkey = match pk_or_cert {
+                     PublicKeyOrCertificate::PublicKey { ref key, .. } => key.clone(),
+                     PublicKeyOrCertificate::Certificate(ref cert) => {
++                        if !cert.cert_type().is_user() {
++                            warn!("Certificate is not a user certificate");
++                            reject_auth_request(until, &mut self.write, auth_request).await?;
++                            return Ok(());
++                        }
++
+                         // Validate certificate expiration. The bounds are None
+                         // for OpenSSH's "always valid" sentinels (PROTOCOL.certkeys),
+                         // which skips the corresponding check.
+@@ -2134,6 +2140,7 @@ impl Session {
              pending_data: std::collections::VecDeque::new(),
              pending_eof: false,
              pending_close: false,
@@ -1255,7 +1378,7 @@ index 559771e..375dfa7 100644
  
          let (channel, channel_ref) = Channel::new(
 diff --git a/src/server/session.rs b/src/server/session.rs
-index 423e64d..18c79fd 100644
+index 423e64d..d29ee6b 100644
 --- a/src/server/session.rs
 +++ b/src/server/session.rs
 @@ -477,16 +477,16 @@ impl Session {
@@ -1278,6 +1401,16 @@ index 423e64d..18c79fd 100644
                  seqn: buffer.seqn,
              })
          }
+@@ -1681,7 +1681,8 @@ mod tests {
+ 
+         let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+         encoder.write_all(&payload).unwrap();
+-        let compressed = encoder.finish().unwrap();
++        encoder.flush().unwrap();
++        let compressed = encoder.get_ref().clone();
+         assert!(compressed.len() < 256 * 1024);
+         compressed
+     }
 diff --git a/src/session.rs b/src/session.rs
 index 882bb36..f93ef49 100644
 --- a/src/session.rs

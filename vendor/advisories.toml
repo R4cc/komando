@@ -1,0 +1,15 @@
+# Advisories that upstream published for a version vendored here and that are dealt with: the fix is
+# in the vendored copy, or the affected code isn't used. tools/check-vendored-advisories.py fails
+# on any other. An entry counts for one version, so updating a crate starts over.
+
+[[handled]]
+id = "GHSA-x27v-4rm5-89m6"
+crate = "russh"
+version = "0.65.4"
+reason = "Fix backported from 0.66.0. Komando's own check (src/session/host_cert.rs) already refused a user certificate as a host key."
+
+[[handled]]
+id = "GHSA-x28r-6p66-v6mv"
+crate = "russh"
+version = "0.65.4"
+reason = "In russh's SSH agent server. Komando is only ever a client of an agent."
