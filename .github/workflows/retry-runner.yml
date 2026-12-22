@@ -27,13 +27,15 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
         run: |
           # No steps and no runner: the job never started.
           job=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '
             [.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0 and (.runner_name // "") == "")][0].id // empty')
           if [[ -z "$job" ]]; then echo "Every job got a runner; nothing to retry."; exit 0; fi
           # In CI, an old run started again would cancel the newer one of its branch.
-          newest=$(gh run list --workflow "$WORKFLOW_ID" --branch "$BRANCH" --limit 1 --json databaseId --jq '.[0].databaseId')
+          # Runs for a push and for a pull request don't cancel each other.
+          newest=$(gh run list --workflow "$WORKFLOW_ID" --branch "$BRANCH" --event "$EVENT" --limit 1 --json databaseId --jq '.[0].databaseId')
           if [[ "$newest" != "$RUN_ID" ]]; then echo "Run $newest is newer; not retrying."; exit 0; fi
           # The job and those that need it, not other jobs that failed.
           gh api --method POST "repos/$GH_REPO/actions/jobs/$job/rerun"
