@@ -337,9 +337,11 @@ impl Snapshot {
         self.rows.reserve(count);
         self.text.reserve(count.saturating_mul(grid.columns().min(64)));
         let mut line = from;
+        // The cells of lines the terminal keeps as bytes are made here, not kept in the grid.
+        let mut scratch = Row::default();
         while line <= to {
             let start = self.text.len();
-            let wraps = push_row(&grid[line], &mut self.text);
+            let wraps = push_row(grid.read_row(line, &mut scratch), &mut self.text);
             self.rows.push(start..self.text.len());
             if !wraps {
                 self.text.push('\n');
@@ -436,12 +438,10 @@ impl Snapshot {
         let first_char = self.row_text(newest_row).chars().next();
         let mut found = None;
         for moved in least..most {
-            let c0 = &grid[Line(newest_row as i32 - moved as i32 - history as i32)][Column(0)];
-            if !c0.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                let expected = first_char.unwrap_or(' ');
-                if shown(c0) != expected {
-                    continue;
-                }
+            if let Some(c) = term.first_char(Line(newest_row as i32 - moved as i32 - history as i32))
+                && shown(c) != first_char.unwrap_or(' ')
+            {
+                continue;
             }
             if self.history_matches(term, moved) {
                 if let Some(first) = found {
@@ -466,8 +466,9 @@ impl Snapshot {
             return false;
         }
         let line = |row: usize| Line(row as i32 - moved as i32 - history as i32);
+        let mut scratch = Row::default();
         (moved..self.history).all(|row| {
-            let grid_row = &grid[line(row)];
+            let grid_row = grid.read_row(line(row), &mut scratch);
             let len = grid_row.line_length().0;
             let grid_wraps = len > 0 && grid_row.cells()[len - 1].flags.contains(Flags::WRAPLINE);
             let snapshot_wraps = self.text.as_bytes().get(self.rows[row].end) != Some(&b'\n');
@@ -491,7 +492,8 @@ impl Snapshot {
         let span = self.history - moved;
         let newest = (moved.max(self.history.saturating_sub(SAMPLES))..self.history).rev();
         let spread = [moved, moved + span / 4, moved + span / 2, moved + (span * 3) / 4];
-        newest.chain(spread).all(|row| row_equals(&grid[line(row)], self.row_text(row)))
+        let mut scratch = Row::default();
+        newest.chain(spread).all(|row| row_equals(grid.read_row(line(row), &mut scratch), self.row_text(row)))
     }
 
     /// The text of the copy's row `row`.
@@ -550,9 +552,9 @@ fn text_cells(row: &Row<Cell>) -> impl Iterator<Item = (usize, &Cell)> {
         .filter(|(_, cell)| !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER))
 }
 
-/// The character a cell shows. A tab is shown as blank space.
-fn shown(cell: &Cell) -> char {
-    if cell.c == '\t' { ' ' } else { cell.c }
+/// The character a cell holding `c` shows. A tab is shown as blank space.
+fn shown(c: char) -> char {
+    if c == '\t' { ' ' } else { c }
 }
 
 /// Append a row's text. Returns whether the row wraps into the next.
@@ -567,7 +569,7 @@ fn push_row(row: &Row<Cell>, out: &mut String) -> bool {
         if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
             continue;
         }
-        out.push(shown(cell));
+        out.push(shown(cell.c));
         if cell.extra.is_some()
             && let Some(zw) = cell.zerowidth()
         {
@@ -598,7 +600,7 @@ pub fn row_equals(row: &Row<Cell>, text: &str) -> bool {
             col += 1;
         }
         let Some(cell) = cells.get(col) else { return false };
-        if shown(cell) != expected {
+        if shown(cell.c) != expected {
             return false;
         }
         if cell.extra.is_some()
@@ -626,7 +628,7 @@ pub fn row_equals(row: &Row<Cell>, text: &str) -> bool {
 pub fn columns(row: &Row<Cell>, bytes: Range<usize>) -> Option<Range<usize>> {
     let (mut at, mut first, mut end) = (0, None, None);
     for (col, cell) in text_cells(row) {
-        let len = shown(cell).len_utf8() + cell.zerowidth().map_or(0, |z| z.iter().map(|c| c.len_utf8()).sum::<usize>());
+        let len = shown(cell.c).len_utf8() + cell.zerowidth().map_or(0, |z| z.iter().map(|c| c.len_utf8()).sum::<usize>());
         if at >= bytes.end {
             break;
         }

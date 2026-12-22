@@ -741,10 +741,7 @@ pub(crate) fn compact_rows_until<T>(term: &FairMutex<Term<T>>, cols: usize, canc
         let trim = grid.history_limit() >= TRIM_MIN_SCROLLBACK;
         for i in done..end {
             let line = Line(top + i as i32);
-            let row = &mut grid[line];
-            if line.0 >= 0 || !trim || !row.trim() {
-                row.shrink_to_fit();
-            }
+            grid.compact_row(line, trim && line.0 < 0);
         }
         drop(term);
         done = end;
@@ -781,8 +778,10 @@ pub fn scrollback_text<T>(term: &Term<T>) -> String {
     let mut out = String::with_capacity((grid.history_size() + grid.screen_lines()) * 64);
     // Where the line being written starts, and where the text ends without blank lines after.
     let (mut line_start, mut content_end) = (0, 0);
+    // The cells of lines the terminal keeps as bytes are made here, not kept in the grid.
+    let mut scratch = Default::default();
     for line in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
-        let row = &grid[Line(line)];
+        let row = grid.read_row(Line(line), &mut scratch);
         let len = row.line_length().0;
         // The text ends before the cells a row doesn't store, which are blank.
         let cells = &row.cells()[..len];

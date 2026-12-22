@@ -33,7 +33,7 @@ mod log_line;
 mod ssh_server;
 
 use delay_proxy::DelayProxy;
-use log_line::{log_blocks, log_line};
+use log_line::{log_blocks, log_line, without_colors};
 
 /// The last line's text as the terminal shows it.
 fn plain_line(i: u64) -> String {
@@ -211,7 +211,21 @@ impl server::Handler for LogServer {
         // A real server reads its channels; so does this one.
         let (mut read, channel) = channel.split();
         tokio::spawn(async move { while read.wait().await.is_some() {} });
+        // Rendered before the shell is timed: formatting a line takes the server longer than the
+        // client takes to receive and show it, so the runs would time the server.
+        let rendered = (interrupted.is_none() && lines <= RENDERED_LINES).then(|| rendered(lines, self.user == "plain"));
         tokio::spawn(async move {
+            if let Some(blocks) = rendered {
+                for block in blocks.iter() {
+                    if channel.data(&block[..]).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = channel.exit_status(0).await;
+                let _ = channel.eof().await;
+                let _ = channel.close().await;
+                return;
+            }
             for block in log_blocks(lines) {
                 if channel.data(&block[..]).await.is_err() {
                     return;
@@ -227,6 +241,24 @@ impl server::Handler for LogServer {
         });
         Ok(())
     }
+}
+
+/// The most log lines kept rendered: about 1 GB.
+const RENDERED_LINES: u64 = 10_000_000;
+
+type Blocks = Arc<Vec<Vec<u8>>>;
+
+/// Log lines `0..lines` in blocks, colored or `plain`, rendered once and kept for later runs.
+fn rendered(lines: u64, plain: bool) -> Blocks {
+    static RENDERED: std::sync::Mutex<Vec<((u64, bool), Blocks)>> = std::sync::Mutex::new(Vec::new());
+    let mut kept = RENDERED.lock().unwrap();
+    if let Some((_, blocks)) = kept.iter().find(|(of, _)| *of == (lines, plain)) {
+        return blocks.clone();
+    }
+    let blocks = log_blocks(lines).map(|block| if plain { without_colors(&block) } else { block });
+    let blocks = Arc::new(blocks.collect::<Vec<_>>());
+    kept.push(((lines, plain), blocks.clone()));
+    blocks
 }
 
 /// A Jump Host's connection onwards. Its receive buffer is enlarged the way Linux grows one
@@ -425,6 +457,47 @@ struct Run {
     frames: u32,
 }
 
+/// The drawing half of a stand-in for the UI: per Wakeup, it waits for the next frame and copies
+/// the screen the way the terminal view does. On a thread of its own, so that waiting for a
+/// frame doesn't delay noticing that the Session ended.
+struct Screen {
+    wake: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<u32>,
+}
+
+impl Screen {
+    fn new(term: &komando::session::SharedTerm, proxy: &EventProxy) -> Self {
+        let (wake, woken) = std::sync::mpsc::channel();
+        let (term, proxy) = (term.clone(), proxy.clone());
+        let thread = std::thread::spawn(move || {
+            let mut frames = 0;
+            while woken.recv().is_ok() {
+                std::thread::sleep(Duration::from_micros(16_667));
+                proxy.clear_dirty();
+                frames += 1;
+                let term = term.lock();
+                let mut cells = 0usize;
+                for indexed in term.renderable_content().display_iter {
+                    cells += indexed.cell.c as usize & 1;
+                }
+                std::hint::black_box(cells);
+            }
+            frames
+        });
+        Self { wake, thread }
+    }
+
+    fn wake(&self) {
+        let _ = self.wake.send(());
+    }
+
+    /// Stop, and how many frames were drawn.
+    fn frames(self) -> u32 {
+        drop(self.wake);
+        self.thread.join().unwrap()
+    }
+}
+
 /// A Session's way to the benchmark servers listening on `ports`: Jump Hosts first, the server
 /// with the shell last, all on this machine. Each signs in as `user` with any password.
 fn bench_target(ports: &[u16], user: &str, known_hosts: &std::path::Path) -> komando::session::ssh::Target {
@@ -443,6 +516,14 @@ fn bench_target(ports: &[u16], user: &str, known_hosts: &std::path::Path) -> kom
 }
 
 fn run_once(ports: &[u16], lines: u64, known_hosts: &std::path::Path, external: bool) -> Run {
+    run_as("bench", ports, lines, known_hosts, external)
+}
+
+/// [`run_once`], signed in as `user`: "plain" gets the log lines without their colors.
+fn run_as(user: &str, ports: &[u16], lines: u64, known_hosts: &std::path::Path, external: bool) -> Run {
+    if !external && lines <= RENDERED_LINES {
+        rendered(lines, user == "plain");
+    }
     // A 1600 x 1000 pixel window with Cascadia Mono at 13 px: about 177 x 42 cells.
     let size = GridSize { cols: 177, rows: 42, cell_width: 9, cell_height: 17 };
     let (tx, mut events) = futures::channel::mpsc::unbounded();
@@ -450,13 +531,12 @@ fn run_once(ports: &[u16], lines: u64, known_hosts: &std::path::Path, external: 
     proxy.set_palette(&TerminalPalette::dark());
     proxy.set_size(size);
     let term = new_term(size, 100_000, proxy.clone());
-    let target = bench_target(ports, "bench", known_hosts);
+    let target = bench_target(ports, user, known_hosts);
     let sink = komando::session::ssh::spawn(target, size, term.clone(), proxy.clone());
 
     // The UI: answer prompts, and per Wakeup, wait for the next frame and copy the screen.
-    let frame = Duration::from_micros(16_667);
+    let screen = Screen::new(&term, &proxy);
     let mut started = None;
-    let mut frames = 0;
     let elapsed = futures::executor::block_on(async {
         while let Some(event) = events.next().await {
             match event {
@@ -468,23 +548,13 @@ fn run_once(ports: &[u16], lines: u64, known_hosts: &std::path::Path, external: 
                     let started = started.unwrap_or_else(|| panic!("never connected: {reason}"));
                     return started.elapsed();
                 }
-                SessionEvent::Wakeup => {
-                    std::thread::sleep(frame);
-                    proxy.clear_dirty();
-                    frames += 1;
-                    let term = term.lock();
-                    let content = term.renderable_content();
-                    let mut cells = 0usize;
-                    for indexed in content.display_iter {
-                        cells += indexed.cell.c as usize & 1;
-                    }
-                    std::hint::black_box(cells);
-                }
+                SessionEvent::Wakeup => screen.wake(),
                 _ => {}
             }
         }
         panic!("the session ended without a status");
     });
+    let frames = screen.frames();
     sink.close();
 
     if external {
@@ -511,7 +581,7 @@ fn run_once(ports: &[u16], lines: u64, known_hosts: &std::path::Path, external: 
     for i in 0..lines {
         bytes.clear();
         log_line(i, &mut bytes);
-        total += bytes.len() as u64;
+        total += if user == "plain" { without_colors(&bytes).len() } else { bytes.len() } as u64;
     }
     Run { elapsed, bytes: total, frames }
 }
@@ -535,21 +605,118 @@ fn throughput_colored_log_lines_over_ssh() {
     std::fs::create_dir_all(&dir).unwrap();
     let known_hosts = dir.join("known_hosts");
 
-    let mut times = Vec::new();
-    for run in 1..=runs {
-        let result = run_once(&[port], lines, &known_hosts, external.is_some());
-        let secs = result.elapsed.as_secs_f64();
-        eprintln!(
-            "run {run}: {lines} lines, {:.1} MB in {secs:.3} s = {:.1} MB/s, {} frames",
-            result.bytes as f64 / 1e6,
-            result.bytes as f64 / 1e6 / secs,
-            result.frames,
-        );
-        times.push(secs);
+    let users: &[&str] = if external.is_some() { &["bench"] } else { &["bench", "plain"] };
+    for user in users {
+        let mut times = Vec::new();
+        for run in 1..=runs {
+            let result = run_as(user, &[port], lines, &known_hosts, external.is_some());
+            let secs = result.elapsed.as_secs_f64();
+            eprintln!(
+                "{user} run {run}: {lines} lines, {:.1} MB in {secs:.3} s = {:.1} MB/s, {} frames",
+                result.bytes as f64 / 1e6,
+                result.bytes as f64 / 1e6 / secs,
+                result.frames,
+            );
+            times.push(secs);
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!("{user} median {:.3} s", times[times.len() / 2]);
     }
-    times.sort_by(f64::total_cmp);
-    eprintln!("median {:.3} s", times[times.len() / 2]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How fast Komando itself takes SSH output in: the server has encrypted all of it before the
+/// clock starts, and it arrives as fast as the socket takes it. In
+/// `throughput_colored_log_lines_over_ssh` the server's own encryption is about as slow as
+/// everything the client does.
+#[test]
+#[ignore]
+fn throughput_receiving_encrypted_output() {
+    let lines: u64 = std::env::var("KOMANDO_THROUGHPUT_LINES").ok().and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
+    let runs: usize = std::env::var("KOMANDO_THROUGHPUT_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+    // The server can only send ahead what the window allows.
+    *komando::session::ssh::FIXED_WINDOW.lock().unwrap() = Some((1 << 30, true));
+    let (dir, known_hosts) = bench_dir("receiving");
+    let (port, _server) = start_server(lines, 2);
+    for user in ["bench", "plain"] {
+        let bytes: usize = rendered(lines, user == "plain").iter().map(Vec::len).sum();
+        let mut times: Vec<f64> = (0..runs).map(|_| receive_held(user, port, bytes, &known_hosts).as_secs_f64()).collect();
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "{user}: {lines} lines, {:.1} MB, median {:.4} s = {:.0} MB/s (best {:.4}, worst {:.4})",
+            bytes as f64 / 1e6,
+            times[runs / 2],
+            bytes as f64 / 1e6 / times[runs / 2],
+            times[0],
+            times[runs - 1],
+        );
+    }
+    *komando::session::ssh::FIXED_WINDOW.lock().unwrap() = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Connect through a relay that keeps what the server sends once the shell is open, until it has
+/// all `bytes` of the output, and time the rest: from the relay letting go to the Session's end.
+fn receive_held(user: &str, port: u16, bytes: usize, known_hosts: &std::path::Path) -> Duration {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = listener.local_addr().unwrap().port();
+    let (released, release) = std::sync::mpsc::channel();
+    let pump = std::thread::spawn(move || {
+        let mut client = listener.accept().unwrap().0;
+        let mut server = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_nodelay(true).unwrap();
+        server.set_nodelay(true).unwrap();
+        let (mut from, mut to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut from, &mut to);
+            let _ = to.shutdown(Shutdown::Write);
+        });
+        // The key exchange and signing in are far smaller than any output here: what comes in
+        // reads this large is the output.
+        let mut buffer = vec![0; 256 * 1024];
+        let mut held = Vec::with_capacity(bytes + bytes / 100);
+        while held.len() < bytes {
+            let read = server.read(&mut buffer).unwrap();
+            assert!(read > 0, "the server hung up early");
+            if held.is_empty() && read < 8 * 1024 {
+                client.write_all(&buffer[..read]).unwrap();
+            } else {
+                held.extend_from_slice(&buffer[..read]);
+            }
+        }
+        // The end of the output and the shell's exit.
+        server.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        while let Ok(read @ 1..) = server.read(&mut buffer) {
+            held.extend_from_slice(&buffer[..read]);
+        }
+        released.send(Instant::now()).unwrap();
+        for piece in held.chunks(32 * 1024) {
+            client.write_all(piece).unwrap();
+        }
+        server.set_read_timeout(None).unwrap();
+        let _ = std::io::copy(&mut server, &mut client);
+    });
+
+    let mut session = connect(&[relay], user, known_hosts);
+    let screen = Screen::new(&session.term, &session.proxy);
+    loop {
+        match session.next() {
+            Some(SessionEvent::Wakeup) => screen.wake(),
+            Some(SessionEvent::Status(Status::Disconnected(reason))) => {
+                let ended = Instant::now();
+                assert_eq!(reason, "Connection closed.");
+                session.sink.close();
+                pump.join().unwrap();
+                screen.frames();
+                return ended - release.recv().unwrap();
+            }
+            Some(_) => {}
+            None => std::thread::yield_now(),
+        }
+    }
 }
 
 /// Where parsing time goes: the same output fed straight into a terminal, no SSH.
@@ -608,12 +775,18 @@ fn throughput_parser_only() {
     // The same log lines with the message in other scripts, at a Scrollback of 10,000 lines.
     let text = String::from_utf8(data).unwrap();
     let scripts = [
+        ("colored", "", ""),
+        ("plain", "", ""),
         ("accented", "GET /api/items/", "Größe prüfen: Bestätigung für Einträge "),
         ("cyrillic", "GET /api/items/", "ЗАПРОС /апи/товары/ обработан "),
         ("cjk", "GET /api/items/", "获取 /接口/项目/ 已完成 "),
     ];
     for (name, from, to) in scripts {
-        let data = text.replace(from, to).into_bytes();
+        let data = match name {
+            "colored" => text.clone().into_bytes(),
+            "plain" => without_colors(text.as_bytes()),
+            _ => text.replace(from, to).into_bytes(),
+        };
         let chunks: Vec<&[u8]> = data.chunks(32 * 1024).collect();
         let (tx, _rx) = futures::channel::mpsc::unbounded();
         let proxy = EventProxy::new(tx);

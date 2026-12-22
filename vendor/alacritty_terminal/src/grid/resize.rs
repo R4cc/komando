@@ -6,6 +6,7 @@ use std::mem;
 use crate::index::{Boundary, Column, Line};
 use crate::term::cell::{Flags, ResetDiscriminant};
 
+use crate::grid::raw::Slot;
 use crate::grid::row::Row;
 use crate::grid::{Dimensions, Grid, GridCell};
 
@@ -30,6 +31,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.reflow_hidden(reflow, columns);
         }
 
+        // Komando patch: raw lines are as wide as the grid was until they're rewrapped.
+        let old_columns = self.columns;
+        self.raw.raw_store().set_columns(old_columns);
+
         match self.columns.cmp(&columns) {
             Ordering::Less => self.grow_columns(reflow, columns),
             Ordering::Greater => self.shrink_columns(reflow, columns),
@@ -48,6 +53,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     fn reflow_hidden(&mut self, reflow: bool, columns: usize) {
         let rows = mem::take(&mut self.hidden);
         let mut grid = Grid::<T>::new(1, self.columns, usize::MAX / 2);
+        // The bytes of the hidden raw lines are in this grid's store.
+        self.raw.raw_store().set_columns(self.columns);
+        mem::swap(self.raw.raw_store(), grid.raw.raw_store());
         grid.raw.put_history_above(rows.into_iter());
         if columns > self.columns {
             grid.grow_columns(reflow, columns);
@@ -55,6 +63,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             grid.shrink_columns(reflow, columns);
         }
         self.hidden = grid.raw.take_history().into();
+        mem::swap(self.raw.raw_store(), grid.raw.raw_store());
         self.trim_hidden();
     }
 
@@ -130,7 +139,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         self.columns = columns;
 
-        let mut reversed: Vec<Row<T>> = Vec::with_capacity(self.raw.len());
+        let mut reversed: Vec<Slot<T>> = Vec::with_capacity(self.raw.len());
         let mut cursor_line_delta = 0;
 
         // Remove the linewrap special case, by moving the cursor outside of the grid.
@@ -141,15 +150,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         let mut rows = self.raw.take_all();
 
-        for (i, mut row) in rows.drain(..).enumerate().rev() {
+        for (i, slot) in rows.drain(..).enumerate().rev() {
             // Check if reflowing should be performed.
             let last_row = match reversed.last_mut() {
-                Some(last_row) if should_reflow(last_row) => last_row,
-                _ => {
-                    reversed.push(row);
-                    continue;
-                },
+                // Komando patch: a raw line says whether it wraps without its cells.
+                Some(last) if last.raw().is_some_and(|line| !line.wraps) => None,
+                Some(last) if should_reflow(self.raw.raw_store().row(last)) => Some(last),
+                _ => None,
             };
+            let Some(last_row) = last_row else {
+                reversed.push(slot);
+                continue;
+            };
+            let last_row = self.raw.raw_store().row_mut(last_row);
+            let mut row = self.raw.raw_store().into_row(slot);
 
             // Remove wrap flag before appending additional cells.
             if let Some(cell) = last_row.last_mut() {
@@ -229,14 +243,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 cell.flags_mut().insert(Flags::WRAPLINE);
             }
 
-            reversed.push(row);
+            reversed.push(row.into());
         }
+
+        // Komando patch: every row is as wide as the grid from here on.
+        for slot in &mut reversed {
+            slot.drop_decoded();
+        }
+        self.raw.raw_store().set_columns(columns);
 
         // Make sure we have at least the viewport filled.
         if reversed.len() < self.lines {
             let delta = (self.lines - reversed.len()) as i32;
             self.cursor.point.line = max(self.cursor.point.line - delta, Line(0));
-            reversed.resize_with(self.lines, || Row::new(columns));
+            reversed.resize_with(self.lines, || Row::new(columns).into());
         }
 
         // Pull content down to put cursor in correct position, or move cursor up if there's no
@@ -245,17 +265,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
             let available = min(cursor_buffer_line, reversed.len() - self.lines);
             let overflow = cursor_line_delta.saturating_sub(available);
-            reversed.truncate(reversed.len() + overflow - cursor_line_delta);
+            for mut slot in reversed.drain(reversed.len() + overflow - cursor_line_delta..) {
+                self.raw.raw_store().release(&mut slot);
+            }
             self.cursor.point.line = max(self.cursor.point.line - overflow, Line(0));
         }
 
         // Reverse iterator and fill all rows that are still too short.
         let mut new_raw = Vec::with_capacity(reversed.len());
-        for mut row in reversed.drain(..).rev() {
-            if row.len() < columns {
-                row.grow(columns);
+        for mut slot in reversed.drain(..).rev() {
+            if !slot.is_raw() {
+                let row = self.raw.raw_store().row_mut(&mut slot);
+                if row.len() < columns {
+                    row.grow(columns);
+                }
             }
-            new_raw.push(row);
+            new_raw.push(slot);
         }
 
         self.raw.replace_inner(new_raw);
@@ -274,11 +299,23 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.cursor.point.column += 1;
         }
 
-        let mut new_raw = Vec::with_capacity(self.raw.len());
+        let mut new_raw: Vec<Slot<T>> = Vec::with_capacity(self.raw.len());
         let mut buffered: Option<Vec<T>> = None;
 
         let mut rows = self.raw.take_all();
-        for (i, mut row) in rows.drain(..).enumerate().rev() {
+        for (i, slot) in rows.drain(..).enumerate().rev() {
+            // Komando patch: a raw line that fits stays as it is. The cursor's own may have to
+            // wrap blank cells before the cursor.
+            let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
+            if buffered.is_none()
+                && i != cursor_buffer_line
+                && slot.raw().is_some_and(|line| !line.wraps && line.cols as usize <= columns)
+            {
+                new_raw.push(slot);
+                continue;
+            }
+            let mut row = self.raw.raw_store().into_row(slot);
+
             // Append lines left over from the previous row.
             if let Some(buffered) = buffered.take() {
                 // Add a column for every cell added before the cursor, if it goes beyond the new
@@ -303,7 +340,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                             Vec::new()
                         } else {
                             // Since it fits, just push the existing line without any reflow.
-                            new_raw.push(row);
+                            new_raw.push(row.into());
                             break;
                         }
                     },
@@ -325,7 +362,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if len > 0 && wrapped[len - 1].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                     if len == 1 {
                         row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
-                        new_raw.push(row);
+                        new_raw.push(row.into());
                         break;
                     } else {
                         // Remove the leading spacer from the end of the wrapped row.
@@ -334,12 +371,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
                 }
 
-                new_raw.push(row);
-
                 // Set line as wrapped if cells got removed.
-                if let Some(cell) = new_raw.last_mut().and_then(|r| r.last_mut()) {
+                if let Some(cell) = row.last_mut() {
                     cell.flags_mut().insert(Flags::WRAPLINE);
                 }
+                new_raw.push(row.into());
 
                 if wrapped
                     .last()
@@ -387,8 +423,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
 
         // Reverse iterator and use it as the new grid storage.
-        let mut reversed: Vec<Row<T>> = new_raw.drain(..).rev().collect();
-        reversed.truncate(self.max_scroll_limit + self.lines);
+        let mut reversed: Vec<Slot<T>> = new_raw.drain(..).rev().collect();
+        let max_rows = min(self.max_scroll_limit + self.lines, reversed.len());
+        for mut slot in reversed.drain(max_rows..) {
+            self.raw.raw_store().release(&mut slot);
+        }
+        // Komando patch: every row is as wide as the grid from here on.
+        for slot in &mut reversed {
+            slot.drop_decoded();
+        }
+        self.raw.raw_store().set_columns(columns);
         self.raw.replace_inner(reversed);
 
         // Clamp display offset in case some lines went off.

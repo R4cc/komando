@@ -343,6 +343,23 @@ impl<T> Row<T> {
         Row { inner: vec, occ, len }
     }
 
+    /// Komando patch: a blank row that stores no cells (see [`Row::trim`]).
+    #[inline]
+    pub fn without_cells(columns: usize) -> Row<T> {
+        Row { inner: Vec::new(), occ: 0, len: columns }
+    }
+
+    /// Komando patch: make this a row `columns` wide that stores the cells `fill` adds, at most
+    /// `columns`, in the allocation it has.
+    #[inline]
+    pub(crate) fn refill(&mut self, columns: usize, fill: impl FnOnce(&mut Vec<T>)) {
+        self.inner.clear();
+        fill(&mut self.inner);
+        debug_assert!(self.inner.len() <= columns);
+        self.occ = self.inner.len();
+        self.len = columns;
+    }
+
     /// The number of cells in the row, stored or not.
     #[inline]
     pub fn len(&self) -> usize {

@@ -172,7 +172,7 @@ impl Marks {
         let all_there = |marks: &[Mark]| {
             marks.iter().all(|m| {
                 let line = at(m.abs);
-                line >= top && line <= bottom && tag_id_with(&grid[line][Column(0)], uri) == Some(m.id)
+                line >= top && line <= bottom && tag_at(term, line, uri) == Some(m.id)
             })
         };
         if !all_there(&self.marks) && !self.follow_shift(term) {
@@ -198,7 +198,7 @@ impl Marks {
             if line < top {
                 break None;
             }
-            if tag_id_with(&grid[line][Column(0)], uri) == Some(newest.id) {
+            if tag_at(term, line, uri) == Some(newest.id) {
                 break Some(line);
             }
             line -= 1;
@@ -208,7 +208,7 @@ impl Marks {
         // Marks that moved above the top of the Scrollback dropped off with their lines.
         let fits = self.marks.iter().all(|m| {
             let line = Line((m.abs + shift - history) as i32);
-            line < top || tag_id_with(&grid[line][Column(0)], uri) == Some(m.id)
+            line < top || tag_at(term, line, uri) == Some(m.id)
         });
         if !fits {
             return false;
@@ -227,7 +227,7 @@ impl Marks {
         let mut found = FxHashMap::with_capacity_and_hasher(self.marks.len(), Default::default());
         let mut line = grid.topmost_line();
         while line <= grid.bottommost_line() {
-            if let Some(id) = tag_id_with(&grid[line][Column(0)], uri) {
+            if let Some(id) = tag_at(term, line, uri) {
                 found.insert(id, history + line.0 as i64);
             }
             line += 1;
@@ -261,12 +261,21 @@ fn tag_id_with(cell: &Cell, uri: &str) -> Option<u64> {
     (link.uri() == uri).then(|| link.id().parse().ok()).flatten()
 }
 
+/// The Command Mark on the row at `line`. Lines the terminal keeps as bytes have none: a mark is
+/// a hyperlink, which needs a cell to hold it. So they aren't looked into, and a Scrollback full
+/// of them is quick to go through.
+#[inline]
+fn tag_at<T>(term: &Term<T>, line: Line, uri: &str) -> Option<u64> {
+    let grid = term.grid();
+    if grid.is_raw(line) { None } else { tag_id_with(&grid[line][Column(0)], uri) }
+}
+
 fn find_tag<T>(term: &Term<T>, id: u64) -> Option<Line> {
     let grid = term.grid();
     let uri = tag_uri();
     let mut line = grid.bottommost_line();
     while line >= grid.topmost_line() {
-        if tag_id_with(&grid[line][Column(0)], uri) == Some(id) {
+        if tag_at(term, line, uri) == Some(id) {
             return Some(line);
         }
         line -= 1;

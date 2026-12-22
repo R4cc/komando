@@ -382,73 +382,124 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
     Ok(plaintext_end + 4)
 }
 
-/// Komando patch: read and decrypt one SSH packet into a reusable `BytesMut` slab and
-/// return the decrypted payload (past the 5-byte length + padding_length header) as
-/// zero-copy `Bytes`, or `None` when the decrypted packet is shorter than 5 bytes.
-pub(crate) async fn read_bytes<R: AsyncRead + Unpin>(
-    stream: &mut R,
-    slab: &mut BytesMut,
-    seqn: &mut Wrapping<u32>,
-    bytes_read: &mut usize,
-    cipher: &mut (dyn OpeningKey + Send),
-) -> Result<Option<Bytes>, Error> {
-    let probe_len = cipher.packet_length_to_read_for_block_length();
-    debug_assert!(probe_len <= 16);
-    let mut probe = [0u8; 16];
-    #[allow(clippy::indexing_slicing)]
-    let len = &mut probe[..probe_len];
+/// Komando patch: how much is received at a time, and the least room worth receiving into.
+const SLAB: usize = 256 * 1024;
+const SLAB_ROOM: usize = 64 * 1024;
+/// Komando patch: slabs kept while packets in them are still in use, to receive into again.
+const SPARE_SLABS: usize = 4;
 
-    stream.read_exact(len).await?;
-    let cur_seqn = seqn.0;
-    let decrypted_len = cipher.decrypt_packet_length(cur_seqn, len);
-    let packet_len = BigEndian::read_u32(&decrypted_len) as usize;
+/// Komando patch: receives a client's packets. The transport is read straight into a slab, as
+/// much as it has; each packet is split off it, decrypted in place, and handed on without a copy.
+pub(crate) struct PacketReader {
+    /// What was received and not yet handed on.
+    received: BytesMut,
+    spare: Vec<BytesMut>,
+    pub(crate) seqn: Wrapping<u32>,
+    /// Payload bytes read with the current keys.
+    pub(crate) bytes: usize,
+}
 
-    if packet_len > MAXIMUM_PACKET_LEN {
-        return Err(Error::PacketSize(packet_len));
-    }
-    if packet_len + PACKET_LENGTH_LEN + cipher.tag_len() < probe_len {
-        return Err(Error::PacketSize(packet_len));
+impl PacketReader {
+    pub(crate) fn new() -> Self {
+        Self {
+            received: BytesMut::with_capacity(SLAB),
+            spare: Vec::new(),
+            seqn: Wrapping(0),
+            bytes: 0,
+        }
     }
 
-    let target = packet_len + cipher.tag_len() + PACKET_LENGTH_LEN;
-    slab.clear();
-    if slab.capacity() < target {
-        slab.reserve(target.max(256 * 1024));
+    /// The size of the next packet with its length and tag, once enough of it is here to tell.
+    fn next_len(&self, cipher: &(dyn OpeningKey + Send)) -> Result<Option<usize>, Error> {
+        let probe_len = cipher.packet_length_to_read_for_block_length();
+        let Some(probe) = self.received.get(..probe_len) else {
+            return Ok(None);
+        };
+        let packet_len = cipher.decrypt_packet_length(self.seqn.0, probe);
+        let packet_len = BigEndian::read_u32(&packet_len) as usize;
+        if packet_len > MAXIMUM_PACKET_LEN {
+            return Err(Error::PacketSize(packet_len));
+        }
+        let len = packet_len + PACKET_LENGTH_LEN + cipher.tag_len();
+        if len < probe_len {
+            return Err(Error::PacketSize(packet_len));
+        }
+        Ok(Some(len))
     }
-    slab.extend_from_slice(len);
-    if slab.len() < target {
-        let mut limited = stream.take((target - slab.len()) as u64);
-        while slab.len() < target {
-            if limited.read_buf(slab).await? == 0 {
+
+    /// Whether `read` has a whole packet to return without waiting.
+    pub(crate) fn has_packet(&self, cipher: &(dyn OpeningKey + Send)) -> bool {
+        matches!(self.next_len(cipher), Ok(Some(len)) if self.received.len() >= len)
+    }
+
+    /// The next packet's payload (past its length and padding length), or `None` if the packet
+    /// is shorter than those.
+    pub(crate) async fn read<R: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut R,
+        cipher: &mut (dyn OpeningKey + Send),
+    ) -> Result<Option<Bytes>, Error> {
+        let len = loop {
+            let next = self.next_len(cipher)?;
+            if let Some(len) = next
+                && self.received.len() >= len
+            {
+                break len;
+            }
+            let wanted = next.unwrap_or(0).max(self.received.len() + SLAB_ROOM);
+            if self.received.capacity() < wanted {
+                self.next_slab(wanted);
+            }
+            if stream.read_buf(&mut self.received).await? == 0 {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
                     "early eof",
                 )
                 .into());
             }
+        };
+
+        let mut packet = self.received.split_to(len);
+        let plaintext = cipher.open(self.seqn.0, &mut packet)?;
+        let padding_length = *plaintext.first().unwrap_or(&0) as usize;
+        let plaintext_end = plaintext
+            .len()
+            .checked_sub(padding_length)
+            .ok_or(Error::IndexOutOfBounds)?;
+        let payload_len = plaintext_end.saturating_sub(PADDING_LENGTH_LEN);
+        self.seqn += Wrapping(1);
+        self.bytes = self.bytes.saturating_add(payload_len);
+
+        packet.truncate(plaintext_end + PACKET_LENGTH_LEN);
+        if packet.len() < PACKET_LENGTH_LEN + PADDING_LENGTH_LEN {
+            return Ok(None);
+        }
+        packet.advance(PACKET_LENGTH_LEN + PADDING_LENGTH_LEN);
+        Ok(Some(packet.freeze()))
+    }
+
+    /// Make room for `wanted` bytes, starting with the ones here: in this slab or a spare one if
+    /// nothing handed on from it is in use any more, else in a new one.
+    fn next_slab(&mut self, wanted: usize) {
+        let capacity = wanted.max(SLAB);
+        if self.received.try_reclaim(capacity - self.received.len()) {
+            return;
+        }
+        let spare = self
+            .spare
+            .iter_mut()
+            .position(|slab| slab.try_reclaim(capacity));
+        let mut next = match spare {
+            Some(index) => self.spare.swap_remove(index),
+            None => BytesMut::with_capacity(capacity),
+        };
+        next.extend_from_slice(&self.received);
+        let mut last = std::mem::replace(&mut self.received, next);
+        if self.spare.len() < SPARE_SLABS {
+            last.clear();
+            self.spare.push(last);
         }
     }
-
-    #[allow(clippy::indexing_slicing)]
-    let plaintext = cipher.open(cur_seqn, &mut slab[..target])?;
-    let padding_length = *plaintext.first().unwrap_or(&0) as usize;
-    let plaintext_end = plaintext
-        .len()
-        .checked_sub(padding_length)
-        .ok_or(Error::IndexOutOfBounds)?;
-    let payload_len = plaintext_end.saturating_sub(PADDING_LENGTH_LEN);
-
-    *seqn += Wrapping(1);
-    *bytes_read = bytes_read.saturating_add(payload_len);
-
-    let total_len = plaintext_end + PACKET_LENGTH_LEN;
-    slab.truncate(total_len);
-    let mut packet = slab.split();
-    if packet.len() < 5 {
-        return Ok(None);
-    }
-    packet.advance(5);
-    Ok(Some(packet.freeze()))
 }
 
 pub(crate) const PACKET_LENGTH_LEN: usize = 4;
@@ -471,6 +522,86 @@ pub(crate) const MAXIMUM_DECOMPRESSED_PACKET_LEN: usize = MAXIMUM_PACKET_LEN;
 
 #[cfg(feature = "_bench")]
 pub mod benchmark;
+
+/// Komando patch: tests of [`PacketReader`].
+#[cfg(all(test, any(feature = "ring", feature = "aws-lc-rs")))]
+mod packet_reader_tests {
+    use super::*;
+
+    /// Packets of all sizes arrive in pieces of all sizes, while some of those handed on earlier,
+    /// and so their slabs, are still in use: each payload stays what was sent.
+    #[tokio::test]
+    async fn packets_survive_any_split_and_slab_reuse() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut below = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let gcm = CIPHERS.get(&AES_256_GCM).unwrap();
+        let (key, nonce) = (vec![7; gcm.key_len()], vec![9; gcm.nonce_len()]);
+        let mac = *crate::mac::MACS.get(&crate::mac::NONE).unwrap();
+        let mut sealing = gcm.make_sealing_key(&key, &nonce, &[], mac);
+        let mut opening = gcm.make_opening_key(&key, &nonce, &[], mac);
+
+        let mut sent = Vec::new();
+        let mut wire = SSHBuffer::new();
+        for i in 0..600usize {
+            let len = match below(4) {
+                0 => 1 + below(40),
+                1 => 1 + below(MAXIMUM_PACKET_LEN_BASELINE),
+                _ => 32 * 1024,
+            };
+            let payload: Vec<u8> = (0..len).map(|at| (i * 31 + at) as u8).collect();
+            sealing.write(&payload, &mut wire);
+            sent.push(payload);
+        }
+
+        let (mut server, mut client) = tokio::io::duplex(300 * 1024);
+        let wire = wire.buffer.clone();
+        let writer = tokio::spawn(async move {
+            let mut rest = &wire[..];
+            while !rest.is_empty() {
+                let (piece, tail) = rest.split_at((1 + below(200_000)).min(rest.len()));
+                tokio::io::AsyncWriteExt::write_all(&mut server, piece).await.unwrap();
+                rest = tail;
+                tokio::task::yield_now().await;
+            }
+        });
+
+        let mut reader = PacketReader::new();
+        let mut held = std::collections::VecDeque::new();
+        for (i, payload) in sent.iter().enumerate() {
+            let here = reader.has_packet(&*opening);
+            let read = reader.read(&mut client, &mut *opening);
+            let packet = if here {
+                // Without waiting, that is.
+                futures::FutureExt::now_or_never(read).expect("a whole packet is here")
+            } else {
+                read.await
+            };
+            held.push_back((i, packet.unwrap().unwrap()));
+            assert_eq!(held.back().unwrap().1, payload[..], "packet {i}");
+            while held.len() > i % 40 {
+                let (i, packet) = held.pop_front().unwrap();
+                assert_eq!(packet, sent[i][..], "packet {i}, later");
+            }
+            assert!(reader.spare.len() <= SPARE_SLABS);
+        }
+        writer.await.unwrap();
+        assert!(reader.read(&mut client, &mut *opening).await.is_err(), "the end of the stream");
+    }
+
+    #[tokio::test]
+    async fn an_oversized_packet_is_refused_before_it_is_received() {
+        let mut stream = &(MAXIMUM_PACKET_LEN as u32 + 1).to_be_bytes()[..];
+        let mut reader = PacketReader::new();
+        let read = reader.read(&mut stream, &mut clear::Key {}).await;
+        assert!(matches!(read, Err(Error::PacketSize(_))));
+        assert!(reader.received.capacity() <= SLAB);
+    }
+}
 
 #[cfg(all(test, feature = "des"))]
 mod tests {

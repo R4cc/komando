@@ -48,12 +48,13 @@ pub(super) fn selection_html<T: alacritty_terminal::event::EventListener>(
         Color::Named(NamedColor::Background),
         palette.resolve(Color::Named(NamedColor::Background), colors),
     );
+    let mut scratch = Default::default();
     for line in range.start.line.0..=range.end.line.0 {
         let first = line == range.start.line.0;
         let last = line == range.end.line.0;
         let from = if first || range.is_block { range.start.column.0 } else { 0 };
         let to = if last || range.is_block { range.end.column.0 } else { last_column };
-        let cells = &grid[Line(line)];
+        let cells = grid.read_row(Line(line), &mut scratch);
         let row = rows.last_mut().expect("a row");
         // Every cell, the blank ones a Scrollback row doesn't store included.
         for cell in cells.iter().take(to.min(last_column) + 1).skip(from) {

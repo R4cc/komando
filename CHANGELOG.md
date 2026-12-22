@@ -18,6 +18,12 @@ All notable changes to Komando are listed here. The format follows
   About links to the release notes and manual downloads.
 - **Windows:** The installer includes links to the project, support and updates.
 - **Import:** Komando reads OpenSSH configurations and checks large host lists for duplicates faster.
+- **Terminal output:** Komando takes in large amounts of output about three times as fast or
+  better, with or without colors. Over SSH you now mostly wait for the server and the network.
+- **Memory:** A session that has printed a lot takes far less memory: a full scrollback of 100,000
+  lines took about 415 MB while output was running, and takes about 60 MB now. Narrowing a
+  window with a full scrollback is quicker too.
+- **SSH (Windows):** Output from a server on the same PC, such as a container, pauses less often.
 
 ### Fixed
 

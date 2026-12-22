@@ -2,7 +2,7 @@
 //! `Term::input` for each character does.
 
 use crate::event::VoidListener;
-use crate::grid::Dimensions;
+use crate::grid::{Dimensions, Scroll};
 use crate::index::{Column, Line, Point};
 use crate::term::cell::{Cell, Flags};
 use crate::term::test::TermSize;
@@ -217,8 +217,14 @@ fn assert_same(batched: &Term<VoidListener>, scalar: &Term<VoidListener>, contex
         for line in a.topmost_line().0..=a.bottommost_line().0 {
             let (row_a, row_b) = (&a[Line(line)], &b[Line(line)]);
             assert_eq!(row_a, row_b, "{name} line {line}: {context}");
-            assert_eq!(row_a.occ, row_b.occ, "{name} line {line} occupied: {context}");
+            // Rows made from bytes may count fewer cells as occupied: `CSI K` counts them all.
+            assert!(
+                row_a.occ == row_b.occ
+                    || row_a.iter().skip(row_a.occ).all(|cell| *cell == row_a[a.last_column()]),
+                "{name} line {line} occupied: {context}"
+            );
         }
+        a.assert_raw_counts();
     }
     assert_eq!(batched.mode, scalar.mode, "mode: {context}");
     assert_eq!(batched.active_charset, scalar.active_charset, "charset: {context}");
@@ -233,18 +239,161 @@ fn assert_same(batched: &Term<VoidListener>, scalar: &Term<VoidListener>, contex
 fn check(columns: usize, lines: usize, history: usize, chunks: &[&[u8]], context: &str) {
     let size = TermSize::new(columns, lines);
     let config = || Config { scrolling_history: history, ..Config::default() };
-    let mut batched = Term::new(config(), &size, VoidListener);
-    let mut scalar = Term::new(config(), &size, VoidListener);
-    let mut batched_parser: Processor = Processor::new();
-    let mut scalar_parser: Processor = Processor::new();
+    // Once with lines kept as bytes wherever they can be (see `raw_lines`), and once without.
+    for min_bytes in [1, usize::MAX] {
+        let mut batched = Term::new(config(), &size, VoidListener);
+        batched.raw.min_bytes = min_bytes;
+        let mut scalar = Term::new(config(), &size, VoidListener);
+        let mut batched_parser: Processor = Processor::new();
+        let mut scalar_parser: Processor = Processor::new();
 
-    for (i, chunk) in chunks.iter().enumerate() {
-        batched_parser.advance(&mut batched, chunk);
-        scalar_parser.advance(&mut Scalar(&mut scalar), chunk);
-        let context = format!("{context}, after chunk {i} {:?}", String::from_utf8_lossy(chunk));
-        assert_same(&batched, &scalar, &context);
-        assert_eq!(take_damage(&mut batched), take_damage(&mut scalar), "damage: {context}");
+        for (i, chunk) in chunks.iter().enumerate() {
+            batched_parser.advance(&mut batched, chunk);
+            scalar_parser.advance(&mut Scalar(&mut scalar), chunk);
+            let context = format!("{context}, after chunk {i} {:?}", String::from_utf8_lossy(chunk));
+            assert_same(&batched, &scalar, &context);
+            assert_eq!(take_damage(&mut batched), take_damage(&mut scalar), "damage: {context}");
+        }
     }
+}
+
+/// Komando patch: SGR parameters, among them ones vte skips, and 32 and 33 of them: it takes at
+/// most 32.
+const SGR: &[&str] = &[
+    "", "0", "1", "2", "3", "4", "7", "9", "22", "31", "39", "42", "49", "97", "104", "1;32",
+    "0;1;4;35", "38;5;99", "38;2;10;20;30", "48;5;7;49", "38;5", "38;5;256;1", "38;9;3",
+    "38;2;1;2", ";", "31;", "5", "123", "99999999", "58;5;3", "158", "1:2", "4:3",
+    "1;2;3;4;5;6;7;8;9;1;2;3;4;5;6;7;8;9;1;2;3;4;5;6;7;8;9;1;2;3;4;31",
+    "1;2;3;4;5;6;7;8;9;1;2;3;4;5;6;7;8;9;1;2;3;4;5;6;7;8;9;1;2;3;4;5;31",
+];
+
+/// Komando patch: a line of output, mostly one that `raw_lines` keeps as bytes.
+fn line(rng: &mut Rng, columns: usize, lines: usize, out: &mut Vec<u8>) {
+    for _ in 0..rng.below(8) {
+        let text = match rng.below(30) {
+            0..=7 => {
+                let len = rng.below(columns / 2 + 2);
+                out.extend((0..len).map(|_| 0x20 + rng.below(0x5f) as u8));
+                continue;
+            },
+            8..=15 => format!("\x1b[{}m", rng.pick(SGR)),
+            16..=18 => rng.pick(&["é", "→", "Привет", "ß", "✓", "\u{ad}"]).into(),
+            19 | 20 => rng.pick(&["中", "一二", "😀", "，", "\u{4dc0}"]).into(),
+            21 | 22 => "\t".into(),
+            23 | 24 => rng.pick(&["\x1b[K", "\x1b[0K", "\x1b[2K", "\x1b[1K"]).into(),
+            25 => "\r".into(),
+            26 => rng
+                .pick(&["\x1b[?7l", "\x1b[?7h", "\x1b[3g", "\x1bH", "\u{301}", "\x1b[5b"])
+                .into(),
+            // About a whole row, or several.
+            27 => {
+                let len = (columns - rng.below(3).min(columns)) * (1 + rng.below(3));
+                out.extend((0..len).map(|_| b'a' + rng.below(26) as u8));
+                continue;
+            },
+            28 if rng.below(4) == 0 => {
+                token(rng, columns, lines, out);
+                continue;
+            },
+            _ => continue,
+        };
+        out.extend_from_slice(text.as_bytes());
+    }
+    if rng.below(3) != 0 {
+        out.extend_from_slice(b"\x1b[0m");
+    }
+    out.extend_from_slice(if rng.below(20) == 0 { b"\n" } else { b"\r\n" });
+}
+
+/// Komando patch: lines kept as bytes read exactly as if every character had been written to
+/// its cell, through resizes, scrolling, trimming and hiding the history, whether their cells
+/// are kept (`Index`) or made for one look (`Grid::read_row`).
+#[test]
+fn raw_lines_read_like_cells() {
+    let mut rng = Rng(0x1357_9bdf_0246_8ace);
+    let mut kept = 0;
+    for case in 0..1500 {
+        let mut columns = [2, 5, 9, 16, 17, 40, 80][rng.below(7)];
+        let mut lines = [1, 2, 3, 8][rng.below(4)];
+        let history = [0, 3, 50, 5000][rng.below(4)];
+        let config = Config { scrolling_history: history, ..Config::default() };
+        let size = TermSize::new(columns, lines);
+        let mut raw = Term::new(config.clone(), &size, VoidListener);
+        raw.raw.min_bytes = 1;
+        let mut cells = Term::new(config, &size, VoidListener);
+        let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
+        for step in 0..12 {
+            let mut bytes = Vec::new();
+            for _ in 0..rng.below(120) {
+                line(&mut rng, columns, lines, &mut bytes);
+            }
+            let mut rest = &bytes[..];
+            while !rest.is_empty() {
+                let (chunk, tail) = rest.split_at(1 + rng.below(rest.len()));
+                parsers[0].advance(&mut raw, chunk);
+                parsers[1].advance(&mut Scalar(&mut cells), chunk);
+                rest = tail;
+            }
+
+            let context = format!("case {case}, step {step} ({columns}x{lines})");
+            let grid = &raw.grid;
+            kept += (1..=grid.history_size() as i32).filter(|&l| grid.is_raw(Line(-l))).count();
+            assert_eq!(grid.total_lines(), cells.grid.total_lines(), "{context}");
+            assert_eq!(grid.display_offset(), cells.grid.display_offset(), "{context}");
+            assert_eq!(raw.vi_mode_cursor.point, cells.vi_mode_cursor.point, "{context}");
+            let mut scratch = Default::default();
+            for line in (grid.topmost_line().0..=grid.bottommost_line().0).map(Line) {
+                let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+                let first = &cells.grid[line][Column(0)];
+                let expected = (!first.flags.intersects(spacer)).then_some(first.c);
+                assert_eq!(raw.first_char(line), expected, "{line:?}: {context}");
+                let row = grid.read_row(line, &mut scratch);
+                assert_eq!(row, &cells.grid[line], "{line:?}: {context}");
+            }
+            if rng.below(2) == 0 {
+                assert_same(&raw, &cells, &context);
+            }
+
+            match rng.below(9) {
+                0..=2 => {
+                    columns = 2 + rng.below(2 * columns);
+                    lines = 1 + rng.below(8);
+                    raw.resize(TermSize::new(columns, lines));
+                    cells.resize(TermSize::new(columns, lines));
+                    let context = format!("{context}, resized to {columns}x{lines}");
+                    assert_same(&raw, &cells, &context);
+                },
+                3 => {
+                    let scroll = Scroll::Delta(rng.below(20) as i32 - 8);
+                    raw.scroll_display(scroll);
+                    cells.scroll_display(scroll);
+                },
+                4 => _ = raw.grid.trim_history(rng.below(200)),
+                5 => {
+                    raw.grid.hide_history();
+                    cells.grid.hide_history();
+                },
+                6 => {
+                    raw.grid.restore_history();
+                    cells.grid.restore_history();
+                    assert_same(&raw, &cells, &format!("{context}, restored"));
+                },
+                7 => {
+                    let history = rng.below(60);
+                    raw.grid.update_history(history);
+                    cells.grid.update_history(history);
+                },
+                _ => {
+                    for i in (0..raw.grid.total_lines()).filter(|i| i % 3 == case % 3) {
+                        let line = raw.grid.topmost_line() + i;
+                        raw.grid.compact_row(line, i % 2 == 0);
+                    }
+                },
+            }
+            raw.grid.assert_raw_counts();
+        }
+    }
+    assert!(kept > 50_000, "only {kept} lines kept as bytes");
 }
 
 #[test]
@@ -406,6 +555,9 @@ fn trimmed_history_reads_like_a_full_one() {
         let config = || Config { scrolling_history: 4_096, ..Config::default() };
         let mut trimmed = Term::new(config(), &size, VoidListener);
         let mut full = Term::new(config(), &size, VoidListener);
+        // Lines kept as bytes have nothing to trim.
+        trimmed.raw.min_bytes = usize::MAX;
+        full.raw.min_bytes = usize::MAX;
         let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
         let mut was_trimmed = 0;
         for round in 0..4 {
