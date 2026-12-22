@@ -266,6 +266,7 @@ impl Workspace {
             match library.save_revision(&self.data_dir) {
                 Ok(revision) => {
                     self.library_revision.set(Some(revision));
+                    crate::backup::after_save(&self.data_dir);
                     Ok(())
                 }
                 Err(err) => {

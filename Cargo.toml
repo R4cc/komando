@@ -1,6 +1,6 @@
 [package]
 name = "komando"
-version = "1.0.0-rc3"
+version = "1.0.0-rc4"
 edition = "2024"
 description = "A fast SSH, SFTP, RDP and VNC client."
 license-file = "LICENSE"
@@ -42,7 +42,7 @@ sha2 = "0.11"
 # Checks the signature on an update before it is installed (src/update.rs).
 minisign-verify = "0.3"
 ureq = { version = "2", default-features = false, features = ["tls", "proxy-from-env"] }
-serde-saphyr = { version = "2.1", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3.0", default-features = false, features = ["deserialize"] }
 # Remote desktops (see docs/adr/0012-remote-desktops-are-sessions-of-a-host.md): RDP through
 # IronRDP, VNC through vnc-rs, both drawn by Komando. Only what a plain desktop needs: text on
 # the clipboard but no audio or drive redirection, and ring rather than aws-lc (no CMake or
@@ -56,7 +56,7 @@ ironrdp-pdu = "0.11"
 ironrdp-graphics = "0.11"
 ironrdp-input = "0.9"
 ironrdp-dvc = "0.10"
-ironrdp-displaycontrol = "0.10"
+ironrdp-displaycontrol = "0.11"
 ironrdp-tokio = "0.12"
 ironrdp-tls = { version = "0.3", default-features = false, features = ["rustls-ring"] }
 vnc-rs = "0.6.1"
@@ -133,7 +133,7 @@ x11rb = { version = "0.14", features = ["allow-unsafe-code"] }
 wayland-client = "0.31"
 # fontconfig's `sans-serif` family, the interface font (src/theme/ui_font.rs), opened at run time
 # like GPUI does. GPUI already depends on it.
-libloading = "0.8"
+libloading = "0.9"
 
 # Serial Ports: Mark and Space parity on Linux (src/serial.rs), which serialport doesn't set.
 [target.'cfg(unix)'.dependencies]

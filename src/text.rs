@@ -61,6 +61,16 @@ pub fn is_bidi_or_control(c: char) -> bool {
         )
 }
 
+/// Whether `address` can name one host: no spaces, control characters or line breaks, and
+/// nothing `known_hosts` reads as more than a name (a list, a pattern, a comment, a hashed name
+/// or a marker). An address from someone else's file goes into that file once its key is
+/// trusted, and a Jump Host may connect to whatever it says.
+pub fn names_one_host(address: &str) -> bool {
+    !address.is_empty()
+        && !address.starts_with(['!', '|', '#', '@'])
+        && !address.chars().any(|c| c.is_whitespace() || is_bidi_or_control(c) || matches!(c, ',' | '*' | '?'))
+}
+
 /// Read at most `max_bytes` from `path`, refusing larger files before allocating them.
 pub fn read_bounded(path: &std::path::Path, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
     use std::io::Read as _;

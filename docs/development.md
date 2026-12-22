@@ -117,9 +117,12 @@ optimizations, and assertions and overflow checks remain enabled. Local `cargo b
 suites that bring their own SSH server: `sign_in`, `forwards` and `latency`, and on Linux also
 `agent`. The benchmark and compatibility suites (`throughput`, `compat`) and the native window
 tests (`window_frame`, `theme_picker`) are ignored tests that CI leaves out. CI builds and
-tests on Windows and Linux (and packs the Linux tarball); macOS is only built for a release, as
-its runners cost ten times as much. Branch pushes and pull requests run CI; pushing a tag does
-not repeat those checks.
+tests on Windows, Linux (where it also packs the tarball) and macOS. Branch pushes and pull
+requests run CI; pushing a tag does not repeat those checks.
+
+GitHub sometimes has no macOS runner free and drops the job after 15 minutes, which fails the
+run. [retry-runner.yml](../.github/workflows/retry-runner.yml) starts such a job again, up to
+three times, for CI and releases. It leaves jobs that ran and failed alone.
 
 Both workflows upload Cargo's HTML timing reports as run artifacts for seven days. Download
 `ci-build-timings` or `release-build-timings-<tag>` from the run's summary to see which crates

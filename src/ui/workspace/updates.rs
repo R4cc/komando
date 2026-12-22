@@ -65,7 +65,7 @@ impl Workspace {
     /// Send today's usage ping if it is switched on and not sent yet. Not before the welcome
     /// tour is closed.
     pub(super) fn send_usage_ping(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.usage_ping || !self.settings.onboarded {
+        if !self.settings.usage_ping || !self.settings.onboarded || crate::policy::current().disable_usage_statistics {
             return;
         }
         let data_dir = self.data_dir.clone();
@@ -80,8 +80,12 @@ impl Workspace {
     }
 
     /// Ask GitHub for the latest release. `quiet` (the check at startup) keeps failures off
-    /// the page: being offline isn't worth a message.
+    /// the page: being offline isn't worth a message. Every update starts here, so this is where
+    /// a policy stops them.
     pub(super) fn check_for_updates(&mut self, quiet: bool, cx: &mut Context<Self>) {
+        if crate::policy::current().disable_updates {
+            return;
+        }
         if matches!(self.update, UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)) {
             return;
         }
@@ -395,7 +399,14 @@ impl Workspace {
     /// The Updates group on the About page.
     pub(super) fn render_updates(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let mb = |bytes: u64| format!("{:.1}", bytes as f64 / 1_000_000.0);
+        let managed = crate::policy::current().disable_updates;
         let (label, hint, hint_color, control): (String, String, Hsla, AnyElement) = match &self.update {
+            _ if managed => (
+                format!("Komando {VERSION}"),
+                "Your organization installs updates.".into(),
+                p.text_muted,
+                crate::ui::widgets::button_enabled("update-check", "Check for updates", ButtonKind::Secondary, false, p).into_any_element(),
+            ),
             UpdateState::Idle => (
                 format!("Komando {VERSION}"),
                 "Check GitHub for a newer version.".into(),
@@ -486,7 +497,7 @@ impl Workspace {
             }
             _ => None,
         };
-        let auto = self.settings.check_for_updates;
+        let auto = self.settings.check_for_updates && !managed;
         let status_row = div()
             .flex()
             .items_center()
@@ -541,7 +552,8 @@ impl Workspace {
                             .child(UPDATE_CHECK_HINT),
                     ),
             )
-            .child(Self::setting_switch(
+            .child(Self::managed_switch(
+                managed,
                 "update-auto",
                 "Check for updates automatically",
                 auto,

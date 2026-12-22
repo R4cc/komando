@@ -18,11 +18,6 @@ pub struct Authority {
     pub key: PublicKey,
 }
 
-/// The authorities in the known_hosts file at `path`; none when it can't be read.
-pub fn read(path: &Path) -> Vec<Authority> {
-    std::fs::read_to_string(path).map(|text| parse(&text)).unwrap_or_default()
-}
-
 /// The `@cert-authority` lines of a known_hosts file. Other lines, and lines that don't parse,
 /// are skipped.
 pub fn parse(text: &str) -> Vec<Authority> {
@@ -65,16 +60,17 @@ pub fn parse_revoked(text: &str) -> Vec<PublicKey> {
         .collect()
 }
 
-/// The `@revoked` keys in the known_hosts file at `path`; none when it can't be read.
-pub fn read_revoked(path: &Path) -> Vec<PublicKey> {
-    std::fs::read_to_string(path).map(|text| parse_revoked(&text)).unwrap_or_default()
-}
-
-/// Both `@cert-authority` and `@revoked` entries from `path` in one file read.
-pub fn read_both(path: &Path) -> (Vec<Authority>, Vec<PublicKey>) {
-    match std::fs::read_to_string(path) {
-        Ok(text) => (parse(&text), parse_revoked(&text)),
-        Err(_) => (Vec::new(), Vec::new()),
+/// The `@cert-authority` and `@revoked` entries of the known_hosts file at `path`; none when
+/// there is no such file. Text that isn't UTF-8, such as a comment in an old encoding, doesn't
+/// hide the other lines.
+pub fn read_both(path: &Path) -> std::io::Result<(Vec<Authority>, Vec<PublicKey>)> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            Ok((parse(&text), parse_revoked(&text)))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((Vec::new(), Vec::new())),
+        Err(err) => Err(err),
     }
 }
 
@@ -255,17 +251,22 @@ mod tests {
         assert_eq!(check(&forged, "db", &[ca.public_key()], now), Err("its signature doesn't verify".into()));
     }
 
+    /// One byte that isn't UTF-8 used to drop every entry, and with them the revoked keys.
     #[test]
-    fn read_both_matches_separate_reads() {
+    fn entries_are_read_whatever_the_encoding_of_the_comments() {
         let ca = key(1).public_key().to_openssh().unwrap();
-        let gone = key(2).public_key().to_openssh().unwrap();
+        let gone = key(2).public_key().clone();
         let dir = std::env::temp_dir().join(format!("komando-host-cert-{}", crate::model::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("known_hosts");
-        std::fs::write(&path, format!("@cert-authority *.example.com {ca}\n@revoked * {gone}\n")).unwrap();
-        let (authorities, revoked) = super::read_both(&path);
-        assert_eq!(authorities.len(), super::read(&path).len());
-        assert_eq!(revoked, super::read_revoked(&path));
+        assert!(super::read_both(&path).is_ok_and(|(a, r)| a.is_empty() && r.is_empty()), "no file, no entries");
+        let mut bytes = b"# caf\xe9\n".to_vec();
+        bytes.extend(format!("@cert-authority *.example.com {ca}\n@revoked * {}\n", gone.to_openssh().unwrap()).bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let (authorities, revoked) = super::read_both(&path).unwrap();
+        assert_eq!(authorities.len(), 1);
+        assert!(super::is_revoked(&revoked, gone.key_data()));
+        assert!(super::read_both(&dir).is_err(), "a file that can't be read isn't an empty one");
         std::fs::remove_dir_all(dir).ok();
     }
 }

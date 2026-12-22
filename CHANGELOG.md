@@ -6,6 +6,66 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc4] - 2026-12-22
+
+### Added
+
+- **Backups:** Komando keeps a copy of your hosts and projects from each of the last seven days you
+  used it. If the file is damaged, for example after a power cut, it goes back to the newest copy
+  and tells you, instead of starting with an empty list.
+- **Company computers:** Administrators can switch off updates, usage statistics and command history
+  for everyone, with Group Policy on Windows or a file on Linux and macOS. The
+  [deployment guide](docs/deployment.md) covers this, silent installs and network access.
+- **Downloads:** Releases now carry a build attestation, so you can check that a file was built by
+  GitHub from Komando's source.
+
+### Changed
+
+- **Windows:** The program's file properties now name its publisher, copyright and original file name.
+- Updated dependencies.
+
+### Security
+
+- **Pasting:** Control characters are left out of what you paste. In some shells they could run a
+  command at once, without the question about several lines and even with bracketed paste on.
+- **Host keys:** A revoked key stays refused when `known_hosts` holds text in an old encoding. Such a
+  file used to be ignored as a whole. If your OpenSSH `known_hosts` can't be read, the connection
+  log now says so.
+- **Opening files:** Double-clicking a remote script, such as `.sh`, `.pl` or `.rb`, shows it in its
+  folder on Windows too, and more file types that can run something do the same.
+- **Sudo password:** The hint now names the account whose password Enter sends, so you notice when
+  the question comes from another server you went on to.
+- **Signing in:** A question from the server now starts with which server asks, and can't be made to
+  look like one of Komando's own.
+- **Imported hosts:** A host whose address isn't one host name, such as one with a line break or a
+  `*`, is left out of an import, and Komando doesn't connect to one. Trusting its key could have
+  made Komando trust that key for every host.
+- **Imported hosts:** Hosts imported into a project you already have no longer open that project's
+  port forwards, unless the file says so.
+- **Terminal here:** A folder name that could run as a command in PowerShell, `cmd.exe` or `csh` is
+  no longer typed into those shells. Nor is anything typed while the terminal asks for a password.
+- **Clipboard:** The question about a program writing to the clipboard shows hidden characters that
+  would change the order of the text.
+- **Untrusted servers:** A server can no longer fill the memory with an endless folder, command
+  output, remote desktop clipboard or run of accents, nor open channels Komando didn't ask for or
+  forwarded connections without a limit.
+
+### Fixed
+
+- **SSH:** A server that sends a lot right as you sign in no longer drops the connection.
+- **Startup (Windows):** A data file that a virus scanner has open for a moment is read again, not
+  treated as broken.
+- **Import:** An SSH config that includes a folder of files, such as `Include config.d/*`, now also
+  brings in files that are symbolic links, as dotfile managers make them.
+- **Import:** A jump host with port 0 in a shared project now gets the default port, as hosts do.
+- **Terminal:** Pasting text crafted with many nested paste markers no longer freezes the window.
+- **Transfers:** The time left goes from seconds to "about 1 min left", and from minutes to
+  "about 1 h left", without showing 60 seconds or 60 minutes first.
+- **FTP:** Downloading a folder no longer follows links to other folders on any server, so a link
+  back to a folder above it can't keep the download going without an end.
+- **FTP:** A connection that drops right after signing in is reported as dropped, not as the
+  server refusing binary transfers.
+
 ## [1.0.0-rc3] - 2026-12-17
 
 ### Added
@@ -18,7 +78,6 @@ All notable changes to Komando are listed here. The format follows
 
 - **Icon picker:** Below the suggestions, the picker now says how many icons there are and offers
   searches for hardware, network, storage, Linux and database icons.
-
 - **Welcome tour:** Add or import hosts from the first step, or skip ahead to a local shell.
   The full tour in Settings → About includes guides to the minimap and remote desktops.
 - **Command history:** Changing the filter takes you to the newest matching command.
@@ -3212,7 +3271,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc3...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc4...HEAD
+[1.0.0-rc4]: https://github.com/R4cc/komando/compare/v1.0.0-rc3...v1.0.0-rc4
 [1.0.0-rc3]: https://github.com/R4cc/komando/compare/v1.0.0-rc2...v1.0.0-rc3
 [1.0.0-rc2]: https://github.com/R4cc/komando/compare/v1.0.0-rc1...v1.0.0-rc2
 [1.0.0-rc1]: https://github.com/R4cc/komando/compare/v0.11.1...v1.0.0-rc1

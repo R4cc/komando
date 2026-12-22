@@ -181,7 +181,12 @@ impl SharedJump {
     }
 
     fn to_jump(&self) -> JumpHost {
-        JumpHost { address: self.address.trim().to_string(), port: self.port, user: self.user.clone().filter(|u| !u.is_empty()), credential: None }
+        JumpHost {
+            address: self.address.trim().to_string(),
+            port: or_default_port(self.port, Protocol::Ssh),
+            user: self.user.clone().filter(|u| !u.trim().is_empty()),
+            credential: None,
+        }
     }
 }
 
@@ -606,6 +611,16 @@ mod tests {
         assert!(read(newer, &any_icon).unwrap_err().to_string().contains("newer Komando"));
         let no_hosts = "komando_project = 1\n[project]\nname = \"Lab\"\n";
         assert!(read(no_hosts, &any_icon).unwrap_err().to_string().contains("no hosts"));
+    }
+
+    #[test]
+    fn a_jump_host_without_a_usable_port_or_user_gets_the_defaults() {
+        let text = "komando_project = 1\n[project]\nname = \"Lab\"\n\
+            [[project.jump_hosts]]\naddress = \"bastion.lan\"\nport = 0\nuser = \" \"\n\
+            [[hosts]]\nname = \"pi\"\naddress = \"pi.lan\"\n";
+        let found = read(text, &any_icon).unwrap();
+        assert_eq!(found.groups[0].jump_hosts, [jump("bastion.lan", None, None)]);
+        assert_eq!(found.groups[0].hosts[0].jump_hosts.as_deref(), Some(&[jump("bastion.lan", None, None)][..]));
     }
 
     #[test]

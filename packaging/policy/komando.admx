@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Group Policy template for Komando. src/policy.rs reads the values; docs/deployment.md explains them. -->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="komando" namespace="Komando.Policies" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_KOMANDO" displayName="$(string.SUPPORTED_KOMANDO)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="Komando" displayName="$(string.Komando)" />
+  </categories>
+  <policies>
+    <policy name="DisableUpdates" class="Both" displayName="$(string.DisableUpdates)" explainText="$(string.DisableUpdates_Explain)" key="Software\Policies\Komando" valueName="DisableUpdates">
+      <parentCategory ref="Komando" />
+      <supportedOn ref="SUPPORTED_KOMANDO" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableUsageStatistics" class="Both" displayName="$(string.DisableUsageStatistics)" explainText="$(string.DisableUsageStatistics_Explain)" key="Software\Policies\Komando" valueName="DisableUsageStatistics">
+      <parentCategory ref="Komando" />
+      <supportedOn ref="SUPPORTED_KOMANDO" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+    <policy name="DisableCommandHistory" class="Both" displayName="$(string.DisableCommandHistory)" explainText="$(string.DisableCommandHistory_Explain)" key="Software\Policies\Komando" valueName="DisableCommandHistory">
+      <parentCategory ref="Komando" />
+      <supportedOn ref="SUPPORTED_KOMANDO" />
+      <enabledValue><decimal value="1" /></enabledValue>
+      <disabledValue><decimal value="0" /></disabledValue>
+    </policy>
+  </policies>
+</policyDefinitions>

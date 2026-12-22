@@ -1152,9 +1152,22 @@ impl Library {
     pub const VERSION: DataVersion = 4;
 
     /// The saved Hosts and Projects, or none on first run. A file that can't be read is kept
-    /// aside (see [`Unreadable`]): saving over it would lose every Host.
+    /// aside (see [`Unreadable`]): saving over it would lose every Host. The newest backup
+    /// takes its place, if there is one (see `backup.rs`).
     pub fn load(dir: &Path) -> (Self, Option<Unreadable>) {
-        let (library, unreadable) = load_toml::<Self>(dir, Self::FILE, Self::VERSION, "your hosts", "Hosts and Projects");
+        let (mut library, mut unreadable) = load_toml::<Self>(dir, Self::FILE, Self::VERSION, "your hosts", "Hosts and Projects");
+        if let Some(lost) = unreadable.as_mut().filter(|u| !u.in_place.as_ref().is_some_and(|held| held.newer))
+            && let Some((day, backup)) = crate::backup::newest(dir)
+        {
+            lost.message.push_str(&format!(" Komando went back to your hosts from {day}."));
+            // Saved now, not with the next change: the next start would otherwise find no file.
+            if lost.in_place.is_none()
+                && let Err(err) = backup.save(dir)
+            {
+                log::error!("Saving the hosts from the backup: {err:#}");
+            }
+            library = Some(backup);
+        }
         let mut library = library.unwrap_or_default();
         library.convert_legacy_jump_hosts();
         (library, unreadable)
@@ -2395,6 +2408,21 @@ pub(crate) fn parse_toml<T: serde::de::DeserializeOwned>(text: &str, current: Da
     Ok(Versioned::Known(toml::from_str(text)?))
 }
 
+/// Read the text file at `path`. On Windows a virus scanner or backup program can have it open for
+/// a moment: that is waited out, for about a second, rather than taken for a broken file.
+fn read_with_retries(path: &Path) -> std::io::Result<String> {
+    let mut tries = 0;
+    loop {
+        match fs::read_to_string(path) {
+            Err(err) if cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33)) && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Read the TOML file `file` in `dir`, whose newest known layout is `current`: `None` when it is
 /// missing, as on first run. One that can't be read or parsed is kept aside, as saving over it
 /// would lose what it holds; one a later Komando wrote is read as far as possible and left as
@@ -2408,7 +2436,9 @@ pub(crate) fn load_toml<T: serde::de::DeserializeOwned>(
     changes: &str,
 ) -> (Option<T>, Option<Unreadable>) {
     let path = dir.join(file);
-    let err = match fs::read_to_string(&path) {
+    let err = match read_with_retries(&path) {
+        // Komando never writes an empty file, but a power cut or a full disk can leave one.
+        Ok(text) if text.trim().is_empty() => anyhow::anyhow!("the file is empty"),
         Ok(text) => match parse_toml(&text, current) {
             Ok(Versioned::Known(value)) => return (Some(value), None),
             Ok(Versioned::Newer { version, value }) => {

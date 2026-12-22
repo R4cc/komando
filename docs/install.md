@@ -19,8 +19,8 @@ or run this in PowerShell from its folder:
 Unblock-File .\Komando-*-x64.exe
 ```
 
-If your company blocks unknown programs entirely (AppLocker), this won't help. You can
-[build Komando yourself](development.md#build-it-yourself-on-windows) instead.
+If your company blocks unknown programs entirely (AppLocker), this won't help. Ask your
+administrator to allow it: [Komando on company computers](deployment.md) has what they need.
 
 ## macOS says Komando can't be opened
 
@@ -43,6 +43,13 @@ minisign -V -p release-key.pub -m Komando-<version>-x64.msi
 ```
 
 It should say the signature is verified and name the file in the trusted comment.
+
+Files of releases after 1.0.0-rc3 also have a build attestation from GitHub, which shows that
+GitHub built them from this repository. Check it with the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify Komando-<version>-x64.msi --repo R4cc/komando
+```
 
 ## Linux requirements
 
@@ -91,7 +98,9 @@ Komando checks for new versions by asking GitHub for the latest release.
 | Linux | `~/.config/Komando` (or `$XDG_CONFIG_HOME/Komando`) |
 | macOS | `~/Library/Application Support/Komando` |
 
-Your projects, hosts, settings and the encrypted vault are all stored there.
+Your projects, hosts, settings and the encrypted vault are all stored there. So are copies of your
+hosts and projects from the last seven days you used Komando, in `backups`. If the file is ever
+damaged, Komando goes back to the newest copy and tells you.
 
 ## Uninstall
 

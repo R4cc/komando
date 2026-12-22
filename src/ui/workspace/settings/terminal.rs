@@ -112,7 +112,7 @@ impl Workspace {
         let cursor_shape = self.settings.cursor_shape;
         let cursor_blink = self.settings.cursor_blink;
         let rail = self.settings.command_rail;
-        let history = self.settings.command_history;
+        let history = self.keeps_command_history();
         let minimap_overlay = self.settings.minimap_placement == MinimapPlacement::Over;
         let minimap_delay = std::time::Duration::from_millis(self.settings.minimap_delay_ms.into());
         for entry in &self.sessions {
@@ -331,7 +331,7 @@ impl Workspace {
 
     /// Settings → Terminal → Command history: whether commands are kept, and deleting them all.
     fn command_history_settings(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let history = self.settings.command_history;
+        let history = self.keeps_command_history();
         let history_hosts = crate::history::hosts_with_history(&self.data_dir);
         group(
             p,
@@ -341,7 +341,8 @@ impl Workspace {
                     "Keep command history",
                     "Saves the commands you type in SSH sessions, per host on this PC. Right-click a host to see it. \
                      Commands typed after a space are skipped.",
-                    Self::setting_switch(
+                    Self::managed_switch(
+                        crate::policy::current().disable_command_history,
                         "command-history",
                         "Keep command history",
                         history,

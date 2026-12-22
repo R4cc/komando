@@ -834,6 +834,15 @@ impl Remote {
         }
     }
 
+    /// Whether the server's shell takes POSIX quotes as they are meant; false when it can't be
+    /// asked. An FTP server has no shell.
+    pub async fn has_posix_shell(&self) -> bool {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.is_posix_shell().await,
+            Backend::Ftp(_) => false,
+        }
+    }
+
     /// Download a file or folder into `local_dir`. Returns where it was saved.
     pub async fn download(&self, remote_path: &str, local_dir: &Path, progress: &Progress) -> Result<PathBuf, OpError> {
         self.download_attempt(remote_path, local_dir, progress, &mut DownloadState::default()).await
@@ -1469,6 +1478,13 @@ impl Drop for UploadClaim<'_> {
     }
 }
 
+/// Add `data` to a command's output, up to a limit: the commands Komando runs print a line or an
+/// error each, and one that never stops printing must not fill the memory.
+fn keep_output(output: &mut Vec<u8>, data: &[u8]) {
+    const LIMIT: usize = 1024 * 1024;
+    output.extend_from_slice(&data[..data.len().min(LIMIT.saturating_sub(output.len()))]);
+}
+
 pub struct ExecOutput {
     pub code: Option<u32>,
     pub stdout: String,
@@ -1527,14 +1543,15 @@ impl Sftp {
     }
 
     /// Whether the remote exec shell handles POSIX/fish single-quoted arguments literally
-    /// (without expanding `$HOME` or `!` history, and without leaving literal quotes as `cmd.exe` does).
+    /// (without expanding `$HOME` or `!` history, and without leaving literal quotes as `cmd.exe` does)
+    /// and `'\''` as a quote, which PowerShell reads otherwise even where it finds a `printf`.
     async fn is_posix_shell(&self) -> bool {
         *self
             .posix_shell
             .get_or_init(|| async {
-                match self.exec("printf '%s' 'a$HOME!b'").await {
-                    Ok(out) => out.code == Some(0) && out.stdout == "a$HOME!b",
-                    Err(_) => false,
+                match tokio::time::timeout(OPEN_TIMEOUT, self.exec("printf '%s' 'a$HOME!b'\\''c'")).await {
+                    Ok(Ok(out)) => out.code == Some(0) && out.stdout == "a$HOME!b'c",
+                    _ => false,
                 }
             })
             .await
@@ -1560,8 +1577,8 @@ impl Sftp {
         let (mut stdout, mut stderr, mut code) = (Vec::new(), Vec::new(), None);
         loop {
             match channel.wait().await {
-                Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
-                Some(ChannelMsg::ExtendedData { data, .. }) => stderr.extend_from_slice(&data),
+                Some(ChannelMsg::Data { data }) => keep_output(&mut stdout, &data),
+                Some(ChannelMsg::ExtendedData { data, .. }) => keep_output(&mut stderr, &data),
                 Some(ChannelMsg::ExitStatus { exit_status }) => code = Some(exit_status),
                 Some(ChannelMsg::Failure) => {
                     return Err(OpError::new(ErrorKind::Unsupported, "The server doesn't allow running commands"));
@@ -1600,12 +1617,12 @@ impl Sftp {
             let (canon, attrs, read) = tokio::join!(
                 self.sftp.canonicalize(path),
                 self.sftp.metadata(path),
-                self.sftp.read_dir(path),
+                self.read_dir(path),
             );
             (canon.map_err(|e| OpError::from(e).at(path))?, attrs, read)
         } else {
             let path = self.canonicalize(path).await?;
-            let (attrs, read) = tokio::join!(self.sftp.metadata(path.as_str()), self.sftp.read_dir(path.as_str()));
+            let (attrs, read) = tokio::join!(self.sftp.metadata(path.as_str()), self.read_dir(path.as_str()));
             (path, attrs, read)
         };
         let attrs = attrs.map_err(|e| OpError::from(e).at(&path))?;
@@ -1613,8 +1630,7 @@ impl Sftp {
             return Err(OpError::new(ErrorKind::Other, format!("Not a folder: {path}")));
         }
         let dir_access = access(&self.identity, attrs.permissions, attrs.uid, attrs.gid, true);
-        let read = read.map_err(|e| OpError::from(e).at(&path))?;
-        let raw: Vec<(String, FileAttributes)> = entries(read).collect();
+        let raw: Vec<(String, FileAttributes)> = entries(read?).collect();
         // Look up only symlinks, a few at a time, avoiding path and future allocations for plain
         // files and folders.
         let links: Vec<(usize, String)> = raw
@@ -1688,6 +1704,7 @@ impl Sftp {
         // A level of folders at a time: list them, delete their files as they are found. Then
         // the folders themselves, deepest level first.
         let mut levels = vec![vec![path.to_string()]];
+        let mut plan = PlanSize::default();
         loop {
             let level = levels.last().expect("starts with one");
             let below: Vec<Vec<String>> = futures::stream::iter(level.clone())
@@ -1709,6 +1726,7 @@ impl Sftp {
                 .try_collect()
                 .await?;
             let below: Vec<String> = below.into_iter().flatten().collect();
+            plan.add(below.iter().map(String::as_str))?;
             if below.is_empty() {
                 break;
             }
@@ -1832,7 +1850,7 @@ impl Sftp {
             let attrs = self.sftp.metadata(src.as_str()).await.map_err(|e| OpError::from(e).at(&src))?;
             if is_dir_mode(attrs.permissions) {
                 self.sftp.create_dir(dst.as_str()).await.map_err(|e| OpError::from(e).at(&dst))?;
-                let read = self.sftp.read_dir(src.as_str()).await.map_err(|e| OpError::from(e).at(&src))?;
+                let read = self.read_dir(&src).await?;
                 for (name, attrs) in entries(read) {
                     let child = join(&src, &name);
                     // Links to folders are skipped (they can loop), as are links to nothing,
@@ -1900,7 +1918,13 @@ impl Sftp {
     /// for it (a listing holds the folder open on the server).
     async fn read_dir_in_turn(&self, dir: &str) -> Result<russh_sftp::client::fs::ReadDir, OpError> {
         let _slot = self.slots.acquire().await.expect("never closed");
-        self.sftp.read_dir(dir).await.map_err(|e| OpError::from(e).at(dir))
+        self.read_dir(dir).await
+    }
+
+    /// Everything in a folder, up to the limits on a listing (see [`download_watch::list`]).
+    async fn read_dir(&self, dir: &str) -> Result<russh_sftp::client::fs::ReadDir, OpError> {
+        let listing = async { self.sftp.read_dir(dir).await.map_err(OpError::from) };
+        download_watch::list(&self.receive_activity, listing).await.map_err(|e| e.at(dir))
     }
 
     fn claim_upload(&self, target: &str, name: &str, remote_dir: &str) -> Result<UploadClaim<'_>, OpError> {
@@ -2390,6 +2414,23 @@ async fn all<F: Future<Output = Result<(), OpError>>>(jobs: impl IntoIterator<It
     futures::stream::iter(jobs).buffer_unordered(at_once).try_collect::<Vec<()>>().await.map(drop)
 }
 
+/// What a list of a folder's contents takes in memory, roughly. A server can make up folders
+/// without an end.
+#[derive(Default)]
+struct PlanSize(usize);
+
+impl PlanSize {
+    const LIMIT: usize = 1024 * 1024 * 1024;
+
+    fn add<'a>(&mut self, paths: impl Iterator<Item = &'a str>) -> Result<(), OpError> {
+        self.0 += paths.map(|path| 2 * path.len() + 128).sum::<usize>();
+        if self.0 > Self::LIMIT {
+            return Err(OpError::new(ErrorKind::Other, "This folder has too many items to work through at once"));
+        }
+        Ok(())
+    }
+}
+
 /// Plan a folder download, starting more listings as soon as any of them finishes.
 /// `list` gives each child as a path relative to the root, with `None` for folders.
 async fn walk_download_dirs<T, F>(
@@ -2406,8 +2447,14 @@ where
     let mut queued = VecDeque::new();
     let mut active = futures::stream::FuturesUnordered::new();
     active.push(list(String::new()));
+    let mut plan = PlanSize::default();
     while let Some(result) = active.next().await {
-        let entries = match result.and_then(|entries| progress.check().map(|()| entries)) {
+        let checked = result.and_then(|entries| {
+            progress.check()?;
+            plan.add(entries.iter().map(|(rel, _)| rel.as_str()))?;
+            Ok(entries)
+        });
+        let entries = match checked {
             Ok(entries) => entries,
             Err(err) => {
                 // Let started listings close their directory handles before returning.

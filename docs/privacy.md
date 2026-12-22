@@ -40,14 +40,26 @@ Linux and `~/Library/Application Support/Komando` on macOS. **Settings → About
 opens it.
 
 - **Settings, projects and hosts**, in TOML files.
+- **Backups** of your projects and hosts from the last seven days you used Komando (`backups`). A host
+  you delete stays in them until they are replaced. They hold no passwords or keys.
 - **The vault**: saved passwords and keys, encrypted with your master password.
-- **Trusted server keys** (`known_hosts`) and trusted remote desktop certificates.
+- **A remembered unlock** (`vault-unlock.bin`), on Windows only, if the vault locks after a set time
+  rather than at every restart. It holds the vault's key, not your master password, encrypted for your
+  Windows account: until it expires, programs running as you could use it to open the vault. Set
+  **Lock the vault after** to **Until restart** to keep none.
+- **Trusted server keys** (`known_hosts`) and the certificates you chose to trust for remote desktops
+  (`rdp_certificates`) and FTP servers (`ftp_certificates`).
 - **Command history**, if switched on: the commands you type in each host's sessions, in plain
   text. Switch it off or delete it in **Settings → Terminal**.
 - **Logs** (`logs/komando.log`), for troubleshooting.
 
 None of it leaves your computer unless you share it yourself, for example by exporting a
 project.
+
+## On a company computer
+
+Your organization can switch off update checks, usage statistics and command history for you. The
+setting then says it is managed by your organization ([details](deployment.md#policies)).
 
 ## Questions
 

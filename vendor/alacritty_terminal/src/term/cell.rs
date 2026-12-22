@@ -152,6 +152,10 @@ impl Default for Cell {
     }
 }
 
+/// Komando patch: the most zerowidth characters a cell keeps. Written languages and emoji need
+/// fewer than ten.
+const MAX_ZEROWIDTH: usize = 32;
+
 impl Cell {
     /// Zerowidth characters stored in this cell.
     #[inline]
@@ -160,10 +164,15 @@ impl Cell {
     }
 
     /// Write a new zerowidth character to this cell.
+    ///
+    /// Komando patch: up to `MAX_ZEROWIDTH` of them, so output that never moves on can't grow one
+    /// cell without end.
     #[inline]
     pub fn push_zerowidth(&mut self, character: char) {
         let extra = self.extra.get_or_insert(Default::default());
-        Arc::make_mut(extra).zerowidth.push(character);
+        if extra.zerowidth.len() < MAX_ZEROWIDTH {
+            Arc::make_mut(extra).zerowidth.push(character);
+        }
     }
 
     /// Remove all wide char data from a cell.

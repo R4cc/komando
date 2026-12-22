@@ -260,13 +260,14 @@ fn include_files(pattern: &str, base: &Path, home: Option<&Path>) -> Vec<PathBuf
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
         // As glob(3) does, a wildcard doesn't match a leading dot: editors' `.config.swp`.
         .filter(|entry| {
             let file = entry.file_name().to_string_lossy().into_owned();
             (!file.starts_with('.') || name.starts_with('.')) && wildcard(&name, &file)
         })
         .map(|entry| entry.path())
+        // Links count as what they point at: dotfile managers link their files in here.
+        .filter(|path| path.is_file())
         .collect();
     files.sort();
     files
@@ -1164,6 +1165,28 @@ Host bastion
         let found = read(&dir.join("f0")).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(found.notes.iter().any(|n| n.contains("size limit")), "{:?}", found.notes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wildcard_include_reads_linked_files() {
+        let dir = std::env::temp_dir().join(format!("komando-ssh-links-{}", crate::model::new_id()));
+        for folder in ["config.d/folder", "dotfiles"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        std::fs::write(dir.join("config"), "Include config.d/*\n").unwrap();
+        std::fs::write(dir.join("config.d/plain"), "Host plain\n").unwrap();
+        std::fs::write(dir.join("dotfiles/work"), "Host linked\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("dotfiles/work"), dir.join("config.d/work")).unwrap();
+        // A link to nothing and one to a folder aren't files to read.
+        std::os::unix::fs::symlink(dir.join("gone"), dir.join("config.d/broken")).unwrap();
+        std::os::unix::fs::symlink(dir.join("dotfiles"), dir.join("config.d/linked-folder")).unwrap();
+        let found = read(&dir.join("config"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let found = found.unwrap();
+        let names: Vec<&str> = found.groups.iter().flat_map(|g| &g.hosts).map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["plain", "linked"]);
+        assert!(found.notes.is_empty(), "{:?}", found.notes);
     }
 
     /// Fuzzed: SSH configs with their Includes, in a folder of their own. Paths stay relative
