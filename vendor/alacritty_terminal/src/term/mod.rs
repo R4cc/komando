@@ -14,11 +14,13 @@ use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
 use crate::event::{Event, EventListener};
+use crate::grid::raw::RawLine;
 use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
 use crate::term::cell::{Cell, Flags, LineLength};
 use crate::term::color::Colors;
+use crate::term::raw_lines::{Rules, Style};
 use crate::vi_mode::{ViModeCursor, ViMotion};
 use crate::vte::ansi::{
     self, Attr, CharsetIndex, Color, CursorShape, CursorStyle, Handler, Hyperlink, KeyboardModes,
@@ -28,6 +30,7 @@ use crate::vte::ansi::{
 
 pub mod cell;
 pub mod color;
+mod raw_lines;
 pub mod search;
 
 /// Minimum number of columns.
@@ -339,6 +342,26 @@ pub struct Term<T> {
     /// hyperlinks, or underline colors). While false, lazy row overwrites and tail resets
     /// skip per-cell `extra.is_some()` loads and branches.
     grid_has_extra: bool,
+
+    /// Komando patch: lines kept as bytes (see `raw_lines`).
+    raw: RawOutput,
+}
+
+/// Komando patch: see `Term::print_raw`.
+struct RawOutput {
+    /// The rows of the batch being printed, empty otherwise.
+    rows: Vec<RawLine>,
+    /// Output shorter than this is written to cells: it is likely to be looked at.
+    min_bytes: usize,
+    /// Lines in a row that couldn't be kept as bytes, and lines left until the next try.
+    misses: u8,
+    skip: u8,
+}
+
+impl Default for RawOutput {
+    fn default() -> Self {
+        Self { rows: Vec::new(), min_bytes: 1024, misses: 0, skip: 0 }
+    }
 }
 
 /// Configuration options for the [`Term`].
@@ -441,6 +464,7 @@ impl<T> Term<T> {
             damage,
             config,
             grid_has_extra: false,
+            raw: RawOutput::default(),
             grid,
             tabs,
             inactive_keyboard_mode_stack: Default::default(),
@@ -581,6 +605,18 @@ impl<T> Term<T> {
         res.strip_suffix('\n').map(str::to_owned).unwrap_or(res)
     }
 
+    /// Komando patch: the character in the first cell of `line`, without making the cells of a
+    /// line kept as bytes. `None` if the cell only belongs to a wide character.
+    #[inline]
+    pub fn first_char(&self, line: Line) -> Option<char> {
+        if let Some(bytes) = self.grid.raw_bytes(line) {
+            return Some(raw_lines::first_char(bytes));
+        }
+        let cell = &self.grid[line][Column(0)];
+        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
+        (!cell.flags.intersects(spacer)).then_some(cell.c)
+    }
+
     /// Convert a single line in the grid to a String.
     fn line_to_string(
         &self,
@@ -590,7 +626,9 @@ impl<T> Term<T> {
     ) -> String {
         let mut text = String::new();
 
-        let grid_line = &self.grid[line];
+        // Komando patch: copying the whole Scrollback keeps no cells made for it.
+        let mut scratch = Default::default();
+        let grid_line = self.grid.read_row(line, &mut scratch);
         let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
 
         // Include wide char when trailing spacer is selected.
@@ -628,7 +666,7 @@ impl<T> Term<T> {
 
         if cols.end >= self.columns() - 1
             && (line_length.0 == 0
-                || !self.grid[line][line_length - 1].flags.contains(Flags::WRAPLINE))
+                || !grid_line[line_length - 1].flags.contains(Flags::WRAPLINE))
         {
             text.push('\n');
         }
@@ -995,6 +1033,52 @@ impl<T> Term<T> {
         self.damage_cursor();
     }
 
+    /// Komando patch: print the lines at the start of `bytes` that can be kept as bytes, with
+    /// the cursor at the start of the blank bottom row, and scroll them up. Returns how many
+    /// bytes they are and the last character printed. `process_ground` has checked everything
+    /// else a line's effect depends on.
+    #[inline(never)]
+    fn print_raw(&mut self, bytes: &[u8], style: &mut Style) -> (usize, Option<char>) {
+        if self.raw.skip > 0 {
+            self.raw.skip -= 1;
+            return (0, None);
+        }
+        let rules = Rules {
+            columns: self.columns(),
+            wrap: self.mode.contains(TermMode::LINE_WRAP),
+            tabs: !self.tabs.custom,
+        };
+        let mut rows = mem::take(&mut self.raw.rows);
+        let taken = raw_lines::scan(bytes, rules, style, &mut rows);
+        if rows.is_empty() {
+            // Look less often while no line qualifies: each look costs part of a line.
+            self.raw.misses = (self.raw.misses + 1).min(16);
+            self.raw.skip = self.raw.misses - 1;
+            self.raw.rows = rows;
+            return (0, None);
+        }
+        self.raw.misses /= 2;
+
+        // The vi mode cursor stays on its text, as in `scroll_up_relative`.
+        let mut offset = self.grid.display_offset();
+        let vi_line = &mut self.vi_mode_cursor.point.line;
+        for _ in 0..rows.len() {
+            if offset != 0 {
+                offset = cmp::min(offset + 1, self.grid.history_limit());
+            }
+            if *vi_line > Line(-(offset as i32)) && *vi_line < self.scroll_region.end {
+                *vi_line -= 1;
+            }
+        }
+
+        self.grid.push_raw(&rows, &bytes[..taken], raw_lines::decode);
+        self.damage.full = true;
+        let last = raw_lines::last_char(&rows, bytes);
+        rows.clear();
+        self.raw.rows = rows;
+        (taken, last)
+    }
+
     /// Write `c` to the cell at the cursor position.
     #[inline(always)]
     fn write_at_cursor(&mut self, c: char) {
@@ -1306,6 +1390,37 @@ impl<T: EventListener> Handler for Term<T> {
         let mut i = 0usize;
         let len = bytes.len();
         while i < len {
+            // A line starts on the blank bottom row, with enough output after it that this row
+            // and more scroll away: keep whole lines as bytes.
+            if col == 0
+                && row_occ == 0
+                && line == bottom_line
+                && row_default_tail
+                && len - i >= self.raw.min_bytes
+                && bg == Color::Named(NamedColor::Background)
+            {
+                let mut style = Style { fg, bg, flags };
+                let start_i = i;
+                while len - i >= self.raw.min_bytes {
+                    let (taken, last) = self.print_raw(&bytes[i..], &mut style);
+                    if taken == 0 {
+                        break;
+                    }
+                    i += taken;
+                    last_char = last.or(last_char);
+                }
+                if i > start_i {
+                    (fg, bg, flags) = (style.fg, style.bg, style.flags);
+                    is_default_style = style == Style::DEFAULT;
+                    let (slice, occ) = self.grid[line].as_mut_slice_and_occ();
+                    row_ptr = slice.as_mut_ptr();
+                    row_occ = *occ;
+                    row_dirty = 0;
+                    if i == len {
+                        break;
+                    }
+                }
+            }
             let b = unsafe { *bytes.get_unchecked(i) };
             if b.wrapping_sub(0x20) < 0x5F {
                 // Printable ASCII (`0x20..=0x7E`). Single-pass scan + write directly into the
@@ -2844,17 +2959,22 @@ pub enum ClipboardType {
 
 struct TabStops {
     tabs: Vec<bool>,
+
+    /// Komando patch: whether a program set or cleared any.
+    custom: bool,
 }
 
 impl TabStops {
     #[inline]
     fn new(columns: usize) -> TabStops {
-        TabStops { tabs: (0..columns).map(|i| i % INITIAL_TABSTOPS == 0).collect() }
+        let tabs = (0..columns).map(|i| i % INITIAL_TABSTOPS == 0).collect();
+        TabStops { tabs, custom: false }
     }
 
     /// Remove all tabstops.
     #[inline]
     fn clear_all(&mut self) {
+        self.custom = true;
         unsafe {
             ptr::write_bytes(self.tabs.as_mut_ptr(), 0, self.tabs.len());
         }
@@ -2882,6 +3002,7 @@ impl Index<Column> for TabStops {
 
 impl IndexMut<Column> for TabStops {
     fn index_mut(&mut self, index: Column) -> &mut bool {
+        self.custom = true;
         self.tabs.index_mut(index.0)
     }
 }

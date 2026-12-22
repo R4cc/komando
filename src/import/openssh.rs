@@ -276,14 +276,24 @@ fn include_files(pattern: &str, base: &Path, home: Option<&Path>) -> Vec<PathBuf
 /// Whether a `Host` line's patterns take `name`: one of them matches and none of its negated
 /// (`!`) ones does.
 fn host_matches(patterns: &[String], name: &str) -> bool {
-    let name = name.to_lowercase();
+    // Every alias is compared with every Host block. Most are literal ASCII names.
+    let matches = |pattern: &str| {
+        if pattern == "*" {
+            true
+        } else if pattern.is_ascii() && name.is_ascii() && !pattern.contains(['*', '?']) {
+            pattern.eq_ignore_ascii_case(name)
+        } else {
+            wildcard(&pattern.to_lowercase(), &name.to_lowercase())
+        }
+    };
     let mut matched = false;
     for pattern in patterns {
-        let pattern = pattern.to_lowercase();
-        match pattern.strip_prefix('!') {
-            Some(negated) if wildcard(negated, &name) => return false,
-            Some(_) => {}
-            None => matched |= wildcard(&pattern, &name),
+        if let Some(negated) = pattern.strip_prefix('!') {
+            if matches(negated) {
+                return false;
+            }
+        } else if !matched {
+            matched = matches(pattern);
         }
     }
     matched
@@ -384,7 +394,7 @@ impl Settings {
                 LEAVE => {
                     (gate, applies) = outer.pop().unwrap_or((true, applies));
                 }
-                "host" => applies = host_matches(&line.args, name),
+                "host" => applies = gate && host_matches(&line.args, name),
                 "match" => {
                     applies = gate && {
                         let host_name = usable_host_name(&settings, name).unwrap_or_else(|| name.to_string());
@@ -753,6 +763,9 @@ mod tests {
         let patterns = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(host_matches(&patterns(&["*.lan"]), "web.lan"));
         assert!(host_matches(&patterns(&["web?"]), "WEB1"));
+        assert!(host_matches(&patterns(&["WEB1"]), "web1"));
+        assert!(host_matches(&patterns(&["BÜRO"]), "büro"));
+        assert!(!host_matches(&patterns(&["WEB1", "*", "!Web?"]), "web1"));
         assert!(!host_matches(&patterns(&["*", "!bastion"]), "bastion"));
         assert!(host_matches(&patterns(&["*", "!bastion"]), "web"));
         assert!(!host_matches(&patterns(&["!bastion"]), "web"), "a negation alone matches nothing");

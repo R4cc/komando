@@ -9,6 +9,8 @@ use super::settings::VERSION;
 use crate::update::{self, InstallKind, Release};
 
 pub(super) enum UpdateState {
+    /// MSIX packages are managed by the Microsoft Store.
+    Store,
     Idle,
     Checking,
     UpToDate,
@@ -23,8 +25,8 @@ pub(super) enum UpdateState {
 const UPDATE_ICON: &str = "circle-fading-arrow-up";
 
 /// Linux and macOS have no in-place update yet: the update button opens the release page.
-/// `install_kind()` is `Unsupported` exactly off Windows. It isn't called here, since it probes
-/// the program's folder and the sidebar button is drawn on every redraw.
+/// Store installs never show the sidebar update button. For other copies, avoid probing the
+/// program's folder on every redraw.
 fn opens_release_page() -> bool {
     !cfg!(windows)
 }
@@ -46,6 +48,7 @@ const USAGE_PING_EVERY: Duration = Duration::from_secs(60 * 60);
 /// What checking for updates does, in Settings and in the welcome tour.
 pub(super) const UPDATE_CHECK_HINT: &str =
     "Look for a new version on GitHub when Komando starts. Nothing is downloaded or installed without asking.";
+pub(super) const STORE_UPDATE_HINT: &str = "The Microsoft Store manages updates for this installation.";
 
 impl Workspace {
     /// Send the usage ping shortly after start, then look again every hour (see `crate::usage`).
@@ -86,7 +89,7 @@ impl Workspace {
         if crate::policy::current().disable_updates {
             return;
         }
-        if matches!(self.update, UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)) {
+        if matches!(self.update, UpdateState::Store | UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)) {
             return;
         }
         self.update = UpdateState::Checking;
@@ -121,8 +124,8 @@ impl Workspace {
         let open = self.sessions.iter().filter(|s| s.is_live()).count();
         let sessions = match open {
             0 => String::new(),
-            1 => " The open session closes; connect again after the restart.".into(),
-            n => format!(" The {n} open sessions close; connect again after the restart."),
+            1 => " The open session will close. Reconnect after the restart.".into(),
+            n => format!(" All {n} open sessions in this window will close. Reconnect after the restart."),
         };
         let (title, body, action) = match (&self.update, &kind) {
             (UpdateState::Available(release), InstallKind::Unsupported) => {
@@ -131,14 +134,18 @@ impl Workspace {
             }
             (UpdateState::Available(release), InstallKind::Portable { .. }) => (
                 format!("Update to Komando {}?", release.version_text()),
-                format!("Komando downloads the update, then closes and restarts to finish.{sessions}"),
+                format!(
+                    "Komando downloads the portable EXE from GitHub and verifies its release signature. \
+                     It then replaces the current EXE and restarts.{sessions}"
+                ),
                 ConfirmAction::InstallUpdate,
             ),
             (UpdateState::Available(release), InstallKind::Installer { all_users }) => (
                 format!("Update to Komando {}?", release.version_text()),
                 format!(
-                    "Komando downloads the update, then closes to install it{} and reopens when it's done.{sessions}",
-                    if *all_users { " (Windows asks for administrator rights)" } else { "" },
+                    "Komando downloads the MSI from GitHub, verifies its release signature and closes. \
+                     A PowerShell helper runs Windows Installer{} and reopens Komando.{sessions}",
+                    if *all_users { " for all users (requires administrator approval)" } else { " for your account" },
                 ),
                 ConfirmAction::InstallUpdate,
             ),
@@ -401,6 +408,13 @@ impl Workspace {
         let mb = |bytes: u64| format!("{:.1}", bytes as f64 / 1_000_000.0);
         let managed = crate::policy::current().disable_updates;
         let (label, hint, hint_color, control): (String, String, Hsla, AnyElement) = match &self.update {
+            UpdateState::Store => {
+                let open = button("update-store", "Open Microsoft Store", ButtonKind::Secondary, p)
+                    .on_click(|_, _, cx| cx.open_url("ms-windows-store://downloadsandupdates"));
+                return settings::group(p, vec![
+                    settings::setting_row(p, "Updates", STORE_UPDATE_HINT, open.into_any_element()),
+                ]);
+            }
             _ if managed => (
                 format!("Komando {VERSION}"),
                 "Your organization installs updates.".into(),
@@ -497,6 +511,7 @@ impl Workspace {
             }
             _ => None,
         };
+        let notes_label = if cfg!(windows) { "Release notes and downloads on GitHub" } else { "What's new" };
         let auto = self.settings.check_for_updates && !managed;
         let status_row = div()
             .flex()
@@ -517,7 +532,7 @@ impl Workspace {
                             div()
                                 .id("update-notes")
                                 .role(gpui::Role::Link)
-                                .aria_label("What's new")
+                                .aria_label(notes_label)
                                 .tab_index(0)
                                 .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
                                 .text_size(px(12.))
@@ -525,7 +540,7 @@ impl Workspace {
                                 .cursor_pointer()
                                 .hover(|s| s.underline())
                                 .on_click(move |_, _, cx| cx.open_url(&url))
-                                .child("What's new"),
+                                .child(notes_label),
                         )
                     }),
             )

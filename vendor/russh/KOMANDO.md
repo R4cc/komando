@@ -85,6 +85,26 @@ unless the connection is `EncryptedState::Authenticated`.
 whitespace between fields, and reads bytes: one that isn't UTF-8, such as a comment in an old
 encoding, used to end the scan before the host's own line.
 
+## The change: packets received straight into the memory they are handed on in
+
+russh reads a packet's length and then its body from the socket. On top of a buffered reader that
+was a copy of every byte, and each 256 KB of output took a new allocation. `cipher::PacketReader`
+(`src/cipher/mod.rs`) reads whatever the socket has straight into a 256 KB slab, splits each packet
+off it, decrypts it in place and hands it on without a copy. When a slab is full it goes back to
+one whose packets have all been dropped, if there is one, and allocates only if there isn't. It
+keeps up to four. `run_inner` (`src/client/mod.rs`) uses it, and goes on with the next packet in the
+same turn when all of it is already here. Only the client side reads this way.
+
+`packets_survive_any_split_and_slab_reuse` sends AES-GCM packets of random sizes in random pieces
+while earlier payloads are still held. Run russh's tests with the features Komando uses (the
+defaults need NASM on Windows):
+
+```sh
+cargo test --manifest-path vendor/russh/Cargo.toml --no-default-features --features ring,rsa,flate2 --lib
+```
+
+`tests::compress::compress_local_test` fails on Windows with or without this change.
+
 ## Why the receive window needs a patch
 
 russh 0.65.1 to 0.65.4 (and its main branch as of November 2026) gives a client no say over window

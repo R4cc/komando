@@ -163,6 +163,7 @@ fn main() {
             res.set("LegalCopyright", "Copyright (c) Komando. PolyForm Noncommercial License 1.0.0.");
             res.set("InternalName", "komando");
             res.set("OriginalFilename", "komando.exe");
+            res.set("Comments", env!("CARGO_PKG_DESCRIPTION"));
             res.compile().expect("embedding Windows resources");
         }
     }

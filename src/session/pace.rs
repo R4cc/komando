@@ -53,8 +53,21 @@ const MAX_WINDOW: u32 = 8 * 1024 * 1024;
 /// The window a shell starts with: a fifth of a second at 10 Mbit/s, and doubled every round
 /// trip from the first flood on while the link takes it.
 const START_WINDOW: u32 = 256 * 1024;
+/// The window a shell starts with once the first ping, sent before any output, came back within
+/// [`NEAR_LINK`]: a server on this PC or the local network. 80 ms of output at 100 Mbit/s.
+const NEAR_START_WINDOW: u32 = 1024 * 1024;
+const NEAR_LINK: Duration = Duration::from_millis(1);
 /// Pings are at most this frequent, so a fast local link isn't flooded with them.
 const PING_INTERVAL: Duration = Duration::from_millis(5);
+/// How often they go out once the window of a short link (see [`SHORT_LINK`]) is as large as it
+/// gets. Windows' loopback TCP makes a program that is sending wait for a timer tick (10 to
+/// 15 ms) now and then when the other end sends something too, even between two programs with
+/// nothing but blocking sockets, and no socket option changes that. So while a server on this PC
+/// prints, Komando sends no more packets than it has to. The window isn't made larger, to be
+/// topped up less often: asyncssh queues all the window allows in its own memory, which made it
+/// slower (1,000,000 log lines took 0.16 s with 8 MiB, 0.19 s with 32 MiB and 0.25 s with 128 MiB)
+/// and left Ctrl+C waiting behind that queue.
+const SETTLED_PING_INTERVAL: Duration = Duration::from_millis(100);
 /// Output paused this long counts as a quiet link, for pings that learn its own delay.
 const QUIET: Duration = Duration::from_millis(500);
 /// How long one lowest-delay record covers, and how many are kept: the link's own delay is the
@@ -140,7 +153,9 @@ impl Pace {
 
     /// Whether to send a ping now; if so, it counts as sent. One is on its way at a time.
     fn ping_now(&mut self, now: Instant) -> bool {
-        if self.ping.is_some() || self.last_ping.is_some_and(|at| now.duration_since(at) < PING_INTERVAL) {
+        let settled = self.top_up_at_half() && self.window == self.max;
+        let interval = if settled { SETTLED_PING_INTERVAL } else { PING_INTERVAL };
+        if self.ping.is_some() || self.last_ping.is_some_and(|at| now.duration_since(at) < interval) {
             return false;
         }
         self.ping = Some((now, self.received));
@@ -199,6 +214,9 @@ impl Pace {
 
         let mut window = self.window as f64;
         if self.slow_start {
+            if base < NEAR_LINK {
+                window = window.max(NEAR_START_WINDOW as f64);
+            }
             if queueing >= target / 2 {
                 self.slow_start = false;
             } else if limited {
@@ -353,6 +371,30 @@ mod tests {
         let mut pace = Pace::default();
         pace.sample(Duration::from_millis(30), 0, start);
         assert!(!pace.top_up_at_half(), "a distant link");
+    }
+
+    #[test]
+    fn a_near_link_starts_with_a_larger_window() {
+        for (link, window) in [(300, NEAR_START_WINDOW), (5_000, START_WINDOW)] {
+            let mut pace = Pace::default();
+            pace.sample(Duration::from_micros(link), 0, Instant::now());
+            assert_eq!(pace.window(), window, "{link} us");
+        }
+    }
+
+    #[test]
+    fn pings_are_rare_once_a_short_link_has_its_window() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut pace = Pace::default();
+        assert!(pace.started(at(0)));
+        pace.answered(true, at(0) + Duration::from_micros(200));
+        assert!(pace.output(1 << 20, at(10)));
+        pace.output(1 << 20, at(10));
+        pace.answered(true, at(11));
+        assert_eq!(pace.window(), MAX_WINDOW);
+        assert!(!pace.output(1 << 20, at(20)), "settled");
+        assert!(pace.output(1 << 20, at(110)));
     }
 
     #[test]

@@ -4,9 +4,9 @@ run-name: Release ${{ github.event.release.tag_name || inputs.tag }}
 # Publishing a GitHub release (tag like v0.2.0) builds Komando and attaches, each with the
 # release version in its filename: the Windows MSI installer and portable .exe, a Linux
 # .tar.gz and a macOS .dmg (Apple Silicon). THIRD-PARTY-NOTICES.txt is attached too, and is
-# inside every download but the portable .exe. The four downloads are signed afterwards, off
-# GitHub, with packaging/sign-release.sh; the updater offers Windows copies a release only once
-# it is signed.
+# inside every download but the portable .exe. Windows publisher signing, when configured,
+# happens before upload. All four downloads still need offline Minisign signatures from
+# packaging/sign-release.sh before the updater offers them.
 on:
   release:
     types: [published]
@@ -118,22 +118,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" THIRD-PARTY-NOTICES.txt --clobber
 
-  msi:
-    needs: [version, notices]
-    name: Build release (Windows)
+  # Cargo and build scripts run without a signing identity or release write access.
+  windows-build:
+    needs: version
+    name: Compile Windows executable
     runs-on: windows-latest
-    permissions:
-      contents: write
-      # To sign the build provenance.
-      id-token: write
-      attestations: write
-    # Reruns of one tag must not race to replace its assets. Different tags may build together.
-    concurrency:
-      group: release-build-${{ inputs.tag }}-windows
-      cancel-in-progress: false
     env:
-      TAG: ${{ inputs.tag }}
-      VERSION: ${{ needs.version.outputs.version }}
       # Built into Komando for the daily usage ping (src/usage.rs).
       KOMANDO_APTABASE_APP_KEY: ${{ secrets.APTABASE_APP_KEY }}
     steps:
@@ -151,6 +141,51 @@ jobs:
       - name: Build
         run: cargo build --release --locked --timings
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-packaging-input
+          path: target/release/komando.exe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Save build timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-build-timings-${{ inputs.tag }}
+          path: target/cargo-timings/*.html
+          if-no-files-found: ignore
+          retention-days: 7
+
+  msi:
+    needs: [version, notices, windows-build]
+    name: Package release (Windows)
+    runs-on: windows-latest
+    environment: windows-release
+    permissions:
+      contents: write
+      # To sign in to Azure, and to sign the build provenance.
+      id-token: write
+      attestations: write
+    concurrency:
+      group: release-build-${{ inputs.tag }}-windows
+      cancel-in-progress: false
+    env:
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+      PUBLISHER: ${{ vars.WINDOWS_SIGNING_PUBLISHER }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-packaging-input
+          path: target/release
+
       - name: Install WiX
         run: dotnet tool install --global wix --version 5.0.2
 
@@ -158,12 +193,89 @@ jobs:
         with:
           name: third-party-notices
 
+      - name: Check Windows signing configuration
+        shell: pwsh
+        env:
+          ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          CLIENT: ${{ vars.AZURE_CLIENT_ID }}
+          TENANT: ${{ vars.AZURE_TENANT_ID }}
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          $settings = @($env:PUBLISHER, $env:ENDPOINT, $env:ACCOUNT, $env:PROFILE)
+          $configured = @($settings | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+          if (!$configured.Count) {
+            Write-Host '::warning::Windows publisher signing is not configured. Minisign is still required.'
+          } elseif ($configured.Count -ne $settings.Count -or !$env:CLIENT -or !$env:TENANT -or !$env:SUBSCRIPTION) {
+            throw 'Incomplete Windows signing configuration. See docs/development.md.'
+          }
+
+      - name: Authenticate to Azure with GitHub OIDC
+        if: env.PUBLISHER != ''
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # WiX embeds this same signed EXE. The MSI gets a separate signature afterwards.
+      - name: Sign Komando
+        if: env.PUBLISHER != ''
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\target\release\komando.exe
+
+      # For manual submission to Partner Center only. Older tags predate the MSIX script.
+      - name: Build Microsoft Store package
+        id: store
+        if: hashFiles('packaging/build-msix.ps1') != ''
+        shell: pwsh
+        run: |
+          $v = $env:VERSION
+          ./packaging/build-msix.ps1 -Version $v -BinDir target\release -Notices THIRD-PARTY-NOTICES.txt -Out "Komando-Terminal-$v-x64.msix"
+
+      - name: Save Store submission
+        if: steps.store.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: store-submission-${{ inputs.tag }}
+          path: Komando-Terminal-${{ env.VERSION }}-x64.msix
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
       - name: Build MSI
         shell: pwsh
         run: |
           $v = $env:VERSION
           ./packaging/build-msi.ps1 -Version $v -BinDir target\release -Notices THIRD-PARTY-NOTICES.txt -Out "Komando-$v-x64.msi"
           Copy-Item target\release\komando.exe "Komando-$v-x64.exe"
+
+      - name: Sign Windows installer
+        if: env.PUBLISHER != ''
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\Komando-${{ env.VERSION }}-x64.msi
+
+      - name: Verify Windows publisher and timestamp before uploading either file
+        if: env.PUBLISHER != ''
+        shell: pwsh
+        run: |
+          foreach ($ext in 'exe', 'msi') {
+            $file = "Komando-$env:VERSION-x64.$ext"
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+                !$signature.TimeStamperCertificate -or $signature.SignerCertificate.Subject -cne $env:PUBLISHER) {
+              throw "Missing or unexpected Windows publisher signature or timestamp on $file ($($signature.Status))"
+            }
+          }
 
       - name: Attach to release
         shell: pwsh
@@ -189,15 +301,6 @@ jobs:
           subject-path: |
             Komando-${{ env.VERSION }}-x64.msi
             Komando-${{ env.VERSION }}-x64.exe
-
-      - name: Save build timings
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: release-build-timings-${{ inputs.tag }}
-          path: target/cargo-timings/*.html
-          if-no-files-found: ignore
-          retention-days: 7
 
   linux:
     needs: [version, notices]

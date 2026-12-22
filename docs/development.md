@@ -2,9 +2,8 @@
 
 ## Build it yourself on Windows
 
-A build from source never carries the internet download mark, so Windows SmartScreen doesn't
-warn. You need about 10 GB of free disk space; the first build takes 15 to 30 minutes, later
-builds a minute or two.
+You need about 10 GB of free disk space. The first build takes 15 to 30 minutes. Later builds
+take a minute or two.
 
 1. Install the tools (PowerShell, once):
 
@@ -102,15 +101,12 @@ only accepts updates signed with that key. A lost key can't be replaced through 
 everyone would have to download the next version by hand. A new key pair is made with
 `minisign -G -p packaging/release-key.pub -s ~/.minisign/komando-release.key`.
 
-Publishing a release queues a second Release workflow run on the default branch (`develop`).
-That run checks out `refs/tags/<tag>` and verifies its Cargo version before building, so it
-builds the tagged commit on `main`. Running the workflow on one branch lets successive releases update and reuse the same Rust dependency
-cache: GitHub prevents one tag from restoring another tag's cache. Manual runs on other refs
-also queue the build on the default branch. Look for the **Build release** jobs in the queued
-run; the initial **Queue build on default branch** job only dispatches it.
+Publishing a release queues the Release workflow on `main`. That run checks that the tagged
+commit is on `main` and verifies its Cargo version. The Windows build passes the executable
+to a separate packaging job. Only the packaging job can request the Windows signing identity.
 
 The first release with a new compiler or dependency set can still be slow. Shipping builds
-keep thin LTO and the release profile's optimization settings. CI uses `cargo build --profile ci`
+use the release profile's optimization settings. CI uses `cargo build --profile ci`
 and `cargo test --profile ci`: Komando is unoptimized, dependencies retain the dev profile's
 optimizations, and assertions and overflow checks remain enabled. Local `cargo build` and
 `cargo test --lib` keep their existing profiles. Besides the unit tests, CI runs the integration
@@ -135,6 +131,63 @@ the CI program in `target\ci`, so a mistake in the installer shows up before a r
 install for the current user only (no administrator rights) or for all users; for scripted
 installs, `msiexec /i Komando-0.2.0-x64.msi /qn` installs for the current user and adding `ALLUSERS=1`
 installs for all users.
+
+### Microsoft Store package
+
+The Windows release job saves an unsigned x64 MSIX as the `store-submission-<tag>` workflow
+artifact for seven days. Extract the artifact and upload the MSIX under **Komando Terminal →
+Packages** in Partner Center. The Store signs it for distribution. Keep the unsigned package
+out of the GitHub release downloads.
+
+To build locally, install the Windows SDK, Git Bash and `cargo-about`. Run from the repository
+root in PowerShell with Git Bash on PATH.
+
+```powershell
+cargo build --locked --release --bin komando
+$v = (Get-Item target\release\komando.exe).VersionInfo.ProductVersion
+bash packaging/third-party-notices.sh target/THIRD-PARTY-NOTICES.txt
+./packaging/build-msix.ps1 -Version $v -BinDir target\release -Notices target\THIRD-PARTY-NOTICES.txt `
+    -Out "target\msix\Komando-Terminal-$v-x64.msix"
+```
+
+[AppxManifest.xml](../packaging/AppxManifest.xml) uses the identity reserved in Partner Center.
+The [Store package version](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)
+must start above zero and end in zero. Minor zero is reserved for major release candidates,
+so `1.0.0-rc3` becomes `1.0.3.0`. Stable versions add one to the minor field, so `1.0.0`
+becomes `1.1.0.0`. The app still displays the Cargo version.
+
+Windows package identity tells Komando to use Store updates and disable **Run as administrator**.
+The manifest requests `runFullTrust` for the desktop executable, which runs as the signed-in user.
+
+### Windows publisher signing
+
+The Windows packaging job supports [Microsoft Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/how-to-signing-integrations).
+It signs and timestamps `komando.exe` before WiX embeds it, then signs the completed MSI.
+The portable download is a copy of that same EXE. The job checks both files for a valid
+Authenticode signature, timestamp and expected publisher before uploading either one.
+The offline Minisign step still covers the final downloads.
+
+1. Create a **Public Trust** profile for the verified publisher. Grant the Azure application
+   the **Artifact Signing Certificate Profile Signer** role scoped to that profile.
+2. Restrict the `windows-release` GitHub environment to `main` and require review before signing.
+   [Configure GitHub OIDC](https://github.com/Azure/artifact-signing-action/blob/v2.0.0/docs/OIDC.md)
+   for that environment. Check the exact subject issued for this repository and environment
+   when creating the federated credential. No certificate, client secret or Minisign key
+   needs to be uploaded to GitHub.
+3. Set these **repository Actions variables** together before publishing a release.
+
+   | Variable | Value |
+   |---|---|
+   | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | Identifiers for the Azure login |
+   | `WINDOWS_SIGNING_ENDPOINT` | Regional HTTPS endpoint for the account |
+   | `WINDOWS_SIGNING_ACCOUNT` | Artifact Signing account name |
+   | `WINDOWS_SIGNING_PROFILE` | Public Trust certificate profile name |
+   | `WINDOWS_SIGNING_PUBLISHER` | Full, exact `SignerCertificate.Subject` from a verified sample signed with this profile |
+
+With all four `WINDOWS_SIGNING_*` variables absent, the job warns and produces files without
+Authenticode signatures. Partial configuration or a signing or verification error stops Windows
+publication. A publisher signature identifies the publisher. [SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)
+can still warn about a new file.
 
 ## Icon artwork and local shells
 
@@ -217,8 +270,12 @@ count waits; reflow itself is still synchronous.
 
 `tests/throughput.rs` measures how fast SSH output gets into the terminal: an SSH server in
 the test process prints 1,000,000 colored log lines through the real Session path, while a
-stand-in for the UI copies the screen every frame. A second test feeds the same output straight
-into the parser, without SSH, and then the same lines with accented, Cyrillic and CJK messages. A third runs several busy Sessions at once while it types in a
+stand-in for the UI copies the screen every frame, and then the same lines without their colors.
+The server renders the lines before the clock starts: formatting them takes it longer than Komando
+takes to show them. Encrypting them is still about as slow as all Komando does, so
+`throughput_receiving_encrypted_output` has the server encrypt everything ahead and times only
+Komando. Another test feeds the same output straight
+into the parser, without SSH, and then the same lines without colors and with accented, Cyrillic and CJK messages. A third runs several busy Sessions at once while it types in a
 quiet one, and reports how long the output took and how long each typed key took to show
 (`KOMANDO_THROUGHPUT_SESSIONS`, default 8). A fourth types in a Session while a large file and
 a folder of small files download, then upload, over SFTP on its connection, directly and through simulated
@@ -260,7 +317,9 @@ Komando builds against a patched russh in `vendor/russh` that lets a channel kee
 window of its own; `vendor/russh/KOMANDO.md` says what changed and how to carry it over to a
 new russh release. It also builds against patched vte and alacritty_terminal in `vendor/vte` and
 `vendor/alacritty_terminal`, which parse printable ASCII and write it to the grid in runs rather
-than one character at a time, and read simple CSI sequences such as color changes in one go;
+than one character at a time, read simple CSI sequences such as color changes in one go, and keep
+whole lines of a flood as bytes until something reads them (use `Grid::read_row` for code that
+reads the whole Scrollback);
 their `KOMANDO.md` files say what changed, how to run their tests and how to carry the changes
 over to new releases.
 
@@ -327,7 +386,7 @@ delay and `KOMANDO_STRESS_SLOW_KBPS` the slow link's speed in KiB/s (0 skips it)
 
 ### Updates
 
-Settings → About checks the latest GitHub release (`/repos/R4cc/komando/releases/latest`) and
+Outside the Microsoft Store, Settings → About checks the latest GitHub release (`/repos/R4cc/komando/releases/latest`) and
 installs it: a portable `komando.exe` in a writable folder is swapped in place (the old file is
 kept as `komando.exe.old` until the next start), an MSI install runs the new installer. An install
 for all users is the one under Program Files; one for a single user is in a writable folder too

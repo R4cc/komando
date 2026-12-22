@@ -774,9 +774,11 @@ fn collect<T>(
         Color::Named(NamedColor::Background),
         palette.resolve(Color::Named(NamedColor::Background), colors),
     );
+    // The cells of lines the terminal keeps as bytes are made here, not kept in the grid.
+    let mut scratch = Default::default();
     for abs in start..end {
         // The cells a row doesn't store are blank, and so drawn as nothing.
-        let row = grid[Line(abs as i32 - history as i32)].cells();
+        let row = grid.read_row(Line(abs as i32 - history as i32), &mut scratch).cells();
         // Identify the line by its raw cells: characters, colors as the terminal stores them
         // and the flags that change how they show. Two independent accumulators cut the serial
         // multiply latency in half; cache promotions happen in `finish` after unlocking.

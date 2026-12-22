@@ -89,7 +89,7 @@ index 03e9ed2..2873de8 100644
      /// sending and receiving [`ChannelMsg::Data`] as `AsyncRead` + `AsyncWrite`.
      pub fn into_stream(self) -> ChannelStream<S> {
 diff --git a/src/cipher/mod.rs b/src/cipher/mod.rs
-index ec96ac3..52cbaee 100644
+index ec96ac3..dd29bc6 100644
 --- a/src/cipher/mod.rs
 +++ b/src/cipher/mod.rs
 @@ -26,6 +26,7 @@ use aes::{Aes128, Aes192, Aes256};
@@ -159,82 +159,220 @@ index ec96ac3..52cbaee 100644
  
      trace!("read_exact done");
      let seqn = buffer.seqn.0;
-@@ -363,6 +382,75 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
+@@ -363,6 +382,126 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
      Ok(plaintext_end + 4)
  }
  
-+/// Komando patch: read and decrypt one SSH packet into a reusable `BytesMut` slab and
-+/// return the decrypted payload (past the 5-byte length + padding_length header) as
-+/// zero-copy `Bytes`, or `None` when the decrypted packet is shorter than 5 bytes.
-+pub(crate) async fn read_bytes<R: AsyncRead + Unpin>(
-+    stream: &mut R,
-+    slab: &mut BytesMut,
-+    seqn: &mut Wrapping<u32>,
-+    bytes_read: &mut usize,
-+    cipher: &mut (dyn OpeningKey + Send),
-+) -> Result<Option<Bytes>, Error> {
-+    let probe_len = cipher.packet_length_to_read_for_block_length();
-+    debug_assert!(probe_len <= 16);
-+    let mut probe = [0u8; 16];
-+    #[allow(clippy::indexing_slicing)]
-+    let len = &mut probe[..probe_len];
++/// Komando patch: how much is received at a time, and the least room worth receiving into.
++const SLAB: usize = 256 * 1024;
++const SLAB_ROOM: usize = 64 * 1024;
++/// Komando patch: slabs kept while packets in them are still in use, to receive into again.
++const SPARE_SLABS: usize = 4;
 +
-+    stream.read_exact(len).await?;
-+    let cur_seqn = seqn.0;
-+    let decrypted_len = cipher.decrypt_packet_length(cur_seqn, len);
-+    let packet_len = BigEndian::read_u32(&decrypted_len) as usize;
++/// Komando patch: receives a client's packets. The transport is read straight into a slab, as
++/// much as it has; each packet is split off it, decrypted in place, and handed on without a copy.
++pub(crate) struct PacketReader {
++    /// What was received and not yet handed on.
++    received: BytesMut,
++    spare: Vec<BytesMut>,
++    pub(crate) seqn: Wrapping<u32>,
++    /// Payload bytes read with the current keys.
++    pub(crate) bytes: usize,
++}
 +
-+    if packet_len > MAXIMUM_PACKET_LEN {
-+        return Err(Error::PacketSize(packet_len));
-+    }
-+    if packet_len + PACKET_LENGTH_LEN + cipher.tag_len() < probe_len {
-+        return Err(Error::PacketSize(packet_len));
++impl PacketReader {
++    pub(crate) fn new() -> Self {
++        Self {
++            received: BytesMut::with_capacity(SLAB),
++            spare: Vec::new(),
++            seqn: Wrapping(0),
++            bytes: 0,
++        }
 +    }
 +
-+    let target = packet_len + cipher.tag_len() + PACKET_LENGTH_LEN;
-+    slab.clear();
-+    if slab.capacity() < target {
-+        slab.reserve(target.max(256 * 1024));
++    /// The size of the next packet with its length and tag, once enough of it is here to tell.
++    fn next_len(&self, cipher: &(dyn OpeningKey + Send)) -> Result<Option<usize>, Error> {
++        let probe_len = cipher.packet_length_to_read_for_block_length();
++        let Some(probe) = self.received.get(..probe_len) else {
++            return Ok(None);
++        };
++        let packet_len = cipher.decrypt_packet_length(self.seqn.0, probe);
++        let packet_len = BigEndian::read_u32(&packet_len) as usize;
++        if packet_len > MAXIMUM_PACKET_LEN {
++            return Err(Error::PacketSize(packet_len));
++        }
++        let len = packet_len + PACKET_LENGTH_LEN + cipher.tag_len();
++        if len < probe_len {
++            return Err(Error::PacketSize(packet_len));
++        }
++        Ok(Some(len))
 +    }
-+    slab.extend_from_slice(len);
-+    if slab.len() < target {
-+        let mut limited = stream.take((target - slab.len()) as u64);
-+        while slab.len() < target {
-+            if limited.read_buf(slab).await? == 0 {
++
++    /// Whether `read` has a whole packet to return without waiting.
++    pub(crate) fn has_packet(&self, cipher: &(dyn OpeningKey + Send)) -> bool {
++        matches!(self.next_len(cipher), Ok(Some(len)) if self.received.len() >= len)
++    }
++
++    /// The next packet's payload (past its length and padding length), or `None` if the packet
++    /// is shorter than those.
++    pub(crate) async fn read<R: AsyncRead + Unpin>(
++        &mut self,
++        stream: &mut R,
++        cipher: &mut (dyn OpeningKey + Send),
++    ) -> Result<Option<Bytes>, Error> {
++        let len = loop {
++            let next = self.next_len(cipher)?;
++            if let Some(len) = next
++                && self.received.len() >= len
++            {
++                break len;
++            }
++            let wanted = next.unwrap_or(0).max(self.received.len() + SLAB_ROOM);
++            if self.received.capacity() < wanted {
++                self.next_slab(wanted);
++            }
++            if stream.read_buf(&mut self.received).await? == 0 {
 +                return Err(std::io::Error::new(
 +                    std::io::ErrorKind::UnexpectedEof,
 +                    "early eof",
 +                )
 +                .into());
 +            }
++        };
++
++        let mut packet = self.received.split_to(len);
++        let plaintext = cipher.open(self.seqn.0, &mut packet)?;
++        let padding_length = *plaintext.first().unwrap_or(&0) as usize;
++        let plaintext_end = plaintext
++            .len()
++            .checked_sub(padding_length)
++            .ok_or(Error::IndexOutOfBounds)?;
++        let payload_len = plaintext_end.saturating_sub(PADDING_LENGTH_LEN);
++        self.seqn += Wrapping(1);
++        self.bytes = self.bytes.saturating_add(payload_len);
++
++        packet.truncate(plaintext_end + PACKET_LENGTH_LEN);
++        if packet.len() < PACKET_LENGTH_LEN + PADDING_LENGTH_LEN {
++            return Ok(None);
++        }
++        packet.advance(PACKET_LENGTH_LEN + PADDING_LENGTH_LEN);
++        Ok(Some(packet.freeze()))
++    }
++
++    /// Make room for `wanted` bytes, starting with the ones here: in this slab or a spare one if
++    /// nothing handed on from it is in use any more, else in a new one.
++    fn next_slab(&mut self, wanted: usize) {
++        let capacity = wanted.max(SLAB);
++        if self.received.try_reclaim(capacity - self.received.len()) {
++            return;
++        }
++        let spare = self
++            .spare
++            .iter_mut()
++            .position(|slab| slab.try_reclaim(capacity));
++        let mut next = match spare {
++            Some(index) => self.spare.swap_remove(index),
++            None => BytesMut::with_capacity(capacity),
++        };
++        next.extend_from_slice(&self.received);
++        let mut last = std::mem::replace(&mut self.received, next);
++        if self.spare.len() < SPARE_SLABS {
++            last.clear();
++            self.spare.push(last);
 +        }
 +    }
-+
-+    #[allow(clippy::indexing_slicing)]
-+    let plaintext = cipher.open(cur_seqn, &mut slab[..target])?;
-+    let padding_length = *plaintext.first().unwrap_or(&0) as usize;
-+    let plaintext_end = plaintext
-+        .len()
-+        .checked_sub(padding_length)
-+        .ok_or(Error::IndexOutOfBounds)?;
-+    let payload_len = plaintext_end.saturating_sub(PADDING_LENGTH_LEN);
-+
-+    *seqn += Wrapping(1);
-+    *bytes_read = bytes_read.saturating_add(payload_len);
-+
-+    let total_len = plaintext_end + PACKET_LENGTH_LEN;
-+    slab.truncate(total_len);
-+    let mut packet = slab.split();
-+    if packet.len() < 5 {
-+        return Ok(None);
-+    }
-+    packet.advance(5);
-+    Ok(Some(packet.freeze()))
 +}
 +
  pub(crate) const PACKET_LENGTH_LEN: usize = 4;
  
  const MINIMUM_PACKET_LEN: usize = 16;
+@@ -384,6 +523,86 @@ pub(crate) const MAXIMUM_DECOMPRESSED_PACKET_LEN: usize = MAXIMUM_PACKET_LEN;
+ #[cfg(feature = "_bench")]
+ pub mod benchmark;
+ 
++/// Komando patch: tests of [`PacketReader`].
++#[cfg(all(test, any(feature = "ring", feature = "aws-lc-rs")))]
++mod packet_reader_tests {
++    use super::*;
++
++    /// Packets of all sizes arrive in pieces of all sizes, while some of those handed on earlier,
++    /// and so their slabs, are still in use: each payload stays what was sent.
++    #[tokio::test]
++    async fn packets_survive_any_split_and_slab_reuse() {
++        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
++        let mut below = move |n: usize| {
++            seed ^= seed << 13;
++            seed ^= seed >> 7;
++            seed ^= seed << 17;
++            (seed % n as u64) as usize
++        };
++        let gcm = CIPHERS.get(&AES_256_GCM).unwrap();
++        let (key, nonce) = (vec![7; gcm.key_len()], vec![9; gcm.nonce_len()]);
++        let mac = *crate::mac::MACS.get(&crate::mac::NONE).unwrap();
++        let mut sealing = gcm.make_sealing_key(&key, &nonce, &[], mac);
++        let mut opening = gcm.make_opening_key(&key, &nonce, &[], mac);
++
++        let mut sent = Vec::new();
++        let mut wire = SSHBuffer::new();
++        for i in 0..600usize {
++            let len = match below(4) {
++                0 => 1 + below(40),
++                1 => 1 + below(MAXIMUM_PACKET_LEN_BASELINE),
++                _ => 32 * 1024,
++            };
++            let payload: Vec<u8> = (0..len).map(|at| (i * 31 + at) as u8).collect();
++            sealing.write(&payload, &mut wire);
++            sent.push(payload);
++        }
++
++        let (mut server, mut client) = tokio::io::duplex(300 * 1024);
++        let wire = wire.buffer.clone();
++        let writer = tokio::spawn(async move {
++            let mut rest = &wire[..];
++            while !rest.is_empty() {
++                let (piece, tail) = rest.split_at((1 + below(200_000)).min(rest.len()));
++                tokio::io::AsyncWriteExt::write_all(&mut server, piece).await.unwrap();
++                rest = tail;
++                tokio::task::yield_now().await;
++            }
++        });
++
++        let mut reader = PacketReader::new();
++        let mut held = std::collections::VecDeque::new();
++        for (i, payload) in sent.iter().enumerate() {
++            let here = reader.has_packet(&*opening);
++            let read = reader.read(&mut client, &mut *opening);
++            let packet = if here {
++                // Without waiting, that is.
++                futures::FutureExt::now_or_never(read).expect("a whole packet is here")
++            } else {
++                read.await
++            };
++            held.push_back((i, packet.unwrap().unwrap()));
++            assert_eq!(held.back().unwrap().1, payload[..], "packet {i}");
++            while held.len() > i % 40 {
++                let (i, packet) = held.pop_front().unwrap();
++                assert_eq!(packet, sent[i][..], "packet {i}, later");
++            }
++            assert!(reader.spare.len() <= SPARE_SLABS);
++        }
++        writer.await.unwrap();
++        assert!(reader.read(&mut client, &mut *opening).await.is_err(), "the end of the stream");
++    }
++
++    #[tokio::test]
++    async fn an_oversized_packet_is_refused_before_it_is_received() {
++        let mut stream = &(MAXIMUM_PACKET_LEN as u32 + 1).to_be_bytes()[..];
++        let mut reader = PacketReader::new();
++        let read = reader.read(&mut stream, &mut clear::Key {}).await;
++        assert!(matches!(read, Err(Error::PacketSize(_))));
++        assert!(reader.received.capacity() <= SLAB);
++    }
++}
++
+ #[cfg(all(test, feature = "des"))]
+ mod tests {
+     use super::*;
 diff --git a/src/client/encrypted.rs b/src/client/encrypted.rs
 index 5b7a676..1b1b046 100644
 --- a/src/client/encrypted.rs
@@ -330,14 +468,14 @@ index 5b7a676..1b1b046 100644
  
                  let (channel, channel_ref) = Channel::new(
 diff --git a/src/client/mod.rs b/src/client/mod.rs
-index 442f1c7..6710d07 100644
+index 442f1c7..2f5ea20 100644
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
 @@ -42,6 +42,7 @@ use std::pin::Pin;
  use std::sync::Arc;
  use std::time::Duration;
  
-+use bytes::{Bytes, BytesMut};
++use bytes::Bytes;
  use futures::Future;
  use futures::task::{Context, Poll};
  use kex::ClientKex;
@@ -410,36 +548,24 @@ index 442f1c7..6710d07 100644
      /// Request an X11 channel, on which the X11 protocol may be tunneled.
      pub async fn channel_open_x11<A: Into<String>>(
          &self,
-@@ -1281,37 +1328,73 @@ where
+@@ -1281,37 +1328,61 @@ where
      })
  }
  
 -async fn start_reading<R: AsyncRead + Unpin>(
-+struct ReadState {
-+    slab: BytesMut,
-+    seqn: Wrapping<u32>,
-+    bytes: usize,
-+}
-+
-+async fn start_reading_bytes<R: AsyncRead + Unpin>(
++/// Komando patch: read one packet, keeping hold of what reading needs meanwhile.
++async fn start_reading_packet<R: AsyncRead + Unpin>(
      mut stream_read: R,
 -    mut buffer: SSHBuffer,
-+    mut state: ReadState,
++    mut packets: cipher::PacketReader,
      mut cipher: Box<dyn OpeningKey + Send>,
 -) -> Result<(usize, R, SSHBuffer, Box<dyn OpeningKey + Send>), crate::Error> {
 -    buffer.buffer.clear();
 -    let n = cipher::read(&mut stream_read, &mut buffer, &mut *cipher).await?;
 -    Ok((n, stream_read, buffer, cipher))
-+) -> Result<(Option<Bytes>, R, ReadState, Box<dyn OpeningKey + Send>), crate::Error> {
-+    let payload = cipher::read_bytes(
-+        &mut stream_read,
-+        &mut state.slab,
-+        &mut state.seqn,
-+        &mut state.bytes,
-+        &mut *cipher,
-+    )
-+    .await?;
-+    Ok((payload, stream_read, state, cipher))
++) -> Result<(Option<Bytes>, R, cipher::PacketReader, Box<dyn OpeningKey + Send>), crate::Error> {
++    let payload = packets.read(&mut stream_read, &mut *cipher).await?;
++    Ok((payload, stream_read, packets, cipher))
  }
  
  impl Session {
@@ -493,7 +619,7 @@ index 442f1c7..6710d07 100644
      fn new(
          target_window_size: u32,
          common: CommonSession<Arc<Config>>,
-@@ -1388,10 +1471,10 @@ impl Session {
+@@ -1388,10 +1459,10 @@ impl Session {
          }
      }
  
@@ -507,24 +633,16 @@ index 442f1c7..6710d07 100644
          handler: &mut H,
          kex_done_signal: &mut Option<
              tokio::sync::oneshot::Sender<Option<crate::keys::agent::AgentSessionBinding>>,
-@@ -1402,7 +1485,15 @@ impl Session {
+@@ -1402,7 +1473,7 @@ impl Session {
  
          map_err!(self.common.packet_writer.flush_into(stream_write).await)?;
  
 -        let buffer = SSHBuffer::new();
-+        // Komando patch: buffer TCP reads so 4-byte length probes and 32 KiB payloads
-+        // don't issue two kernel syscalls per incoming SSH packet, and reuse a 256 KiB
-+        // `BytesMut` slab so uncompressed incoming payloads are zero-copy.
-+        let stream_read = tokio::io::BufReader::with_capacity(256 * 1024, stream_read);
-+        let read_state = ReadState {
-+            slab: BytesMut::with_capacity(256 * 1024),
-+            seqn: Wrapping(0),
-+            bytes: 0,
-+        };
++        let packets = cipher::PacketReader::new();
  
          // Allow handing out references to the cipher
          let mut opening_cipher = Box::new(clear::Key) as Box<dyn OpeningKey + Send>;
-@@ -1411,12 +1502,21 @@ impl Session {
+@@ -1411,12 +1482,21 @@ impl Session {
          let keepalive_timer =
              crate::future_or_pending(self.common.config.keepalive_interval, tokio::time::sleep);
          pin!(keepalive_timer);
@@ -543,11 +661,11 @@ index 442f1c7..6710d07 100644
 +        let mut rekey_active = false;
 +        let mut rekey_armed_for: Option<Instant> = None;
 +
-+        let reading = start_reading_bytes(stream_read, read_state, opening_cipher);
++        let reading = start_reading_packet(stream_read, packets, opening_cipher);
          pin!(reading);
  
          #[allow(clippy::panic)] // false positive in select! macro
-@@ -1429,54 +1529,116 @@ impl Session {
+@@ -1429,54 +1509,111 @@ impl Session {
              // application output in its bounded receivers while a channel is
              // window-blocked.
              let can_receive_outbound = !self.kex.active() && !self.common.has_any_pending_data();
@@ -588,7 +706,7 @@ index 442f1c7..6710d07 100644
                  r = &mut reading => {
 -                    let (stream_read, mut buffer, mut opening_cipher) = match r {
 -                        Ok((_, stream_read, buffer, opening_cipher)) => (stream_read, buffer, opening_cipher),
-+                    let (mut next_payload, mut stream_read, mut read_state, mut opening_cipher) = match r {
++                    let (mut next_payload, mut stream_read, mut packets, mut opening_cipher) = match r {
 +                        Ok(parts) => parts,
                          Err(e) => return Err(e.into())
                      };
@@ -627,7 +745,7 @@ index 442f1c7..6710d07 100644
 +                            short_packet = true;
 +                            break;
 +                        };
-+                        let mut pkt = self.maybe_decompress_bytes(payload, read_state.seqn)?;
++                        let mut pkt = self.maybe_decompress_bytes(payload, packets.seqn)?;
 +                        if !pkt.buffer.is_empty() {
 +                            #[allow(clippy::indexing_slicing)] // length checked
 +                            if pkt.buffer[0] == crate::msg::DISCONNECT {
@@ -638,14 +756,14 @@ index 442f1c7..6710d07 100644
 +                                self.common.received_data = true;
 +                                let kex_was_active = self.kex.active();
 +                                reply(self, handler, kex_done_signal, &mut pkt).await?;
-+                                read_state.seqn = pkt.seqn; // TODO reply changes seqn internall, find cleaner way
++                                packets.seqn = pkt.seqn; // TODO reply changes seqn internall, find cleaner way
 +
 +                                if kex_was_active && !self.kex.active() {
-+                                    read_state.bytes = 0;
++                                    packets.bytes = 0;
 +                                } else if self.automatic_rekey_allowed()
-+                                    && read_state.bytes >= self.common.config.limits.rekey_read_limit
++                                    && packets.bytes >= self.common.config.limits.rekey_read_limit
 +                                {
-+                                    debug!("rekey read limit reached after {} inbound bytes", read_state.bytes);
++                                    debug!("rekey read limit reached after {} inbound bytes", packets.bytes);
 +                                    if let Some(enc) = self.common.encrypted.as_mut() {
 +                                        // flush checks this
 +                                        enc.rekey_wanted = true;
@@ -655,29 +773,24 @@ index 442f1c7..6710d07 100644
                          }
 +
 +                        batch += 1;
-+                        // Komando patch: when `BufReader` already holds another full 32 KiB+
-+                        // packet in userspace RAM and nothing needs flushing, decrypt and
-+                        // dispatch up to 8 packets per select turn to amortize select overhead.
++                        // Komando patch: when another whole packet is already here and nothing
++                        // needs flushing, decrypt and dispatch up to 8 packets per select turn to
++                        // amortize select overhead.
 +                        // Signing in ends the batch: the flush below completes that state, and no
 +                        // packet may be handled before it.
 +                        if batch >= 8
 +                            || self.common.disconnected
 +                            || self.kex.active()
-+                            || stream_read.buffer().len() < 36 * 1024
++                            || !packets.has_packet(&*self.common.remote_to_local)
 +                            || !self.common.packet_writer.buffer().buffer.is_empty()
 +                            || self.common.encrypted.as_ref().is_some_and(|e| !e.write.is_empty() || e.rekey_wanted || !matches!(e.state, EncryptedState::Authenticated))
 +                        {
 +                            break;
 +                        }
-+                        next_payload = cipher::read_bytes(
-+                            &mut stream_read,
-+                            &mut read_state.slab,
-+                            &mut read_state.seqn,
-+                            &mut read_state.bytes,
-+                            &mut *self.common.remote_to_local,
-+                        )
-+                        .await
-+                        .map_err(H::Error::from)?;
++                        next_payload = packets
++                            .read(&mut stream_read, &mut *self.common.remote_to_local)
++                            .await
++                            .map_err(H::Error::from)?;
 +                    }
 +
 +                    if short_packet {
@@ -686,7 +799,7 @@ index 442f1c7..6710d07 100644
  
                      std::mem::swap(&mut opening_cipher, &mut self.common.remote_to_local);
 -                    reading.set(start_reading(stream_read, buffer, opening_cipher));
-+                    reading.set(start_reading_bytes(stream_read, read_state, opening_cipher));
++                    reading.set(start_reading_packet(stream_read, packets, opening_cipher));
                  }
 -                () = &mut rekey_timer => {
 +                () = &mut rekey_sleep, if rekey_active => {
@@ -696,7 +809,7 @@ index 442f1c7..6710d07 100644
                  }
                  () = &mut keepalive_timer => {
                      keepalive_elapsed = true;
-@@ -1542,12 +1704,14 @@ impl Session {
+@@ -1542,12 +1679,14 @@ impl Session {
              };
  
              self.flush()?;
@@ -717,7 +830,7 @@ index 442f1c7..6710d07 100644
  
              if let Some(ref mut enc) = self.common.encrypted
                  && let EncryptedState::InitCompression = enc.state
-@@ -1567,13 +1731,20 @@ impl Session {
+@@ -1567,13 +1706,20 @@ impl Session {
                  // data from it.
                  self.common.alive_timeouts = 0;
              }
@@ -739,7 +852,7 @@ index 442f1c7..6710d07 100644
              }
              if !keepalive_elapsed
                  && let (futures::future::Either::Right(ref mut sleep), Some(d)) = (
-@@ -1581,7 +1752,12 @@ impl Session {
+@@ -1581,7 +1727,12 @@ impl Session {
                      self.common.config.inactivity_timeout,
                  )
              {
@@ -753,7 +866,7 @@ index 442f1c7..6710d07 100644
              }
          }
  
-@@ -1648,6 +1824,16 @@ impl Session {
+@@ -1648,6 +1799,16 @@ impl Session {
                  let id = self.channel_open_session()?;
                  self.channels.insert(id, channel_ref);
              }
@@ -770,7 +883,7 @@ index 442f1c7..6710d07 100644
              Msg::ChannelOpenX11 {
                  originator_address,
                  originator_port,
-@@ -1901,6 +2087,7 @@ impl Session {
+@@ -1901,6 +2062,7 @@ impl Session {
                  .is_some_and(|enc| matches!(enc.state, EncryptedState::Authenticated))
      }
  
@@ -1129,9 +1242,6 @@ index 5bb73a1..fcabab3 100644
  }
  
  impl ChannelParams {
-diff --git a/src/pty.rs b/src/pty.rs
-old mode 100755
-new mode 100644
 diff --git a/src/server/encrypted.rs b/src/server/encrypted.rs
 index 559771e..375dfa7 100644
 --- a/src/server/encrypted.rs

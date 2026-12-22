@@ -18,10 +18,23 @@ All notable changes to Komando are listed here. The format follows
   [deployment guide](docs/deployment.md) covers this, silent installs and network access.
 - **Downloads:** Releases now carry a build attestation, so you can check that a file was built by
   GitHub from Komando's source.
+- **Windows:** Komando Terminal now supports MSIX packaging for the Microsoft Store. The Store
+  manages updates for these installations, and local shells run without administrator privileges.
 
 ### Changed
 
 - **Windows:** The program's file properties now name its publisher, copyright and original file name.
+- **Windows:** Update confirmations explain what Komando downloads and verifies, when it uses
+  PowerShell and Windows Installer, and whether administrator approval is needed. Settings →
+  About links to the release notes and manual downloads.
+- **Windows:** The installer includes links to the project, support and updates.
+- **Import:** Komando reads OpenSSH configurations and checks large host lists for duplicates faster.
+- **Terminal output:** Komando takes in large amounts of output about three times as fast or
+  better, with or without colors. Over SSH you now mostly wait for the server and the network.
+- **Memory:** A session that has printed a lot takes far less memory: a full scrollback of 100,000
+  lines took about 415 MB while output was running, and takes about 60 MB now. Narrowing a
+  window with a full scrollback is quicker too.
+- **SSH (Windows):** Output from a server on the same PC, such as a container, pauses less often.
 - Updated dependencies.
 
 ### Security
@@ -65,6 +78,9 @@ All notable changes to Komando are listed here. The format follows
   back to a folder above it can't keep the download going without an end.
 - **FTP:** A connection that drops right after signing in is reported as dropped, not as the
   server refusing binary transfers.
+- **Import:** Komando no longer leaves hosts unchecked as duplicates when their port forwards
+  or agent forwarding settings differ, or when the file explicitly disables the SSH agent
+  for a host that uses it.
 
 ## [1.0.0-rc3] - 2026-12-17
 

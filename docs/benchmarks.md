@@ -2,6 +2,46 @@
 
 The numbers in the README, how they were measured, and their limits.
 
+## Komando after 1.0.0-rc4 (2026-12-22)
+
+Only Komando was measured again, at `bd9ee92` on `develop`: 1.0.0-rc4, with floods of output kept
+as bytes until something reads them and SSH packets received without copies. The PC, server,
+settings and scripts are those of [2026-12-11](#komando-100-rc1-windows-terminal-tabby-and-mobaxterm-2026-12-11),
+whose figures for the other applications the README still shows.
+
+| Metric | Komando, 2026-12-22 | Komando, 2026-12-11 |
+|---|---:|---:|
+| 1,000,000 colored log lines, median of 10 | **0.178 s** (0.170–0.218 s) | 0.205 s (0.198–0.247 s) |
+| Throughput, median | **568 MB/s** | 491 MB/s |
+| Memory, 1 idle SSH Session, 15 samples | 23.0 MB (23.0–23.3 MB) | 22.2 MB |
+| Memory, 10 idle SSH Sessions, 15 samples | 31.0 MB (30.9–31.7 MB) | 30.4 MB |
+
+- **The PC was less quiet** than on 2026-12-11: other programs were open. As a control, Komando
+  built from the commit before these changes was run in between, and took 0.212 and 0.215 s for the
+  log lines (medians of 10), so about 4 % longer than on 2026-12-11. It used the same memory with one
+  Session and 31.7 MB with ten.
+- **Startup** is still the 2026-12-11 trial. Nothing about it changed, and on 2026-12-22 launches varied
+  from 139 to 190 ms, for the control as much as for the new build.
+- **The server is most of what is left.** AsyncSSH encrypts and sends on one Python thread, so this
+  benchmark shows little of what Komando gained. `tests/throughput.rs` shows more, in medians of the
+  same two builds, taken in turns:
+
+| 1,000,000 log lines | Before | After |
+|---|---:|---:|
+| Colored, from a server that encrypted them ahead: Komando's share alone | 0.173 s | 0.063 s (2.7×) |
+| Without colors, the same | 0.144 s | 0.044 s (3.2×) |
+| Colored, from russh's server in the test | 0.158 s | 0.072 s (2.2×) |
+| Without colors, the same | 0.139 s | 0.056 s (2.5×) |
+| Colored, from an AsyncSSH server, without the app around it | 0.233 s | 0.186 s (1.3×) |
+| Colored, only parsed, into a full Scrollback of 100,000 lines | 0.089 s | 0.021 s (4.2×) |
+| Without colors, only parsed, 10,000 lines of Scrollback | 0.049 s | 0.013 s (3.7×) |
+
+The [raw trials and medians](performance/2026-12-22/results.json), with the other applications'
+earlier ones, the [versions and hashes](performance/2026-12-22/environment.json) and the
+[scripts](performance/2026-12-22/compare.py) are included. To repeat it, follow
+[Reproduce](#reproduce) with the scripts in `performance/2026-12-22`, `komando` alone, and
+`target/benchmark-2026-12-22`.
+
 ## Komando 1.0.0-rc1, Windows Terminal, Tabby and MobaXterm (2026-12-11)
 
 Komando and MobaXterm were measured on 2026-12-11. Windows Terminal's and Tabby's startup and

@@ -2,14 +2,14 @@
 
 Komando is an all-in-one SSH terminal, file transfer client, serial console and remote desktop client built with GPUI and Rust. Servers are sorted into color-coded projects so they are clearly distinguishable.
 
-- Fast: Launching the app takes ~150 ms. A million log lines print in just over 0.20 s; That's:
-    - 7.05x faster than Windows Terminal (1.41 s)
-    - 205x faster than MobaXterm (41 s)
-    - 3.5x faster than Tabby (705 ms)
-- Light: 36.5 MB of memory with ten open SSH sessions. That's:
-    - 3.6x less than Windows Terminal (132 MB)
-    - 3.8x less than MobaXterm (140 MB) and
-    - 10.5x less than Tabby (384 MB).
+- Fast: Launching the app takes ~140 ms. A million log lines print in 0.18 s; That's:
+    - 7.3x faster than Windows Terminal (1.29 s)
+    - 238x faster than MobaXterm (42 s)
+    - 20x faster than Tabby (3.63 s)
+- Light: 31 MB of memory with ten open SSH sessions. That's:
+    - 4.2x less than Windows Terminal (132 MB)
+    - 3.6x less than MobaXterm (112 MB) and
+    - 12x less than Tabby (384 MB).
 
 
 - Connects over SSH, SFTP, FTP and FTPS, Telnet, serial, RDP and VNC, with jump hosts and port
@@ -42,9 +42,9 @@ file from **Assets**:
 | Linux x86_64 | `Komando-<version>-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`. |
 | macOS 12+, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
 
-> Komando isn't code-signed yet, so Windows SmartScreen and macOS warn on first launch. The
-> [install guide](docs/install.md) shows how to get past that, how to verify a download's
-> signature, what Linux needs (glibc 2.35 or later) and how to uninstall. Administrators can read
+> Windows SmartScreen and macOS may warn on first launch. The [install guide](docs/install.md)
+> explains how to check the publisher and verify the release signature, what Linux needs
+> (glibc 2.35 or later) and how to uninstall. Administrators can read
 > [Komando on company computers](docs/deployment.md).
 
 ## Getting started
@@ -152,13 +152,14 @@ See [what's supported](docs/remote-desktop.md#whats-supported).
 | Median, lower is better | Komando | Windows Terminal + OpenSSH | Tabby | MobaXterm |
 |---|---:|---:|---:|---:|
 | Window on screen after a warm launch | **141 ms** | 233 ms | 705 ms | 390 ms |
-| Memory, 1 idle SSH session | **22.2 MB** | 31.5 MB | 320 MB | 70.2 MB |
-| Memory, 10 idle SSH sessions | **30.4 MB** | 132 MB | 384 MB | 112 MB |
-| 1,000,000 colored log lines | **0.21 s** | 1.29 s | 3.63 s | 42.2 s |
+| Memory, 1 idle SSH session | **23.0 MB** | 31.5 MB | 320 MB | 70.2 MB |
+| Memory, 10 idle SSH sessions | **31.0 MB** | 132 MB | 384 MB | 112 MB |
+| 1,000,000 colored log lines | **0.18 s** | 1.29 s | 3.63 s | 42.2 s |
 
-Measured with Komando 1.0.0-rc1 and its throughput fix on 11 December 2026, on one Windows 11 PC
-against a local test server. Windows Terminal's and Tabby's launch and memory figures are from
-27 November 2026.
+Measured on one Windows 11 PC against a local test server. Komando's memory and log lines were
+measured on 22 December 2026, after 1.0.0-rc4, and its launch on 11 December. The other
+applications' log lines and all of MobaXterm's figures are from 11 December, and Windows Terminal's
+and Tabby's launch and memory from 27 November.
 MobaXterm kept some of its own defaults, such as its X server, a larger font and a longer
 scrollback. [How these were measured](docs/benchmarks.md) lists every setting and has results
 for slow and distant connections too.

@@ -38,3 +38,19 @@ pub fn log_blocks(lines: u64) -> impl Iterator<Item = Vec<u8>> {
         Some(block)
     })
 }
+
+/// `bytes` without its color changes (`ESC [ ... m`).
+#[allow(dead_code)]
+pub fn without_colors(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut escape = false;
+    for &b in bytes {
+        match b {
+            b'' => escape = true,
+            b'm' if escape => escape = false,
+            _ if escape => {}
+            _ => out.push(b),
+        }
+    }
+    out
+}

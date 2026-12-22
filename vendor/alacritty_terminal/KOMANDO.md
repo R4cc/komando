@@ -30,7 +30,8 @@ module declaration) and adds `src/term/komando_tests.rs`. The second change (bel
 `src/grid/mod.rs`, `src/grid/storage.rs` and `src/grid/resize.rs`. New items are marked
 `Komando patch`. The third change covers Windows PTY resource ownership (below). Rows that
 store only their used cells (below) touch `src/grid/row.rs`, `src/grid/mod.rs`,
-`src/grid/storage.rs`, `src/grid/tests.rs` and `src/term/cell.rs`.
+`src/grid/storage.rs`, `src/grid/tests.rs` and `src/term/cell.rs`. Lines kept as bytes (below)
+add `src/grid/raw.rs` and `src/term/raw_lines.rs`, and touch `src/grid/` and `src/term/mod.rs`.
 Everything else here is the published crate as it is, with `Cargo.lock`, the registry's
 bookkeeping files and the reference test recordings (`tests/ref/`, 46 MB) left out.
 
@@ -112,6 +113,62 @@ Measured with `throughput_parser_only` on Linux (4 cores, x86-64), release profi
 
 Over SSH (`throughput_colored_log_lines_over_ssh`, 100,000 lines of Scrollback, filling
 then full): 1.095 s before, 0.991 s after.
+
+## Lines kept as bytes
+
+A line of output is about 100 bytes, but as cells it is 24 bytes for every column it uses, 2 to
+4 KB. After the changes above, writing those cells was nearly all that parsing a flood cost, and
+almost no line of a flood is ever looked at. So whole lines are now kept as the bytes that
+printed them, and their cells are made when something first reads the row.
+
+- **Which lines.** `src/term/raw_lines.rs` finds them. When the cursor is at the start of the
+  blank bottom row and at least 1 KB of output is waiting (`RawOutput::min_bytes`),
+  `Term::process_ground` hands the output to `Term::print_raw`. `scan` takes the lines up to the
+  first one that does more than print: a line may hold characters that take one or two cells, SGR
+  sequences, tabs (while the tab stops are the usual ones) and `CSI K` after its text, may wrap,
+  and must end in CR LF. The background must be the default one wherever a row starts, since the
+  terminal fills a row that scrolls in with it. Everything else, and all short output, is written
+  to cells as before.
+- **How they are found.** `scan` classifies 64 bytes at a time into bit masks (with AVX2 where the
+  CPU has it). Adding a bit at the start of each SGR sequence to the mask of parameter bytes
+  carries through the run and lands on the byte after it, which has to be `m`; what isn't part of
+  a sequence takes a cell. A line that fits in its row costs one count of bits instead of a step
+  per character. `scan_line` looks at the others one character at a time.
+- **Where they are.** `src/grid/raw.rs`. The ring of `Storage` holds a `Slot` in place of a `Row`:
+  a row, a `RawLine` (where its bytes are, the style it starts with, the cells it uses), or both
+  once it was read. The bytes are copied a batch at a time into slabs of 256 KB. A slab counts the
+  lines in it and is used again when there are none, so a full Scrollback allocates nothing.
+- **Reading them.** `Index` on `Storage`, and so on `Grid`, returns a `Row` as ever: `decode` makes
+  its cells the first time, in a `OnceCell`. `IndexMut` turns the line into a plain row. Code that
+  reads the whole Scrollback once uses `Grid::read_row`, which makes the cells into a row of the
+  caller's instead of leaving them all in the grid, or `Term::first_char` and `Grid::is_raw`,
+  which need no cells. `Grid::trim_history` and `Grid::compact_row` drop the cells made of raw
+  lines.
+- **Resizing** leaves a raw line that fits as it is, and rewraps the others as rows.
+
+`Storage::swap` swaps whole slots now, so the unsafe version for `Row` is gone.
+
+`throughput_parser_only` on Windows 11 (Ryzen 7 9800X3D), release profile, medians of 5 runs:
+
+| Output | Before | After |
+|---|---|---|
+| Colored log lines, 100,000 lines of Scrollback, filling then full | 0.111 s | 0.026 s (4.3x) |
+| the same, already full | 0.089 s | 0.021 s (4.2x) |
+| 10,000 lines of Scrollback | 0.071 s | 0.022 s (3.3x) |
+| no Scrollback | 0.058 s | 0.018 s (3.2x) |
+| Log lines without colors | 0.049 s | 0.013 s (3.7x) |
+| with accented / Cyrillic / CJK text | 0.099 / 0.106 / 0.095 s | 0.030 / 0.030 / 0.028 s |
+
+A full Scrollback also takes far less memory (`throughput_scrollback_memory`, 100,000 mixed
+lines): 59 MiB of heap at 177 columns where it was 415 MiB until output paused and 167 MiB once
+trimmed, and 21 MiB at 350 columns (812 and 180 MiB). Halving the width of 100,000 log lines takes
+1.9 ms instead of 32 ms.
+
+`raw_lines_read_like_cells` (in `src/term/komando_tests.rs`) feeds random lines, split anywhere,
+to a terminal that keeps every line it can as bytes and to one that writes each character to its
+cell, through resizes, scrolling, trimming, hiding and restoring the history, and compares every
+row and the slabs' counts. The tests below run both ways too. `every_classifier_finds_the_same_rows`
+compares AVX2, portable and one-character-at-a-time scanning.
 
 ## Tests
 
@@ -253,7 +310,6 @@ what is past it as blank.
 - `Grid::trim_history(max_rows)` trims up to `max_rows` of the rows that entered the history
   since the last pass, oldest first, and returns how many are left. The scroll paths only count
   them (`note_new_history`, an add), so output is parsed as fast as before.
-- `Storage::swap` copies the now five-word `Row` (the size is a compile-time check).
 - Serialized rows read without `len` (the reference test recordings) take their stored width.
 
 Trimming every row as it enters the history would make parsing 5 to 9 times slower: a row
@@ -341,6 +397,7 @@ this folder), and update `vendor/vte` to the vte version it depends on. Then che
 `input` does for a one-cell character outside insert mode and the DEC charset), check that
 `Storage::initialize` is still the only place new history rows are built, that every new
 way of writing a `Row`'s cells stores them first and every new scroll path into the history
-calls `note_new_history`, run the tests
+calls `note_new_history`, that `raw_lines` still treats SGR and character widths as `vte` and
+`Term::input` do, run the tests
 above, and compare `throughput_parser_only` before and after. If alacritty_terminal gains a
 batched input path of its own, use that and drop the patch.

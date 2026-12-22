@@ -840,7 +840,11 @@ impl Workspace {
         let transfers_sub = cx.subscribe(&transfers, |_, _, _: &TransfersChanged, cx| cx.notify());
         // The ring on the Transfers entry follows the panel's progress ticks.
         let transfers_ticks = cx.observe(&transfers, |_, _, cx| cx.notify());
-        let update = crate::update::take_install_error(&data_dir).map(UpdateState::Failed).unwrap_or(UpdateState::Idle);
+        let update = if crate::platform::is_packaged() {
+            UpdateState::Store
+        } else {
+            crate::update::take_install_error(&data_dir).map(UpdateState::Failed).unwrap_or(UpdateState::Idle)
+        };
         #[cfg(windows)]
         let auxiliary = startup.open_shell.is_some() && crate::elevate::is_elevated();
         #[cfg(windows)]
@@ -1006,7 +1010,7 @@ impl Workspace {
             this.show_toast_for(unreadable.join(" "), Duration::from_secs(20), cx);
         }
         // Look for a new version shortly after start, without getting in the way of it.
-        if this.settings.check_for_updates && !crate::policy::current().disable_updates && !matches!(this.update, UpdateState::Failed(_)) {
+        if this.settings.check_for_updates && !crate::policy::current().disable_updates && matches!(this.update, UpdateState::Idle) {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(3)).await;
                 let _ = this.update(cx, |this, cx| this.check_for_updates(true, cx));

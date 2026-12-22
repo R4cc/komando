@@ -1,12 +1,12 @@
 use std::cmp::max;
 use std::mem;
-use std::mem::MaybeUninit;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use super::raw::{Decode, RawLine, RawStore, Slot};
 use super::{Row, RowSource};
 use crate::index::Line;
 
@@ -32,7 +32,8 @@ const MAX_CACHE_SIZE: usize = 1_000;
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Storage<T> {
-    inner: Vec<Row<T>>,
+    /// Komando patch: slots, which hold a row or a raw line (see `grid::raw`).
+    inner: Vec<Slot<T>>,
 
     /// Starting point for the storage of rows.
     ///
@@ -60,6 +61,10 @@ pub struct Storage<T> {
     /// back (see `Storage::recycle`).
     #[cfg_attr(feature = "serde", serde(skip))]
     recycled: Recycled<T>,
+
+    /// Komando patch: the bytes of the raw lines.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    raw: RawStore<T>,
 }
 
 /// Komando patch: see `Storage::recycle`.
@@ -83,7 +88,13 @@ impl<T: super::GridCell + PartialEq> PartialEq for Storage<T> {
         assert_eq!(self.zero, 0);
         assert_eq!(other.zero, 0);
 
-        self.inner == other.inner && self.len == other.len
+        self.len == other.len
+            && self.inner.len() == other.inner.len()
+            && self
+                .inner
+                .iter()
+                .zip(&other.inner)
+                .all(|(a, b)| self.raw.row(a) == other.raw.row(b))
     }
 }
 
@@ -99,7 +110,7 @@ impl<T> Storage<T> {
     {
         // Initialize visible lines; the scrollback buffer is initialized dynamically.
         let mut inner = Vec::with_capacity(visible_lines);
-        inner.resize_with(visible_lines, || Row::new(columns));
+        inner.resize_with(visible_lines, || Row::new(columns).into());
 
         Storage {
             inner,
@@ -108,6 +119,7 @@ impl<T> Storage<T> {
             len: visible_lines,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         }
     }
 
@@ -154,11 +166,21 @@ impl<T> Storage<T> {
     pub fn truncate(&mut self) {
         self.rezero();
 
+        for slot in &mut self.inner[self.len..] {
+            self.raw.release(slot);
+        }
         self.inner.truncate(self.len);
     }
 
+    /// Komando patch: make the cells of every raw line.
+    pub fn store_rows(&mut self) {
+        for slot in &mut self.inner {
+            self.raw.row_mut(slot);
+        }
+    }
+
     /// Komando patch: take every history row out of the buffer, oldest first.
-    pub fn take_history(&mut self) -> Vec<Row<T>> {
+    pub(crate) fn take_history(&mut self) -> Vec<Slot<T>> {
         self.truncate();
         let mut rows = self.inner.split_off(self.visible_lines);
         self.len = self.visible_lines;
@@ -166,8 +188,9 @@ impl<T> Storage<T> {
         rows
     }
 
-    /// Komando patch: put `rows` (oldest first) back above the oldest history row.
-    pub fn put_history_above(&mut self, rows: impl DoubleEndedIterator<Item = Row<T>>) {
+    /// Komando patch: put `rows` (oldest first) back above the oldest history row. Raw lines
+    /// among them must be of this storage.
+    pub(crate) fn put_history_above(&mut self, rows: impl DoubleEndedIterator<Item = Slot<T>>) {
         self.truncate();
         self.inner.extend(rows.rev());
         self.len = self.inner.len();
@@ -180,31 +203,56 @@ impl<T> Storage<T> {
         T: Default,
     {
         if self.len + additional_rows > self.inner.len() {
-            let old_len = self.inner.len();
             let added = max(additional_rows, MAX_CACHE_SIZE);
-            // Komando patch: on large rings where the tail (`old_len - zero`) is shorter than
-            // `zero` (normal scrollback growth), insert the new rows right before `self.zero`
-            // by rotating only `self.inner[self.zero..]` (`O(N)` total across growth instead
-            // of `O(N^2)` from rezeroing the whole ring every `MAX_CACHE_SIZE` lines).
-            let rotate_tail =
-                self.zero > 0 && old_len >= MAX_CACHE_SIZE && old_len - self.zero <= self.zero;
-            if !rotate_tail {
-                self.rezero();
-            }
-
-            let realloc_size = old_len + added;
-            // Komando patch: rows from the row source first, as far as it has them ready.
-            if self.row_source.is_some() {
-                self.take_rows(realloc_size, columns);
-            }
-            self.inner.resize_with(realloc_size, || Row::new(columns));
-            if rotate_tail {
-                self.inner[self.zero..].rotate_right(added);
-                self.zero += added;
-            }
+            self.insert_slots(added, |storage, realloc_size| {
+                // Komando patch: rows from the row source first, as far as it has them ready.
+                if storage.row_source.is_some() {
+                    storage.take_rows(realloc_size, columns);
+                }
+                storage.inner.resize_with(realloc_size, || Row::new(columns).into());
+            });
         }
 
         self.len += additional_rows;
+    }
+
+    /// Komando patch: `initialize` for rows that raw lines replace at once: the new ones store no
+    /// cells. `max_rows` is the most rows the buffer will ever hold.
+    fn initialize_unstored(&mut self, additional_rows: usize, columns: usize, max_rows: usize) {
+        let old_len = self.inner.len();
+        if self.len + additional_rows > old_len {
+            // Growing by half keeps the moves of `insert_slots` few. The slots are small.
+            let wanted = max(MAX_CACHE_SIZE, old_len / 2).min(max_rows.saturating_sub(old_len));
+            let added = max(self.len + additional_rows - old_len, wanted);
+            self.insert_slots(added, |storage, realloc_size| {
+                storage.inner.resize_with(realloc_size, || Row::without_cells(columns).into());
+            });
+            // The row source needs to hold fewer rows ready, or none any more.
+            self.report_rows_left(max_rows, columns);
+        }
+
+        self.len += additional_rows;
+    }
+
+    /// Komando patch: add `added` slots above the topmost line. `extend` appends them to `inner`,
+    /// up to the length it's given.
+    fn insert_slots(&mut self, added: usize, extend: impl FnOnce(&mut Self, usize)) {
+        let old_len = self.inner.len();
+        // Komando patch: on large rings where the tail (`old_len - zero`) is shorter than
+        // `zero` (normal scrollback growth), insert the new rows right before `self.zero`
+        // by rotating only `self.inner[self.zero..]` (`O(N)` total across growth instead
+        // of `O(N^2)` from rezeroing the whole ring every `MAX_CACHE_SIZE` lines).
+        let rotate_tail =
+            self.zero > 0 && old_len >= MAX_CACHE_SIZE && old_len - self.zero <= self.zero;
+        if !rotate_tail {
+            self.rezero();
+        }
+
+        extend(self, old_len + added);
+        if rotate_tail {
+            self.inner[self.zero..].rotate_right(added);
+            self.zero += added;
+        }
     }
 
     /// Komando patch: take new rows from `source`, or build them all here with `None`.
@@ -226,13 +274,13 @@ impl<T> Storage<T> {
     #[inline(never)]
     fn take_rows(&mut self, realloc_size: usize, columns: usize) {
         let Some((source, max_rows)) = &self.row_source else { return };
-        let start = self.inner.len();
+        let wanted = realloc_size - self.inner.len();
         let rows_left = max_rows.saturating_sub(realloc_size);
-        source.take_rows(columns, realloc_size - start, rows_left, &mut self.inner);
+        let mut taken = Vec::new();
+        source.take_rows(columns, wanted, rows_left, &mut taken);
         // Never more rows than asked for, and none of another width.
-        let taken = &self.inner[start..];
-        if taken.len() > realloc_size - start || taken.iter().any(|row| row.len() != columns) {
-            self.inner.truncate(start);
+        if taken.len() <= wanted && taken.iter().all(|row| row.len() == columns) {
+            self.inner.extend(taken.into_iter().map(Slot::from));
         }
     }
 
@@ -241,38 +289,11 @@ impl<T> Storage<T> {
         self.len
     }
 
-    /// Swap implementation for Row<T>.
-    ///
-    /// Exploits the known size of Row<T> to produce a slightly more efficient
-    /// swap than going through slice::swap.
-    ///
-    /// The default implementation from swap generates 8 movups and 4 movaps
-    /// instructions. This implementation achieves the swap in only 8 movups
-    /// instructions.
+    /// Swap two lines.
     pub fn swap(&mut self, a: Line, b: Line) {
-        // Komando patch: `Row` has a third field, its length, so it is five qwords now.
-        const { assert!(mem::size_of::<Row<T>>() == mem::size_of::<usize>() * 5) };
-
         let a = self.compute_index(a);
         let b = self.compute_index(b);
-
-        unsafe {
-            // Cast to a qword array to opt out of copy restrictions and avoid
-            // drop hazards. Byte array is no good here since for whatever
-            // reason LLVM won't optimized it.
-            let a_ptr = self.inner.as_mut_ptr().add(a) as *mut MaybeUninit<usize>;
-            let b_ptr = self.inner.as_mut_ptr().add(b) as *mut MaybeUninit<usize>;
-
-            // Copy 1 qword at a time.
-            //
-            // The optimizer unrolls this loop and vectorizes it.
-            let mut tmp: MaybeUninit<usize>;
-            for i in 0..5 {
-                tmp = *a_ptr.offset(i);
-                *a_ptr.offset(i) = *b_ptr.offset(i);
-                *b_ptr.offset(i) = tmp;
-            }
-        }
+        self.inner.swap(a, b);
     }
 
     /// Rotate the grid, moving all lines up/down in history.
@@ -290,11 +311,92 @@ impl<T> Storage<T> {
         self.zero = zero as usize;
     }
 
-    /// Komando patch: rotate the grid up by one line without integer division.
+    /// Komando patch: rotate the grid up by one line without integer division. The new bottom
+    /// line must be cleared: if it was a raw line, it's a blank row that stores no cells now.
     #[inline]
     pub(crate) fn rotate_up_one(&mut self) {
         let len = self.inner.len();
         self.zero = if self.zero == 0 { len - 1 } else { self.zero - 1 };
+        let slot = &mut self.inner[self.zero];
+        if slot.is_raw() {
+            let columns = self.raw.columns();
+            self.raw.blank(slot, columns);
+        }
+    }
+
+    /// Komando patch: what printing `lines`, whose bytes are in `bytes`, on the blank bottom line
+    /// and scrolling up by one after each leaves. The history grows by `grow` lines, and the
+    /// buffer never holds more than `max_rows`.
+    pub(crate) fn push_raw(
+        &mut self,
+        lines: &[RawLine],
+        bytes: &[u8],
+        columns: usize,
+        (grow, max_rows): (usize, usize),
+        decode: Decode<T>,
+    ) {
+        if grow != 0 {
+            self.initialize_unstored(grow, columns, max_rows);
+        }
+        self.raw.prepare(columns, decode);
+        // The rest would scroll out again right here.
+        let lines = &lines[lines.len().saturating_sub(self.len - 1)..];
+        if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+            let start = first.offset as usize;
+            let end = last.offset as usize + last.len as usize;
+            let (slab, base) = self.raw.store(&bytes[start..end], lines.len());
+            let top = self.inner.len() - 1;
+            for line in lines {
+                let line = RawLine { offset: line.offset - first.offset + base, ..*line };
+                self.raw.put(&mut self.inner[self.zero], line, slab);
+                self.zero = if self.zero == 0 { top } else { self.zero - 1 };
+            }
+        }
+        self.raw.blank(&mut self.inner[self.zero], columns);
+    }
+
+    /// Komando patch: the row at `line`, made into `scratch` if it is a raw line whose cells
+    /// weren't made yet, rather than kept in the grid.
+    #[inline]
+    pub(crate) fn read<'a>(&'a self, line: Line, scratch: &'a mut Row<T>) -> &'a Row<T> {
+        let slot = self.slot(line);
+        match slot.stored() {
+            Some(row) => row,
+            None => {
+                self.raw.decode(slot, scratch);
+                scratch
+            },
+        }
+    }
+
+    /// Komando patch: the slot at `line`.
+    #[inline]
+    pub(crate) fn slot(&self, line: Line) -> &Slot<T> {
+        &self.inner[self.compute_index(line)]
+    }
+
+    /// Komando patch: the bytes of the raw line at `line`, unless its cells were made.
+    #[inline]
+    pub(crate) fn raw_bytes(&self, line: Line) -> Option<&[u8]> {
+        let slot = self.slot(line);
+        slot.stored().is_none().then(|| self.raw.bytes(slot.raw().expect("no row, so a raw line")))
+    }
+
+    /// Komando patch: forget the cells made of the raw line at `line`.
+    #[inline]
+    pub(crate) fn drop_decoded(&mut self, line: Line) {
+        let index = self.compute_index(line);
+        self.inner[index].drop_decoded();
+    }
+
+    pub(crate) fn raw_store(&mut self) -> &mut RawStore<T> {
+        &mut self.raw
+    }
+
+    /// Komando patch: check the raw lines' slabs, with `hidden` the slots kept outside.
+    #[cfg(test)]
+    pub(crate) fn assert_raw_counts<'a>(&'a self, hidden: impl Iterator<Item = &'a Slot<T>>) {
+        self.raw.assert_counts(self.inner.iter().chain(hidden));
     }
 
     /// Komando patch: prefetch the row the next `rotate(-1)` brings to the bottom of the
@@ -310,7 +412,9 @@ impl<T> Storage<T> {
                 fresh.prefetch_write();
             } else {
                 let prev = if self.zero == 0 { len - 1 } else { self.zero - 1 };
-                self.inner[prev].prefetch();
+                if let Some(row) = self.inner[prev].stored() {
+                    row.prefetch();
+                }
             }
         }
     }
@@ -335,7 +439,7 @@ impl<T> Storage<T> {
         if self.inner.len() >= RECYCLE_MIN_ROWS && self.row_source.is_some() {
             if let Some(mut row) = self.recycled.fresh.pop() {
                 if row.len() == columns {
-                    mem::swap(&mut self.inner[index], &mut row);
+                    mem::swap(self.raw.row_mut(&mut self.inner[index]), &mut row);
                     self.recycled.used.push(row);
                     return true;
                 }
@@ -351,7 +455,7 @@ impl<T> Storage<T> {
     /// always at `self.zero`).
     #[inline(always)]
     pub(crate) fn bottom_row_mut(&mut self) -> &mut Row<T> {
-        &mut self.inner[self.zero]
+        self.raw.row_mut(&mut self.inner[self.zero])
     }
 
     /// Komando patch: recycle the bottom visible row (`self.zero`) without `compute_index`.
@@ -373,7 +477,7 @@ impl<T> Storage<T> {
             self.recycled.backoff = 64;
             return false;
         };
-        mem::swap(&mut self.inner[index], &mut row);
+        mem::swap(self.raw.row_mut(&mut self.inner[index]), &mut row);
         self.recycled.used.push(row);
         true
     }
@@ -405,7 +509,7 @@ impl<T> Storage<T> {
 
     /// Update the raw storage buffer.
     #[inline]
-    pub fn replace_inner(&mut self, vec: Vec<Row<T>>) {
+    pub(crate) fn replace_inner(&mut self, vec: Vec<Slot<T>>) {
         self.len = vec.len();
         self.inner = vec;
         self.zero = 0;
@@ -413,7 +517,7 @@ impl<T> Storage<T> {
 
     /// Remove all rows from storage.
     #[inline]
-    pub fn take_all(&mut self) -> Vec<Row<T>> {
+    pub(crate) fn take_all(&mut self) -> Vec<Slot<T>> {
         self.truncate();
 
         let mut buffer = Vec::new();
@@ -460,7 +564,7 @@ impl<T> Index<Line> for Storage<T> {
     #[inline]
     fn index(&self, index: Line) -> &Self::Output {
         let index = self.compute_index(index);
-        &self.inner[index]
+        self.raw.row(&self.inner[index])
     }
 }
 
@@ -468,13 +572,14 @@ impl<T> IndexMut<Line> for Storage<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Self::Output {
         let index = self.compute_index(index);
-        &mut self.inner[index]
+        self.raw.row_mut(&mut self.inner[index])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::grid::GridCell;
+    use crate::grid::raw::{RawStore, Slot};
     use crate::grid::row::Row;
     use crate::grid::storage::{MAX_CACHE_SIZE, Recycled, Storage};
     use crate::index::{Column, Line};
@@ -516,15 +621,15 @@ mod tests {
     fn indexing() {
         let mut storage = Storage::<char>::with_capacity(3, 1);
 
-        storage[Line(0)] = filled_row('0');
-        storage[Line(1)] = filled_row('1');
-        storage[Line(2)] = filled_row('2');
+        storage[Line(0)][Column(0)] = '0';
+        storage[Line(1)][Column(0)] = '1';
+        storage[Line(2)][Column(0)] = '2';
 
         storage.zero += 1;
 
-        assert_eq!(storage[Line(0)], filled_row('2'));
-        assert_eq!(storage[Line(1)], filled_row('0'));
-        assert_eq!(storage[Line(2)], filled_row('1'));
+        assert_eq!(storage[Line(0)][Column(0)], '2');
+        assert_eq!(storage[Line(1)][Column(0)], '0');
+        assert_eq!(storage[Line(2)][Column(0)], '1');
     }
 
     #[test]
@@ -569,6 +674,7 @@ mod tests {
             len: 3,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         // Grow buffer.
@@ -582,11 +688,12 @@ mod tests {
             len: 4,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
         expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
 
         assert_eq!(storage.visible_lines, expected.visible_lines);
-        assert_eq!(storage.inner, expected.inner);
+        assert_eq!(rows(&storage), rows(&expected));
         assert_eq!(storage.zero, expected.zero);
         assert_eq!(storage.len, expected.len);
     }
@@ -614,6 +721,7 @@ mod tests {
             len: 3,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         // Grow buffer.
@@ -627,11 +735,12 @@ mod tests {
             len: 4,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
         expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
 
         assert_eq!(storage.visible_lines, expected.visible_lines);
-        assert_eq!(storage.inner, expected.inner);
+        assert_eq!(rows(&storage), rows(&expected));
         assert_eq!(storage.zero, expected.zero);
         assert_eq!(storage.len, expected.len);
     }
@@ -656,6 +765,7 @@ mod tests {
             len: 3,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         // Shrink buffer.
@@ -669,9 +779,10 @@ mod tests {
             len: 2,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
-        assert_eq!(storage.inner, expected.inner);
+        assert_eq!(rows(&storage), rows(&expected));
         assert_eq!(storage.zero, expected.zero);
         assert_eq!(storage.len, expected.len);
     }
@@ -696,6 +807,7 @@ mod tests {
             len: 3,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         // Shrink buffer.
@@ -709,9 +821,10 @@ mod tests {
             len: 2,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
-        assert_eq!(storage.inner, expected.inner);
+        assert_eq!(rows(&storage), rows(&expected));
         assert_eq!(storage.zero, expected.zero);
         assert_eq!(storage.len, expected.len);
     }
@@ -749,6 +862,7 @@ mod tests {
             len: 6,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         // Shrink buffer.
@@ -769,9 +883,10 @@ mod tests {
             len: 2,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
-        assert_eq!(storage.inner, expected.inner);
+        assert_eq!(rows(&storage), rows(&expected));
         assert_eq!(storage.zero, expected.zero);
         assert_eq!(storage.len, expected.len);
     }
@@ -805,6 +920,7 @@ mod tests {
             len: 2,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         // Truncate buffer.
@@ -818,9 +934,10 @@ mod tests {
             len: 2,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
-        assert_eq!(storage.inner, expected.inner);
+        assert_eq!(rows(&storage), rows(&expected));
         assert_eq!(storage.zero, expected.zero);
         assert_eq!(storage.len, expected.len);
     }
@@ -844,6 +961,7 @@ mod tests {
             len: 2,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         // Truncate buffer.
@@ -857,9 +975,10 @@ mod tests {
             len: 2,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
         assert_eq!(storage.visible_lines, expected.visible_lines);
-        assert_eq!(storage.inner, expected.inner);
+        assert_eq!(rows(&storage), rows(&expected));
         assert_eq!(storage.zero, expected.zero);
         assert_eq!(storage.len, expected.len);
     }
@@ -905,6 +1024,7 @@ mod tests {
             len: 6,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         // Shrink buffer.
@@ -925,8 +1045,9 @@ mod tests {
             len: 3,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
-        assert_eq!(storage.inner, shrinking_expected.inner);
+        assert_eq!(rows(&storage), rows(&shrinking_expected));
         assert_eq!(storage.zero, shrinking_expected.zero);
         assert_eq!(storage.len, shrinking_expected.len);
 
@@ -948,9 +1069,10 @@ mod tests {
             len: 4,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
-        assert_eq!(storage.inner, growing_expected.inner);
+        assert_eq!(rows(&storage), rows(&growing_expected));
         assert_eq!(storage.zero, growing_expected.zero);
         assert_eq!(storage.len, growing_expected.len);
     }
@@ -972,6 +1094,7 @@ mod tests {
             len: 6,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         // Initialize additional lines.
@@ -990,11 +1113,11 @@ mod tests {
         let expected_init_size = std::cmp::max(init_size, MAX_CACHE_SIZE);
         expected_inner.append(&mut vec![filled_row('\0'); expected_init_size]);
         let expected_storage =
-            Storage { inner: expected_inner, zero: 0, visible_lines: 0, len: 9, row_source: None, recycled: Recycled::default() };
+            Storage { inner: expected_inner, zero: 0, visible_lines: 0, len: 9, row_source: None, recycled: Recycled::default(), raw: RawStore::default() };
 
         assert_eq!(storage.len, expected_storage.len);
         assert_eq!(storage.zero, expected_storage.zero);
-        assert_eq!(storage.inner, expected_storage.inner);
+        assert_eq!(rows(&storage), rows(&expected_storage));
     }
 
     #[test]
@@ -1006,6 +1129,7 @@ mod tests {
             len: 3,
             row_source: None,
             recycled: Recycled::default(),
+            raw: RawStore::default(),
         };
 
         storage.rotate(2);
@@ -1013,9 +1137,13 @@ mod tests {
         assert!(storage.zero < storage.inner.len());
     }
 
-    fn filled_row(content: char) -> Row<char> {
+    fn filled_row(content: char) -> Slot<char> {
         let mut row = Row::new(1);
         row[Column(0)] = content;
-        row
+        row.into()
+    }
+
+    fn rows(storage: &Storage<char>) -> Vec<&Row<char>> {
+        storage.inner.iter().map(|slot| storage.raw.row(slot)).collect()
     }
 }

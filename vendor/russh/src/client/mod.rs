@@ -42,7 +42,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use futures::Future;
 use futures::task::{Context, Poll};
 use kex::ClientKex;
@@ -1328,26 +1328,14 @@ where
     })
 }
 
-struct ReadState {
-    slab: BytesMut,
-    seqn: Wrapping<u32>,
-    bytes: usize,
-}
-
-async fn start_reading_bytes<R: AsyncRead + Unpin>(
+/// Komando patch: read one packet, keeping hold of what reading needs meanwhile.
+async fn start_reading_packet<R: AsyncRead + Unpin>(
     mut stream_read: R,
-    mut state: ReadState,
+    mut packets: cipher::PacketReader,
     mut cipher: Box<dyn OpeningKey + Send>,
-) -> Result<(Option<Bytes>, R, ReadState, Box<dyn OpeningKey + Send>), crate::Error> {
-    let payload = cipher::read_bytes(
-        &mut stream_read,
-        &mut state.slab,
-        &mut state.seqn,
-        &mut state.bytes,
-        &mut *cipher,
-    )
-    .await?;
-    Ok((payload, stream_read, state, cipher))
+) -> Result<(Option<Bytes>, R, cipher::PacketReader, Box<dyn OpeningKey + Send>), crate::Error> {
+    let payload = packets.read(&mut stream_read, &mut *cipher).await?;
+    Ok((payload, stream_read, packets, cipher))
 }
 
 impl Session {
@@ -1485,15 +1473,7 @@ impl Session {
 
         map_err!(self.common.packet_writer.flush_into(stream_write).await)?;
 
-        // Komando patch: buffer TCP reads so 4-byte length probes and 32 KiB payloads
-        // don't issue two kernel syscalls per incoming SSH packet, and reuse a 256 KiB
-        // `BytesMut` slab so uncompressed incoming payloads are zero-copy.
-        let stream_read = tokio::io::BufReader::with_capacity(256 * 1024, stream_read);
-        let read_state = ReadState {
-            slab: BytesMut::with_capacity(256 * 1024),
-            seqn: Wrapping(0),
-            bytes: 0,
-        };
+        let packets = cipher::PacketReader::new();
 
         // Allow handing out references to the cipher
         let mut opening_cipher = Box::new(clear::Key) as Box<dyn OpeningKey + Send>;
@@ -1516,7 +1496,7 @@ impl Session {
         let mut rekey_active = false;
         let mut rekey_armed_for: Option<Instant> = None;
 
-        let reading = start_reading_bytes(stream_read, read_state, opening_cipher);
+        let reading = start_reading_packet(stream_read, packets, opening_cipher);
         pin!(reading);
 
         #[allow(clippy::panic)] // false positive in select! macro
@@ -1561,7 +1541,7 @@ impl Session {
             }
             tokio::select! {
                 r = &mut reading => {
-                    let (mut next_payload, mut stream_read, mut read_state, mut opening_cipher) = match r {
+                    let (mut next_payload, mut stream_read, mut packets, mut opening_cipher) = match r {
                         Ok(parts) => parts,
                         Err(e) => return Err(e.into())
                     };
@@ -1575,7 +1555,7 @@ impl Session {
                             short_packet = true;
                             break;
                         };
-                        let mut pkt = self.maybe_decompress_bytes(payload, read_state.seqn)?;
+                        let mut pkt = self.maybe_decompress_bytes(payload, packets.seqn)?;
                         if !pkt.buffer.is_empty() {
                             #[allow(clippy::indexing_slicing)] // length checked
                             if pkt.buffer[0] == crate::msg::DISCONNECT {
@@ -1586,14 +1566,14 @@ impl Session {
                                 self.common.received_data = true;
                                 let kex_was_active = self.kex.active();
                                 reply(self, handler, kex_done_signal, &mut pkt).await?;
-                                read_state.seqn = pkt.seqn; // TODO reply changes seqn internall, find cleaner way
+                                packets.seqn = pkt.seqn; // TODO reply changes seqn internall, find cleaner way
 
                                 if kex_was_active && !self.kex.active() {
-                                    read_state.bytes = 0;
+                                    packets.bytes = 0;
                                 } else if self.automatic_rekey_allowed()
-                                    && read_state.bytes >= self.common.config.limits.rekey_read_limit
+                                    && packets.bytes >= self.common.config.limits.rekey_read_limit
                                 {
-                                    debug!("rekey read limit reached after {} inbound bytes", read_state.bytes);
+                                    debug!("rekey read limit reached after {} inbound bytes", packets.bytes);
                                     if let Some(enc) = self.common.encrypted.as_mut() {
                                         // flush checks this
                                         enc.rekey_wanted = true;
@@ -1603,29 +1583,24 @@ impl Session {
                         }
 
                         batch += 1;
-                        // Komando patch: when `BufReader` already holds another full 32 KiB+
-                        // packet in userspace RAM and nothing needs flushing, decrypt and
-                        // dispatch up to 8 packets per select turn to amortize select overhead.
+                        // Komando patch: when another whole packet is already here and nothing
+                        // needs flushing, decrypt and dispatch up to 8 packets per select turn to
+                        // amortize select overhead.
                         // Signing in ends the batch: the flush below completes that state, and no
                         // packet may be handled before it.
                         if batch >= 8
                             || self.common.disconnected
                             || self.kex.active()
-                            || stream_read.buffer().len() < 36 * 1024
+                            || !packets.has_packet(&*self.common.remote_to_local)
                             || !self.common.packet_writer.buffer().buffer.is_empty()
                             || self.common.encrypted.as_ref().is_some_and(|e| !e.write.is_empty() || e.rekey_wanted || !matches!(e.state, EncryptedState::Authenticated))
                         {
                             break;
                         }
-                        next_payload = cipher::read_bytes(
-                            &mut stream_read,
-                            &mut read_state.slab,
-                            &mut read_state.seqn,
-                            &mut read_state.bytes,
-                            &mut *self.common.remote_to_local,
-                        )
-                        .await
-                        .map_err(H::Error::from)?;
+                        next_payload = packets
+                            .read(&mut stream_read, &mut *self.common.remote_to_local)
+                            .await
+                            .map_err(H::Error::from)?;
                     }
 
                     if short_packet {
@@ -1633,7 +1608,7 @@ impl Session {
                     }
 
                     std::mem::swap(&mut opening_cipher, &mut self.common.remote_to_local);
-                    reading.set(start_reading_bytes(stream_read, read_state, opening_cipher));
+                    reading.set(start_reading_packet(stream_read, packets, opening_cipher));
                 }
                 () = &mut rekey_sleep, if rekey_active => {
                     // The flush after the select sees the elapsed limit.

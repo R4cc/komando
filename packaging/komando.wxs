@@ -22,6 +22,9 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Icon Id="KomandoIcon" SourceFile="assets\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="KomandoIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/R4cc/komando" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/R4cc/komando/issues" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/R4cc/komando/releases/latest" />
 
     <!-- The directory id has lower-case letters on purpose: it keeps the folder a private
          property, so the path the setup window works out for the default scope (per user) is
@@ -86,7 +89,7 @@
     <Property Id="KomandoDoneText" Value="You can open it from the Start menu any time." />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open Komando now" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
-    <Property Id="WixShellExecTarget" Value="[LocalAppDataFolder]Programs\Komando\komando.exe" />
+    <Property Id="WixShellExecTarget" Value="[#KomandoExe]" />
     <CustomActionRef Id="Wix4ShellExec_X64" />
 
     <UI Id="KomandoUI">

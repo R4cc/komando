@@ -532,22 +532,26 @@ impl Workspace {
                     Self::apply_terminal_settings,
                 ),
             ),
-            tour_row(
-                p,
-                "refresh-cw",
-                "Check for updates",
-                super::updates::UPDATE_CHECK_HINT,
-                Self::managed_switch(
-                    policy.disable_updates,
-                    "tour-updates",
-                    "Check for updates",
-                    updates,
+            if matches!(self.update, UpdateState::Store) {
+                tour_row(p, "refresh-cw", "Updates", super::updates::STORE_UPDATE_HINT, div().into_any_element())
+            } else {
+                tour_row(
                     p,
-                    cx,
-                    |s, on| s.check_for_updates = on,
-                    Self::save_settings_and_notify,
-                ),
-            ),
+                    "refresh-cw",
+                    "Check for updates",
+                    super::updates::UPDATE_CHECK_HINT,
+                    Self::managed_switch(
+                        policy.disable_updates,
+                        "tour-updates",
+                        "Check for updates",
+                        updates,
+                        p,
+                        cx,
+                        |s, on| s.check_for_updates = on,
+                        Self::save_settings_and_notify,
+                    ),
+                )
+            },
         ];
         // Leave the Windows tray preference for the full tour and Settings → General.
         if cfg!(windows) && self.settings.onboarded {

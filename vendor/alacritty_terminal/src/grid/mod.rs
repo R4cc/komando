@@ -12,12 +12,14 @@ use crate::index::{Column, Line, Point};
 use crate::term::cell::{Flags, ResetDiscriminant};
 use crate::vte::ansi::{CharsetIndex, StandardCharset};
 
+pub(crate) mod raw;
 pub mod resize;
 mod row;
 mod storage;
 #[cfg(test)]
 mod tests;
 
+use self::raw::{Decode, RawLine, Slot};
 pub use self::row::{Cells, Row};
 use self::storage::Storage;
 
@@ -165,7 +167,7 @@ pub struct Grid<T> {
     /// Komando patch: history rows a clear hid, oldest first, until `restore_history` puts them
     /// back. Together with the history they never hold more than `max_scroll_limit` rows.
     #[cfg_attr(feature = "serde", serde(skip))]
-    hidden: VecDeque<Row<T>>,
+    hidden: VecDeque<Slot<T>>,
 
     /// Komando patch: how many of the newest history rows scrolled in since `trim_history` last
     /// went through them (it may count more rows than the history has).
@@ -224,6 +226,35 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    /// Komando patch: print raw `lines` on the blank bottom line, scrolling up by one after each,
+    /// as `scroll_up_one_fast` would. The bottom line is blank again after.
+    pub(crate) fn push_raw(&mut self, lines: &[RawLine], bytes: &[u8], decode: Decode<T>) {
+        let count = lines.len();
+        if self.display_offset != 0 {
+            self.display_offset = min(self.display_offset + count, self.max_scroll_limit);
+        }
+        let grow = min(count, self.max_scroll_limit - self.history_size());
+        let max_rows = self.max_scroll_limit.saturating_add(self.lines);
+        self.raw.push_raw(lines, bytes, self.columns, (grow, max_rows), decode);
+        if grow != 0 {
+            self.trim_hidden();
+        }
+        self.note_new_history(count);
+    }
+
+    /// Komando patch: give back the memory the row at `line` doesn't need: the cells made of a
+    /// raw line, the blank end of its line with `trim`, or what its allocation has left.
+    pub fn compact_row(&mut self, line: Line, trim: bool) {
+        if self.is_raw(line) {
+            self.raw.drop_decoded(line);
+            return;
+        }
+        let row = &mut self.raw[line];
+        if !trim || !row.trim() {
+            row.shrink_to_fit();
+        }
+    }
+
     /// Komando patch: count rows that scrolled from the screen into the history, for
     /// `trim_history`. Trimming them right away made the parser several times slower: a
     /// trimmed row needs an allocation of its own, and allocating and freeing one per line cost
@@ -242,9 +273,17 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let count = min(pending, max_rows);
         // The oldest of them first, so the ones left are still the newest rows.
         for line in (pending - count + 1..=pending).rev() {
-            self.raw[Line(-(line as i32))].trim();
+            let line = Line(-(line as i32));
+            if self.is_raw(line) {
+                self.raw.drop_decoded(line);
+            } else {
+                self.raw[line].trim();
+            }
         }
         self.untrimmed = pending - count;
+        if self.untrimmed == 0 {
+            self.raw.raw_store().release_spare();
+        }
         self.untrimmed
     }
 
@@ -266,7 +305,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
         let over = (self.history_size() + self.hidden.len()).saturating_sub(self.max_scroll_limit);
         if over != 0 {
-            self.hidden.drain(..over.min(self.hidden.len()));
+            for mut slot in self.hidden.drain(..over.min(self.hidden.len())) {
+                self.raw.raw_store().release(&mut slot);
+            }
         }
     }
 
@@ -594,7 +635,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         D: PartialEq,
     {
         self.clear_history();
-        self.hidden.clear();
+        for mut slot in self.hidden.drain(..) {
+            self.raw.raw_store().release(&mut slot);
+        }
 
         self.saved_cursor = Cursor::default();
         self.cursor = Cursor::default();
@@ -609,6 +652,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 }
 
 impl<T> Grid<T> {
+    /// Komando patch: the row at `line`, for reading many rows once each. Indexing the grid keeps
+    /// the cells it makes of a raw line (see `grid::raw`); this makes them into `scratch`.
+    #[inline]
+    pub fn read_row<'a>(&'a self, line: Line, scratch: &'a mut Row<T>) -> &'a Row<T> {
+        self.raw.read(line, scratch)
+    }
+
+    /// Komando patch: the bytes of the row at `line`, if that is all there is of it.
+    #[inline]
+    pub(crate) fn raw_bytes(&self, line: Line) -> Option<&[u8]> {
+        self.raw.raw_bytes(line)
+    }
+
+    /// Komando patch: whether the row at `line` is kept as plain text and colors, without
+    /// hyperlinks or anything else a cell stores apart.
+    #[inline]
+    pub fn is_raw(&self, line: Line) -> bool {
+        self.raw.slot(line).is_raw()
+    }
+
     /// Komando patch: take new rows from `source` while the history grows, or build them all
     /// here with `None`.
     pub fn set_row_source(&mut self, source: Option<Arc<dyn RowSource<T>>>) {
@@ -674,6 +737,14 @@ impl<T> Grid<T> {
     #[inline]
     pub fn truncate(&mut self) {
         self.raw.truncate();
+        // Komando patch: raw lines aren't saved as such.
+        self.raw.store_rows();
+    }
+
+    /// Komando patch: check that no raw line's bytes are lost or kept for nothing.
+    #[cfg(test)]
+    pub(crate) fn assert_raw_counts(&self) {
+        self.raw.assert_raw_counts(self.hidden.iter());
     }
 
     /// Iterate over all cells in the grid starting at a specific point.
