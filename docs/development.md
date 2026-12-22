@@ -118,7 +118,8 @@ requests run CI; pushing a tag does not repeat those checks.
 
 GitHub sometimes has no macOS runner free and drops the job after 15 minutes, which fails the
 run. [retry-runner.yml](../.github/workflows/retry-runner.yml) starts such a job again, up to
-three times, for CI and releases. It leaves jobs that ran and failed alone.
+three times. It leaves jobs that ran and failed alone, and doesn't cover release builds: start
+those again with `gh run rerun <run> --failed`.
 
 Both workflows upload Cargo's HTML timing reports as run artifacts for seven days. Download
 `ci-build-timings` or `release-build-timings-<tag>` from the run's summary to see which crates
