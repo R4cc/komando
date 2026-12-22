@@ -34,6 +34,9 @@ SHA-256 hash (run `Get-FileHash -LiteralPath .\Komando-1.0.0-rc3-x64.msi`). Repo
 vendor or [open an issue](https://github.com/R4cc/komando/issues/new) without private paths or
 host details. Microsoft also accepts [Defender reports](https://www.microsoft.com/en-us/wdsi/filesubmission).
 
+If your company blocks unknown programs entirely (AppLocker), ask your administrator to allow
+Komando: [Komando on company computers](deployment.md) has what they need.
+
 ## macOS says Komando can't be opened
 
 Komando isn't notarized by Apple yet. Open it once, then go to **System Settings** →
@@ -55,6 +58,13 @@ minisign -V -p release-key.pub -m Komando-<version>-x64.msi
 ```
 
 It should say the signature is verified and name the file in the trusted comment.
+
+Files of releases after 1.0.0-rc3 also have a build attestation from GitHub, which shows that
+GitHub built them from this repository. Check it with the [GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify Komando-<version>-x64.msi --repo R4cc/komando
+```
 
 ## Linux requirements
 
@@ -108,7 +118,9 @@ For downloads from GitHub, turn off **Check automatically** in Settings → Abou
 | Linux | `~/.config/Komando` (or `$XDG_CONFIG_HOME/Komando`) |
 | macOS | `~/Library/Application Support/Komando` |
 
-Your projects, hosts, settings and the encrypted vault are all stored there.
+Your projects, hosts, settings and the encrypted vault are all stored there. So are copies of your
+hosts and projects from the last seven days you used Komando, in `backups`. If the file is ever
+damaged, Komando goes back to the newest copy and tells you.
 
 For Microsoft Store installations, [Windows can redirect new files](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes#appdata-operations-on-windows-10-version-1903-and-later)
 to a private folder and remove them when you uninstall the app. Back up your data before

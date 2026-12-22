@@ -436,7 +436,9 @@ mod fake {
                     Some(Node::File(bytes)) => {
                         let start = std::mem::take(&mut offset);
                         let mut payload = bytes[start..].to_vec();
-                        let cut = fs.interrupt.take();
+                        // Only a file longer than the cut is cut off: files of a selection are fetched
+                        // at once, so a small one asked for first would use up the interruption.
+                        let cut = fs.interrupt.take_if(|cut| payload.len() > *cut);
                         if let Some(cut) = cut {
                             payload.truncate(cut);
                         }
@@ -613,9 +615,9 @@ fn folder_downloads_start_from_home_and_keep_the_complete_tree() {
             ("/tree/b/.hidden", File(b"hidden".to_vec())),
             ("/tree/empty", Dir),
         ]);
-        if !mlsd {
-            fs.nodes.insert("/tree/shortcut".into(), Link("/other".into()));
-        }
+        // MLSD calls these folders; the second would never end.
+        fs.nodes.insert("/tree/shortcut".into(), Link("/other".into()));
+        fs.nodes.insert("/tree/a/loop".into(), Link("/tree".into()));
         let fs = Arc::new(Mutex::new(fs));
         let (runtime, ftp) = fake_ftp(&fs, mlsd);
         runtime.block_on(async {
@@ -625,7 +627,7 @@ fn folder_downloads_start_from_home_and_keep_the_complete_tree() {
             assert_eq!(std::fs::read(saved.join("a/deep/file")).unwrap(), b"data");
             assert_eq!(std::fs::read(saved.join("b/.hidden")).unwrap(), b"hidden");
             assert!(saved.join("empty").is_dir());
-            assert!(!saved.join("shortcut").exists());
+            assert!(!saved.join("shortcut").exists() && !saved.join("a/loop").exists());
             assert_eq!(progress.done.load(Ordering::Relaxed), 10);
             assert_eq!(progress.total.load(Ordering::Relaxed), 10);
         });

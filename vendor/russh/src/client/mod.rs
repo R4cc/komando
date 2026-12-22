@@ -1606,12 +1606,14 @@ impl Session {
                         // Komando patch: when `BufReader` already holds another full 32 KiB+
                         // packet in userspace RAM and nothing needs flushing, decrypt and
                         // dispatch up to 8 packets per select turn to amortize select overhead.
+                        // Signing in ends the batch: the flush below completes that state, and no
+                        // packet may be handled before it.
                         if batch >= 8
                             || self.common.disconnected
                             || self.kex.active()
                             || stream_read.buffer().len() < 36 * 1024
                             || !self.common.packet_writer.buffer().buffer.is_empty()
-                            || self.common.encrypted.as_ref().is_some_and(|e| !e.write.is_empty() || e.rekey_wanted)
+                            || self.common.encrypted.as_ref().is_some_and(|e| !e.write.is_empty() || e.rekey_wanted || !matches!(e.state, EncryptedState::Authenticated))
                         {
                             break;
                         }

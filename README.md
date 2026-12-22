@@ -44,7 +44,8 @@ file from **Assets**:
 
 > Windows SmartScreen and macOS may warn on first launch. The [install guide](docs/install.md)
 > explains how to check the publisher and verify the release signature, what Linux needs
-> (glibc 2.35 or later) and how to uninstall.
+> (glibc 2.35 or later) and how to uninstall. Administrators can read
+> [Komando on company computers](docs/deployment.md).
 
 ## Getting started
 

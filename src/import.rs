@@ -79,6 +79,28 @@ pub struct FoundHost {
     pub left_out: Vec<LeftOut>,
 }
 
+impl Found {
+    /// Leaves out hosts whose address, or a Jump Host's, can't be one host's: Komando wouldn't
+    /// connect to them, and the lists show only the first line of one with a line break.
+    pub fn without_unusable_addresses(mut self) -> Self {
+        let usable = |jumps: &[JumpHost]| jumps.iter().all(|jump| crate::text::names_one_host(&jump.address));
+        for group in &mut self.groups {
+            group.jump_hosts.retain(|jump| crate::text::names_one_host(&jump.address));
+            let notes = &mut self.notes;
+            group.hosts.retain(|host| {
+                let keep = crate::text::names_one_host(host.address.trim()) && usable(host.jump_hosts.as_deref().unwrap_or_default());
+                if !keep {
+                    let name: String = host.name.chars().map(|c| if crate::text::is_bidi_or_control(c) { ' ' } else { c }).take(80).collect();
+                    notes.push(format!("\"{}\" has an address that isn't a host name and is left out.", name.trim()));
+                }
+                keep
+            });
+        }
+        self.groups.retain(|group| !group.hosts.is_empty());
+        self
+    }
+}
+
 /// A setting a host has in the other client that is not imported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftOut {
@@ -310,8 +332,8 @@ pub struct Applied {
 /// way in a Project with other defaults. No Credential is ever set, and none is inherited: in
 /// a Project with a saved password or key, an imported host asks instead, so a file can't
 /// point a host at its own server and receive that Project's password. For the same reason a
-/// host whose file says nothing of Startup Commands doesn't run those of a Project that was
-/// already here.
+/// host whose file says nothing of Startup Commands or Port Forwards doesn't get those of a
+/// Project that was already here.
 pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Library) -> Applied {
     let mut applied = Applied::default();
     let mut extended: Vec<ProjectId> = vec![];
@@ -430,6 +452,10 @@ pub fn apply(found: &Found, plan: &Plan, picked: &[Vec<bool>], library: &mut Lib
             }
             if let Some(forwards) = found.port_forwards.as_ref().filter(|_| found.protocol.is_ssh()) {
                 (host.use_project_forwards, host.port_forwards) = split_off_project(forwards, &project_forwards);
+            } else if was_here && !project_forwards.is_empty() {
+                // Nor does the review show a Project's Port Forwards, and a Remote one would open
+                // this computer's side to a host from someone else's file.
+                host.use_project_forwards = false;
             }
             if found.protocol.is_ssh() {
                 // On for the Host itself, whatever its Project says. Off for the Host itself
@@ -715,6 +741,38 @@ mod tests {
         let mut lib = library();
         apply(&found, &plan(&found, &lib), &all(&found), &mut lib);
         assert!(lib.hosts.last().unwrap().run_project_commands);
+    }
+
+    #[test]
+    fn hosts_with_an_address_that_is_not_one_host_are_left_out() {
+        let found = Found {
+            groups: vec![
+                group("Atlas", None, vec![
+                    found_host("app", "app\n@cert-authority *", None),
+                    found_host("any", "*", None),
+                    FoundHost { jump_hosts: Some(vec![jump("a,b")]), ..found_host("behind", "db.lan", None) },
+                    found_host("web", "web.lan ", None),
+                ]),
+                group("Hermes", None, vec![found_host("bad", "x y", None)]),
+            ],
+            notes: vec![],
+        }
+        .without_unusable_addresses();
+        assert_eq!(found.groups.len(), 1);
+        assert_eq!(found.groups[0].hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["web"]);
+        assert_eq!(found.notes.len(), 4);
+        assert_eq!(found.notes[0], "\"app\" has an address that isn't a host name and is left out.");
+    }
+
+    #[test]
+    fn hosts_whose_file_says_nothing_of_port_forwards_skip_those_of_a_project_already_here() {
+        let found = Found { groups: vec![group("Atlas", None, vec![found_host("new", "new.lan", None)])], notes: vec![] };
+        let mut lib = library();
+        lib.projects[0].port_forwards = vec![PortForward::remote(8080, "127.0.0.1", 3000)];
+        apply(&found, &plan(&found, &lib), &all(&found), &mut lib);
+        let host = lib.hosts.last().unwrap();
+        assert!(!host.use_project_forwards && host.port_forwards.is_empty());
+        assert!(lib.hosts[0].use_project_forwards, "the Project's own hosts keep opening them");
     }
 
     #[test]

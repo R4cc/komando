@@ -1670,10 +1670,38 @@ index f052c75..42bf186 100644
 +    assert!(!colored.trim());
 +}
 diff --git a/src/term/cell.rs b/src/term/cell.rs
-index 484eabe..dfb2cb3 100644
+index 484eabe..93dd417 100644
 --- a/src/term/cell.rs
 +++ b/src/term/cell.rs
-@@ -177,6 +177,7 @@ impl Cell {
+@@ -152,6 +152,10 @@ impl Default for Cell {
+     }
+ }
+ 
++/// Komando patch: the most zerowidth characters a cell keeps. Written languages and emoji need
++/// fewer than ten.
++const MAX_ZEROWIDTH: usize = 32;
++
+ impl Cell {
+     /// Zerowidth characters stored in this cell.
+     #[inline]
+@@ -160,10 +164,15 @@ impl Cell {
+     }
+ 
+     /// Write a new zerowidth character to this cell.
++    ///
++    /// Komando patch: up to `MAX_ZEROWIDTH` of them, so output that never moves on can't grow one
++    /// cell without end.
+     #[inline]
+     pub fn push_zerowidth(&mut self, character: char) {
+         let extra = self.extra.get_or_insert(Default::default());
+-        Arc::make_mut(extra).zerowidth.push(character);
++        if extra.zerowidth.len() < MAX_ZEROWIDTH {
++            Arc::make_mut(extra).zerowidth.push(character);
++        }
+     }
+ 
+     /// Remove all wide char data from a cell.
+@@ -177,6 +186,7 @@ impl Cell {
      }
  
      /// Set underline color on the cell.
@@ -1681,7 +1709,7 @@ index 484eabe..dfb2cb3 100644
      pub fn set_underline_color(&mut self, color: Option<Color>) {
          // If we reset color and we don't have zerowidth we should drop extra storage.
          if color.is_none()
-@@ -221,7 +222,21 @@ impl Cell {
+@@ -221,7 +231,21 @@ impl Cell {
      }
  }
  
@@ -1703,7 +1731,7 @@ index 484eabe..dfb2cb3 100644
      #[inline]
      fn is_empty(&self) -> bool {
          (self.c == ' ' || self.c == '\t')
-@@ -250,10 +265,23 @@ impl GridCell for Cell {
+@@ -250,10 +274,23 @@ impl GridCell for Cell {
  
      #[inline]
      fn reset(&mut self, template: &Self) {
@@ -1728,7 +1756,7 @@ index 484eabe..dfb2cb3 100644
  impl From<Color> for Cell {
      #[inline]
      fn from(color: Color) -> Self {
-@@ -275,11 +303,13 @@ impl LineLength for grid::Row<Cell> {
+@@ -275,11 +312,13 @@ impl LineLength for grid::Row<Cell> {
              return Column(self.len());
          }
  
@@ -1855,10 +1883,10 @@ index 0000000..e2d9610
 +}
 diff --git a/src/term/komando_tests.rs b/src/term/komando_tests.rs
 new file mode 100644
-index 0000000..4835121
+index 0000000..837143f
 --- /dev/null
 +++ b/src/term/komando_tests.rs
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,475 @@
 +//! Komando patch: tests that `Term::input_ascii` leaves the terminal exactly as calling
 +//! `Term::input` for each character does.
 +
@@ -2323,6 +2351,16 @@ index 0000000..4835121
 +        );
 +        assert_eq!(row_a, row_b, "line {line}: {context}");
 +    }
++}
++
++#[test]
++fn a_cell_keeps_a_bounded_number_of_combining_characters() {
++    let mut term = Term::new(Config::default(), &TermSize::new(4, 2), VoidListener);
++    let mut parser: Processor = Processor::new();
++    parser.advance(&mut term, format!("e{}x", "\u{301}".repeat(10_000)).as_bytes());
++    let row = &term.grid[Line(0)];
++    assert_eq!(row[Column(0)].zerowidth().map(<[char]>::len), Some(32));
++    assert_eq!((row[Column(0)].c, row[Column(1)].c), ('e', 'x'));
 +}
 diff --git a/src/term/mod.rs b/src/term/mod.rs
 index 8eb6797..0678cfd 100644

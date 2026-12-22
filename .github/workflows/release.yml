@@ -165,7 +165,9 @@ jobs:
     environment: windows-release
     permissions:
       contents: write
+      # To sign in to Azure, and to sign the build provenance.
       id-token: write
+      attestations: write
     concurrency:
       group: release-build-${{ inputs.tag }}-windows
       cancel-in-progress: false
@@ -292,6 +294,14 @@ jobs:
           }
           gh release upload $env:TAG "Komando-$v-x64.msi" "Komando-$v-x64.exe" --clobber
 
+      # Lets anyone check that a file was built here from this repository (docs/install.md).
+      - name: Attest provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            Komando-${{ env.VERSION }}-x64.msi
+            Komando-${{ env.VERSION }}-x64.exe
+
   linux:
     needs: [version, notices]
     name: Build release (Linux)
@@ -300,6 +310,9 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      # To sign the build provenance.
+      id-token: write
+      attestations: write
     concurrency:
       group: release-build-${{ inputs.tag }}-linux
       cancel-in-progress: false
@@ -350,6 +363,12 @@ jobs:
           sha256sum "Komando-$VERSION-linux-x86_64.tar.gz"
           gh release upload "$TAG" "Komando-$VERSION-linux-x86_64.tar.gz" --clobber
 
+      # Lets anyone check that a file was built here from this repository (docs/install.md).
+      - name: Attest provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "Komando-${{ env.VERSION }}-linux-x86_64.tar.gz"
+
       - name: Save build timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -366,6 +385,9 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: write
+      # To sign the build provenance.
+      id-token: write
+      attestations: write
     concurrency:
       group: release-build-${{ inputs.tag }}-macos
       cancel-in-progress: false
@@ -434,6 +456,12 @@ jobs:
           fi
           shasum -a 256 "Komando-$VERSION-macos-arm64.dmg"
           gh release upload "$TAG" "Komando-$VERSION-macos-arm64.dmg" --clobber
+
+      # Lets anyone check that a file was built here from this repository (docs/install.md).
+      - name: Attest provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "Komando-${{ env.VERSION }}-macos-arm64.dmg"
 
       - name: Save build timings
         if: always()

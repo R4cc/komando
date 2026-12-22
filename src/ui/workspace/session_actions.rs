@@ -153,7 +153,7 @@ impl Workspace {
         let cursor_blink = self.settings.cursor_blink;
         let command_rail = !files_only && self.settings.command_rail;
         // Kept per Host: Local Sessions have their shell's own history.
-        let command_history = self.settings.command_history && matches!(kind, SessionKind::Ssh { .. });
+        let command_history = self.keeps_command_history() && matches!(kind, SessionKind::Ssh { .. });
         // Not in a split yet; `activate` below tells it if it opened into one.
         let minimap = !files_only && self.minimap_shown(false);
         let minimap_overlay = self.settings.minimap_placement == crate::model::MinimapPlacement::Over;
@@ -311,9 +311,9 @@ impl Workspace {
     }
 
     pub(super) fn open_local(&mut self, project_id: Option<String>, shell: LocalShell, window: &mut Window, cx: &mut Context<Self>) {
-        let item = ItemKey::Shell { project: project_id.clone(), name: shell.name.clone() };
+        let item = ItemKey::Shell { project: project_id, name: shell.name.clone() };
         let kind = SessionKind::Local { shell: shell.clone() };
-        let view = self.add_session(item, kind.clone(), &shell.name, window, cx);
+        let view = self.add_session(item, kind, &shell.name, window, cx);
         self.start_when_sized(&view, cx);
     }
 

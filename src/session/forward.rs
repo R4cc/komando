@@ -155,6 +155,10 @@ impl Tracker {
     }
 }
 
+/// Connections through a Session's Remote forwards at a time: the server decides how many it
+/// opens, and each takes a socket here.
+const MAX_REMOTE_CONNECTIONS: usize = 256;
+
 #[derive(Default)]
 struct RemoteForwardsState {
     trackers: HashMap<u32, Arc<Tracker>>,
@@ -177,6 +181,10 @@ impl RemoteForwards {
         }
         let Some(tracker) = state.trackers.get(&port).cloned() else { return false };
         state.tasks.retain(|handle| !handle.is_finished());
+        if state.tasks.len() >= MAX_REMOTE_CONNECTIONS {
+            tracker.problem(format!("The server opened more than {MAX_REMOTE_CONNECTIONS} connections at once."));
+            return false;
+        }
         let handle = tokio::spawn(async move {
             let target = tracker.forward.target();
             match TcpStream::connect((tracker.forward.to_host.as_str(), tracker.forward.to_port)).await {
@@ -741,6 +749,37 @@ mod tests {
         assert_eq!(&back, b"from the server");
         let (other, _) = tokio::io::duplex(16);
         assert!(!remote.accept(9090, Box::new(other)), "nothing listens on 9090");
+    }
+
+    #[tokio::test]
+    async fn a_server_cannot_open_remote_connections_without_end() {
+        let target = echo().await;
+        let (report, seen) = reports();
+        let remote = RemoteForwards::default();
+        let listen: Listen = Arc::new(|_, _| Box::pin(async { Ok(()) }));
+        let _tasks = start(&[PortForward::remote(8080, "127.0.0.1", target)], direct(), listen, &remote, report);
+        until(&seen, |s| matches!(s.state, ForwardState::Open { .. })).await;
+        let mut open = vec![];
+        for _ in 0..MAX_REMOTE_CONNECTIONS {
+            let (channel, server) = tokio::io::duplex(16);
+            assert!(remote.accept(8080, Box::new(channel)));
+            open.push(server);
+        }
+        let (channel, _) = tokio::io::duplex(16);
+        assert!(!remote.accept(8080, Box::new(channel)), "no room");
+        // Room again once connections end.
+        open.clear();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (channel, _server) = tokio::io::duplex(16);
+                if remote.accept(8080, Box::new(channel)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

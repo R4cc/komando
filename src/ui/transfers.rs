@@ -217,8 +217,9 @@ fn time_left(remaining: u64, speed: f64) -> String {
     let secs = (remaining as f64 / speed).ceil() as u64;
     match secs {
         0..=9 => "a few seconds left".into(),
-        10..=59 => format!("{} s left", secs.div_ceil(5) * 5),
-        60..=3599 => format!("about {} min left", secs.div_ceil(60)),
+        // Up to where rounding up reaches the next unit: "about 1 min left", not "60 s left".
+        10..=55 => format!("{} s left", secs.div_ceil(5) * 5),
+        56..=3540 => format!("about {} min left", secs.div_ceil(60)),
         _ => {
             let mins = secs.div_ceil(60);
             match mins % 60 {
@@ -313,20 +314,24 @@ impl Activity {
 /// script, a shortcut or installer, or (on Linux and macOS) anything executable, which macOS
 /// runs in Terminal. A double-clicked remote file like that is shown in its folder instead.
 fn runs_when_opened(path: &std::path::Path) -> bool {
+    /// Run by an interpreter, where one is installed: Git for Windows runs a .sh on a double-click.
+    const SCRIPTS: &[&str] = &[
+        "sh", "bash", "zsh", "ksh", "csh", "tcsh", "fish", "py", "pyw", "pyz", "pyzw", "pl", "rb", "php", "lua", "tcl", "jar",
+    ];
     const WINDOWS: &[&str] = &[
         "exe", "com", "scr", "pif", "bat", "cmd", "msi", "msp", "mst", "msc", "cpl", "hta", "js", "jse", "vbs", "vbe", "wsf", "wsh",
-        "ws", "ps1", "psm1", "psd1", "lnk", "url", "scf", "reg", "inf", "jar", "jnlp", "appref-ms", "application", "gadget",
-        "settingcontent-ms", "library-ms", "search-ms", "searchconnector-ms", "appx", "appxbundle", "msix", "msixbundle",
-        "appinstaller", "chm", "hlp", "iso", "img", "vhd", "vhdx", "diagcab", "rdp", "website", "xll", "py", "pyw", "pyz", "pyzw",
+        "ws", "ps1", "psm1", "psd1", "lnk", "url", "scf", "reg", "inf", "jnlp", "appref-ms", "application", "gadget",
+        "settingcontent-ms", "library-ms", "search-ms", "searchconnector-ms", "msu", "ppkg", "wsb", "ahk", "au3", "appx", "appxbundle", "msix", "msixbundle",
+        "appinstaller", "chm", "hlp", "iso", "img", "vhd", "vhdx", "diagcab", "rdp", "website", "xll",
         "sct", "wsc", "shs", "shb", "theme", "themepack", "mht", "mhtml", "svg",
-        "docm", "dotm", "xlsm", "xltm", "xlam", "xlsb", "pptm", "potm", "ppsm", "ppam",
+        "docm", "dotm", "xlsm", "xltm", "xlam", "xlsb", "pptm", "potm", "ppsm", "ppam", "ppa", "xla", "iqy", "oqy", "rqy", "dqy", "slk", "ade", "adp", "mde", "accde",
     ];
     const MAC: &[&str] = &[
         "app", "command", "tool", "terminal", "pkg", "mpkg", "dmg", "iso", "img", "sparsebundle", "sparseimage", "mobileconfig",
-        "scpt", "scptd", "applescript", "osascript", "workflow", "action", "jar", "sh", "bash", "zsh", "py", "rb", "pl",
+        "scpt", "scptd", "applescript", "osascript", "workflow", "action",
         "fileloc", "inetloc", "webloc",
     ];
-    const LINUX: &[&str] = &["desktop", "sh", "bash", "zsh", "ksh", "fish", "run", "bin", "appimage", "jar", "py", "pl", "rb", "php", "deb", "rpm", "flatpakref"];
+    const LINUX: &[&str] = &["desktop", "run", "bin", "appimage", "deb", "rpm", "flatpak", "flatpakref"];
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     let listed = if cfg!(windows) {
         WINDOWS
@@ -335,7 +340,7 @@ fn runs_when_opened(path: &std::path::Path) -> bool {
     } else {
         LINUX
     };
-    if listed.contains(&ext.as_str()) {
+    if listed.contains(&ext.as_str()) || SCRIPTS.contains(&ext.as_str()) {
         return true;
     }
     #[cfg(unix)]
@@ -1534,6 +1539,11 @@ mod tests {
         };
         assert!(!runs_when_opened(&file("report.pdf")));
         assert!(!runs_when_opened(&file("notes.txt")));
+        assert!(!runs_when_opened(&file("backup.tar.gz")));
+        // Windows runs these too, where an interpreter is installed for them.
+        for script in ["deploy.sh", "report.PL", "tool.rb", "index.php"] {
+            assert!(runs_when_opened(&file(script)), "{script}");
+        }
         let program = if cfg!(windows) { "Invoice.PDF.exe" } else if cfg!(target_os = "macos") { "setup.command" } else { "app.desktop" };
         assert!(runs_when_opened(&file(program)));
         #[cfg(unix)]
@@ -1624,8 +1634,12 @@ mod tests {
     fn time_left_gets_rounder_the_further_off_it_is() {
         assert_eq!(time_left(5, 1.), "a few seconds left");
         assert_eq!(time_left(11, 1.), "15 s left");
+        assert_eq!(time_left(55, 1.), "55 s left");
+        assert_eq!(time_left(56, 1.), "about 1 min left");
         assert_eq!(time_left(60, 1.), "about 1 min left");
         assert_eq!(time_left(61, 1.), "about 2 min left");
+        assert_eq!(time_left(3540, 1.), "about 59 min left");
+        assert_eq!(time_left(3541, 1.), "about 1 h left");
         assert_eq!(time_left(3600, 1.), "about 1 h left");
         assert_eq!(time_left(4800, 1.), "about 1 h 20 min left");
     }

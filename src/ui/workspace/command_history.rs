@@ -89,10 +89,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether commands are saved: switched on, and not switched off by the user's organization.
+    pub(super) fn keeps_command_history(&self) -> bool {
+        self.settings.command_history && !crate::policy::current().disable_command_history
+    }
+
     /// A line was entered in Session `id`: add it to its Host's history, and to the panel if
     /// that Host's is open.
     pub(super) fn record_command(&mut self, id: usize, line: &str, at: chrono::DateTime<chrono::Local>, cx: &mut Context<Self>) {
-        if !self.settings.command_history || history::is_ignored(line) {
+        if !self.keeps_command_history() || history::is_ignored(line) {
             return;
         }
         let Some(entry) = self.sessions.get(id) else { return };

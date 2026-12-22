@@ -270,10 +270,7 @@ impl TerminalView {
         // Never as the answer to a password question or while a full-screen program is active.
         let (cursor_line, alt_screen) = {
             let term = self.term.lock();
-            let grid = term.grid();
-            let row = &grid[grid.cursor.point.line];
-            let line = (0..term.columns()).map(|c| row[Column(c)].c).collect::<String>();
-            (line, term.mode().contains(TermMode::ALT_SCREEN))
+            (cursor_line(&term), term.mode().contains(TermMode::ALT_SCREEN))
         };
         if alt_screen || asks_for_password(&cursor_line) {
             self.startup.paused = true;
@@ -313,15 +310,15 @@ impl TerminalView {
     }
 
     /// Type `line` into the shell and run it, replacing anything typed but not yet entered.
-    /// Refuses (false) when there is no shell to type into, or a full-screen program such as
-    /// an editor has the terminal and would take the keys as its own.
+    /// Refuses (false) when there is no shell to type into, a full-screen program such as an
+    /// editor has the terminal and would take the keys as its own, or a password is asked for.
     pub fn run_line(&mut self, line: &str, cx: &mut Context<Self>) -> bool {
         if self.sink.is_none() || self.status != Status::Connected || self.prompt.is_some() {
             return false;
         }
         {
             let mut term = self.term.lock();
-            if term.mode().contains(TermMode::ALT_SCREEN) {
+            if term.mode().contains(TermMode::ALT_SCREEN) || asks_for_password(&cursor_line(&term)) {
                 return false;
             }
             if self.records_lines() {

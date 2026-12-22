@@ -1478,8 +1478,7 @@ impl FileBrowser {
                 from.into_iter().chain(to.as_deref())
             })
             .collect();
-        let changed: Vec<String> = changed.into_iter().map(str::to_string).collect();
-        self.changing(&changed.iter().map(String::as_str).collect::<Vec<_>>());
+        self.changing(&changed);
         let source = cx.entity().downgrade();
         let host = self.host_label.clone();
         let (name, is_dir) = match items.as_slice() {
@@ -1620,7 +1619,26 @@ impl FileBrowser {
                 None => return,
             }
         };
-        cx.emit(BrowserEvent::JumpTo(dir));
+        if !needs_posix_shell(&dir) {
+            cx.emit(BrowserEvent::JumpTo(dir));
+            return;
+        }
+        let Some(remote) = self.remote() else {
+            self.notify_error("Not connected.", cx);
+            return;
+        };
+        let asked = sftp::spawn(async move { remote.has_posix_shell().await });
+        cx.spawn(async move |this, cx| {
+            let posix = asked.await.unwrap_or(false);
+            let _ = this.update(cx, |this, cx| {
+                if posix {
+                    cx.emit(BrowserEvent::JumpTo(dir));
+                } else {
+                    this.notify_error("This server's shell might run part of this folder's name as a command, so it isn't typed for you.", cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The terminal couldn't take the `cd` (see `TerminalView::run_line`).
@@ -3511,6 +3529,13 @@ pub fn cd_command(dir: &str) -> Option<String> {
     Some(if dir.starts_with('-') { format!("cd -- {quoted}") } else { format!("cd {quoted}") })
 }
 
+/// Whether [`cd_command`]'s quotes have to hold for `dir` to be typed safely. They don't in
+/// cmd.exe, PowerShell and csh, where a folder someone named "x&calc" or "x';calc;'" would run
+/// their command. Letters, digits and what is listed here mean nothing to any of them.
+fn needs_posix_shell(dir: &str) -> bool {
+    !dir.chars().all(|c| c.is_alphanumeric() || "/._-+@:,= ()[]#~".contains(c))
+}
+
 /// `path` without empty or `.` segments or a trailing slash: "/srv/app/" is "/srv/app".
 /// Keep `..`: only the server knows the parent of a symlink's target.
 fn clean_path(path: &str) -> String {
@@ -3743,6 +3768,16 @@ mod tests {
         // Typed keys, not text: quoting can't make these safe.
         for name in ["/tmp/a\x15touch pwned #", "/tmp/a\nb", "/tmp/\x1b[A", "/tmp/a\x7f"] {
             assert_eq!(cd_command(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_name_another_shell_could_run_asks_for_a_posix_one() {
+        for name in ["/srv/app", "/C:/Users/ana/My files (2)", "/srv/büro/データ", "/tmp/[a] #1"] {
+            assert!(!needs_posix_shell(name), "{name:?}");
+        }
+        for name in ["/tmp/x&calc", "/tmp/x';calc;'", "/tmp/x’;calc", "/tmp/a|b", "/tmp/%PATH%", "/tmp/a!b", "/tmp/$(id)", "/tmp/`id`", "/tmp/a^b", "/tmp/\"a"] {
+            assert!(needs_posix_shell(name), "{name:?}");
         }
     }
 

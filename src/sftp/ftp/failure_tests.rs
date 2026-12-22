@@ -128,6 +128,33 @@ async fn a_stalled_or_dropped_ftp_download_releases_the_connection_for_retry() {
     }
 }
 
+/// A connection lost after the sign-in was reported as the server refusing binary transfers,
+/// which isn't retried.
+#[tokio::test]
+async fn a_connection_lost_while_setting_up_is_not_a_refusal() {
+    for answer in [None, Some("504 Not here\r\n")] {
+        let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = Server { address: "127.0.0.1".into(), port: control.local_addr().unwrap().port(), tls: None };
+        let server_task = tokio::spawn(async move {
+            let mut socket = BufReader::new(control.accept().await.unwrap().0);
+            socket.write_all(b"220 Ready\r\n").await.unwrap();
+            for reply in [Some("331 Password please\r\n"), Some("230 Welcome\r\n"), answer] {
+                socket.read_line(&mut String::new()).await.unwrap();
+                let Some(reply) = reply else { return };
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let mut stream = connect(&server).await.unwrap();
+        let login = Login { user: "alice".into(), password: Zeroizing::new("secret".into()) };
+        let refusal = sign_in(&mut stream, &login, &Features::default()).await.unwrap_err();
+        match answer {
+            None => assert!(matches!(refusal, Refusal::Unreachable(_)), "{refusal:?}"),
+            Some(_) => assert!(matches!(refusal, Refusal::Other(_)), "{refusal:?}"),
+        }
+        server_task.await.unwrap();
+    }
+}
+
 #[test]
 fn ftp_data_failures_are_transient_but_authentication_and_storage_failures_are_permanent() {
     for (status, retryable) in [
@@ -170,4 +197,16 @@ async fn a_failed_control_connection_does_not_reduce_the_pool_capacity() {
     assert_eq!(error.kind, ErrorKind::Connection, "{error}");
     assert_eq!(ftp.permits.available_permits(), MAX_CONNECTIONS - 1);
     server_task.abort();
+}
+
+/// A listing without an end was collected until the time ran out, however much came.
+#[tokio::test]
+async fn a_listing_without_an_end_stops_at_the_limit() {
+    let lines = |text: &'static str, max_lines, max_bytes| async move { read_listing(text.as_bytes(), max_lines, max_bytes).await };
+    assert_eq!(lines("a\r\n\r\nb\nc", 3, 9).await.unwrap(), ["a", "b", "c"]);
+    for too_large in [lines("a\nb\nc", 2, 100).await, lines("abcdefghij", 10, 9).await] {
+        assert_eq!(ftp_error(too_large.unwrap_err()).message, "This folder has too many items to list");
+    }
+    let endless = BufReader::new(tokio::io::repeat(b'\n'));
+    assert!(tokio::time::timeout(Duration::from_secs(20), read_listing(endless, 10, 1024 * 1024)).await.unwrap().is_err());
 }

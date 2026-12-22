@@ -4,6 +4,7 @@
 
 #[cfg(target_os = "macos")]
 mod app_menu;
+pub mod backup;
 pub mod desktop;
 pub mod elevate;
 pub mod export;
@@ -22,6 +23,7 @@ pub mod memory;
 pub mod model;
 pub mod perf;
 pub mod platform;
+pub mod policy;
 pub mod search;
 pub mod serial;
 pub mod session;

@@ -72,7 +72,9 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
     } else {
         return Ok(vec![]);
     };
-    let mut buffer = String::new();
+    // Komando patch: read bytes, so one that isn't UTF-8 (a comment in an old encoding) doesn't
+    // end the scan before the host's own line.
+    let mut bytes = Vec::new();
 
     let host_port = if port == 22 {
         Cow::Borrowed(host)
@@ -82,13 +84,14 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
     debug!("host_port = {host_port:?}");
     let mut line = 1;
     let mut matches = vec![];
-    while f.read_line(&mut buffer)? > 0 {
+    while f.read_until(b'\n', &mut bytes)? > 0 {
         {
+            let buffer = String::from_utf8_lossy(&bytes);
             // Komando patch: tolerate arbitrary whitespace/tabs, skip comments/@markers, and
             // skip unparseable lines instead of aborting the whole known_hosts scan.
             let trimmed = buffer.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('@') {
-                buffer.clear();
+                bytes.clear();
                 line += 1;
                 continue;
             }
@@ -107,7 +110,7 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
                 }
             }
         }
-        buffer.clear();
+        bytes.clear();
         line += 1;
     }
     Ok(matches)

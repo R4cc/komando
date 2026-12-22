@@ -3,9 +3,10 @@
 //! to the shell as usual.
 //!
 //! Only the Host's own sign-in password is offered (never a Jump Host's), only when the prompt
-//! asks for the user Komando signed in as, and only after the user presses Enter: the server
-//! already received this password when Komando signed in, so nothing new is given away unless
-//! the user chooses to.
+//! asks for the user Komando signed in as, and only after the user presses Enter. That server
+//! already received this password when Komando signed in. A prompt may come from elsewhere
+//! though, after `ssh other-host` in the shell, and nothing in the output tells: so the hint
+//! names whose password Enter sends, for the user to compare.
 
 use std::sync::OnceLock;
 
@@ -15,12 +16,20 @@ use zeroize::Zeroizing;
 /// Erases the hint: the cursor sits where the hint begins, so clear to the end of the line.
 pub(crate) const CLEAR: &[u8] = b"\x1b[K";
 
-/// The hint, from widest to narrowest, with how many columns each takes. Drawn after saving
-/// the cursor and followed by restoring it, so the cursor stays at the prompt.
-const HINTS: [(&str, usize); 2] = [
-    ("\x1b[0m \x1b[7;90m Komando \x1b[0m \x1b[90mPress Enter to use your sign-in password\x1b[0m", 51),
-    ("\x1b[0m \x1b[90mEnter: sign-in password\x1b[0m", 24),
-];
+/// The hint for the password of `account` ("ana@web01"), from widest to narrowest. Drawn after
+/// saving the cursor and followed by restoring it, so the cursor stays at the prompt.
+fn hints(account: &str) -> [String; 2] {
+    [
+        format!("\x1b[0m \x1b[7;90m Komando \x1b[0m \x1b[90mEnter sends your password for {account}\x1b[0m"),
+        format!("\x1b[0m \x1b[90mEnter: password for {account}\x1b[0m"),
+    ]
+}
+
+/// How many columns a hint takes. A character outside ASCII counts as two, which is the most it
+/// can take.
+fn columns(hint: &str) -> usize {
+    strip_visible_sgr(hint).map_or(usize::MAX, |text| text.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum())
+}
 
 /// The most of the current line kept for matching; a sudo prompt is far shorter.
 const TAIL_LIMIT: usize = 256;
@@ -94,16 +103,11 @@ fn strip_visible_sgr(input: &str) -> Option<String> {
     Some(out)
 }
 
-/// Color and cursor sequences, used by tests to measure hint column widths.
-#[cfg(test)]
-fn escapes() -> &'static Regex {
-    static ESCAPES: OnceLock<Regex> = OnceLock::new();
-    ESCAPES.get_or_init(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap())
-}
-
 /// Watches an SSH Session's output for sudo prompts and its input for the answer.
 pub(crate) struct SudoPassword {
     user: String,
+    /// Whose password it is, as the hint names it: "ana@web01".
+    account: String,
     password: Zeroizing<String>,
     /// The end of the output's current line.
     tail: Vec<u8>,
@@ -123,8 +127,9 @@ pub(crate) struct Typed {
 }
 
 impl SudoPassword {
-    pub(crate) fn new(user: String, password: Zeroizing<String>) -> Self {
-        Self { user, password, tail: Vec::new(), offered: false, just_used: false }
+    pub(crate) fn new(user: String, address: &str, password: Zeroizing<String>) -> Self {
+        let account = format!("{user}@{address}").chars().filter(|c| !crate::text::is_bidi_or_control(*c)).collect();
+        Self { user, account, password, tail: Vec::new(), offered: false, just_used: false }
     }
 
     /// Output is about to be shown: take the hint away first if it is up. Returns whether it
@@ -204,7 +209,7 @@ impl SudoPassword {
 
     /// The hint that fits in `room` columns, if one does; showing it offers the password.
     pub(crate) fn offer(&mut self, room: usize) -> Option<String> {
-        let (hint, _) = HINTS.iter().find(|(_, width)| *width <= room)?;
+        let hint = hints(&self.account).into_iter().find(|hint| columns(hint) <= room)?;
         self.offered = true;
         Some(format!("\x1b7{hint}\x1b8"))
     }
@@ -233,7 +238,7 @@ mod tests {
     use super::*;
 
     fn sudo() -> SudoPassword {
-        SudoPassword::new("ana".into(), Zeroizing::new("hunter2".into()))
+        SudoPassword::new("ana".into(), "web01", Zeroizing::new("hunter2".into()))
     }
 
     #[test]
@@ -323,9 +328,11 @@ mod tests {
 
     #[test]
     fn hint_widths_are_right() {
-        for (hint, width) in HINTS {
-            assert_eq!(escapes().replace_all(hint, "").chars().count(), width, "{hint:?}");
-        }
+        assert_eq!(hints("ana@web01").map(|hint| columns(&hint)), [50, 30]);
+        // Named whole or not offered: a cut-off name could be another host's.
+        let mut s = sudo();
+        assert!(s.offer(49).unwrap().contains("Enter: password for ana@web01"));
+        assert!(s.offer(29).is_none());
     }
 
     #[test]
@@ -353,8 +360,8 @@ mod tests {
     #[test]
     fn the_hint_fits_the_room_left_on_the_line() {
         let mut s = sudo();
-        assert!(s.offer(80).unwrap().contains("Press Enter"));
-        assert!(s.offer(30).unwrap().contains("Enter: sign-in password"));
+        assert!(s.offer(80).unwrap().contains("Enter sends your password for ana@web01"));
+        assert!(s.offer(30).unwrap().contains("Enter: password for ana@web01"));
         let mut s = sudo();
         assert!(s.offer(10).is_none());
         assert!(!s.output_arrives(), "nothing offered, nothing to erase");

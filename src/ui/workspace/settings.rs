@@ -355,6 +355,31 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// A [`Self::setting_switch`] that a policy can switch off: with `managed` it is shown off
+    /// and disabled, and says why.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn managed_switch(
+        managed: bool,
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        p: AppPalette,
+        cx: &mut Context<Self>,
+        set: fn(&mut Settings, bool),
+        then: fn(&mut Self, &mut Context<Self>),
+    ) -> AnyElement {
+        if !managed {
+            return Self::setting_switch(id, label, on, p, cx, set, then);
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(div().text_size(px(12.)).text_color(p.text_muted).child(crate::policy::MANAGED))
+            .child(disabled_switch(id.into(), format!("{label}. {}", crate::policy::MANAGED), p))
+            .into_any_element()
+    }
+
     /// A row of choices for one setting: picking one sets it with `set`, then runs `then`
     /// (applies or saves it, and whatever follows from it).
     pub(super) fn setting_choice<T: Copy + PartialEq + 'static>(

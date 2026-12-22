@@ -324,6 +324,12 @@ again and again would make the terminal hold 16 GiB. `Term::set_title` now keeps
 1,024 characters (`TITLE_MAX_CHARS`), so the stack holds at most a few MiB. Komando's
 `a_long_title_is_cut_short_and_its_copies_stay_small` covers it.
 
+## Combining characters kept in a cell
+
+Combining characters don't move the cursor, so output made only of them grew one cell without
+end. `Cell::push_zerowidth` keeps the first 32 (`MAX_ZEROWIDTH`), well above what written
+languages and emoji use. `a_cell_keeps_a_bounded_number_of_combining_characters` covers it.
+
 ## Updating alacritty_terminal
 
 Copy the new release's crate source over this folder (leaving out `Cargo.lock`, `.cargo-ok`,
