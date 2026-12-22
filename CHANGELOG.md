@@ -6,6 +6,13 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **License:** Companies of any size can now use Komando for their internal business operations for
+  free, under the PolyForm Internal Use License 1.0.0. Noncommercial use and sharing stay covered by
+  the PolyForm Noncommercial License 1.0.0. Selling Komando, or using its code in a product you
+  sell, is still not permitted.
+
 ## [1.0.0-rc4] - 2026-12-22
 
 ### Added

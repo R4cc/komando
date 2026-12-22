@@ -231,7 +231,15 @@ the code are in [GLOSSARY.md](GLOSSARY.md), and design decisions in [docs/adr](d
 
 ## License
 
-Komando's own code is under the [PolyForm Noncommercial License 1.0.0](LICENSE), so it's free
-for noncommercial use. Third-party dependencies, and the vendored code, fonts and icons in
+Komando is free to use, at home and at work, including in for-profit companies of any size. You
+can't sell it, or use its code in a product you sell.
+
+Its own code is under your choice of two [licenses](LICENSE), whose terms are what counts:
+
+- **PolyForm Noncommercial 1.0.0:** use, change and share it for noncommercial purposes.
+- **PolyForm Internal Use 1.0.0:** use and change it for your company's internal business
+  operations, without distributing it to others.
+
+Third-party dependencies, and the vendored code, fonts and icons in
 `vendor/` and `assets/`, keep their own licenses. Every download includes
 `THIRD-PARTY-NOTICES.txt` with all of them.

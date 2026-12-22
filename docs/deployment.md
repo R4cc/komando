@@ -4,8 +4,10 @@ For administrators who review Komando, roll it out or manage it.
 
 ## Before you start
 
-- **License:** Komando is under the [PolyForm Noncommercial License 1.0.0](../LICENSE). It permits
-  noncommercial use, and use by the kinds of organizations it names. Check that yours is covered.
+- **License:** companies of any size can use Komando for their internal business operations for
+  free, under the [PolyForm Internal Use License 1.0.0](../LICENSE). It doesn't permit selling
+  Komando or distributing it outside your company. Noncommercial use and sharing are covered by the
+  PolyForm Noncommercial License 1.0.0, in the same file.
 - **Code signing:** the Windows files have no Authenticode signature and the macOS app isn't
   notarized. Application control such as AppLocker or App Control for Business needs a rule by file
   hash, renewed for each version, or by path for an install in `Program Files`. A path rule is

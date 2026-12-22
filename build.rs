@@ -160,7 +160,7 @@ fn main() {
             // Who made it and what it is called, which software inventories and application
             // control rules go by. The company is the installer's manufacturer (komando.wxs).
             res.set("CompanyName", "Komando");
-            res.set("LegalCopyright", "Copyright (c) Komando. PolyForm Noncommercial License 1.0.0.");
+            res.set("LegalCopyright", "Copyright (c) Komando. PolyForm Noncommercial 1.0.0 or PolyForm Internal Use 1.0.0.");
             res.set("InternalName", "komando");
             res.set("OriginalFilename", "komando.exe");
             res.set("Comments", env!("CARGO_PKG_DESCRIPTION"));

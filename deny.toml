@@ -42,7 +42,7 @@ allow = [
 ]
 
 [licenses.private]
-# Komando itself (publish = false, under its own PolyForm license).
+# Komando itself (publish = false, under its own PolyForm licenses).
 ignore = true
 
 [bans]
