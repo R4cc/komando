@@ -63,7 +63,8 @@ All notable changes to Komando are listed here. The format follows
 - **Data files:** If a settings or library file is a link, for example into a dotfiles folder, Komando
   saves to the linked file instead of replacing the link.
 - **Files:** Files with very long names can be uploaded, downloaded and copied. This mostly affected
-  names in Japanese, Chinese or Cyrillic.
+  names in Japanese, Chinese or Cyrillic. On Windows, a download whose full path is longer than 260
+  characters no longer fails at the end.
 - **Files:** Downloading a folder to Linux keeps names that differ only in case, such as `Makefile` and
   `makefile`.
 - **Files:** Home and End go to the first and last file in a folder you have just opened, and Ctrl+Shift+E

@@ -2244,13 +2244,37 @@ fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// `path` in the form Windows takes at any length (`\\?\C:\...`), where it otherwise refuses one over
+/// 260 characters. std's own file functions do this themselves.
+#[cfg(windows)]
+fn verbatim(path: &Path) -> std::io::Result<std::ffi::OsString> {
+    use std::path::{Component, Prefix};
+    let path = std::path::absolute(path)?;
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return Ok(path.into()) };
+    let mut long = match prefix.kind() {
+        Prefix::Disk(_) => std::ffi::OsString::from(r"\\?\"),
+        Prefix::UNC(server, share) => {
+            let mut long = std::ffi::OsString::from(r"\\?\UNC\");
+            long.push(server);
+            long.push(r"\");
+            long.push(share);
+            // What follows the share, with its leading separator.
+            long.push(path.components().skip(1).collect::<PathBuf>());
+            return Ok(long);
+        }
+        _ => return Ok(path.into()),
+    };
+    long.push(path);
+    Ok(long)
+}
+
 #[cfg(windows)]
 fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
     use windows::core::PCWSTR;
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
-    let (wfrom, wto) = (wide(from), wide(to));
+    let wide = |p: &Path| Ok::<_, std::io::Error>(verbatim(p)?.encode_wide().chain(Some(0)).collect::<Vec<u16>>());
+    let (wfrom, wto) = (wide(from)?, wide(to)?);
     // Without MOVEFILE_REPLACE_EXISTING, which std's rename passes, it fails on an existing `to`.
     // SAFETY: both are valid NUL-terminated wide strings that outlive the call.
     match unsafe { MoveFileExW(PCWSTR(wfrom.as_ptr()), PCWSTR(wto.as_ptr()), MOVE_FILE_FLAGS(0)) } {
@@ -2606,6 +2630,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
         assert!(!from.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_paths_are_given_to_windows_in_the_form_that_takes_any_length() {
+        let of = |path: &str| super::verbatim(std::path::Path::new(path)).unwrap().into_string().unwrap();
+        assert_eq!(of(r"C:\Users\ana\a.txt"), r"\\?\C:\Users\ana\a.txt");
+        assert_eq!(of("C:/Users/ana/a.txt"), r"\\?\C:\Users\ana\a.txt");
+        assert_eq!(of(r"\\nas\files\ana\a.txt"), r"\\?\UNC\nas\files\ana\a.txt");
+        assert_eq!(of(r"\\?\C:\a.txt"), r"\\?\C:\a.txt");
     }
 
     #[cfg(unix)]
