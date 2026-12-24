@@ -207,18 +207,7 @@ impl ConnectLog {
         }
         *self.last_end.lock().unwrap() = Some(Ended { kind, reason: reason.to_string(), at: chrono::Local::now() });
         self.proxy.connect_open.lock().unwrap().take();
-        {
-            let mut term = self.term.lock();
-            let mut parser: Processor = Processor::new();
-            if term.mode().contains(TermMode::ALT_SCREEN) {
-                parser.advance(&mut *term, b"\x1b[?1049l");
-            }
-            // Cursor shown, normal cursor and keypad keys, no mouse reporting, no bracketed paste.
-            parser.advance(&mut *term, b"\x1b[0m\x1b[?25h\x1b[?1l\x1b>\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l");
-            if term.grid().cursor.point.column.0 > 0 {
-                parser.advance(&mut *term, b"\r\n");
-            }
-        }
+        end_output(&mut *self.term.lock());
         self.line(kind, &format!("Disconnected: {reason}"));
     }
 
@@ -280,6 +269,28 @@ impl ConnectLog {
         if erased || ended.is_some() {
             self.proxy.send_event(Event::Wakeup);
         }
+    }
+}
+
+/// Leave `term` as a new one starts, its text aside: the program or shell that printed in it is
+/// gone and can't undo what it switched on any more. Leaves the alternate screen, and starts a
+/// new line if the output ended in the middle of one.
+pub(crate) fn end_output<T: EventListener>(term: &mut Term<T>) {
+    let mut parser: Processor = Processor::new();
+    if term.mode().contains(TermMode::ALT_SCREEN) {
+        parser.advance(term, b"\x1b[?1049l");
+    }
+    // Plain text, no open link, ASCII letters.
+    parser.advance(term, b"\x1b[0m\x1b]8;;\x1b\\\x0f\x1b(B");
+    // The whole screen scrolls, lines wrap, nothing is inserted. The first two move the cursor to
+    // the top, so it is saved and put back.
+    parser.advance(term, b"\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[4l\x1b[20l");
+    // Cursor shown in the usual shape, normal cursor and keypad keys.
+    parser.advance(term, b"\x1b[?25h\x1b[0 q\x1b[?1l\x1b>");
+    // No reports of the mouse or of focus, no bracketed paste; the wheel scrolls full-screen programs.
+    parser.advance(term, b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?1007h");
+    if term.grid().cursor.point.column.0 > 0 {
+        parser.advance(term, b"\r\n");
     }
 }
 
@@ -3198,6 +3209,35 @@ mod tests {
         assert_eq!(lines[0], "ana@web01:~$ vim");
         assert_eq!(lines[1], "SSH ✕ Disconnected: Connection reset by peer");
         assert_eq!(term.grid().cursor.point.column.0, 0);
+    }
+
+    /// tmux and editors set all of these; the link drops before they can undo them.
+    #[test]
+    fn an_ended_shell_leaves_no_settings_for_the_next_one() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let proxy = EventProxy::new(tx);
+        let size = GridSize { cols: 60, rows: 6, cell_width: 9, cell_height: 18 };
+        let term = new_term(size, 100, proxy.clone());
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        parser.advance(&mut *term.lock(), b"$ tmux\r\n\x1b[?1049h\x1b[1;3r\x1b[?1004h\x1b[?1005h\x1b[?2004h\x1b[?6h\x1b[?7l\x1b[4h\x1b[20h");
+        parser.advance(&mut *term.lock(), b"\x1b[?1007l\x1b[2 q\x1b(0\x1b]8;;https://example.com\x1b\\pane");
+
+        let log = ConnectLog::new(term.clone(), proxy.clone());
+        log.shell_opened();
+        log.ended(LogKind::Fail, "Connection reset by peer");
+
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let fresh = new_term(size, 100, EventProxy::new(tx));
+        assert_eq!(*term.lock().mode(), *fresh.lock().mode());
+        assert_eq!(term.lock().cursor_style(), fresh.lock().cursor_style());
+        assert!(term.lock().grid().cursor.template.hyperlink().is_none());
+        // The notice is where the shell left off, and the whole screen scrolls again.
+        assert!(scrollback_text(&*term.lock()).starts_with("$ tmux\r\nSSH ✕ Disconnected"), "{}", scrollback_text(&*term.lock()));
+        for line in ["q1", "q2", "q3", "q4", "q5", "q6"] {
+            parser.advance(&mut *term.lock(), format!("{line}\r\n").as_bytes());
+        }
+        let text = scrollback_text(&*term.lock());
+        assert!(text.starts_with("$ tmux\r\n") && text.contains("q1\r\nq2\r\nq3\r\nq4\r\nq5\r\nq6"), "{text}");
     }
 
     #[test]

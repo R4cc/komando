@@ -2,7 +2,7 @@
 //! clipboard question and the disconnected banner.
 
 use super::*;
-use crate::session::ssh::{ConnectLog, LogKind, note_line};
+use crate::session::ssh::{ConnectLog, LogKind, end_output, note_line};
 use crate::ui::widgets::{dialog_card, dialog_mono, dialog_text};
 use gpui::svg;
 use gpui_component::tooltip::Tooltip;
@@ -629,14 +629,7 @@ impl TerminalView {
         }
         let mut term = self.term.lock();
         let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
-        // A program that was running can't undo what it switched on any more.
-        if term.mode().contains(TermMode::ALT_SCREEN) {
-            parser.advance(&mut *term, b"\x1b[?1049l");
-        }
-        parser.advance(&mut *term, b"\x1b[0m\x1b[?25h");
-        if term.grid().cursor.point.column.0 > 0 {
-            parser.advance(&mut *term, b"\r\n");
-        }
+        end_output(&mut *term);
         let said = if reason.is_empty() { "Disconnected".to_string() } else { format!("Disconnected: {reason}") };
         parser.advance(&mut *term, note_line(None, kind, &said).as_bytes());
         parser.advance(&mut *term, note_line(None, LogKind::Step, enter).as_bytes());
