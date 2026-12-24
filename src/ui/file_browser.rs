@@ -1004,16 +1004,15 @@ impl FileBrowser {
         }
     }
 
-    fn move_cursor(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+    /// Take the keyboard to the row `key` leads to: an arrow, Page Up or Down, Home or End.
+    fn move_cursor(&mut self, key: &str, extend: bool, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
             return;
         }
         let current = self.cursor.as_ref().or(self.anchor.as_ref()).and_then(|p| self.visible_index(p));
-        let next = match current {
-            Some(i) => (i as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize,
-            None if delta < 0 => self.rows.len() - 1,
-            None => 0,
-        };
+        // A row less than the list shows, so the last one read stays in view.
+        let shown = self.scroll.0.borrow().last_item_size.map_or(0., |size| f32::from(size.item.height) / ROW_HEIGHT);
+        let next = next_row(key, current, self.rows.len(), (shown as usize).saturating_sub(1).max(1));
         let path = self.entries()[self.rows[next]].path.clone();
         // Shift: the selection runs from the anchor to the new row, as with Shift+click.
         if extend && let Some(anchor) = self.anchor.as_deref().and_then(|p| self.visible_index(p)) {
@@ -1740,20 +1739,8 @@ impl FileBrowser {
             return;
         }
         let handled = match (key, mods.control || mods.platform, mods.alt, mods.shift) {
-            ("up", false, false, extend) => {
-                self.move_cursor(-1, extend, cx);
-                true
-            }
-            ("down", false, false, extend) => {
-                self.move_cursor(1, extend, cx);
-                true
-            }
-            ("home", false, false, _) => {
-                self.move_cursor(-(self.rows.len() as isize), false, cx);
-                true
-            }
-            ("end", false, false, _) => {
-                self.move_cursor(self.rows.len() as isize, false, cx);
+            ("up" | "down" | "pageup" | "pagedown" | "home" | "end", false, false, extend) => {
+                self.move_cursor(key, extend, cx);
                 true
             }
             ("enter", false, false, false) => {
@@ -2011,6 +1998,21 @@ fn names_in(dir: &str, cwd: Option<&str>, entries: &[Entry], existing: &[String]
         taken.extend(entries.iter().map(|e| e.name.clone()));
     }
     taken
+}
+
+/// The row `key` leads to from row `current` of a list of `rows` that moves `page` rows with Page
+/// Up and Down. With the keyboard on no row yet, Up starts at the bottom and the rest at the top.
+fn next_row(key: &str, current: Option<usize>, rows: usize, page: usize) -> usize {
+    let last = rows.saturating_sub(1);
+    match (key, current) {
+        ("home", _) => 0,
+        ("end", _) | ("up", None) => last,
+        (_, None) => 0,
+        ("up", Some(row)) => row.saturating_sub(1),
+        ("pageup", Some(row)) => row.saturating_sub(page),
+        ("pagedown", Some(row)) => (row + page).min(last),
+        (_, Some(row)) => (row + 1).min(last),
+    }
 }
 
 /// Select the requested path if visible, otherwise keep only selections still on screen.
@@ -3757,6 +3759,19 @@ impl Render for FileBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_move_through_the_rows_and_stop_at_the_ends() {
+        let next = |key, current| next_row(key, current, 100, 10);
+        assert_eq!([next("up", Some(5)), next("down", Some(5)), next("pageup", Some(50)), next("pagedown", Some(50))], [4, 6, 40, 60]);
+        assert_eq!([next("up", Some(0)), next("down", Some(99)), next("pageup", Some(3)), next("pagedown", Some(95))], [0, 99, 0, 99]);
+        // Home and End go to their end from anywhere, also in a folder just opened, where the
+        // keyboard isn't on a row yet.
+        for current in [None, Some(0), Some(42), Some(99)] {
+            assert_eq!([next("home", current), next("end", current)], [0, 99], "from {current:?}");
+        }
+        assert_eq!([next("up", None), next("down", None)], [99, 0]);
+    }
 
     #[test]
     fn cd_command_quotes_only_when_needed() {
