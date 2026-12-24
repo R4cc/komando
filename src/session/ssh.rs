@@ -1762,7 +1762,12 @@ async fn shell(
             },
             done = async { pending_write.as_mut().expect("a write").0.as_mut().await }, if write_in_flight => {
                 let (_, was_input) = pending_write.take().expect("a write");
-                done?;
+                match done {
+                    // The connection is gone. Reading goes on: it has the output that came before,
+                    // and says how the shell or the connection ended.
+                    Ok(()) | Err(russh::Error::SendError) => {}
+                    Err(err) => return Err(err.into()),
+                }
                 // After the key, so the ping doesn't hold it up.
                 if was_input
                     && let Some(pinger) = &mut pinger
