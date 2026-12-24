@@ -466,8 +466,8 @@ fn picker_width(window: f32) -> f32 {
 
 impl Workspace {
     /// `window_size`: forms take two columns where it is wide enough, and quick connect grows
-    /// with it.
-    pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// with it. `top`: the height of the title bar above it, 0 in a full-screen desktop.
+    pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, top: f32, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let wide = f32::from(window_size.width) >= WIDE_FORM_MIN_WINDOW;
         let overlay = self.w.overlay.as_ref()?;
         let asking_discard = overlay.unsaved_form().is_some_and(|form| form.unsaved().asking_discard);
@@ -741,7 +741,7 @@ impl Workspace {
                 // takes the keyboard focus away from the dialog's fields.
                 .occlude()
                 // Below the title bar, so the window can still be moved and closed.
-                .top(px(TITLE_BAR_HEIGHT))
+                .top(px(top))
                 .left_0()
                 .right_0()
                 .bottom_0()

@@ -100,6 +100,25 @@ fn shortcuts_work_in_a_window_that_shows_no_session() {
     });
 }
 
+/// Drawn, that is: a field that isn't on screen takes no text.
+#[test]
+fn a_dialog_shows_over_a_full_screen_desktop() {
+    Probe::run(|probe, cx| {
+        probe.with(cx, |this, window, cx| {
+            this.open_desktop("lab", "web01", Protocol::Vnc, window, cx);
+            window.toggle_fullscreen();
+        });
+        assert!(probe.with(cx, |_, window, _| window.is_fullscreen()));
+        probe.with(cx, |this, window, cx| this.open_picker(window, cx));
+        probe.press("w", cx);
+        let typed = probe.with(cx, |this, _, cx| match &this.w.overlay {
+            Some(Overlay::Picker { query, .. }) => query.read(cx).value().to_string(),
+            _ => String::new(),
+        });
+        assert_eq!(typed, "w");
+    });
+}
+
 fn ssh() -> SessionKind {
     SessionKind::Ssh { host_id: "web01".into() }
 }

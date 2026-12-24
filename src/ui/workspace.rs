@@ -1382,14 +1382,22 @@ impl Render for Workspace {
         let frame = window_frame::render(p, window, cx);
         // Full screen, from a desktop's toolbar: the desktop alone, edge to edge. Presentation
         // mode's full screen keeps the title bar, with its way out.
+        // The master password popover is drawn out of the sidebar, so the sidebar shows for it.
         if window.is_fullscreen()
             && self.w.presentation.is_none()
+            && self.w.unlock.is_none()
             && let Some(SessionView::Desktop(view)) =
                 self.active_entry()
                     .filter(|e| self.sessions.shown_elsewhere(e.id()).is_none() && matches!(self.w.page, Page::Sessions))
                     .map(|e| e.ui.view.clone())
         {
-            return root.bg(p.background).child(view).children(self.render_prompt_modal(p, cx)).children(toast).into_any_element();
+            return root
+                .bg(p.background)
+                .child(view)
+                .children(self.render_overlay(window.bounds().size, 0., p, cx))
+                .children(self.render_prompt_modal(p, cx))
+                .children(toast)
+                .into_any_element();
         }
         let title_bar = self.render_title_bar(false, p, window, cx);
         let page = match self.w.page {
@@ -1429,7 +1437,7 @@ impl Render for Workspace {
             .child(title_bar)
             .child(page)
             .children(downloads)
-            .children(self.render_overlay(window.bounds().size, p, cx))
+            .children(self.render_overlay(window.bounds().size, TITLE_BAR_HEIGHT, p, cx))
             .children(self.render_prompt_modal(p, cx))
             .children(self.render_tab_panel(p, window, cx))
             .children(self.w.main_menu.render())
