@@ -83,17 +83,20 @@ unless the connection is `EncryptedState::Authenticated`.
 
 russh 0.66 moves to an `ssh-key` that IronRDP's pins don't allow yet (see above), so these are
 backported. Upstream's commits apply as they are, but for
-one call in `tests/test_cert_role.rs`:
+one call in `tests/test_cert_role.rs` and two lines in the tests of `src/client/mod.rs`:
 
 - `56299d6` (0.66.0, [GHSA-x27v-4rm5-89m6](https://github.com/Eugeny/russh/security/advisories/GHSA-x27v-4rm5-89m6),
   high): a user certificate is refused as a server's host key, and a host certificate for a
   user's sign-in. `src/session/host_cert.rs` already checked the first.
 - `53a05d2` (0.66.2): a zlib stream that ends inside a packet is an error instead of a cut-off
   message.
+- `a1eeffd` (0.67.0, [GHSA-2g9f-8rqf-xc75](https://github.com/Eugeny/russh/security/advisories/GHSA-2g9f-8rqf-xc75),
+  low): a server that presents another host key or certificate when the keys are renewed is refused.
+  Komando keeps the new `Handler::check_server_key_rekey` at its default.
 
-Left out: GHSA-x28r-6p66-v6mv (0.66.0, low), in the SSH agent server, which Komando doesn't use.
-`vendor/advisories.toml` lists both advisories for `tools/check-vendored-advisories.py`; its entries
-end with 0.65.4.
+Left out are fixes of code Komando doesn't use: russh's SSH server and SSH agent server, GSSAPI sign-in, and the
+default answers to channels a server opens. `vendor/advisories.toml` lists every advisory with its
+reason, for `tools/check-vendored-advisories.py`; its entries end with 0.65.4.
 
 ## The change: reading `known_hosts` leniently
 

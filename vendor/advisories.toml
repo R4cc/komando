@@ -13,3 +13,51 @@ id = "GHSA-x28r-6p66-v6mv"
 crate = "russh"
 version = "0.65.4"
 reason = "In russh's SSH agent server. Komando is only ever a client of an agent."
+
+[[handled]]
+id = "GHSA-2g9f-8rqf-xc75"
+crate = "russh"
+version = "0.65.4"
+reason = "Fix backported from 0.67.0."
+
+[[handled]]
+id = "GHSA-m769-ww2m-fh88"
+crate = "russh"
+version = "0.65.4"
+reason = "In the handler's default answers. Komando's own (src/session/ssh.rs) refuse every channel a server opens but the forwarded ones asked for, which are limited."
+
+[[handled]]
+id = "GHSA-m368-c43x-645j"
+crate = "russh"
+version = "0.65.4"
+reason = "Only while signing in with GSSAPI, which Komando never does."
+
+[[handled]]
+id = "GHSA-c6fw-gjqj-hgrh"
+crate = "russh"
+version = "0.65.4"
+reason = "In russh's SSH server. Komando is only ever a client."
+
+[[handled]]
+id = "GHSA-h769-3ghw-f874"
+crate = "russh"
+version = "0.65.4"
+reason = "In russh's SSH server. Komando is only ever a client."
+
+[[handled]]
+id = "GHSA-p6g7-g6hw-gpm6"
+crate = "russh"
+version = "0.65.4"
+reason = "In russh's SSH server. Komando is only ever a client."
+
+[[handled]]
+id = "GHSA-3fp6-2rcf-ph5j"
+crate = "russh"
+version = "0.65.4"
+reason = "In russh's SSH server. Komando is only ever a client."
+
+[[handled]]
+id = "GHSA-hh72-x7wx-rm77"
+crate = "russh"
+version = "0.65.4"
+reason = "In russh's SSH server. Komando is only ever a client."

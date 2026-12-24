@@ -78,6 +78,8 @@ All notable changes to Komando are listed here. The format follows
 
 - **SSH:** Took over the security fix russh 0.66 made for host certificates. Komando already refused
   the certificates it is about, so earlier versions weren't affected.
+- **SSH:** A server that shows a different host key in the middle of a connection is now disconnected. Before,
+  Komando only checked the key when connecting. This is a low-risk issue fixed in russh 0.67.
 
 ## [1.0.0-rc4] - 2026-12-22
 
