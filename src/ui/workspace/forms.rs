@@ -430,7 +430,10 @@ impl Workspace {
                 None
             };
             if let Some(reason) = reason {
-                self.pending.push((self.w.id, super::Pending::Form));
+                // Save pressed again while the popover asks: saved once, not twice.
+                if !self.pending_here().any(|job| matches!(job, super::Pending::Form)) {
+                    self.pending.push((self.w.id, super::Pending::Form));
+                }
                 self.show_unlock(reason, window, cx);
                 return;
             }

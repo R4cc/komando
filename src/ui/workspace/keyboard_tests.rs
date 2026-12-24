@@ -185,3 +185,21 @@ fn files_take_the_keyboard_from_their_connection_log() {
         }));
     });
 }
+
+/// Unlocking the vault later mustn't save whichever form is open by then.
+#[test]
+fn a_form_closed_while_it_waits_for_the_vault_waits_no_more() {
+    Probe::run(|probe, cx| {
+        probe.with(cx, |this, window, cx| {
+            this.open_new_host("lab".into(), window, cx);
+            this.pending.push((this.w.id, Pending::Form));
+            this.show_unlock("Jump host passwords are saved in your vault, encrypted.", window, cx);
+        });
+        probe.with(cx, |this, window, cx| this.cancel_overlay(window, cx));
+        probe.with(cx, |this, _, _| {
+            assert!(this.w.overlay.is_none());
+            assert!(this.pending.is_empty());
+            assert!(this.w.unlock.is_none(), "nothing waits for the popover");
+        });
+    });
+}

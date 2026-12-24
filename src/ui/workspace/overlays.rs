@@ -441,11 +441,8 @@ impl Workspace {
             return;
         }
         let closed = self.w.overlay.take();
-        if matches!(self.w.page, Page::Settings(_)) {
-            window.focus(&self.w.focus, cx);
-        } else {
-            self.focus_active(window, cx);
-        }
+        self.forget_pending_form();
+        self.focus_active(window, cx);
         if let Some(Overlay::UsageConsent(consent)) = closed {
             self.usage_consent_closed(consent, window, cx);
         }
