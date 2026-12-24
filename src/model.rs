@@ -2542,12 +2542,17 @@ thread_local! {
 /// Write via a temporary file and rename, so a crash never leaves a half-written file.
 /// The file is private (see [`private_file_options`]), so one an earlier version left
 /// readable by others is closed on its next save.
+///
+/// Where `path` is a link (into a folder of dotfiles), the file it leads to is replaced, not the
+/// link: that would leave the user's own copy behind without a word.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     #[cfg(test)]
     if FAIL_WRITES.with(std::cell::Cell::get) {
         anyhow::bail!("writing {} failed for a test", path.display());
     }
+    let linked = path.is_symlink().then(|| fs::canonicalize(path).ok()).flatten();
+    let path = linked.as_deref().unwrap_or(path);
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // Unique per write and per process, so two windows saving the same file never share a temp.
     let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2638,6 +2643,28 @@ mod tests {
         let fresh = nested.join("new.jsonl");
         drop(super::open_private_append(&fresh).unwrap());
         assert_eq!(mode(&fresh), 0o600, "a new file added to");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_data_file_is_saved_where_the_link_leads() {
+        let dir = std::env::temp_dir().join(format!("komando-linked-{}", uuid::Uuid::new_v4()));
+        let (data, dotfiles) = (dir.join("Komando"), dir.join("dotfiles"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        std::fs::write(dotfiles.join("settings.toml"), "old").unwrap();
+        let link = data.join("settings.toml");
+        std::os::unix::fs::symlink("../dotfiles/settings.toml", &link).unwrap();
+        super::write_atomic(&link, b"new").unwrap();
+        assert!(link.is_symlink(), "the link stays");
+        assert_eq!(std::fs::read_to_string(dotfiles.join("settings.toml")).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1, "nothing else is left there");
+
+        // A link that leads nowhere can't be followed: saving still works.
+        std::fs::remove_file(dotfiles.join("settings.toml")).unwrap();
+        super::write_atomic(&link, b"newer").unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "newer");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
