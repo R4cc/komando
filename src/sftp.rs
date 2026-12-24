@@ -597,11 +597,11 @@ fn is_device_name(stem: &str) -> bool {
 
 /// Where a folder download puts each remote entry: local names (relative to the download's
 /// root, "/" separated) for the folders and for the files (remote path, local path, size).
-/// Names that Windows would treat as the same ("README" and "readme", "foo." and "foo") get
-/// "name (1)" like a top-level download does, so nothing is ever written over. Entries are
-/// handled in a fixed order (shallow first, then by name), so the same listing always gives
-/// the same names however it was read.
-fn map_download_names(dirs: &[String], files: &[(String, u64)]) -> (Vec<String>, Vec<(String, String, u64)>) {
+/// Names that would be the same here ("foo." and "foo" on Windows; "README" and "readme" where
+/// `ignores_case`, see [`ignores_case`]) get "name (1)" like a top-level download does, so nothing
+/// is ever written over. Entries are handled in a fixed order (shallow first, then by name), so
+/// the same listing always gives the same names however it was read.
+fn map_download_names(dirs: &[String], files: &[(String, u64)], ignores_case: bool) -> (Vec<String>, Vec<(String, String, u64)>) {
     let mut entries: Vec<(&str, Option<u64>)> = dirs
         .iter()
         .filter(|rel| !rel.is_empty())
@@ -610,7 +610,7 @@ fn map_download_names(dirs: &[String], files: &[(String, u64)]) -> (Vec<String>,
         .collect();
     entries.sort_by(|a, b| depth(a.0).cmp(&depth(b.0)).then_with(|| a.0.cmp(b.0)));
     // NTFS ignores case: names are compared in upper case, as it does.
-    let fold = |name: &str| name.to_uppercase();
+    let fold = |name: &str| if ignores_case { name.to_uppercase() } else { name.to_string() };
     let mut local_dirs: std::collections::HashMap<&str, String> = std::collections::HashMap::from([("", String::new())]);
     let mut taken: std::collections::HashMap<String, HashSet<String>> = std::collections::HashMap::new();
     let (mut out_dirs, mut out_files) = (vec![], vec![]);
@@ -2089,10 +2089,10 @@ impl Sftp {
         // Sizes as the server says: added up without overflowing.
         progress.total.store(files.iter().fold(0u64, |sum, (_, s)| sum.saturating_add(*s)), Ordering::Relaxed);
         tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
-        // Named up front, not as the files arrive: they download side by side.
-        let (local_dirs, local_files) = map_download_names(&dirs, &files);
         let (target, partial, _) = reserve_local(local_dir, name, true).await?;
         let result = async {
+            // Named up front, not as the files arrive: they download side by side.
+            let (local_dirs, local_files) = map_download_names(&dirs, &files, ignores_case(&partial));
             create_download_dirs(&partial, &local_dirs).await?;
             let partial = &partial;
             let modes = &modes;
@@ -2323,6 +2323,13 @@ fn partial_name(name: &str) -> String {
     use sha2::Digest as _;
     let end = format!("~{}{PARTIAL_SUFFIX}", crate::text::hex(&sha2::Sha256::digest(name.as_bytes())[..8]));
     format!("{}{end}", &name[..name.floor_char_boundary(MAX_NAME - end.len())])
+}
+
+/// Whether the folder holding the partial folder `partial` takes names that differ only in case
+/// as one: always on Windows, usually on macOS, hardly ever on Linux (a USB stick, a share).
+fn ignores_case(partial: &Path) -> bool {
+    let other = partial.file_name().unwrap_or_default().to_string_lossy().replace(PARTIAL_SUFFIX, &PARTIAL_SUFFIX.to_uppercase());
+    cfg!(windows) || partial.with_file_name(other).exists()
 }
 
 // If a reservation future is dropped while the blocking job runs, its result still
@@ -3020,7 +3027,7 @@ mod tests {
         }
         let dirs: Vec<String> = ["", "x", "x/..", "x/../.."].map(String::from).into();
         let files: Vec<(String, u64)> = [("x/../../evil", 1), ("..", 2)].map(|(rel, size)| (rel.to_string(), size)).into();
-        let (local_dirs, local_files) = map_download_names(&dirs, &files);
+        let (local_dirs, local_files) = map_download_names(&dirs, &files, true);
         for path in local_dirs.iter().chain(local_files.iter().map(|(_, local, _)| local)) {
             assert!(path.split('/').all(|part| !matches!(part, "" | "." | "..")), "{path} leaves the download folder");
         }
@@ -3034,7 +3041,7 @@ mod tests {
             [("a:b.txt", 1), ("a?b.txt", 2), ("README", 3), ("readme", 4), ("foo.", 5), ("foo", 6), ("docs/con.log", 7), ("Docs/Y", 8)]
                 .map(|(rel, size)| (rel.to_string(), size))
                 .into();
-        let (local_dirs, local_files) = map_download_names(&dirs, &files);
+        let (local_dirs, local_files) = map_download_names(&dirs, &files, true);
         assert_eq!(local_dirs, ["Docs", "a_b", "a_b (1)", "docs (1)", "a_b/nested", "docs (1)/x"]);
         let local_of = |rel: &str| local_files.iter().find(|(r, _, _)| r == rel).map(|(_, local, _)| local.as_str()).unwrap();
         assert_eq!(local_of("a:b.txt"), "a_b.txt");
@@ -3053,7 +3060,7 @@ mod tests {
         let (mut dirs, mut files) = (dirs, files);
         dirs.reverse();
         files.reverse();
-        assert_eq!(map_download_names(&dirs, &files), (local_dirs, local_files));
+        assert_eq!(map_download_names(&dirs, &files, true), (local_dirs, local_files));
     }
 
     #[test]
@@ -3347,7 +3354,7 @@ mod tests {
                     None => files.push((line.to_string(), 1)),
                 }
             }
-            let (local_dirs, local_files) = map_download_names(&dirs, &files);
+            let (local_dirs, local_files) = map_download_names(&dirs, &files, true);
             let mut seen = HashSet::new();
             for local in local_dirs.iter().chain(local_files.iter().map(|(_, l, _)| l)) {
                 for part in local.split('/') {

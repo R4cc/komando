@@ -33,7 +33,7 @@ use zeroize::Zeroizing;
 use super::{
     Access, Allowed, DownloadMetadata, DownloadState, Entry, ErrorKind, Kind, Listing, OpError, Progress,
     Revision, S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
-    all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, is_within, join, join_rel,
+    all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, ignores_case, is_within, join, join_rel,
     local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, transfer_buf_len, unread_error, walk_download_dirs,
 };
 use download::{read_data, receive};
@@ -945,9 +945,9 @@ impl Ftp {
         // Sizes as the server says: added up without overflowing.
         progress.total.store(files.iter().fold(0u64, |sum, (_, size)| sum.saturating_add(*size)), Ordering::Relaxed);
         tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
-        let (local_dirs, local_files) = map_download_names(&dirs, &files);
         let (target, partial, _) = reserve_local(local_dir, name, true).await?;
         let result = async {
+            let (local_dirs, local_files) = map_download_names(&dirs, &files, ignores_case(&partial));
             create_download_dirs(&partial, &local_dirs).await?;
             let (partial, modes) = (&partial, &modes);
             let jobs = local_files
