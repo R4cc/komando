@@ -1654,8 +1654,8 @@ impl FileBrowser {
         self.notify_error("The terminal isn't at a shell prompt (a program is running or the session ended).", cx);
     }
 
-    /// Change the saved favorites with `change`, and save them.
-    /// Change the favorites; whether they were saved. If not, a notice says why.
+    /// Change the saved favorites with `change`, and save them. Returns whether they were saved;
+    /// if not, a notice says why.
     fn change_favorites(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Favorites)) -> bool {
         let saved = self.favorites.update(cx, |store, cx| store.change(change, cx));
         let ok = saved.is_ok();

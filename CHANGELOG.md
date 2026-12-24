@@ -13,6 +13,9 @@ All notable changes to Komando are listed here. The format follows
   unlocked. The [deployment guide](docs/deployment.md#policies) lists them all.
 - **Downloads:** Releases now come with a software bill of materials for each platform, so companies
   can check what is built in.
+- **Files:** Page Up and Page Down move through the file list. Hold Shift with them, or with Home and End,
+  to extend the selection.
+- **Import:** Pick hosts with the keyboard: Tab to a host and press Space.
 
 ### Changed
 
@@ -26,6 +29,48 @@ All notable changes to Komando are listed here. The format follows
   use it to manage their customers' servers. Noncommercial use and sharing stay covered by
   the PolyForm Noncommercial License 1.0.0. Selling Komando, or using its code in a product you
   sell, is still not permitted.
+- **Remote desktop:** Connecting to a host with several addresses no longer waits for one that doesn't
+  answer before trying the next.
+- **Saved passwords:** Komando now also offers your saved password at sudo prompts in Dutch, Norwegian,
+  Slovak, Romanian, Finnish, Hungarian, Catalan and Vietnamese.
+- **Settings:** Each setting's explanation covers all its choices, so rows no longer change size when you
+  pick one.
+- **Projects:** Deleting a project tells you how many of its hosts are deleted and how many stay in other
+  projects.
+- **Transfers:** On Linux and macOS, the button that copies a downloaded file's path is now called
+  **Copy path**.
+
+### Fixed
+
+- **Keyboard:** Shortcuts work as soon as a window opens. Before, a window without a session ignored them
+  until you clicked in it.
+- **Keyboard:** What you type while Komando asks a question, such as "Delete host?", no longer reaches the
+  terminal behind it.
+- **Keyboard:** Escape closes a form opened on its Port forwards page, and files that finish connecting no
+  longer take the keyboard from an open dialog.
+- **Terminal:** After a connection drops inside tmux or an editor, the next shell no longer receives stray
+  characters when you switch windows, and the whole screen scrolls again. Restarting a local shell
+  no longer keeps mouse and paste settings from the program that was running.
+- **Terminal:** Pasting several lines into a disconnected terminal no longer asks first and then drops
+  the text.
+- **Terminal:** On macOS, the search bar's tooltips name the Option key.
+- **SSH:** Typing just as a connection ends no longer cuts off the last output or hides why it ended.
+- **Remote desktop:** Quick connect and other dialogs show over a full-screen desktop.
+- **Vault:** Closing a form that waits for your master password drops it. Before, unlocking the vault
+  later could save another form you had open.
+- **Data files:** If a settings or library file is a link, for example into a dotfiles folder, Komando
+  saves to the linked file instead of replacing the link.
+- **Files:** Files with very long names can be uploaded, downloaded and copied. This mostly affected
+  names in Japanese, Chinese or Cyrillic.
+- **Files:** Downloading a folder to Linux keeps names that differ only in case, such as `Makefile` and
+  `makefile`.
+- **Files:** Home and End go to the first and last file in a folder you have just opened, and Ctrl+Shift+E
+  goes back to the terminal on hosts that have only Telnet.
+- **Favorites:** Komando tells you when a favorite couldn't be saved.
+- **Serial:** The port's speed in the title bar can be clicked.
+- **Updates:** A failed check for updates says so, instead of saying an update didn't finish.
+- **Command history:** New commands show in every window that has the host's history open.
+- **Settings:** Switches and buttons on About and Local shells stay inside the page with wide fonts.
 
 ### Security
 
