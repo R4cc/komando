@@ -498,7 +498,6 @@ fn client_config(
             key: outdated::host_keys(offer.outdated, &offer.known_keys).into(),
             host_key_certificates: if offer.certificates { outdated::host_keys(offer.outdated, &[]).into() } else { (&[]).into() },
             compression: std::borrow::Cow::Borrowed(compression),
-            ..Default::default()
         },
         ..Default::default()
     })
