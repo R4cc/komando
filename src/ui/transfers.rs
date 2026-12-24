@@ -1214,7 +1214,8 @@ impl Transfers {
                             },
                         )))
                     })
-                    .child(row_button(("copy-file", id), "copy", "Copy file", p).on_click(cx.listener(
+                    // Only Windows can put the file itself on the clipboard so far.
+                    .child(row_button(("copy-file", id), "copy", if cfg!(windows) { "Copy file" } else { "Copy path" }, p).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| this.copy_file(c.clone(), cx),
                     )));
             }
