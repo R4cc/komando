@@ -19,6 +19,8 @@ pub(super) enum UpdateState {
     /// The new program is in place (portable copy); a restart starts it.
     Ready(Release),
     Failed(String),
+    /// GitHub couldn't be asked: nothing was being updated.
+    CheckFailed(String),
 }
 
 /// The sidebar's update button while an update is offered or downloading.
@@ -108,7 +110,7 @@ impl Workspace {
                     Ok(release) if release.is_available_for(&update::install_kind()) => UpdateState::Available(release),
                     Ok(_) => UpdateState::UpToDate,
                     Err(_) if quiet => UpdateState::Idle,
-                    Err(err) => UpdateState::Failed(format!("{err:#}")),
+                    Err(err) => UpdateState::CheckFailed(format!("{err:#}")),
                 };
                 cx.notify();
             });
@@ -125,7 +127,7 @@ impl Workspace {
         let sessions = match open {
             0 => String::new(),
             1 => " The open session will close. Reconnect after the restart.".into(),
-            n => format!(" All {n} open sessions in this window will close. Reconnect after the restart."),
+            n => format!(" All {n} open sessions will close. Reconnect after the restart."),
         };
         let (title, body, action) = match (&self.update, &kind) {
             (UpdateState::Available(release), InstallKind::Unsupported) => {
@@ -496,8 +498,8 @@ impl Workspace {
                     .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.confirm_update(cx)))
                     .into_any_element(),
             ),
-            UpdateState::Failed(message) => (
-                "The update didn't finish".into(),
+            UpdateState::Failed(message) | UpdateState::CheckFailed(message) => (
+                if matches!(self.update, UpdateState::Failed(_)) { "The update didn't finish" } else { "Couldn't check for updates" }.into(),
                 message.clone(),
                 p.danger,
                 button("update-retry", "Try again", ButtonKind::Secondary, p)
@@ -548,26 +550,11 @@ impl Workspace {
             // stays put from "Check for updates" to "Checking…" to "Update and restart".
             .child(div().flex_shrink_0().min_w(px(180.)).flex().justify_end().child(control))
             .into_any_element();
-        let auto_row = div()
-            .flex()
-            .items_center()
-            .gap(px(24.))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child("Check automatically"))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(p.text_muted)
-                            .child(UPDATE_CHECK_HINT),
-                    ),
-            )
-            .child(Self::managed_switch(
+        let auto_row = settings::setting_row(
+            p,
+            "Check automatically",
+            UPDATE_CHECK_HINT,
+            Self::managed_switch(
                 managed,
                 "update-auto",
                 "Check for updates automatically",
@@ -576,8 +563,8 @@ impl Workspace {
                 cx,
                 |s, on| s.check_for_updates = on,
                 Self::save_settings_and_notify,
-            ))
-            .into_any_element();
+            ),
+        );
         settings::group(p, vec![status_row, auto_row])
     }
 }

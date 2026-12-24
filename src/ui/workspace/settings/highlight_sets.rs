@@ -283,7 +283,7 @@ impl Workspace {
                 .gap(px(4.))
                 .text_size(px(12.))
                 .text_color(p.warning)
-                .child(format!("{} rule(s) can't be used:", self.highlight_skipped.len()))
+                .child(format!("{} can't be used:", crate::ui::widgets::plural(self.highlight_skipped.len(), "rule")))
                 .children(
                     self.highlight_skipped
                         .iter()

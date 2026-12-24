@@ -201,6 +201,41 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// How long the Vault stays unlocked without use. Under a policy only the times it allows
+    /// are offered, with its own limit for the longest.
+    pub(super) fn auto_lock_choice(
+        &self,
+        id: &'static str,
+        choices: &'static [(u32, &'static str)],
+        p: AppPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let minutes = self.auto_lock_minutes();
+        let policy = crate::policy::current();
+        let Some(limit) = policy.vault_auto_lock_minutes.filter(|limit| *limit > 0) else {
+            return Self::setting_choice(id, choices, minutes, p, cx, |s, minutes| s.auto_lock_minutes = minutes, Self::save_auto_lock);
+        };
+        let mut offered: Vec<(u32, SharedString)> = choices
+            .iter()
+            .filter(|(choice, _)| *choice > 0 && *choice < limit)
+            .map(|&(choice, label)| (choice, label.into()))
+            .collect();
+        let named = choices.iter().find(|(choice, _)| *choice == limit).map(|&(_, label)| label.into());
+        offered.push((limit, named.unwrap_or_else(|| format!("{limit} min").into())));
+        let options: Vec<_> = offered.iter().map(|(choice, label)| (label.clone(), *choice == minutes)).collect();
+        let choice = segmented(id, &options, p, cx, move |this, i, _, cx| {
+            this.settings.auto_lock_minutes = offered[i].0;
+            this.save_auto_lock(cx);
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(choice)
+            .child(div().text_size(px(12.)).text_color(p.text_muted).child(crate::policy::MANAGED))
+            .into_any_element()
+    }
+
     /// The Vault's state with the one action it offers (lock, unlock or set up), and auto-lock.
     fn vault_lock_settings(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let (state, action) = if self.vault.is_some() {
@@ -238,9 +273,7 @@ impl Workspace {
                 }
             }))
             .into_any_element();
-        let minutes = self.settings.auto_lock_minutes;
-        let auto_lock =
-            Self::setting_choice("auto-lock", &AUTO_LOCK_CHOICES, minutes, p, cx, |s, minutes| s.auto_lock_minutes = minutes, Self::save_auto_lock);
+        let auto_lock = self.auto_lock_choice("auto-lock", &AUTO_LOCK_CHOICES, p, cx);
         group(
             p,
             vec![

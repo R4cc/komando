@@ -637,6 +637,29 @@ fn folder_downloads_start_from_home_and_keep_the_complete_tree() {
 
 use downloads::delay_proxy;
 
+/// "Makefile" and "makefile" are two files to Linux, on the server and here.
+#[cfg(target_os = "linux")]
+#[test]
+fn folder_downloads_keep_names_that_differ_only_in_case() {
+    use fake::Node::{Dir, File};
+
+    let local = std::env::temp_dir().join(format!("komando-ftp-case-{}", crate::model::new_id()));
+    let fs = std::sync::Arc::new(Mutex::new(fake::Fs::with(&[
+        ("/src", Dir),
+        ("/src/Makefile", File(b"upper".to_vec())),
+        ("/src/makefile", File(b"lower".to_vec())),
+        ("/src/Net", Dir),
+        ("/src/Net/a.h", File(b"A".to_vec())),
+        ("/src/net", Dir),
+        ("/src/net/a.h", File(b"a".to_vec())),
+    ])));
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    let saved = runtime.block_on(ftp.download("/src", &local, &Progress::default())).unwrap();
+    let read = |rel: &str| std::fs::read_to_string(saved.join(rel)).unwrap_or_default();
+    assert_eq!([read("Makefile"), read("makefile"), read("Net/a.h"), read("net/a.h")], ["upper", "lower", "A", "a"]);
+    std::fs::remove_dir_all(local).unwrap();
+}
+
 #[test]
 fn selection_downloads_keep_each_outcome_with_mlsd_and_list() {
     use crate::sftp::{DownloadRequest, Remote};

@@ -4,7 +4,7 @@ run-name: Release ${{ github.event.release.tag_name || inputs.tag }}
 # Publishing a GitHub release (tag like v0.2.0) builds Komando and attaches, each with the
 # release version in its filename: the Windows MSI installer and portable .exe, a Linux
 # .tar.gz and a macOS .dmg (Apple Silicon). THIRD-PARTY-NOTICES.txt is attached too, and is
-# inside every download but the portable .exe. Windows publisher signing, when configured,
+# inside every download but the portable .exe. So is a software bill of materials for each platform. Windows publisher signing, when configured,
 # happens before upload. All four downloads still need offline Minisign signatures from
 # packaging/sign-release.sh before the updater offers them.
 on:
@@ -80,15 +80,19 @@ jobs:
   # packaging/third-party-notices.sh). Written once, as it lists all platforms' crates.
   notices:
     needs: version
-    name: Third-party notices
+    name: Third-party notices and SBOM
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # To sign the build provenance.
+      id-token: write
+      attestations: write
     concurrency:
       group: release-build-${{ inputs.tag }}-notices
       cancel-in-progress: false
     env:
       TAG: ${{ inputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -101,10 +105,15 @@ jobs:
           toolchain: stable
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: cargo-about@0.9.3
+          tool: cargo-about@0.9.3,cargo-cyclonedx@0.5.10
 
       - name: Write notices
         run: ./packaging/third-party-notices.sh THIRD-PARTY-NOTICES.txt
+
+      - name: Write software bills of materials
+        run: |
+          mkdir sbom
+          ./packaging/sbom.sh "$VERSION" sbom
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -116,7 +125,12 @@ jobs:
       - name: Attach to release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" THIRD-PARTY-NOTICES.txt --clobber
+        run: gh release upload "$TAG" THIRD-PARTY-NOTICES.txt sbom/*.cdx.json --clobber
+
+      - name: Attest provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: sbom/*.cdx.json
 
   # Cargo and build scripts run without a signing identity or release write access.
   windows-build:

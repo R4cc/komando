@@ -1612,8 +1612,8 @@ pub struct Settings {
     pub cursor_blink: bool,
     /// Show the command rail: a mark at the terminal's left edge for each line entered.
     pub command_rail: bool,
-    /// Keep the Command History: each Host's entered commands, with their time, on this PC.
-    /// Off, nothing is recorded.
+    /// Keep the Command History: each Host's entered commands, with their time, on this PC, in
+    /// plain text. Off unless switched on, as commands can hold secrets.
     pub command_history: bool,
     /// Show the minimap: the Scrollback in miniature on the terminal's right edge.
     pub minimap: bool,
@@ -1867,7 +1867,7 @@ impl Default for Settings {
             cursor_shape: TerminalCursor::Line,
             cursor_blink: true,
             command_rail: true,
-            command_history: true,
+            command_history: false,
             minimap: true,
             minimap_placement: MinimapPlacement::Beside,
             minimap_delay_ms: 300,
@@ -2244,13 +2244,37 @@ fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// `path` in the form Windows takes at any length (`\\?\C:\...`), where it otherwise refuses one over
+/// 260 characters. std's own file functions do this themselves.
+#[cfg(windows)]
+fn verbatim(path: &Path) -> std::io::Result<std::ffi::OsString> {
+    use std::path::{Component, Prefix};
+    let path = std::path::absolute(path)?;
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return Ok(path.into()) };
+    let mut long = match prefix.kind() {
+        Prefix::Disk(_) => std::ffi::OsString::from(r"\\?\"),
+        Prefix::UNC(server, share) => {
+            let mut long = std::ffi::OsString::from(r"\\?\UNC\");
+            long.push(server);
+            long.push(r"\");
+            long.push(share);
+            // What follows the share, with its leading separator.
+            long.push(path.components().skip(1).collect::<PathBuf>());
+            return Ok(long);
+        }
+        _ => return Ok(path.into()),
+    };
+    long.push(path);
+    Ok(long)
+}
+
 #[cfg(windows)]
 fn rename_no_replace_once(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
     use windows::core::PCWSTR;
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
-    let (wfrom, wto) = (wide(from), wide(to));
+    let wide = |p: &Path| Ok::<_, std::io::Error>(verbatim(p)?.encode_wide().chain(Some(0)).collect::<Vec<u16>>());
+    let (wfrom, wto) = (wide(from)?, wide(to)?);
     // Without MOVEFILE_REPLACE_EXISTING, which std's rename passes, it fails on an existing `to`.
     // SAFETY: both are valid NUL-terminated wide strings that outlive the call.
     match unsafe { MoveFileExW(PCWSTR(wfrom.as_ptr()), PCWSTR(wto.as_ptr()), MOVE_FILE_FLAGS(0)) } {
@@ -2542,12 +2566,17 @@ thread_local! {
 /// Write via a temporary file and rename, so a crash never leaves a half-written file.
 /// The file is private (see [`private_file_options`]), so one an earlier version left
 /// readable by others is closed on its next save.
+///
+/// Where `path` is a link (into a folder of dotfiles), the file it leads to is replaced, not the
+/// link: that would leave the user's own copy behind without a word.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     #[cfg(test)]
     if FAIL_WRITES.with(std::cell::Cell::get) {
         anyhow::bail!("writing {} failed for a test", path.display());
     }
+    let linked = path.is_symlink().then(|| fs::canonicalize(path).ok()).flatten();
+    let path = linked.as_deref().unwrap_or(path);
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // Unique per write and per process, so two windows saving the same file never share a temp.
     let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2603,6 +2632,16 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn long_paths_are_given_to_windows_in_the_form_that_takes_any_length() {
+        let of = |path: &str| super::verbatim(std::path::Path::new(path)).unwrap().into_string().unwrap();
+        assert_eq!(of(r"C:\Users\ana\a.txt"), r"\\?\C:\Users\ana\a.txt");
+        assert_eq!(of("C:/Users/ana/a.txt"), r"\\?\C:\Users\ana\a.txt");
+        assert_eq!(of(r"\\nas\files\ana\a.txt"), r"\\?\UNC\nas\files\ana\a.txt");
+        assert_eq!(of(r"\\?\C:\a.txt"), r"\\?\C:\a.txt");
+    }
+
     #[cfg(unix)]
     fn mode(path: &std::path::Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
@@ -2638,6 +2677,28 @@ mod tests {
         let fresh = nested.join("new.jsonl");
         drop(super::open_private_append(&fresh).unwrap());
         assert_eq!(mode(&fresh), 0o600, "a new file added to");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_data_file_is_saved_where_the_link_leads() {
+        let dir = std::env::temp_dir().join(format!("komando-linked-{}", uuid::Uuid::new_v4()));
+        let (data, dotfiles) = (dir.join("Komando"), dir.join("dotfiles"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        std::fs::write(dotfiles.join("settings.toml"), "old").unwrap();
+        let link = data.join("settings.toml");
+        std::os::unix::fs::symlink("../dotfiles/settings.toml", &link).unwrap();
+        super::write_atomic(&link, b"new").unwrap();
+        assert!(link.is_symlink(), "the link stays");
+        assert_eq!(std::fs::read_to_string(dotfiles.join("settings.toml")).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1, "nothing else is left there");
+
+        // A link that leads nowhere can't be followed: saving still works.
+        std::fs::remove_file(dotfiles.join("settings.toml")).unwrap();
+        super::write_atomic(&link, b"newer").unwrap();
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "newer");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

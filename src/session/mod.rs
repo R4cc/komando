@@ -12,6 +12,7 @@ pub mod host_cert;
 pub(crate) mod ledbat;
 pub mod latency;
 pub mod local;
+pub mod outdated;
 mod pace;
 pub(crate) mod password_prompt;
 pub mod row_pool;
@@ -193,6 +194,9 @@ pub enum Prompt {
         openssh: bool,
         reply: oneshot::Sender<bool>,
     },
+    /// The server supports nothing but algorithms no longer considered safe: connect with them,
+    /// now and from then on? `algorithms` are those it offers of the kind it failed on.
+    Outdated { algorithms: Vec<String>, reply: oneshot::Sender<bool> },
     /// An FTPS server's certificate is neither vouched for by an authority nor the one
     /// trusted for it: trust this one? `previous` is the trusted one's fingerprint, when the
     /// server presented another before.

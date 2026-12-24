@@ -2,30 +2,25 @@
 
 Komando is an all-in-one SSH terminal, file transfer client, serial console and remote desktop client built with GPUI and Rust. Servers are sorted into color-coded projects so they are clearly distinguishable.
 
-- Fast: Launching the app takes ~140 ms. A million log lines print in 0.18 s; That's:
-    - 7.3x faster than Windows Terminal (1.29 s)
-    - 238x faster than MobaXterm (42 s)
-    - 20x faster than Tabby (3.63 s)
-- Light: 31 MB of memory with ten open SSH sessions. That's:
-    - 4.2x less than Windows Terminal (132 MB)
-    - 3.6x less than MobaXterm (112 MB) and
-    - 12x less than Tabby (384 MB).
-
-
 - Connects over SSH, SFTP, FTP and FTPS, Telnet, serial, RDP and VNC, with jump hosts and port
   forwarding.
 - Projects can be customized via color and icon, set a default user, jump hosts and startup commands
   for their hosts.
-- Passwords and keys are saved to a vault that's locked via a master password. Alternativly it can be configured to be retrieved from an SSH agent or a
-  password manager.
-- Custom highlighting rules, a minimap of the entire scrollback and a fast search make outputs easily searchable and make identifying errors much easier at a glance.
-- Import hosts from `~/.ssh/config`, Tabby and MobaXterm.
-- Runs on Windows, Linux and macOS.
+- Passwords and keys are saved to an encrypted vault that's locked via a master password.
+  Alternatively, sign in with an SSH agent or a password manager.
+- Needs no account and no server. Host keys are checked, outdated encryption is off, and
+  [companies](#for-companies) can manage it with policies.
+- Custom highlighting rules, a minimap of the entire scrollback and a fast search make errors easy to
+  find.
+- Imports hosts from `~/.ssh/config`, Tabby and MobaXterm.
+- Launches in about 140 ms and uses 31 MB of memory with ten open SSH sessions
+  ([measurements](#performance)).
+- Runs on Windows 11, Linux and macOS.
 
 <img src="assets/screenshot-dark.png" alt="Komando in dark mode with a discovered USB serial port and color-coded projects in the sidebar, highlighted SSH logs, and a scrollback minimap">
 
 **Contents:** [Install](#install) · [Getting started](#getting-started) ·
-[Features](#features) · [Performance](#performance) · [FAQ](#faq) · [Help](#help-and-feedback) ·
+[Features](#features) · [For companies](#for-companies) · [Performance](#performance) · [FAQ](#faq) · [Help](#help-and-feedback) ·
 [License](#license)
 
 ---
@@ -37,8 +32,8 @@ file from **Assets**:
 
 | System | File | Then |
 |---|---|---|
-| Windows | `Komando-<version>-x64.msi` | Recommended way of installing. |
-| Windows, portable | `Komando-<version>-x64.exe` | Portable executable |
+| Windows 11 | `Komando-<version>-x64.msi` | Recommended way of installing. |
+| Windows 11, portable | `Komando-<version>-x64.exe` | Portable executable |
 | Linux x86_64 | `Komando-<version>-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`. |
 | macOS 12+, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
 
@@ -136,9 +131,30 @@ See [what's supported](docs/remote-desktop.md#whats-supported).
   `known_hosts` file is honored.
 - Signs in with OpenSSH and PuTTY `.ppk` keys, `ssh-agent`, Pageant, 1Password, Bitwarden,
   KeePassXC, Secretive or a YubiKey.
+- Outdated SSH encryption (SHA-1, CBC) is only used for servers it was allowed for.
 - After a password sign-in, pressing Enter at the `sudo` prompt makes Komando type the password.
 
 [All features](docs/features.md) · [Keyboard shortcuts](docs/keyboard.md)
+
+---
+
+## For companies
+
+- **License:** free for internal use in companies of any size, and for managing customers' servers
+  ([license](#license)).
+- **Rollout:** an MSI for silent installs, with updates that can be switched off and rolled out
+  centrally.
+- **Policies:** Group Policy on Windows, a file on Linux and macOS. They can switch off saved passwords,
+  command history, Telnet, FTP, outdated SSH encryption and accepting changed host keys, and limit
+  how long the vault stays unlocked.
+- **Data:** hosts, settings and the vault stay on the computer. [Privacy](docs/privacy.md) lists every
+  connection Komando makes on its own, and each can be switched off.
+- **Supply chain:** releases are signed and carry a build attestation and, after 1.0.0-rc4, a software
+  bill of materials. Dependencies are checked for known vulnerabilities every week.
+
+Good to know before a rollout: the Windows files have no Authenticode signature yet, and the macOS app
+isn't notarized. The [deployment guide](docs/deployment.md) covers this and everything above, and
+[SECURITY.md](SECURITY.md) how vulnerabilities are handled.
 
 ---
 
@@ -221,17 +237,27 @@ updates, the tray icon, notifications, WSL shells and a few more are Windows-onl
 
 ## Help and feedback
 
-For questions, bugs and ideas, [open an issue](https://github.com/R4cc/komando/issues/new). A bug
+For questions, bugs and ideas, [open an issue](https://github.com/R4cc/komando/issues/new/choose). A bug
 report should include the Komando version (Settings → About), the operating system and the steps
 that cause it. The [changelog](CHANGELOG.md) covers every release.
 
-Before contributing a change, open an issue to talk about it first.
-[docs/development.md](docs/development.md) explains how to build, test and release. Terms used in
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute a change, and
+[docs/development.md](docs/development.md) how to build, test and release. Report vulnerabilities
+[privately](SECURITY.md). Terms used in
 the code are in [GLOSSARY.md](GLOSSARY.md), and design decisions in [docs/adr](docs/adr).
 
 ## License
 
-Komando's own code is under the [PolyForm Noncommercial License 1.0.0](LICENSE), so it's free
-for noncommercial use. Third-party dependencies, and the vendored code, fonts and icons in
+Komando is free to use, at home and at work, including in for-profit companies of any size. You
+can't sell it, or use its code in a product you sell.
+
+Its own code is under your choice of two [licenses](LICENSE), whose terms are what counts:
+
+- **PolyForm Noncommercial 1.0.0:** use, change and share it for noncommercial purposes.
+- **PolyForm Internal Use 1.0.0:** use and change it for your company's internal business
+  operations, without distributing it to others. An additional permission covers paid work for
+  customers, such as managing their servers.
+
+Third-party dependencies, and the vendored code, fonts and icons in
 `vendor/` and `assets/`, keep their own licenses. Every download includes
 `THIRD-PARTY-NOTICES.txt` with all of them.

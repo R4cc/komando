@@ -63,10 +63,17 @@ impl TerminalView {
                     self.status = status;
                     match &self.status {
                         Status::Disconnected(reason) => {
-                            // A pending question can no longer be answered.
+                            // A pending question can no longer be answered, nor can text be pasted.
                             if matches!(
                                 self.prompt,
-                                Some(ActivePrompt::Input { .. } | ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. })
+                                Some(
+                                    ActivePrompt::Input { .. }
+                                        | ActivePrompt::HostKey { .. }
+                                        | ActivePrompt::HostKeyChanged { .. }
+                                        | ActivePrompt::Outdated { .. }
+                                        | ActivePrompt::Certificate { .. }
+                                        | ActivePrompt::ConfirmPaste { .. }
+                                )
                             ) {
                                 self.prompt = None;
                             }
@@ -167,6 +174,7 @@ impl TerminalView {
             Prompt::HostKeyChanged { fingerprint, previous, algorithm, openssh, reply } => {
                 ActivePrompt::HostKeyChanged { fingerprint, previous, algorithm, openssh, reply: Some(reply) }
             }
+            Prompt::Outdated { algorithms, reply } => ActivePrompt::Outdated { algorithms, reply: Some(reply) },
             Prompt::Certificate { fingerprint, previous, reply } => ActivePrompt::Certificate { fingerprint, previous, reply: Some(reply) },
             Prompt::Input { label, secret, remember, error, reply } => {
                 let input = cx.new(|cx| InputState::new(window, cx).masked(secret).placeholder(label.clone()));
@@ -223,10 +231,15 @@ impl TerminalView {
         }
     }
 
-    /// Answer a host key question: trust a new host's key, or replace a changed one.
+    /// Answer a question about the server before signing in: trust a new host's key or
+    /// certificate, replace a changed one, or go on with outdated encryption.
     pub(super) fn answer_host_key(&mut self, trust: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ActivePrompt::HostKey { reply, .. } | ActivePrompt::HostKeyChanged { reply, .. } | ActivePrompt::Certificate { reply, .. }) =
-            self.prompt.as_mut()
+        if let Some(
+            ActivePrompt::HostKey { reply, .. }
+            | ActivePrompt::HostKeyChanged { reply, .. }
+            | ActivePrompt::Outdated { reply, .. }
+            | ActivePrompt::Certificate { reply, .. },
+        ) = self.prompt.as_mut()
             && let Some(reply) = reply.take()
         {
             let _ = reply.send(trust);

@@ -2,7 +2,7 @@
 //! clipboard question and the disconnected banner.
 
 use super::*;
-use crate::session::ssh::{ConnectLog, LogKind, note_line};
+use crate::session::ssh::{ConnectLog, LogKind, end_output, note_line};
 use crate::ui::widgets::{dialog_card, dialog_mono, dialog_text};
 use gpui::svg;
 use gpui_component::tooltip::Tooltip;
@@ -263,9 +263,12 @@ impl TerminalView {
     pub fn cancel_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.prompt {
             Some(ActivePrompt::Input { .. }) => self.answer_input(false, window, cx),
-            Some(ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. }) => {
-                self.answer_host_key(false, window, cx)
-            }
+            Some(
+                ActivePrompt::HostKey { .. }
+                | ActivePrompt::HostKeyChanged { .. }
+                | ActivePrompt::Outdated { .. }
+                | ActivePrompt::Certificate { .. },
+            ) => self.answer_host_key(false, window, cx),
             Some(_) => self.dismiss(window, cx),
             None => {}
         }
@@ -361,6 +364,30 @@ impl TerminalView {
                         .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(false, window, cx)))
                         .into_any_element(),
                     button("hkc-replace", "Replace key and connect", ButtonKind::Danger, p)
+                        .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(true, window, cx)))
+                        .into_any_element(),
+                ],
+            ),
+            ActivePrompt::Outdated { algorithms, .. } => card(
+                &match &hop_name {
+                    Some(name) => format!("{name} only supports outdated encryption"),
+                    None => "This server only supports outdated encryption".to_string(),
+                },
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(text(
+                        "Someone on the network could break it and read or change what is sent, passwords included. This is common on old switches and controllers. Update the server's software if you can, and connect only over a network you trust. Komando remembers your choice for this server.".into(),
+                    ))
+                    .child(text("The best it offers:".into()))
+                    .child(mono(algorithms.join(", ")))
+                    .into_any_element(),
+                vec![
+                    button("od-cancel", "Don't connect", ButtonKind::Ghost, p)
+                        .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(false, window, cx)))
+                        .into_any_element(),
+                    button("od-connect", "Connect anyway", ButtonKind::Danger, p)
                         .on_click(cx.listener(|this, _, window, cx| this.answer_host_key(true, window, cx)))
                         .into_any_element(),
                 ],
@@ -602,14 +629,7 @@ impl TerminalView {
         }
         let mut term = self.term.lock();
         let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
-        // A program that was running can't undo what it switched on any more.
-        if term.mode().contains(TermMode::ALT_SCREEN) {
-            parser.advance(&mut *term, b"\x1b[?1049l");
-        }
-        parser.advance(&mut *term, b"\x1b[0m\x1b[?25h");
-        if term.grid().cursor.point.column.0 > 0 {
-            parser.advance(&mut *term, b"\r\n");
-        }
+        end_output(&mut *term);
         let said = if reason.is_empty() { "Disconnected".to_string() } else { format!("Disconnected: {reason}") };
         parser.advance(&mut *term, note_line(None, kind, &said).as_bytes());
         parser.advance(&mut *term, note_line(None, LogKind::Step, enter).as_bytes());

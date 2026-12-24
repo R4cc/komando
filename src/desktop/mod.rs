@@ -221,20 +221,6 @@ fn copy_opaque(to: &mut [u8], from: &[u8]) {
 
 pub type SharedPicture = Arc<Mutex<Picture>>;
 
-/// TCP to `address`, timing only the handshake: looking the name up can take longer than the
-/// round trip, the first time, and says nothing about the link.
-async fn connect_timed(address: &str, port: u16) -> std::io::Result<(tokio::net::TcpStream, Duration)> {
-    let mut last_error = None;
-    for addr in tokio::net::lookup_host((address, port)).await? {
-        let started = std::time::Instant::now();
-        match tokio::net::TcpStream::connect(addr).await {
-            Ok(tcp) => return Ok((tcp, started.elapsed())),
-            Err(err) => last_error = Some(err),
-        }
-    }
-    Err(last_error.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{address} has no address"))))
-}
-
 /// How the desktop is reached.
 #[derive(Clone)]
 pub enum Route {
@@ -252,11 +238,11 @@ impl Route {
     async fn open(&self) -> Result<(Stream, Duration)> {
         match self {
             Route::Direct { address, port } => {
-                let (tcp, setup) = tokio::time::timeout(CONNECT_TIMEOUT, connect_timed(address, *port))
+                // Looking the name up isn't counted: it says nothing about the link.
+                let (tcp, setup) = tokio::time::timeout(CONNECT_TIMEOUT, crate::session::ssh::open_tcp_timed(address, *port))
                     .await
                     .map_err(|_| anyhow!("{address}:{port} didn't answer within {} seconds.", CONNECT_TIMEOUT.as_secs()))?
                     .with_context(|| format!("Couldn't reach {address}:{port}"))?;
-                tcp.set_nodelay(true)?;
                 Ok((Box::new(tcp), setup))
             }
             Route::Ssh { sink, port } => {

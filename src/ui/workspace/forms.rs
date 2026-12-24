@@ -430,7 +430,10 @@ impl Workspace {
                 None
             };
             if let Some(reason) = reason {
-                self.pending.push((self.w.id, super::Pending::Form));
+                // Save pressed again while the popover asks: saved once, not twice.
+                if !self.pending_here().any(|job| matches!(job, super::Pending::Form)) {
+                    self.pending.push((self.w.id, super::Pending::Form));
+                }
                 self.show_unlock(reason, window, cx);
                 return;
             }
@@ -577,6 +580,17 @@ impl Workspace {
             Err(message) => self.show_form_error(&message, cx),
         }
     }
+}
+
+/// The hint of a password field in a form where a policy keeps passwords out of the Vault.
+const PASSWORD_ASKED: &str = "Asked when connecting. Your organization doesn't allow saving passwords.";
+
+/// The field for a password a form saves in the Vault: disabled where a policy rules that out.
+fn saved_password_input(input: &Entity<InputState>, p: AppPalette) -> AnyElement {
+    if crate::policy::current().disable_saved_passwords {
+        return Input::new(input).disabled(true).into_any_element();
+    }
+    crate::ui::widgets::password_input(input, p).into_any_element()
 }
 
 /// A choice picked with a segmented control, written back into the host form with `set`.

@@ -11,9 +11,12 @@ Komando now reads policies from where only an administrator can write: `SOFTWARE
 in the Windows registry (computer or user), `/etc/komando/policy.toml` on Linux and
 `/Library/Application Support/Komando/policy.toml` on macOS.
 
-- **A policy only takes something away.** There are three: updates, usage statistics and command
-  history. None switches a feature on or sets a value for the user.
-- **It applies where the feature is used**, on top of the user's settings. Those aren't rewritten,
+- **A policy only takes something away.** It switches a feature off (updates, usage statistics,
+  command history, saved passwords, Telnet, FTP, outdated SSH algorithms, trusting a changed host
+  key) or limits a value (how long the Vault stays unlocked). None switches a feature on, and a
+  user can always choose something stricter.
+- **It applies where the feature is used**, on top of the user's settings, and not only in the
+  interface: the Vault refuses the password, the session refuses to start. Those aren't rewritten,
   so the user's choice counts again when the policy is lifted.
 - **Settings show it.** The switch stays where it is, off and disabled, with "Managed by your
   organization" beside it.

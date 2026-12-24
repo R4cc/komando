@@ -92,6 +92,7 @@ fn target(port: u16) -> Target {
         password: None,
         certificates: std::env::temp_dir().join(format!("komando-ftp-certs-{}", crate::model::new_id())),
         skips_jump_hosts: true,
+        save_password: true,
     }
 }
 

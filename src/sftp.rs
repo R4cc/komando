@@ -597,11 +597,11 @@ fn is_device_name(stem: &str) -> bool {
 
 /// Where a folder download puts each remote entry: local names (relative to the download's
 /// root, "/" separated) for the folders and for the files (remote path, local path, size).
-/// Names that Windows would treat as the same ("README" and "readme", "foo." and "foo") get
-/// "name (1)" like a top-level download does, so nothing is ever written over. Entries are
-/// handled in a fixed order (shallow first, then by name), so the same listing always gives
-/// the same names however it was read.
-fn map_download_names(dirs: &[String], files: &[(String, u64)]) -> (Vec<String>, Vec<(String, String, u64)>) {
+/// Names that would be the same here ("foo." and "foo" on Windows; "README" and "readme" where
+/// `ignores_case`, see [`ignores_case`]) get "name (1)" like a top-level download does, so nothing
+/// is ever written over. Entries are handled in a fixed order (shallow first, then by name), so
+/// the same listing always gives the same names however it was read.
+fn map_download_names(dirs: &[String], files: &[(String, u64)], ignores_case: bool) -> (Vec<String>, Vec<(String, String, u64)>) {
     let mut entries: Vec<(&str, Option<u64>)> = dirs
         .iter()
         .filter(|rel| !rel.is_empty())
@@ -610,7 +610,7 @@ fn map_download_names(dirs: &[String], files: &[(String, u64)]) -> (Vec<String>,
         .collect();
     entries.sort_by(|a, b| depth(a.0).cmp(&depth(b.0)).then_with(|| a.0.cmp(b.0)));
     // NTFS ignores case: names are compared in upper case, as it does.
-    let fold = |name: &str| name.to_uppercase();
+    let fold = |name: &str| if ignores_case { name.to_uppercase() } else { name.to_string() };
     let mut local_dirs: std::collections::HashMap<&str, String> = std::collections::HashMap::from([("", String::new())]);
     let mut taken: std::collections::HashMap<String, HashSet<String>> = std::collections::HashMap::new();
     let (mut out_dirs, mut out_files) = (vec![], vec![]);
@@ -2089,10 +2089,10 @@ impl Sftp {
         // Sizes as the server says: added up without overflowing.
         progress.total.store(files.iter().fold(0u64, |sum, (_, s)| sum.saturating_add(*s)), Ordering::Relaxed);
         tokio::fs::create_dir_all(local_dir).await.map_err(|e| OpError::local(&e, local_dir))?;
-        // Named up front, not as the files arrive: they download side by side.
-        let (local_dirs, local_files) = map_download_names(&dirs, &files);
         let (target, partial, _) = reserve_local(local_dir, name, true).await?;
         let result = async {
+            // Named up front, not as the files arrive: they download side by side.
+            let (local_dirs, local_files) = map_download_names(&dirs, &files, ignores_case(&partial));
             create_download_dirs(&partial, &local_dirs).await?;
             let partial = &partial;
             let modes = &modes;
@@ -2278,7 +2278,6 @@ fn is_clean_absolute(path: &str) -> bool {
             && path.split('/').skip(1).all(|seg| !matches!(seg, "" | "." | "..")))
 }
 
-/// Whether remote path `path` is `dir` or inside it.
 /// A folder listing's entries, by name and attributes, without `.` and `..`.
 fn entries(read: russh_sftp::client::fs::ReadDir) -> impl Iterator<Item = (String, FileAttributes)> {
     read.filter_map(|entry| {
@@ -2287,16 +2286,23 @@ fn entries(read: russh_sftp::client::fs::ReadDir) -> impl Iterator<Item = (Strin
     })
 }
 
+/// Whether remote path `path` is `dir` or inside it.
 fn is_within(path: &str, dir: &str) -> bool {
     let dir = dir.trim_end_matches('/');
     path == dir || dir.is_empty() || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// The longest name file systems take nearly everywhere, in bytes. A partial's name is longer
+/// than the item's own, so one near the limit is cut short to fit.
+const MAX_NAME: usize = 255;
+
 /// The partial file or folder a copy or upload on the server is written to:
 /// ".name.<id>.komando-part" next to `to`. The id keeps it apart from any other copy's or
 /// upload's of the same name, from this connection or another.
 fn copy_partial_path(to: &str, id: &str) -> String {
-    let name = format!(".{}.{id}{PARTIAL_SUFFIX}", file_name(to));
+    let end = format!(".{id}{PARTIAL_SUFFIX}");
+    let name = file_name(to);
+    let name = format!(".{}{end}", &name[..name.floor_char_boundary(MAX_NAME - 1 - end.len())]);
     match parent(to) {
         Some(dir) => join(&dir, &name),
         None => name,
@@ -2305,9 +2311,25 @@ fn copy_partial_path(to: &str, id: &str) -> String {
 
 /// The partial file a download is written to: "name.ext.komando-part" next to `target`.
 fn partial_path(target: &Path) -> PathBuf {
-    let mut name = target.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    name.push(PARTIAL_SUFFIX);
-    target.with_file_name(name)
+    target.with_file_name(partial_name(&target.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+/// The name of the partial for a download called `name`. One too long for it is cut short, with
+/// a digest of the whole name so that names starting alike still have partials of their own.
+fn partial_name(name: &str) -> String {
+    if name.len() + PARTIAL_SUFFIX.len() <= MAX_NAME {
+        return format!("{name}{PARTIAL_SUFFIX}");
+    }
+    use sha2::Digest as _;
+    let end = format!("~{}{PARTIAL_SUFFIX}", crate::text::hex(&sha2::Sha256::digest(name.as_bytes())[..8]));
+    format!("{}{end}", &name[..name.floor_char_boundary(MAX_NAME - end.len())])
+}
+
+/// Whether the folder holding the partial folder `partial` takes names that differ only in case
+/// as one: always on Windows, usually on macOS, hardly ever on Linux (a USB stick, a share).
+fn ignores_case(partial: &Path) -> bool {
+    let other = partial.file_name().unwrap_or_default().to_string_lossy().replace(PARTIAL_SUFFIX, &PARTIAL_SUFFIX.to_uppercase());
+    cfg!(windows) || partial.with_file_name(other).exists()
 }
 
 // If a reservation future is dropped while the blocking job runs, its result still
@@ -2394,7 +2416,7 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
             .map_err(|e| OpError::local(&e, &dir))?;
         loop {
             let candidate = unique_name(&name, |n| {
-                taken.contains(std::ffi::OsStr::new(n)) || taken.contains(std::ffi::OsStr::new(&format!("{n}{PARTIAL_SUFFIX}")))
+                taken.contains(std::ffi::OsStr::new(n)) || taken.contains(std::ffi::OsStr::new(&partial_name(n)))
             });
             match claim(&candidate) {
                 Ok(reserved) => return Ok(reserved),
@@ -2621,8 +2643,6 @@ async fn copy_download_chunks(
     result
 }
 
-/// What an upload consists of: ("" for the top, relative paths below it), with `None` for
-/// folders and the size for files. Folders come before their contents.
 /// Whether a name from a server's listing names one entry of the folder listed. `.`, `..`,
 /// and a name holding `/` or NUL would name another place once joined to the folder's path:
 /// a delete or overwrite of it would reach something the user never picked. Such entries are
@@ -2631,6 +2651,8 @@ pub(crate) fn one_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
 }
 
+/// What an upload consists of: ("" for the top, relative paths below it), with `None` for
+/// folders and the size for files. Folders come before their contents.
 pub(crate) type Plan = Vec<(String, Option<u64>)>;
 
 /// What couldn't be read on this computer: the first of it, and how many.
@@ -3005,7 +3027,7 @@ mod tests {
         }
         let dirs: Vec<String> = ["", "x", "x/..", "x/../.."].map(String::from).into();
         let files: Vec<(String, u64)> = [("x/../../evil", 1), ("..", 2)].map(|(rel, size)| (rel.to_string(), size)).into();
-        let (local_dirs, local_files) = map_download_names(&dirs, &files);
+        let (local_dirs, local_files) = map_download_names(&dirs, &files, true);
         for path in local_dirs.iter().chain(local_files.iter().map(|(_, local, _)| local)) {
             assert!(path.split('/').all(|part| !matches!(part, "" | "." | "..")), "{path} leaves the download folder");
         }
@@ -3019,7 +3041,7 @@ mod tests {
             [("a:b.txt", 1), ("a?b.txt", 2), ("README", 3), ("readme", 4), ("foo.", 5), ("foo", 6), ("docs/con.log", 7), ("Docs/Y", 8)]
                 .map(|(rel, size)| (rel.to_string(), size))
                 .into();
-        let (local_dirs, local_files) = map_download_names(&dirs, &files);
+        let (local_dirs, local_files) = map_download_names(&dirs, &files, true);
         assert_eq!(local_dirs, ["Docs", "a_b", "a_b (1)", "docs (1)", "a_b/nested", "docs (1)/x"]);
         let local_of = |rel: &str| local_files.iter().find(|(r, _, _)| r == rel).map(|(_, local, _)| local.as_str()).unwrap();
         assert_eq!(local_of("a:b.txt"), "a_b.txt");
@@ -3038,7 +3060,7 @@ mod tests {
         let (mut dirs, mut files) = (dirs, files);
         dirs.reverse();
         files.reverse();
-        assert_eq!(map_download_names(&dirs, &files), (local_dirs, local_files));
+        assert_eq!(map_download_names(&dirs, &files, true), (local_dirs, local_files));
     }
 
     #[test]
@@ -3205,6 +3227,38 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Names may be 255 bytes long nearly everywhere: 85 characters of Japanese.
+    #[tokio::test]
+    async fn the_longest_names_leave_room_for_their_partial() {
+        let id = crate::model::new_id();
+        let long = "\u{3042}".repeat(85);
+        let partial = copy_partial_path(&format!("/srv/{long}"), &id);
+        assert!(file_name(&partial).len() <= 255, "{} bytes", file_name(&partial).len());
+        assert!(partial.starts_with("/srv/.\u{3042}") && partial.ends_with(&format!(".{id}{PARTIAL_SUFFIX}")), "{partial}");
+        assert_eq!(copy_partial_path("/srv/app.conf", "1"), "/srv/.app.conf.1.komando-part");
+
+        let dir = std::env::temp_dir().join(format!("komando-sftp-{}", crate::model::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(partial_path(&dir.join("app.conf")), dir.join("app.conf.komando-part"));
+        // Alike but for their ends, and downloaded at once.
+        let names = [format!("{}one", "x".repeat(250)), format!("{}two", "x".repeat(250))];
+        let mut reserved = vec![];
+        for name in &names {
+            reserved.push(reserve_local(&dir, name, true).await.unwrap());
+        }
+        assert_ne!(reserved[0].1, reserved[1].1);
+        for (name, (target, partial, _)) in names.iter().zip(&reserved) {
+            assert_eq!(finish_local(partial, target).await.unwrap(), dir.join(name));
+        }
+        // One that is being downloaded already still moves on to the next free name.
+        let name = "y".repeat(248);
+        let (_, first, _) = reserve_local(&dir, &name, true).await.unwrap();
+        let (second, _, _) = reserve_local(&dir, &name, true).await.unwrap();
+        assert!(first.exists());
+        assert_eq!(second, dir.join(format!("{name} (1)")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn folder_download_does_not_merge_directories() {
         let dir = std::env::temp_dir().join(format!("komando-sftp-{}", crate::model::new_id()));
@@ -3300,7 +3354,7 @@ mod tests {
                     None => files.push((line.to_string(), 1)),
                 }
             }
-            let (local_dirs, local_files) = map_download_names(&dirs, &files);
+            let (local_dirs, local_files) = map_download_names(&dirs, &files, true);
             let mut seen = HashSet::new();
             for local in local_dirs.iter().chain(local_files.iter().map(|(_, l, _)| l)) {
                 for part in local.split('/') {

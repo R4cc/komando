@@ -344,7 +344,7 @@ impl Workspace {
                 p,
             ),
             source_row(
-                "devicon:ssh",
+                "file-cog",
                 "SSH config",
                 "Hosts from ~/.ssh/config and the files it includes, with their jump hosts and forwards.".into(),
                 import("import-openssh", Source::OpenSsh, openssh::find_config),
@@ -647,7 +647,8 @@ impl Workspace {
         }
         if !host.left_out.is_empty() {
             let left_out = plural(host.left_out.len(), "setting");
-            tags = tags.child(tag(&format!("{left_out} stay in {}", from.name()), p.text_muted, p));
+            let stay = if host.left_out.len() == 1 { "stays" } else { "stay" };
+            tags = tags.child(tag(&format!("{left_out} {stay} in {}", from.name()), p.text_muted, p));
         }
         div()
             .id(SharedString::from(format!("import-host-{g}-{h}")))
@@ -660,12 +661,19 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(p.hover))
             .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| this.toggle_import_host(g, h, cx)))
-            .child(checkbox(
-                SharedString::from(format!("import-host-check-{g}-{h}")),
-                &host.name,
-                if on { Toggled::True } else { Toggled::False },
-                p,
-            ))
+            // Its own click too: Space on it doesn't reach the row's.
+            .child(
+                checkbox(
+                    SharedString::from(format!("import-host-check-{g}-{h}")),
+                    &host.name,
+                    if on { Toggled::True } else { Toggled::False },
+                    p,
+                )
+                .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_import_host(g, h, cx);
+                })),
+            )
             .child(icon_el(host.icon.as_deref().unwrap_or("server"), 15., if on { p.text_muted } else { p.text_faint }))
             .child(host_line(host, if on { p.text } else { p.text_muted }, FontWeight::NORMAL, p))
             .child(tags)
@@ -1074,6 +1082,32 @@ fn file_line(path: &Path, p: AppPalette) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Space on a host's tick box picks it, as a click anywhere on its row does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_host_is_picked_with_the_keyboard() {
+        use super::super::keyboard_tests::Probe;
+        Probe::run(|probe, cx| {
+            let host = |name: &str| FoundHost { name: name.into(), address: format!("{name}.test"), ..FoundHost::default() };
+            // Tab as often as it takes: exactly one host picked is a host's box, both the group's.
+            let picked = (1..60).any(|tabs| {
+                probe.with(cx, |this, window, cx| {
+                    this.open_settings(SettingsSection::Import, window, cx);
+                    let group = FoundGroup { name: "Found".into(), hosts: vec![host("one"), host("two")], ..FoundGroup::default() };
+                    this.import = this.selection(Source::OpenSsh, PathBuf::from("config"), Found { groups: vec![group], ..Found::default() });
+                    this.pick_all_import(false, cx);
+                    window.focus(&this.w.focus, cx);
+                });
+                for _ in 0..tabs {
+                    probe.press("tab", cx);
+                }
+                probe.press("space", cx);
+                probe.with(cx, |this, _, _| this.selection_mut().is_some_and(|s| s.picked_count() == 1))
+            });
+            assert!(picked);
+        });
+    }
 
     #[test]
     fn every_icon_tabby_icons_map_to_is_bundled() {

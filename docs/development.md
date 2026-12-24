@@ -76,7 +76,9 @@ Publish a GitHub release with a tag that matches `Cargo.toml`, like `v0.2.0`. Th
 Komando on Windows, Linux and macOS in parallel and attaches `Komando-0.2.0-x64.msi`,
 `Komando-0.2.0-x64.exe`, `Komando-0.2.0-linux-x86_64.tar.gz`,
 `Komando-0.2.0-macos-arm64.dmg` and `THIRD-PARTY-NOTICES.txt`, which the portable `.exe` has
-no room for and every other download also holds. Every download filename includes the release version; the
+no room for and every other download also holds. It also attaches a software bill of materials for
+each platform (`Komando-0.2.0-windows-x64.cdx.json` and so on), which `packaging/sbom.sh` writes
+with [cargo-cyclonedx](https://github.com/CycloneDX/cyclonedx-rust-cargo). Every download filename includes the release version; the
 README links to the latest release's assets. Each platform's job can be rerun on its own. To rebuild an existing release, run the workflow
 manually with its tag.
 
@@ -118,7 +120,8 @@ requests run CI; pushing a tag does not repeat those checks.
 
 GitHub sometimes has no macOS runner free and drops the job after 15 minutes, which fails the
 run. [retry-runner.yml](../.github/workflows/retry-runner.yml) starts such a job again, up to
-three times, for CI and releases. It leaves jobs that ran and failed alone.
+three times. It leaves jobs that ran and failed alone, and doesn't cover release builds: start
+those again with `gh run rerun <run> --failed`.
 
 Both workflows upload Cargo's HTML timing reports as run artifacts for seven days. Download
 `ci-build-timings` or `release-build-timings-<tag>` from the run's summary to see which crates
@@ -201,6 +204,23 @@ distributions use the generic Linux icon; users can select another in Settings â
 Registered WSL distributions are read from the current user's Lxss registration, without
 starting Linux. Discovery is cached; Restore detected shells refreshes it and retains manual
 icons. Docker/Rancher internal utility distributions are excluded.
+
+## Advisories and vendored crates
+
+The [Dependencies workflow](../.github/workflows/dependencies.yml) runs on every change to a
+dependency and each Monday. `cargo deny` checks the crates from crates.io. It skips the patched ones
+in `vendor/`, and Dependabot doesn't update those, so `tools/check-vendored-advisories.py` compares
+their upstream version with RustSec's advisories and with those in the crate's own GitHub
+repository, and lists newer releases:
+
+```sh
+git clone --depth 1 https://github.com/rustsec/advisory-db target/advisory-db
+python3 tools/check-vendored-advisories.py target/advisory-db
+```
+
+When it fails, update the crate or backport the fix as its `KOMANDO.md` says. For a backport, or an
+advisory about code Komando doesn't use, add an entry with the reason to
+[vendor/advisories.toml](../vendor/advisories.toml).
 
 ## Remote desktop checks
 

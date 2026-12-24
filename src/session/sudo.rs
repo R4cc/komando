@@ -35,7 +35,7 @@ fn columns(hint: &str) -> usize {
 const TAIL_LIMIT: usize = 256;
 
 /// sudo's password prompt in the languages it ships, with the user it asks for (sudo-rs does
-/// not name one). The same list Tabby uses.
+/// not name one). As in the translations sudo comes with.
 fn prompts() -> &'static [Regex] {
     static PROMPTS: OnceLock<Vec<Regex>> = OnceLock::new();
     PROMPTS.get_or_init(|| {
@@ -59,6 +59,14 @@ fn prompts() -> &'static [Regex] {
             r"^\[sudo\] kata sandi untuk ([^:]+):\s*$",
             r"^\[sudo\] пароль до ([^:]+):\s*$",
             r"^\[sudo\] lozinka za ([^:]+):\s*$",
+            r"^\[sudo\] wachtwoord voor ([^:]+):\s*$",
+            r"^\[sudo\] passord for ([^:]+):\s*$",
+            r"^\[sudo\] heslo pre používateľa ([^:]+):\s*$",
+            r"^\[sudo\] parola pentru ([^:]+):\s*$",
+            r"^\[sudo\] (\S+)-käyttäjän salasana:\s*$",
+            r"^\[sudo\] (\S+) jelszava:\s*$",
+            r"^\[sudo\] contrasenya per a ([^:]+):\s*$",
+            r"^\[sudo\] mật khẩu dành cho ([^:]+):\s*$",
             // sudo-rs: "[sudo: authenticate] Password:"
             r"^\[sudo: authenticate\] .+?[：:]\s*$",
         ]
@@ -248,6 +256,14 @@ mod tests {
             "[sudo] Passwort für ana: ",
             "[sudo] Mot de passe de ana : ",
             "[sudo] ana 的密码：",
+            "[sudo] wachtwoord voor ana: ",
+            "[sudo] passord for ana: ",
+            "[sudo] heslo pre používateľa ana: ",
+            "[sudo] parola pentru ana: ",
+            "[sudo] ana-käyttäjän salasana: ",
+            "[sudo] ana jelszava: ",
+            "[sudo] contrasenya per a ana: ",
+            "[sudo] mật khẩu dành cho ana: ",
             "[sudo: authenticate] Password: ",
         ] {
             assert!(sudo().output_shown(format!("$ sudo ls\r\n{prompt}").as_bytes()), "{prompt}");
@@ -257,6 +273,7 @@ mod tests {
     #[test]
     fn ignores_other_users_and_other_text() {
         assert!(!sudo().output_shown(b"[sudo] password for bob: "));
+        assert!(!sudo().output_shown("[sudo] bob-käyttäjän salasana: ".as_bytes()));
         assert!(!sudo().output_shown(b"Password: "));
         assert!(!sudo().output_shown(b"echo '[sudo] password for ana: '\r\nnext line"));
         // The prompt was already answered: the line moved on.

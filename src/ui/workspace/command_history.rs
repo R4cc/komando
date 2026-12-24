@@ -94,8 +94,8 @@ impl Workspace {
         self.settings.command_history && !crate::policy::current().disable_command_history
     }
 
-    /// A line was entered in Session `id`: add it to its Host's history, and to the panel if
-    /// that Host's is open.
+    /// A line was entered in Session `id`: add it to its Host's history, and to that Host's
+    /// panel in every window it is open in.
     pub(super) fn record_command(&mut self, id: usize, line: &str, at: chrono::DateTime<chrono::Local>, cx: &mut Context<Self>) {
         if !self.keeps_command_history() || history::is_ignored(line) {
             return;
@@ -113,14 +113,20 @@ impl Workspace {
             }
             return;
         }
-        if let Some(Overlay::History(panel)) = &mut self.w.overlay
-            && panel.host_id == host_id
-        {
-            panel.entries.push(item);
-            if panel.entries.len() > history::MAX_ENTRIES {
-                panel.entries.remove(0);
+        let mut shown = false;
+        for state in self.states_mut() {
+            if let Some(Overlay::History(panel)) = &mut state.overlay
+                && panel.host_id == host_id
+            {
+                panel.entries.push(item.clone());
+                if panel.entries.len() > history::MAX_ENTRIES {
+                    panel.entries.remove(0);
+                }
+                panel.refresh(cx);
+                shown = true;
             }
-            panel.refresh(cx);
+        }
+        if shown {
             cx.notify();
         }
     }

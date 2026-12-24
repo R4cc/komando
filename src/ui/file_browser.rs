@@ -33,7 +33,7 @@ use crate::theme::{AppPalette, Appearance};
 use crate::ui::popup::{self, Popup};
 use crate::ui::transfers::{self, CopiedFrom, Job, ServerOp, Transfers};
 use crate::ui::widgets::{Busy, BusyPhase, ButtonKind, busy_done, after_delay, button, focus_outline, icon_el, plural, spinner, status_dot};
-use crate::ui::widgets::{IconButtonSize, disabled_color, icon_button_sized};
+use crate::ui::widgets::{IconButtonSize, disabled_color, icon_button_sized, stable_label};
 
 /// How many subfolders of the folder shown are listed ahead, in the order they are shown.
 const PREFETCH: usize = 20;
@@ -59,14 +59,23 @@ impl FavoriteStore {
         Self { data, dir, in_place }
     }
 
-    pub fn change(&mut self, f: impl FnOnce(&mut Favorites), cx: &mut Context<Self>) {
+    /// Change the favorites and save them. An error says why they weren't saved: the change then
+    /// lasts only until Komando quits.
+    pub fn change(&mut self, f: impl FnOnce(&mut Favorites), cx: &mut Context<Self>) -> Result<(), String> {
         f(&mut self.data);
+        cx.notify();
+        self.save()
+    }
+
+    fn save(&self) -> Result<(), String> {
         if let Some(held) = &self.in_place {
             log::warn!("not saving favorites over {}, which {}", held.path.display(), held.why());
-        } else if let Err(err) = self.data.save(&self.dir) {
-            log::error!("saving favorites: {err:#}");
+            return Err(format!("Favorites aren't saved: {} {}. {}.", held.path.display(), held.why(), held.remedy()));
         }
-        cx.notify();
+        self.data.save(&self.dir).map_err(|err| {
+            log::error!("saving favorites: {err:#}");
+            format!("Couldn't save favorites: {err:#}")
+        })
     }
 }
 
@@ -1004,16 +1013,15 @@ impl FileBrowser {
         }
     }
 
-    fn move_cursor(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+    /// Take the keyboard to the row `key` leads to: an arrow, Page Up or Down, Home or End.
+    fn move_cursor(&mut self, key: &str, extend: bool, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
             return;
         }
         let current = self.cursor.as_ref().or(self.anchor.as_ref()).and_then(|p| self.visible_index(p));
-        let next = match current {
-            Some(i) => (i as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize,
-            None if delta < 0 => self.rows.len() - 1,
-            None => 0,
-        };
+        // A row less than the list shows, so the last one read stays in view.
+        let shown = self.scroll.0.borrow().last_item_size.map_or(0., |size| f32::from(size.item.height) / ROW_HEIGHT);
+        let next = next_row(key, current, self.rows.len(), (shown as usize).saturating_sub(1).max(1));
         let path = self.entries()[self.rows[next]].path.clone();
         // Shift: the selection runs from the anchor to the new row, as with Shift+click.
         if extend && let Some(anchor) = self.anchor.as_deref().and_then(|p| self.visible_index(p)) {
@@ -1646,16 +1654,25 @@ impl FileBrowser {
         self.notify_error("The terminal isn't at a shell prompt (a program is running or the session ended).", cx);
     }
 
-    /// Change the saved favorites with `change`, and save them.
-    fn change_favorites(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Favorites)) {
-        self.favorites.update(cx, |store, cx| store.change(change, cx));
+    /// Change the saved favorites with `change`, and save them. Returns whether they were saved;
+    /// if not, a notice says why.
+    fn change_favorites(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Favorites)) -> bool {
+        let saved = self.favorites.update(cx, |store, cx| store.change(change, cx));
+        let ok = saved.is_ok();
+        if let Err(message) = saved {
+            self.show_notice(message.into(), true, cx);
+        }
+        ok
     }
 
     fn add_favorite(&mut self, path: String, host_only: bool, cx: &mut Context<Self>) {
         let host = host_only.then(|| self.host_id.clone());
-        self.change_favorites(cx, |favs| {
+        let saved = self.change_favorites(cx, |favs| {
             favs.add(&path, host.as_deref());
         });
+        if !saved {
+            return;
+        }
         let scope = if host_only { format!("for {}", self.host_label) } else { "for all hosts".to_string() };
         let name = match sftp::file_name(&path) {
             "" => "/",
@@ -1740,20 +1757,8 @@ impl FileBrowser {
             return;
         }
         let handled = match (key, mods.control || mods.platform, mods.alt, mods.shift) {
-            ("up", false, false, extend) => {
-                self.move_cursor(-1, extend, cx);
-                true
-            }
-            ("down", false, false, extend) => {
-                self.move_cursor(1, extend, cx);
-                true
-            }
-            ("home", false, false, _) => {
-                self.move_cursor(-(self.rows.len() as isize), false, cx);
-                true
-            }
-            ("end", false, false, _) => {
-                self.move_cursor(self.rows.len() as isize, false, cx);
+            ("up" | "down" | "pageup" | "pagedown" | "home" | "end", false, false, extend) => {
+                self.move_cursor(key, extend, cx);
                 true
             }
             ("enter", false, false, false) => {
@@ -1942,8 +1947,6 @@ fn free_names(names: impl Iterator<Item = String>, taken: Option<HashSet<String>
         .collect()
 }
 
-/// The names known to be taken in `dir`: those found there (`existing`), and everything in
-/// it when it is the folder on screen.
 /// A copy's or move's items as Transfers takes them.
 fn on_server_items(pairs: Vec<(String, String)>) -> Vec<(String, Option<String>)> {
     pairs.into_iter().map(|(from, to)| (from, Some(to))).collect()
@@ -2005,12 +2008,29 @@ fn conflict_text(existing: &[String], one: &str, folder: &str, when: &str, p: Ap
     (title, body)
 }
 
+/// The names known to be taken in `dir`: those found there (`existing`), and everything in
+/// it when it is the folder on screen.
 fn names_in(dir: &str, cwd: Option<&str>, entries: &[Entry], existing: &[String]) -> HashSet<String> {
     let mut taken: HashSet<String> = existing.iter().cloned().collect();
     if cwd == Some(dir) {
         taken.extend(entries.iter().map(|e| e.name.clone()));
     }
     taken
+}
+
+/// The row `key` leads to from row `current` of a list of `rows` that moves `page` rows with Page
+/// Up and Down. With the keyboard on no row yet, Up starts at the bottom and the rest at the top.
+fn next_row(key: &str, current: Option<usize>, rows: usize, page: usize) -> usize {
+    let last = rows.saturating_sub(1);
+    match (key, current) {
+        ("home", _) => 0,
+        ("end", _) | ("up", None) => last,
+        (_, None) => 0,
+        ("up", Some(row)) => row.saturating_sub(1),
+        ("pageup", Some(row)) => row.saturating_sub(page),
+        ("pagedown", Some(row)) => (row + page).min(last),
+        (_, Some(row)) => (row + 1).min(last),
+    }
 }
 
 /// Select the requested path if visible, otherwise keep only selections still on screen.
@@ -2984,7 +3004,7 @@ impl FileBrowser {
                     .tooltip(|window, cx| Tooltip::new("Show or hide files starting with a dot (Ctrl+H)").build(window, cx))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_show_hidden(!show, cx)))
                     .child(icon_el(if show { "eye" } else { "eye-off" }, 12., p.text_faint))
-                    .child(if show { "Hidden shown" } else { "Hidden off" }),
+                    .child(stable_label(if show { "Hidden shown" } else { "Hidden off" }, &["Hidden shown", "Hidden off"])),
             )
             .into_any_element()
     }
@@ -3066,7 +3086,7 @@ impl FileBrowser {
             let path = f.path.clone();
             let current = cwd.as_deref() == Some(f.path.as_str());
             // For the pointer; the keyboard has F2, Delete and Alt+arrows on the row instead.
-            let small = |id: (&'static str, usize), icon: &str, tip: &'static str| {
+            let small = |id: (&'static str, usize), icon: &str, tip: &'static str, enabled: bool| {
                 div()
                     .id(id)
                     .role(gpui::Role::Button)
@@ -3076,11 +3096,10 @@ impl FileBrowser {
                     .items_center()
                     .justify_center()
                     .rounded(p.corner(5.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(p.open_fill()))
+                    .when(enabled, |el| el.cursor_pointer().hover(move |s| s.bg(p.open_fill())))
                     .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(icon_el(icon, 12., p.text_muted))
+                    .child(icon_el(icon, 12., if enabled { p.text_muted } else { disabled_color(p) }))
             };
             let key = f.id.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize));
             let editing = renaming.is_some();
@@ -3151,27 +3170,24 @@ impl FileBrowser {
                         .bg(p.surface)
                         .invisible()
                         .group_hover("fav-row", |s| s.visible())
-                        .when(!first, |el| {
-                            let (id, host) = (f.id.clone(), host_id.clone());
-                            el.child(small(("fav-up", key), "arrow-up", "Move up").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.change_favorites(cx, |favs| favs.shift(&id, &host, true));
-                            })))
-                        })
-                        .when(!last, |el| {
-                            let (id, host) = (f.id.clone(), host_id.clone());
-                            el.child(small(("fav-down", key), "arrow-down", "Move down").on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| {
+                        // The first and last row keep theirs, faded, so the buttons sit in the same
+                        // place on every row.
+                        .children([("fav-up", "arrow-up", "Move up", true, !first), ("fav-down", "arrow-down", "Move down", false, !last)].map(
+                            |(name, icon, tip, up, enabled)| {
+                                let (id, host) = (f.id.clone(), host_id.clone());
+                                small((name, key), icon, tip, enabled).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
-                                    this.change_favorites(cx, |favs| favs.shift(&id, &host, false));
-                                },
-                            )))
-                        })
+                                    if enabled {
+                                        this.change_favorites(cx, |favs| favs.shift(&id, &host, up));
+                                    }
+                                }))
+                            },
+                        ))
                         .child({
                             let id = f.id.clone();
                             // Shared now: keep it for this host only.
                             let host = shared.then(|| host_id.clone());
-                            small(("fav-scope", key), if shared { "server" } else { "globe" }, if shared { "Only for this host" } else { "Share with all hosts" })
+                            small(("fav-scope", key), if shared { "server" } else { "globe" }, if shared { "Only for this host" } else { "Share with all hosts" }, true)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     this.change_favorites(cx, |favs| favs.set_host(&id, host.as_deref()));
@@ -3179,14 +3195,14 @@ impl FileBrowser {
                         })
                         .child({
                             let id = f.id.clone();
-                            small(("fav-rename", key), "pencil", "Rename").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            small(("fav-rename", key), "pencil", "Rename", true).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 this.start_favorite_rename(id.clone(), name.clone(), window, cx);
                             }))
                         })
                         .child({
                             let id = f.id.clone();
-                            small(("fav-remove", key), "x", "Remove").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            small(("fav-remove", key), "x", "Remove", true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.change_favorites(cx, |favs| favs.remove(&id));
                             }))
@@ -3757,6 +3773,34 @@ impl Render for FileBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_move_through_the_rows_and_stop_at_the_ends() {
+        let next = |key, current| next_row(key, current, 100, 10);
+        assert_eq!([next("up", Some(5)), next("down", Some(5)), next("pageup", Some(50)), next("pagedown", Some(50))], [4, 6, 40, 60]);
+        assert_eq!([next("up", Some(0)), next("down", Some(99)), next("pageup", Some(3)), next("pagedown", Some(95))], [0, 99, 0, 99]);
+        // Home and End go to their end from anywhere, also in a folder just opened, where the
+        // keyboard isn't on a row yet.
+        for current in [None, Some(0), Some(42), Some(99)] {
+            assert_eq!([next("home", current), next("end", current)], [0, 99], "from {current:?}");
+        }
+        assert_eq!([next("up", None), next("down", None)], [99, 0]);
+    }
+
+    #[test]
+    fn favorites_that_cant_be_saved_say_why() {
+        let dir = std::env::temp_dir().join(format!("komando-favorites-{}", crate::model::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(FavoriteStore::new(dir.clone(), Favorites::default(), None).save(), Ok(()));
+        crate::model::FAIL_WRITES.set(true);
+        let failed = FavoriteStore::new(dir.clone(), Favorites::default(), None).save();
+        crate::model::FAIL_WRITES.set(false);
+        assert!(failed.unwrap_err().starts_with("Couldn't save favorites: "));
+        let held = crate::model::Held { path: dir.join("favorites.toml"), newer: true };
+        let held = FavoriteStore::new(dir.clone(), Favorites::default(), Some(held)).save().unwrap_err();
+        assert!(held.ends_with("was saved by a newer version of Komando. Update Komando to save changes again."), "{held}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn cd_command_quotes_only_when_needed() {

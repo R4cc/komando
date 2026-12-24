@@ -12,6 +12,7 @@ on:
       - Cargo.lock
       - deny.toml
       - vendor/**
+      - tools/check-vendored-advisories.py
       - .github/workflows/dependencies.yml
   pull_request:
     paths:
@@ -19,6 +20,7 @@ on:
       - Cargo.lock
       - deny.toml
       - vendor/**
+      - tools/check-vendored-advisories.py
       - .github/workflows/dependencies.yml
   schedule:
     # Mondays, 06:00 UTC.
@@ -45,7 +47,8 @@ jobs:
           arguments: --locked
 
   vendored:
-    # cargo-deny skips crates patched in from vendor/, and Dependabot doesn't update them.
+    # cargo-deny skips crates patched in from vendor/, and Dependabot doesn't update them. This
+    # reads RustSec's advisories and upstream's own, and lists newer releases.
     name: Advisories for vendored crates
     runs-on: ubuntu-latest
     steps:
@@ -55,4 +58,6 @@ jobs:
       - name: Fetch the RustSec advisory database
         run: git clone --depth 1 https://github.com/rustsec/advisory-db "$RUNNER_TEMP/advisory-db"
       - name: Check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 tools/check-vendored-advisories.py "$RUNNER_TEMP/advisory-db"

@@ -228,9 +228,14 @@ impl Workspace {
             .iter()
             .filter(|h| !self.library.projects.iter().any(|p| p.id != project_id && p.hosts.contains(h)))
             .count();
+        let total = project.hosts.len();
         let body = match only_here {
             0 if project.hosts.is_empty() => "It has no hosts. Open sessions in this project are closed.".to_string(),
             0 => "Its hosts are also in other projects and stay there. Open sessions in this project are closed.".to_string(),
+            n if n < total => {
+                let others = if total - n == 1 { "the other is also in another project and stays there" } else { "the others are also in other projects and stay there" };
+                format!("{n} of its {total} hosts {} deleted too; {others}. Open sessions in this project are closed.", if n == 1 { "is" } else { "are" })
+            }
             1 => "Its 1 host is deleted too. Open sessions in this project are closed.".to_string(),
             n => format!("Its {n} hosts are deleted too. Open sessions in this project are closed."),
         };
@@ -283,6 +288,14 @@ impl Workspace {
                 self.focus_active(window, cx);
                 return;
             }
+            ConfirmAction::ForgetOutdated => {
+                match std::fs::remove_file(self.data_dir.join(crate::session::outdated::FILE)) {
+                    Ok(()) => self.show_toast("Servers allowed to use outdated encryption forgotten.", cx),
+                    Err(err) => self.show_toast(format!("Couldn't forget the servers: {err}"), cx),
+                }
+                self.focus_active(window, cx);
+                return;
+            }
             ConfirmAction::InstallUpdate => {
                 self.install_update(cx);
                 self.focus_active(window, cx);
@@ -327,6 +340,7 @@ impl Workspace {
             | ConfirmAction::InstallUpdate
             | ConfirmAction::RestartForUpdate
             | ConfirmAction::ForgetCertificates
+            | ConfirmAction::ForgetOutdated
             | ConfirmAction::Disconnect(_)
             | ConfirmAction::Close(_)
             | ConfirmAction::CloseAll(_)
@@ -432,11 +446,8 @@ impl Workspace {
             return;
         }
         let closed = self.w.overlay.take();
-        if matches!(self.w.page, Page::Settings(_)) {
-            window.focus(&self.w.focus, cx);
-        } else {
-            self.focus_active(window, cx);
-        }
+        self.forget_pending_form();
+        self.focus_active(window, cx);
         if let Some(Overlay::UsageConsent(consent)) = closed {
             self.usage_consent_closed(consent, window, cx);
         }
@@ -457,8 +468,8 @@ fn picker_width(window: f32) -> f32 {
 
 impl Workspace {
     /// `window_size`: forms take two columns where it is wide enough, and quick connect grows
-    /// with it.
-    pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// with it. `top`: the height of the title bar above it, 0 in a full-screen desktop.
+    pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, top: f32, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let wide = f32::from(window_size.width) >= WIDE_FORM_MIN_WINDOW;
         let overlay = self.w.overlay.as_ref()?;
         let asking_discard = overlay.unsaved_form().is_some_and(|form| form.unsaved().asking_discard);
@@ -594,7 +605,7 @@ impl Workspace {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(tp.text).child(name.clone()))
+                                    .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(tp.text).truncate().child(name.clone()))
                                     .child(div().text_size(px(12.)).text_color(tp.text_faint).truncate().child(detail.clone())),
                             )
                             // Like a browser's address bar offering an open tab: picking it shows
@@ -673,50 +684,56 @@ impl Workspace {
             Overlay::UsageConsent(consent) => self.render_usage_consent(consent, p, cx),
             Overlay::SerialForm(form) => self.render_serial_form(form, p, cx),
             Overlay::MasterPassword(form) => self.render_master_password_form(form, p, cx),
-            Overlay::Confirm { title, body, action } => form_card(
-                p,
-                title,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .child(div().text_size(px(13.)).line_height(px(20.)).text_color(p.text_muted).child(body.clone()))
-                    .when_some(match action {
-                        ConfirmAction::CloseRow { dont_ask, .. } => Some(*dont_ask),
-                        _ => None,
-                    }, |el, ticked| {
-                        let ws = cx.entity().downgrade();
-                        el.child(crate::ui::widgets::labeled_checkbox("confirm-dont-ask", "Don't ask again", ticked, p, move |_, _, cx| {
-                            let _ = ws.update(cx, |this, cx| {
-                                if let Some(Overlay::Confirm { action: ConfirmAction::CloseRow { dont_ask, .. }, .. }) = &mut this.w.overlay {
-                                    *dont_ask = !*dont_ask;
-                                }
-                                cx.notify();
-                            });
-                        }))
-                    })
-                    .into_any_element(),
-                vec![
-                    button("confirm-cancel", "Cancel", ButtonKind::Ghost, p)
-                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
+            Overlay::Confirm { title, body, action } => div()
+                .id("confirm-dialog")
+                .role(gpui::Role::AlertDialog)
+                .aria_label(title.clone())
+                .track_focus(&self.w.question)
+                .child(form_card(
+                    p,
+                    title,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .child(div().text_size(px(13.)).line_height(px(20.)).text_color(p.text_muted).child(body.clone()))
+                        .when_some(match action {
+                            ConfirmAction::CloseRow { dont_ask, .. } => Some(*dont_ask),
+                            _ => None,
+                        }, |el, ticked| {
+                            let ws = cx.entity().downgrade();
+                            el.child(crate::ui::widgets::labeled_checkbox("confirm-dont-ask", "Don't ask again", ticked, p, move |_, _, cx| {
+                                let _ = ws.update(cx, |this, cx| {
+                                    if let Some(Overlay::Confirm { action: ConfirmAction::CloseRow { dont_ask, .. }, .. }) = &mut this.w.overlay {
+                                        *dont_ask = !*dont_ask;
+                                    }
+                                    cx.notify();
+                                });
+                            }))
+                        })
                         .into_any_element(),
-                    button("confirm-ok", match action {
-                        ConfirmAction::Disconnect(_) => "Disconnect",
-                        ConfirmAction::Close(_) | ConfirmAction::CloseAll(_) | ConfirmAction::CloseRow { .. } => "Close",
-                        ConfirmAction::InstallUpdate => "Update and restart",
-                        ConfirmAction::RestartForUpdate => "Restart now",
-                        ConfirmAction::ForgetCertificates => "Forget all",
-                        _ => "Delete",
-                    }, if matches!(action, ConfirmAction::InstallUpdate | ConfirmAction::RestartForUpdate) {
-                        // Nothing is lost for good: the restart is what was asked for.
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Danger
-                    }, p)
-                        .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.run_confirm(window, cx)))
-                        .into_any_element(),
-                ],
-            ),
+                    vec![
+                        button("confirm-cancel", "Cancel", ButtonKind::Ghost, p)
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.close_overlay(window, cx)))
+                            .into_any_element(),
+                        button("confirm-ok", match action {
+                            ConfirmAction::Disconnect(_) => "Disconnect",
+                            ConfirmAction::Close(_) | ConfirmAction::CloseAll(_) | ConfirmAction::CloseRow { .. } => "Close",
+                            ConfirmAction::InstallUpdate => "Update and restart",
+                            ConfirmAction::RestartForUpdate => "Restart now",
+                            ConfirmAction::ForgetCertificates | ConfirmAction::ForgetOutdated => "Forget all",
+                            _ => "Delete",
+                        }, if matches!(action, ConfirmAction::InstallUpdate | ConfirmAction::RestartForUpdate) {
+                            // Nothing is lost for good: the restart is what was asked for.
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Danger
+                        }, p)
+                            .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.run_confirm(window, cx)))
+                            .into_any_element(),
+                    ],
+                ))
+                .into_any_element(),
         };
         Some(
             div()
@@ -726,7 +743,7 @@ impl Workspace {
                 // takes the keyboard focus away from the dialog's fields.
                 .occlude()
                 // Below the title bar, so the window can still be moved and closed.
-                .top(px(TITLE_BAR_HEIGHT))
+                .top(px(top))
                 .left_0()
                 .right_0()
                 .bottom_0()

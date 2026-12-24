@@ -9,6 +9,7 @@ between a host's tabs and Ctrl+, for Settings.
 | Action | Keys |
 |---|---|
 | Quick connect | Ctrl+Shift+K |
+| New window | Ctrl+Shift+N |
 | Another session on the current host | Ctrl+Shift+T |
 | Disconnect (keeps the output); again to discard it | Ctrl+Shift+W |
 | Next / previous tab of the host | Ctrl+Tab / Ctrl+Shift+Tab |
@@ -31,6 +32,7 @@ go back to the session.
 | Action | Keys |
 |---|---|
 | Move; fold or unfold a project | ↑ / ↓; ← / → |
+| First / last row | Home / End |
 | Connect; another session | Enter; Ctrl+Enter |
 | Edit the host or project | F2 |
 | Disconnect the session (delete an idle host or a project) | Delete |

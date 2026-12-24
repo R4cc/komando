@@ -578,9 +578,7 @@ impl Workspace {
     }
 
     fn tour_vault(&self, tour: &Tour, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let minutes = self.settings.auto_lock_minutes;
-        let auto_lock =
-            Self::setting_choice("tour-auto-lock", &TOUR_AUTO_LOCK, minutes, p, cx, |s, minutes| s.auto_lock_minutes = minutes, Self::save_auto_lock);
+        let auto_lock = self.auto_lock_choice("tour-auto-lock", &TOUR_AUTO_LOCK, p, cx);
         let auto_lock = group(
             p,
             vec![
@@ -1156,7 +1154,7 @@ mod usage_consent_tests {
     #[test]
     fn policies_apply_on_top_of_the_settings() {
         use crate::policy::{Policy, TEST_POLICY};
-        TEST_POLICY.set(Policy { disable_updates: true, disable_usage_statistics: true, disable_command_history: true });
+        TEST_POLICY.set(Policy { disable_updates: true, disable_usage_statistics: true, disable_command_history: true, ..Policy::default() });
         on_a_fresh_install(|this, dir, window, cx| {
             this.settings.command_history = true;
             this.start_tour(window, cx);
@@ -1167,6 +1165,22 @@ mod usage_consent_tests {
             assert!(matches!(this.update, super::super::updates::UpdateState::Idle), "GitHub isn't asked");
             assert!(!this.keeps_command_history());
             assert!(Settings::load(dir).0.command_history, "the user's own choice is kept");
+        });
+        TEST_POLICY.set(Policy::default());
+    }
+
+    #[test]
+    fn a_policy_limits_how_long_the_vault_stays_unlocked() {
+        use crate::policy::{Policy, TEST_POLICY};
+        on_a_fresh_install(|this, dir, _, _| {
+            assert!(!this.keeps_command_history(), "off unless switched on");
+            this.vault = Some(Vault::create(dir, "correct horse").unwrap());
+            this.last_activity = SystemTime::now() - Duration::from_secs(20 * 60);
+            assert!(!this.idle_past_auto_lock(), "until restart, by default");
+            TEST_POLICY.set(Policy { vault_auto_lock_minutes: Some(15), ..Policy::default() });
+            assert!(this.idle_past_auto_lock());
+            assert_eq!(this.settings.auto_lock_minutes, 0, "the user's own choice is kept");
+            this.vault = None;
         });
         TEST_POLICY.set(Policy::default());
     }

@@ -66,6 +66,15 @@ GitHub built them from this repository. Check it with the [GitHub CLI](https://c
 gh attestation verify Komando-<version>-x64.msi --repo R4cc/komando
 ```
 
+### Software bill of materials
+
+Releases after 1.0.0-rc4 list every Rust crate built into each platform's download, with its version,
+license and source, in CycloneDX JSON: `Komando-<version>-windows-x64.cdx.json`,
+`-linux-x86_64.cdx.json` and `-macos-arm64.cdx.json`. Vulnerability scanners such as Grype, Trivy and
+Dependency-Track read them. They have a build attestation too. The crates in `vendor/` are listed
+under their upstream version, with `vendor/` in their source; Komando's changes to them are in each
+one's `KOMANDO.md`.
+
 ## Linux requirements
 
 Komando needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and libxcb,

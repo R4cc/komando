@@ -148,6 +148,10 @@ name = "test_rekey_strict_kex"
 path = "tests/test_rekey_strict_kex.rs"
 
 [[test]]
+name = "test_cert_role"
+path = "tests/test_cert_role.rs"
+
+[[test]]
 name = "test_server_cert"
 path = "tests/test_server_cert.rs"
 

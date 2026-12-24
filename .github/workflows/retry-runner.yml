@@ -3,10 +3,11 @@ name: Retry missing runner
 # GitHub sometimes has no macOS runner free. It then drops the job after 15 minutes without
 # running any of it, and the whole run counts as failed. This starts such a job again, up to three
 # times. A job that did run and failed is left alone. Runs from develop, the default branch, for
-# runs on every branch.
+# runs on every branch. It can't cover release.yml: that build is dispatched with GITHUB_TOKEN, and
+# GitHub doesn't start other workflows for such runs. Start a dropped release job by hand.
 on:
   workflow_run:
-    workflows: [CI, Release]
+    workflows: [CI]
     types: [completed]
 
 permissions: {}
@@ -33,7 +34,7 @@ jobs:
           job=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '
             [.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0 and (.runner_name // "") == "")][0].id // empty')
           if [[ -z "$job" ]]; then echo "Every job got a runner; nothing to retry."; exit 0; fi
-          # In CI, an old run started again would cancel the newer one of its branch.
+          # An old run started again would cancel the newer one of its branch.
           # Runs for a push and for a pull request don't cancel each other.
           newest=$(gh run list --workflow "$WORKFLOW_ID" --branch "$BRANCH" --event "$EVENT" --limit 1 --json databaseId --jq '.[0].databaseId')
           if [[ "$newest" != "$RUN_ID" ]]; then echo "Run $newest is newer; not retrying."; exit 0; fi

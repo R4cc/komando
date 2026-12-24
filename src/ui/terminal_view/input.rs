@@ -148,7 +148,13 @@ impl TerminalView {
     fn prompt_holds_keys(&self) -> bool {
         matches!(
             self.prompt,
-            Some(ActivePrompt::HostKey { .. } | ActivePrompt::HostKeyChanged { .. } | ActivePrompt::Certificate { .. } | ActivePrompt::ConfirmPaste { .. })
+            Some(
+                ActivePrompt::HostKey { .. }
+                    | ActivePrompt::HostKeyChanged { .. }
+                    | ActivePrompt::Outdated { .. }
+                    | ActivePrompt::Certificate { .. }
+                    | ActivePrompt::ConfirmPaste { .. }
+            )
         )
     }
 
@@ -156,6 +162,10 @@ impl TerminalView {
     pub(super) fn paste_or_confirm(&mut self, text: String, cx: &mut Context<Self>) {
         // Nothing reaches the shell, or replaces the question, while one is open.
         if self.prompt.is_some() {
+            return;
+        }
+        // No shell to paste into: asking first would drop the text after the user agreed to it.
+        if self.sink.is_none() || self.is_disconnected() {
             return;
         }
         let text = if self.pointer.paste_single_line { one_line(&text) } else { text };

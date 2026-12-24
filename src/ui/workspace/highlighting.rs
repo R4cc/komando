@@ -236,7 +236,7 @@ impl Workspace {
                     message.push_str(&format!(" ({replaced} replaced)"));
                 }
                 if !this.highlight_skipped.is_empty() {
-                    message.push_str(&format!(". {} rule(s) can't be used", this.highlight_skipped.len()));
+                    message.push_str(&format!(". {} can't be used", crate::ui::widgets::plural(this.highlight_skipped.len(), "rule")));
                 }
                 this.show_toast(message, cx);
             });

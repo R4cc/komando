@@ -189,6 +189,17 @@ impl Workspace {
         self.pending.iter().filter(move |(window, _)| *window == here).map(|(_, job)| job)
     }
 
+    /// The form that waited for the Vault has closed: unlocking mustn't save the next one opened.
+    /// The popover goes with it, unless something else waits for it.
+    pub(super) fn forget_pending_form(&mut self) {
+        let here = self.w.id;
+        let before = self.pending.len();
+        self.pending.retain(|(window, job)| *window != here || !matches!(job, Pending::Form));
+        if self.pending.len() < before && self.pending_here().next().is_none() {
+            self.w.unlock = None;
+        }
+    }
+
     /// "Not now", ✕ or Escape on the master password popover, or a second click on the vault row. A connection still goes ahead
     /// and asks for the server's password instead; anything else is dropped.
     pub(super) fn skip_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -237,8 +248,14 @@ impl Workspace {
         }
     }
 
+    /// Minutes without use before the Vault locks: the user's choice, or a policy's shorter
+    /// limit. 0 keeps it unlocked until Komando closes.
+    pub(super) fn auto_lock_minutes(&self) -> u32 {
+        crate::policy::current().auto_lock(self.settings.auto_lock_minutes)
+    }
+
     pub(super) fn sync_remembered_unlock(&mut self) -> anyhow::Result<()> {
-        let minutes = self.settings.auto_lock_minutes;
+        let minutes = self.auto_lock_minutes();
         let Some(vault) = &self.vault else { return Ok(()) };
         let current = (self.last_activity, minutes);
         if self.remembered_unlock != Some(current) {
@@ -258,7 +275,7 @@ impl Workspace {
 
     /// The Vault is unlocked and nothing happened for longer than the auto-lock time.
     pub(super) fn idle_past_auto_lock(&self) -> bool {
-        let minutes = self.settings.auto_lock_minutes;
+        let minutes = self.auto_lock_minutes();
         minutes > 0
             && self.vault.is_some()
             && self.last_activity.elapsed().map_or(true, |idle| idle >= Duration::from_secs(minutes as u64 * 60))

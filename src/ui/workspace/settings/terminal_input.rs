@@ -35,15 +35,9 @@ impl Workspace {
             |s, click| s.pointer.link_click = click,
             Self::apply_terminal_settings,
         );
-        let right_click_hint = match pointer.right_click {
-            RightClick::Menu => "",
-            RightClick::Paste => "Ctrl+right-click opens the menu.",
-            RightClick::CopyOrPaste => "Copies the selection if there is one, otherwise pastes. Ctrl+right-click opens the menu.",
-        };
-        let link_hint = match pointer.link_click {
-            LinkClick::Click => "Dragging over a link still selects it. Ctrl+click also works in programs that use the mouse.",
-            _ => "",
-        };
+        // One hint for every choice of each, so picking one doesn't resize the row under the pointer.
+        let right_click_hint = "Copy or paste copies the selection if there is one, otherwise pastes. Ctrl+right-click always opens the menu.";
+        let link_hint = "With Click, dragging over a link still selects it, and Ctrl+click works in programs that use the mouse.";
 
         let mut keyboard_rows = vec![toggle(
             "windows-selection",

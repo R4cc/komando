@@ -10,6 +10,7 @@ use russh::server::{self, Msg, Response, Session};
 use russh::{Channel, MethodKind, MethodSet};
 
 use komando::session::{Answer, EventProxy, GridSize, HopStep, Prompt, Remembered, SessionEvent, Status, new_term};
+use komando::policy::Policy;
 use komando::vault::Secret;
 
 #[path = "support/ssh_server.rs"]
@@ -137,6 +138,20 @@ struct Outcome {
     ended: Option<String>,
     /// The Host Key question came up (and was answered with Trust).
     host_key_asked: bool,
+    /// The algorithms the question about outdated encryption named, if it came up.
+    outdated_asked: Option<Vec<String>>,
+}
+
+/// What a sign-in starts from, beyond the server and the answers.
+#[derive(Default)]
+struct Setup<'a> {
+    /// What Komando's known_hosts holds.
+    known_hosts: &'a str,
+    policy: Policy,
+    /// "Connect anyway" to outdated encryption, rather than "Don't connect".
+    allow_outdated: bool,
+    /// Connect again with what the first connection left behind; the second one's outcome counts.
+    twice: bool,
 }
 
 /// Signs in to the server on `port` as alice, answering its questions in turn with `answers`
@@ -147,10 +162,23 @@ fn sign_in(name: &str, port: u16, secret: Option<Secret>, answers: &[(&str, bool
 
 /// As `sign_in`, with Komando's known_hosts holding `known_hosts` first.
 fn sign_in_trusting(name: &str, port: u16, secret: Option<Secret>, answers: &[(&str, bool)], known_hosts: &str) -> Outcome {
+    sign_in_with(name, port, secret, answers, Setup { known_hosts, ..Default::default() })
+}
+
+fn sign_in_with(name: &str, port: u16, secret: Option<Secret>, answers: &[(&str, bool)], setup: Setup) -> Outcome {
     let dir = std::env::temp_dir().join(format!("komando-sign-in-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("known_hosts"), known_hosts).unwrap();
+    std::fs::write(dir.join("known_hosts"), setup.known_hosts).unwrap();
+    if setup.twice {
+        assert!(connect(&dir, port, secret.clone(), answers, &setup).signed_in, "the first connection");
+    }
+    let outcome = connect(&dir, port, secret, answers, &setup);
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+fn connect(dir: &std::path::Path, port: u16, secret: Option<Secret>, answers: &[(&str, bool)], setup: &Setup) -> Outcome {
     let size = GridSize { cols: 80, rows: 24, cell_width: 9, cell_height: 18 };
     let (tx, mut events) = futures::channel::mpsc::unbounded();
     let proxy = EventProxy::new(tx);
@@ -162,9 +190,9 @@ fn sign_in_trusting(name: &str, port: u16, secret: Option<Secret>, answers: &[(&
         user: Some("alice".into()),
         secret,
     };
-    let target = komando::session::ssh::Target { hops: vec![hop], known_hosts: dir.join("known_hosts"), forwards: vec![], ..Default::default() };
+    let target = komando::session::ssh::Target { hops: vec![hop], known_hosts: dir.join("known_hosts"), policy: setup.policy, ..Default::default() };
     let sink = komando::session::ssh::spawn(target, size, term, proxy);
-    let mut outcome = Outcome { asked: vec![], signed_in: false, remembered: None, ended: None, host_key_asked: false };
+    let mut outcome = Outcome { asked: vec![], signed_in: false, remembered: None, ended: None, host_key_asked: false, outdated_asked: None };
     let mut answers = answers.iter();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !outcome.signed_in && outcome.ended.is_none() {
@@ -178,6 +206,14 @@ fn sign_in_trusting(name: &str, port: u16, secret: Option<Secret>, answers: &[(&
                 outcome.host_key_asked = true;
                 let _ = reply.send(true);
             }
+            SessionEvent::Prompt(Prompt::HostKeyChanged { reply, .. }) => {
+                outcome.host_key_asked = true;
+                let _ = reply.send(true);
+            }
+            SessionEvent::Prompt(Prompt::Outdated { algorithms, reply }) => {
+                outcome.outdated_asked = Some(algorithms);
+                let _ = reply.send(setup.allow_outdated);
+            }
             SessionEvent::Prompt(Prompt::Input { label, secret, remember, error, reply }) => {
                 outcome.asked.push(Asked { label, secret, remember, error });
                 let answer = answers.next().map(|(value, remember)| Answer { value: zeroize::Zeroizing::new(value.to_string()), remember: *remember });
@@ -190,7 +226,6 @@ fn sign_in_trusting(name: &str, port: u16, secret: Option<Secret>, answers: &[(&
         }
     }
     sink.close();
-    let _ = std::fs::remove_dir_all(&dir);
     outcome
 }
 
@@ -339,4 +374,106 @@ fn revoked_keys_and_authorities_are_not_trusted_through_certificates() {
     let outcome = sign_in_trusting("revoked-ca", port, None, &[(PASSWORD, false)], &trusted);
     // Only the plain host key is left, asked about as on a first connection.
     assert!(outcome.host_key_asked, "a revoked authority must not vouch for the host");
+}
+
+/// A server that knows nothing newer than the oldest network gear does.
+fn start_outdated() -> (u16, tokio::runtime::Runtime) {
+    let preferred = russh::Preferred {
+        kex: Cow::Borrowed(&[russh::kex::DH_G1_SHA1]),
+        cipher: Cow::Borrowed(&[russh::cipher::AES_128_CBC]),
+        mac: Cow::Borrowed(&[russh::mac::HMAC_SHA1]),
+        ..Default::default()
+    };
+    let config = server::Config { preferred, methods: MethodSet::from(&[MethodKind::KeyboardInteractive][..]), ..ssh_server::config(HOST_KEY_SEED) };
+    ssh_server::start(TestServer { mode: Mode::Interactive }, config, 1)
+}
+
+fn saved_password() -> Option<Secret> {
+    Some(Secret::Password { password: PASSWORD.into() })
+}
+
+#[test]
+fn outdated_encryption_is_asked_about_before_it_is_used() {
+    let (port, _server) = start_outdated();
+    let outcome = sign_in_with("outdated-yes", port, saved_password(), &[], Setup { allow_outdated: true, ..Default::default() });
+    assert_eq!(outcome.outdated_asked.as_deref(), Some(&["diffie-hellman-group1-sha1".to_string()][..]));
+    assert!(outcome.signed_in, "ended: {:?}", outcome.ended);
+
+    let outcome = sign_in_with("outdated-no", port, saved_password(), &[], Setup::default());
+    assert!(outcome.outdated_asked.is_some());
+    assert!(!outcome.signed_in && !outcome.host_key_asked, "nothing more happens on that connection");
+    assert!(outcome.ended.unwrap().contains("outdated encryption"));
+}
+
+#[test]
+fn a_server_allowed_outdated_encryption_is_not_asked_about_again() {
+    let (port, _server) = start_outdated();
+    let outcome = sign_in_with("outdated-again", port, saved_password(), &[], Setup { allow_outdated: true, twice: true, ..Default::default() });
+    assert!(outcome.signed_in, "ended: {:?}", outcome.ended);
+    assert_eq!(outcome.outdated_asked, None);
+}
+
+#[test]
+fn a_server_with_modern_encryption_is_never_asked_about() {
+    let (port, _server) = start(Mode::Interactive);
+    let outcome = sign_in("modern", port, saved_password(), &[]);
+    assert!(outcome.signed_in);
+    assert_eq!(outcome.outdated_asked, None);
+}
+
+#[test]
+fn a_policy_rules_out_outdated_encryption_without_a_question() {
+    let (port, _server) = start_outdated();
+    let policy = Policy { disable_outdated_ssh: true, ..Policy::default() };
+    let outcome = sign_in_with("outdated-policy", port, saved_password(), &[], Setup { policy, allow_outdated: true, ..Default::default() });
+    assert_eq!(outcome.outdated_asked, None);
+    assert!(outcome.ended.unwrap().contains("your organization doesn't allow"));
+}
+
+/// The known_hosts line that trusts `key` for the server on `port`.
+fn trusted(port: u16, key: &russh::keys::PrivateKey) -> String {
+    format!("[127.0.0.1]:{port} {}\n", key.public_key().to_openssh().unwrap())
+}
+
+#[test]
+fn a_policy_keeps_a_changed_host_key_from_being_trusted() {
+    let (port, _server) = start(Mode::Interactive);
+    let policy = Policy { disable_changed_host_keys: true, ..Policy::default() };
+    let another = trusted(port, &ssh_server::key(HOST_KEY_SEED + 1));
+    // Another key of a type not trusted yet is the same trick.
+    let ecdsa = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ecdsa { curve: russh::keys::EcdsaCurve::NistP256 }).unwrap();
+    for (name, known_hosts) in [("changed", another.clone()), ("other-type", trusted(port, &ecdsa))] {
+        let outcome = sign_in_with(name, port, saved_password(), &[], Setup { known_hosts: &known_hosts, policy, ..Default::default() });
+        assert!(!outcome.host_key_asked && !outcome.signed_in, "{name}");
+        let ended = outcome.ended.unwrap();
+        assert!(ended.contains("your organization doesn't allow trusting a new one"), "{name}: {ended}");
+    }
+    let outcome = sign_in_with("changed-free", port, saved_password(), &[], Setup { known_hosts: &another, ..Default::default() });
+    assert!(outcome.host_key_asked && outcome.signed_in, "without the policy the user decides");
+    let outcome = sign_in_with("first", port, saved_password(), &[], Setup { policy, ..Default::default() });
+    assert!(outcome.host_key_asked && outcome.signed_in, "a new server can still be trusted");
+}
+
+/// A server that got an Ed25519 key after its ECDSA key was trusted: under the policy the
+/// trusted key is asked for, or the server would be locked out.
+#[test]
+fn under_the_policy_the_trusted_type_of_host_key_is_asked_for() {
+    let ecdsa = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ecdsa { curve: russh::keys::EcdsaCurve::NistP256 }).unwrap();
+    let mut config = server::Config { methods: MethodSet::from(&[MethodKind::KeyboardInteractive][..]), ..ssh_server::config(HOST_KEY_SEED) };
+    config.keys.push(ecdsa.clone());
+    let (port, _server) = ssh_server::start(TestServer { mode: Mode::Interactive }, config, 1);
+    let policy = Policy { disable_changed_host_keys: true, ..Policy::default() };
+    let known_hosts = trusted(port, &ecdsa);
+    let outcome = sign_in_with("two-keys", port, saved_password(), &[], Setup { known_hosts: &known_hosts, policy, ..Default::default() });
+    assert!(outcome.signed_in && !outcome.host_key_asked, "ended: {:?}", outcome.ended);
+}
+
+#[test]
+fn a_policy_against_saved_passwords_takes_the_remember_box_away() {
+    let (port, _server) = start(Mode::Interactive);
+    let policy = Policy { disable_saved_passwords: true, ..Policy::default() };
+    let outcome = sign_in_with("no-remember", port, None, &[(PASSWORD, true)], Setup { policy, ..Default::default() });
+    assert!(outcome.signed_in, "ended: {:?}", outcome.ended);
+    assert_eq!(outcome.asked, [Asked { remember: None, ..password_question(None, false) }]);
+    assert_eq!(outcome.remembered, None);
 }

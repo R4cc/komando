@@ -47,6 +47,8 @@ mod forwards;
 mod highlighting;
 mod highlights;
 mod import;
+#[cfg(all(test, target_os = "linux"))]
+mod keyboard_tests;
 mod main_area;
 mod main_menu;
 pub mod nav;
@@ -456,6 +458,8 @@ enum ConfirmAction {
     DeleteCredential(model::CredentialId),
     /// Every trusted RDP certificate (Settings → Security).
     ForgetCertificates,
+    /// The servers allowed to use outdated encryption: ask again at each one's next connection.
+    ForgetOutdated,
     /// Download and install the update, after which Komando closes (see `install_update`).
     InstallUpdate,
     /// Restart into the update already in place.
@@ -761,7 +765,7 @@ impl Loaded {
         let (favorite_folders, favorites_unreadable) = crate::favorites::Favorites::load(data_dir);
         let (serial, serial_unreadable) = serial_ports::SerialPorts::load(data_dir);
         let vault_startup = background_startup.then(|| {
-            let restored = Vault::restore_unlock(data_dir, settings.auto_lock_minutes, SystemTime::now());
+            let restored = Vault::restore_unlock(data_dir, crate::policy::current().auto_lock(settings.auto_lock_minutes), SystemTime::now());
             let exists = Vault::exists(data_dir);
             VaultStartup { restored, exists }
         });
@@ -971,7 +975,7 @@ impl Workspace {
         this._subscriptions.push(Self::watch_quit(cx));
         // An unexpired timed unlock can survive a restart on this Windows account.
         // Until-restart and one-use unlocks never restore a saved key.
-        let minutes = this.settings.auto_lock_minutes;
+        let minutes = this.auto_lock_minutes();
         let (restored, vault_exists) = match vault_startup {
             Some(preloaded) => (preloaded.restored, preloaded.exists),
             None => (
@@ -1203,6 +1207,7 @@ impl Render for Workspace {
         self.remember_tabs();
         self.close_stale_forwards_menu(window, cx);
         self.close_stale_tab_panel(window, cx);
+        self.focus_question(window, cx);
         if !self.modal_open(cx) {
             self.w.nav.after_dialog.set(false);
         }
@@ -1377,14 +1382,22 @@ impl Render for Workspace {
         let frame = window_frame::render(p, window, cx);
         // Full screen, from a desktop's toolbar: the desktop alone, edge to edge. Presentation
         // mode's full screen keeps the title bar, with its way out.
+        // The master password popover is drawn out of the sidebar, so the sidebar shows for it.
         if window.is_fullscreen()
             && self.w.presentation.is_none()
+            && self.w.unlock.is_none()
             && let Some(SessionView::Desktop(view)) =
                 self.active_entry()
                     .filter(|e| self.sessions.shown_elsewhere(e.id()).is_none() && matches!(self.w.page, Page::Sessions))
                     .map(|e| e.ui.view.clone())
         {
-            return root.bg(p.background).child(view).children(self.render_prompt_modal(p, cx)).children(toast).into_any_element();
+            return root
+                .bg(p.background)
+                .child(view)
+                .children(self.render_overlay(window.bounds().size, 0., p, cx))
+                .children(self.render_prompt_modal(p, cx))
+                .children(toast)
+                .into_any_element();
         }
         let title_bar = self.render_title_bar(false, p, window, cx);
         let page = match self.w.page {
@@ -1424,7 +1437,7 @@ impl Render for Workspace {
             .child(title_bar)
             .child(page)
             .children(downloads)
-            .children(self.render_overlay(window.bounds().size, p, cx))
+            .children(self.render_overlay(window.bounds().size, TITLE_BAR_HEIGHT, p, cx))
             .children(self.render_prompt_modal(p, cx))
             .children(self.render_tab_panel(p, window, cx))
             .children(self.w.main_menu.render())
