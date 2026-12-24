@@ -36,6 +36,20 @@ Everything Komando does, in more detail than the [README](../README.md).
   distributions are detected; you can add Git Bash yourself. On Linux and macOS, your login shell
   is offered.
 
+## Windows and tabs
+
+- **Split view.** Drag a host or a tab onto the terminal to see two sessions side by side. Each side
+  has its own tabs.
+- **Several windows.** Ctrl+Shift+N opens another window with the same sidebar. Drag a tab out, or
+  choose **Move to new window** in its right-click menu, to move a session there.
+- **Restore tabs on start.** Komando can reopen your windows and tabs where they were. Switch it on
+  in **Settings → General**.
+- **Presentation mode.** Ctrl+Shift+P makes the terminal text larger for a meeting or a screen
+  share. **Settings → Appearance** sets the size, and whether it hides the sidebar and fills the screen.
+- **Command history.** Komando can keep the commands you type in SSH sessions, per host, in plain
+  text on your computer. It is off until you switch it on in **Settings → Terminal**. Right-click a
+  host to see its history.
+
 ## Serial consoles
 
 - **Plugged-in ports appear by themselves.** USB serial cables and built-in ports show in a
