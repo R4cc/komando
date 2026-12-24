@@ -99,6 +99,9 @@ pub(super) struct WindowState {
     pub overlay: Option<Overlay>,
     pub toast: Option<(SharedString, Instant)>,
     pub focus: FocusHandle,
+    /// The keyboard while a question (`Overlay::Confirm`) is on screen, given to it as it opens.
+    pub question: FocusHandle,
+    pub question_open: bool,
     /// The divider between the two panes of a split is being dragged.
     pub split_resizing: bool,
     /// The window's place on screen as last drawn, to find the window a tab is let go over.
@@ -113,7 +116,10 @@ pub(super) struct WindowState {
 }
 
 impl WindowState {
-    pub fn new(window: &Window, sidebar_visible: bool, cx: &mut Context<Workspace>) -> Self {
+    pub fn new(window: &mut Window, sidebar_visible: bool, cx: &mut Context<Workspace>) -> Self {
+        // The keyboard shortcuts work before anything in the window is clicked.
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         Self {
             id: window.window_handle().window_id(),
             handle: window.window_handle(),
@@ -148,7 +154,9 @@ impl WindowState {
             pane_size: None,
             overlay: None,
             toast: None,
-            focus: cx.focus_handle(),
+            focus,
+            question: cx.focus_handle(),
+            question_open: false,
             split_resizing: false,
             bounds: window.bounds(),
             window_bounds: window.window_bounds(),
@@ -399,6 +407,17 @@ impl Workspace {
             this.enter(window, cx);
             this.apply_appearance(window, cx);
         });
+        // What had the keyboard is no longer drawn (a form's field on the page left, the button
+        // of a closed card, a Session another window took). Left there, no shortcut would work,
+        // Escape included.
+        let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
+            this.enter(window, cx);
+            window.focus(&this.w.focus, cx);
+            let drawn = this.active_entry().is_some_and(|entry| this.sessions.shown_elsewhere(entry.id()).is_none());
+            if drawn && !this.modal_open(cx) {
+                this.focus_active(window, cx);
+            }
+        });
         // Kept for Restore tabs on start, and written only when a window closes, Komando
         // quits or the tabs change: not on every frame of a drag.
         let bounds = cx.observe_window_bounds(window, |this, window, _| {
@@ -414,7 +433,7 @@ impl Workspace {
             });
             true
         });
-        vec![activation, appearance, bounds]
+        vec![activation, appearance, focus_lost, bounds]
     }
 
     /// The window is about to close: its desktops' pictures leave its GPU memory.
@@ -548,6 +567,14 @@ impl Workspace {
             self.bind_session(id, window, cx);
         }
         self.park_hidden_sessions(window, cx);
+        // Its placeholder had no use for the keyboard, which stayed with the window.
+        if claimed.iter().any(|id| self.sessions.active() == Some(*id)) && self.w.focus.is_focused(window) {
+            cx.defer_entered(window, |this, window, cx| {
+                if !this.modal_open(cx) {
+                    this.focus_active(window, cx);
+                }
+            });
+        }
         if !claimed.is_empty() || !unbound.is_empty() {
             // The window that drew it last shows its placeholder.
             cx.notify();

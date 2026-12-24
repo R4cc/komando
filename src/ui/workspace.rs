@@ -47,6 +47,8 @@ mod forwards;
 mod highlighting;
 mod highlights;
 mod import;
+#[cfg(all(test, target_os = "linux"))]
+mod keyboard_tests;
 mod main_area;
 mod main_menu;
 pub mod nav;
@@ -1205,6 +1207,7 @@ impl Render for Workspace {
         self.remember_tabs();
         self.close_stale_forwards_menu(window, cx);
         self.close_stale_tab_panel(window, cx);
+        self.focus_question(window, cx);
         if !self.modal_open(cx) {
             self.w.nav.after_dialog.set(false);
         }

@@ -224,7 +224,7 @@ impl Workspace {
                                 // The connection log view is now hidden behind the File Browser.
                                 view.update(cx, |v, _| v.release_render_caches());
                                 if this.sessions.active() == Some(id) {
-                                    cx.defer_entered(window, |this, window, cx| this.focus_active(window, cx));
+                                    cx.defer_entered(window, move |this, window, cx| this.focus_browser(id, window, cx));
                                 }
                             }
                             Status::Disconnected(_) => browser.update(cx, |b, cx| b.disconnected(cx)),
@@ -774,7 +774,7 @@ impl Workspace {
             BrowserEvent::JumpTo(dir) => this.terminal_here(id, dir, browser, window, cx),
             BrowserEvent::Borrowing => {
                 if this.sessions.active() == Some(id) {
-                    this.focus_active(window, cx);
+                    this.focus_browser(id, window, cx);
                 }
                 cx.notify();
             }
@@ -919,13 +919,14 @@ impl Workspace {
 
     /// Give the keyboard to the active Session. The master password popover doesn't hold on
     /// to it: switching Sessions while it's open types into the terminal, not the popover.
+    /// On the Settings page the window keeps it: the Session isn't drawn there.
     pub(super) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         // A dialog the sidebar's keys opened has closed: back to the sidebar.
         if self.w.nav.after_dialog.take() && !self.modal_open(cx) {
             window.focus(&self.w.nav.focus, cx);
             return;
         }
-        if let Some(entry) = self.active_entry() {
+        if let Some(entry) = self.active_entry().filter(|_| self.w.page == Page::Sessions) {
             // A question of its connection's (a Host Key, a password) first.
             let asks = entry.ui.view.terminal().is_some_and(|view| view.read(cx).has_prompt());
             // A Files Session's browser once connected; before that, its connection log.
@@ -942,6 +943,26 @@ impl Workspace {
         } else {
             window.focus(&self.w.focus, cx);
         }
+    }
+
+    /// Session `id`'s file browser took the place of its connection log: the keyboard goes along,
+    /// unless it is elsewhere by now (a dialog, the sidebar, the Settings page).
+    fn focus_browser(&self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.sessions.get(id) else { return };
+        let in_log = entry.ui.view.terminal().is_some_and(|view| view.read(cx).focus_handle(cx).contains_focused(window, cx));
+        if (in_log || self.w.focus.is_focused(window)) && !self.modal_open(cx) {
+            self.focus_active(window, cx);
+        }
+    }
+
+    /// A question (`Overlay::Confirm`) takes the keyboard as it opens: what is typed mustn't
+    /// reach the Session behind it, and Tab goes on to its buttons.
+    pub(super) fn focus_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = matches!(self.w.overlay, Some(Overlay::Confirm { .. }));
+        if open && !self.w.question_open {
+            window.focus(&self.w.question, cx);
+        }
+        self.w.question_open = open;
     }
 
     pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
