@@ -285,11 +285,7 @@ impl Workspace {
                 setting_row(
                     p,
                     "Minimap placement",
-                    if placement == MinimapPlacement::Beside {
-                        "Takes its own column, so the terminal is a little narrower."
-                    } else {
-                        "Opens over the output when the pointer rests at the right edge."
-                    },
+                    "Beside takes a column of its own. Over opens when the pointer rests at the right edge.",
                     placement_choice,
                 )
             }))
@@ -355,18 +351,12 @@ impl Workspace {
                 setting_row(
                     p,
                     "Saved command history",
-                    match history_hosts {
-                        0 => "None.",
-                        1 => "1 host, in plain text like a shell's history.",
-                        _ => "Plain text, like a shell's history.",
-                    },
+                    "Plain text on this PC, like a shell's history.",
                     div()
                         .flex()
                         .items_center()
                         .gap(px(12.))
-                        .when(history_hosts > 1, |el| {
-                            el.child(div().text_size(px(13.)).text_color(p.text_muted).child(format!("{history_hosts} hosts")))
-                        })
+                        .child(div().text_size(px(13.)).text_color(p.text_muted).child(crate::ui::widgets::plural(history_hosts, "host")))
                         .child(
                             crate::ui::widgets::button_enabled("delete-all-history", "Delete all", ButtonKind::Secondary, history_hosts > 0, p)
                                 .when(history_hosts > 0, |el| {

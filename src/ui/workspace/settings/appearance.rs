@@ -300,11 +300,7 @@ impl Workspace {
             window_rows.push(setting_row(
                 p,
                 "Background",
-                match background {
-                    crate::model::WindowBackground::Opaque => "",
-                    crate::model::WindowBackground::Mica => "The desktop shows through, blurred. Needs Windows 11.",
-                    crate::model::WindowBackground::Transparent => "The desktop and the windows behind show through.",
-                },
+                "Mica shows the desktop through, blurred, and needs Windows 11. Transparent shows the windows behind too.",
                 self.window_background_dropdown(p, cx),
             ));
         }
