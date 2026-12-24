@@ -114,13 +114,13 @@ impl Workspace {
     }
 
     /// Ctrl+Shift+E: from a Host's terminal (or desktop) to its files (over SFTP, else FTP),
-    /// and from its files back to its terminal, when the Host offers that.
+    /// and from its files back to its terminal (SSH, else Telnet), when the Host offers that.
     pub(super) fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry() else { return };
         let ItemKey::Host { project, host } = entry.item().clone() else { return };
         let from_files = matches!(entry.kind(), SessionKind::Files { .. } | SessionKind::Ftp { .. });
         let Some(saved) = self.library.host(&host) else { return };
-        let choices: &[Protocol] = if from_files { &[Protocol::Ssh] } else { &[Protocol::Sftp, Protocol::Ftp] };
+        let choices: &[Protocol] = if from_files { &[Protocol::Ssh, Protocol::Telnet] } else { &[Protocol::Sftp, Protocol::Ftp] };
         match choices.iter().copied().find(|&p| saved.offers(p)) {
             Some(to) => self.open_kind(&project, &host, to, false, window, cx),
             None => {
