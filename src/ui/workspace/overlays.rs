@@ -228,9 +228,14 @@ impl Workspace {
             .iter()
             .filter(|h| !self.library.projects.iter().any(|p| p.id != project_id && p.hosts.contains(h)))
             .count();
+        let total = project.hosts.len();
         let body = match only_here {
             0 if project.hosts.is_empty() => "It has no hosts. Open sessions in this project are closed.".to_string(),
             0 => "Its hosts are also in other projects and stay there. Open sessions in this project are closed.".to_string(),
+            n if n < total => {
+                let others = if total - n == 1 { "the other is also in another project and stays there" } else { "the others are also in other projects and stay there" };
+                format!("{n} of its {total} hosts {} deleted too; {others}. Open sessions in this project are closed.", if n == 1 { "is" } else { "are" })
+            }
             1 => "Its 1 host is deleted too. Open sessions in this project are closed.".to_string(),
             n => format!("Its {n} hosts are deleted too. Open sessions in this project are closed."),
         };
@@ -600,7 +605,7 @@ impl Workspace {
                                     .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(tp.text).child(name.clone()))
+                                    .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(tp.text).truncate().child(name.clone()))
                                     .child(div().text_size(px(12.)).text_color(tp.text_faint).truncate().child(detail.clone())),
                             )
                             // Like a browser's address bar offering an open tab: picking it shows

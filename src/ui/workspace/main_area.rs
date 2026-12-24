@@ -454,7 +454,8 @@ impl Workspace {
             (None, _) => format!("Open {label}").into(),
             (Some(s), _) => match s.status() {
                 Status::Disconnected(reason) if !reason.is_empty() && reason != crate::session::CLOSED_BY_USER => {
-                    format!("{label}: {reason}. Click to reconnect.").into()
+                    // Some reasons are whole sentences.
+                    format!("{label}: {}. Click to reconnect.", reason.trim_end_matches('.')).into()
                 }
                 Status::Disconnected(_) => format!("{label}: disconnected. Click to reconnect.").into(),
                 // What its shell says it is doing, when that says something.
@@ -868,6 +869,11 @@ impl Workspace {
         if self.library.projects.is_empty() && self.library.hosts.is_empty() {
             return self.render_welcome(p, cx);
         }
+        // A new window, or one whose Session closed, shows none while others are open.
+        let status = match self.sessions.iter().next() {
+            Some(_) => "No session shown here. Open sessions are in the sidebar.",
+            None => "No open sessions.",
+        };
         island(p)
             .flex_1()
             .h_full()
@@ -878,7 +884,7 @@ impl Workspace {
             .gap(px(18.))
             .bg(p.background)
             .child(wordmark(34., p.text))
-            .child(div().text_size(px(13.)).text_color(p.text_muted).child("No open sessions."))
+            .child(div().text_size(px(13.)).text_color(p.text_muted).child(status))
             .child(
                 div()
                     .flex()
