@@ -299,6 +299,7 @@ impl Workspace {
                         .role(gpui::Role::Button)
                         .aria_label(format!("{summary}, port settings"))
                         .tab_index(0)
+                        .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
                         .flex_shrink_0()
                         .h(px(24.))
                         .px(px(8.))
@@ -310,6 +311,8 @@ impl Workspace {
                         .text_size(px(11.5))
                         .text_color(p.text_muted)
                         .hover(|s| s.bg(p.hover).text_color(p.text))
+                        // Its hitbox hides the title bar's drag area: see `strip_action`.
+                        .occlude()
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         .on_click(cx.listener_in(move |this, _: &ClickEvent, window, cx| {
                             let item = this.serial_item(&key);
