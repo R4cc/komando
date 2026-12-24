@@ -19,6 +19,8 @@ pub(super) enum UpdateState {
     /// The new program is in place (portable copy); a restart starts it.
     Ready(Release),
     Failed(String),
+    /// GitHub couldn't be asked: nothing was being updated.
+    CheckFailed(String),
 }
 
 /// The sidebar's update button while an update is offered or downloading.
@@ -108,7 +110,7 @@ impl Workspace {
                     Ok(release) if release.is_available_for(&update::install_kind()) => UpdateState::Available(release),
                     Ok(_) => UpdateState::UpToDate,
                     Err(_) if quiet => UpdateState::Idle,
-                    Err(err) => UpdateState::Failed(format!("{err:#}")),
+                    Err(err) => UpdateState::CheckFailed(format!("{err:#}")),
                 };
                 cx.notify();
             });
@@ -125,7 +127,7 @@ impl Workspace {
         let sessions = match open {
             0 => String::new(),
             1 => " The open session will close. Reconnect after the restart.".into(),
-            n => format!(" All {n} open sessions in this window will close. Reconnect after the restart."),
+            n => format!(" All {n} open sessions will close. Reconnect after the restart."),
         };
         let (title, body, action) = match (&self.update, &kind) {
             (UpdateState::Available(release), InstallKind::Unsupported) => {
@@ -496,8 +498,8 @@ impl Workspace {
                     .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.confirm_update(cx)))
                     .into_any_element(),
             ),
-            UpdateState::Failed(message) => (
-                "The update didn't finish".into(),
+            UpdateState::Failed(message) | UpdateState::CheckFailed(message) => (
+                if matches!(self.update, UpdateState::Failed(_)) { "The update didn't finish" } else { "Couldn't check for updates" }.into(),
                 message.clone(),
                 p.danger,
                 button("update-retry", "Try again", ButtonKind::Secondary, p)
