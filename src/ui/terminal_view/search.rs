@@ -447,6 +447,11 @@ impl TerminalView {
             (None, None) => (format!("{} found", thousands(bar.matches.total)), p.text_muted),
         };
         let can_step = count > 0;
+        let (case_tip, regex_tip) = if cfg!(target_os = "macos") {
+            ("Match case (Option+C)", "Use regular expression (Option+R)")
+        } else {
+            ("Match case (Alt+C)", "Use regular expression (Alt+R)")
+        };
         // At least as wide as a usual count, right-aligned, so "9 of 17" becoming "10 of 17"
         // doesn't resize the field beside it.
         let status = crate::ui::widgets::tabular(div())
@@ -511,11 +516,11 @@ impl TerminalView {
                     ),
                 )
                 .child(
-                    toggle("search-case", "case-sensitive", "Match case (Alt+C)", bar.case_sensitive, p)
+                    toggle("search-case", "case-sensitive", case_tip, bar.case_sensitive, p)
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_search_option(false, window, cx))),
                 )
                 .child(
-                    toggle("search-regex", "regex", "Use regular expression (Alt+R)", bar.regex, p)
+                    toggle("search-regex", "regex", regex_tip, bar.regex, p)
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_search_option(true, window, cx))),
                 )
                 .child(div().w(px(1.)).h(px(18.)).mx(px(3.)).bg(p.border))
