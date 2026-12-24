@@ -164,6 +164,10 @@ impl TerminalView {
         if self.prompt.is_some() {
             return;
         }
+        // No shell to paste into: asking first would drop the text after the user agreed to it.
+        if self.sink.is_none() || self.is_disconnected() {
+            return;
+        }
         let text = if self.pointer.paste_single_line { one_line(&text) } else { text };
         let lines = pasted_lines(&text);
         if self.pointer.confirm_multiline_paste && (lines > 1 || text.contains(['\r', '\n'])) {

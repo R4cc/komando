@@ -63,7 +63,7 @@ impl TerminalView {
                     self.status = status;
                     match &self.status {
                         Status::Disconnected(reason) => {
-                            // A pending question can no longer be answered.
+                            // A pending question can no longer be answered, nor can text be pasted.
                             if matches!(
                                 self.prompt,
                                 Some(
@@ -72,6 +72,7 @@ impl TerminalView {
                                         | ActivePrompt::HostKeyChanged { .. }
                                         | ActivePrompt::Outdated { .. }
                                         | ActivePrompt::Certificate { .. }
+                                        | ActivePrompt::ConfirmPaste { .. }
                                 )
                             ) {
                                 self.prompt = None;
