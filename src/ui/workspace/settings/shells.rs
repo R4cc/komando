@@ -287,6 +287,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(12.))
                             .text_color(p.text_faint)
                             .child(format!("{shown} of {} shown in the sidebar. A hidden shell is still found by search.", shells.len())),
