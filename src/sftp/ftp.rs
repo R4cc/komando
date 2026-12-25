@@ -1318,8 +1318,8 @@ fn parse_mlsx_perm(value: &str) -> u8 {
 
 /// An MLSD or MLST line's facts (RFC 3659), parsed without intermediate allocations.
 #[derive(Debug, Default)]
-struct Facts {
-    name: String,
+struct Facts<'a> {
+    name: &'a str,
     kind: Option<MlsxKind>,
     size: Option<u64>,
     modified: Option<chrono::NaiveDateTime>,
@@ -1331,13 +1331,13 @@ struct Facts {
 
 /// `type=file;size=12;modify=20240102030405; name.txt`: the facts, then a space and the name
 /// (which may have spaces and semicolons of its own).
-fn mlsx_facts(line: &str) -> Option<Facts> {
+fn mlsx_facts(line: &str) -> Option<Facts<'_>> {
     let line = line.trim_end_matches(['\r', '\n']);
     let (facts, name) = line.split_once(' ')?;
     if name.is_empty() || name == "." || name == ".." {
         return None;
     }
-    let mut out = Facts { name: name.to_string(), ..Facts::default() };
+    let mut out = Facts { name, ..Facts::default() };
     for fact in facts.split(';').filter(|f| !f.is_empty()) {
         let Some((key, value)) = fact.split_once('=') else { continue };
         if key.eq_ignore_ascii_case("type") {
@@ -1362,7 +1362,7 @@ fn mlsx_facts(line: &str) -> Option<Facts> {
 /// MLST's one line about a path, as a [`Raw`] named by its last part.
 fn parse_mlsx(line: &str) -> Option<Raw> {
     let mut facts = mlsx_facts(line.trim_start())?;
-    facts.name = file_name(&facts.name).to_string();
+    facts.name = file_name(facts.name);
     let seen = facts.seen();
     // MLST of a folder says "cdir" for it.
     let mut raw = facts.raw().unwrap_or_else(|| Raw::unknown("", Seen::Dir));
@@ -1372,7 +1372,7 @@ fn parse_mlsx(line: &str) -> Option<Raw> {
     Some(raw)
 }
 
-impl Facts {
+impl Facts<'_> {
     fn seen(&self) -> Option<Seen> {
         let kind = self.kind?;
         Some(match kind {
@@ -1403,7 +1403,7 @@ impl Facts {
         }
         let seen = self.seen().unwrap_or(Seen::File);
         Some(Raw {
-            name: self.name.clone(),
+            name: self.name.to_string(),
             seen,
             size: self.size,
             mtime: self.modified.and_then(|time| u32::try_from(time.and_utc().timestamp()).ok()),
@@ -1451,29 +1451,39 @@ fn ftp_time(value: &str) -> Option<chrono::NaiveDateTime> {
 fn mark_links(raws: &mut [Raw], lines: &[String]) -> std::collections::HashSet<String> {
     let mut confirmed_dirs = std::collections::HashSet::new();
     let mut link_names = std::collections::HashSet::new();
-    let mut link_lines: Vec<&String> = Vec::new();
+    // Only symlinks whose line has multiple " -> " separators (a name containing " -> ") or
+    // non-standard `l...` lines that failed to parse need the fallback substring scan.
+    let mut ambiguous_link_lines: Vec<&String> = Vec::new();
     for line in lines {
-        if let Some(parsed) = parse_list_line(line) {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        // Regular POSIX file lines (the overwhelming majority) can neither confirm a directory
+        // nor mark a symlink, so skip parsing them completely.
+        if trimmed.as_bytes().first() == Some(&b'-') {
+            continue;
+        }
+        if let Some(parsed) = parse_list_line(trimmed) {
             match parsed.seen {
                 Seen::Link => {
                     link_names.insert(parsed.name);
-                    link_lines.push(line);
+                    if trimmed.split_once(" -> ").is_some_and(|(_, after)| after.contains(" -> ")) {
+                        ambiguous_link_lines.push(line);
+                    }
                 }
                 Seen::Dir => {
                     confirmed_dirs.insert(parsed.name);
                 }
                 _ => {}
             }
-        } else if line.trim_start().starts_with('l') {
+        } else if trimmed.trim_start().starts_with('l') {
             // Fallback for non-standard `ls -l` symlink lines ListParser couldn't parse.
-            link_lines.push(line);
+            ambiguous_link_lines.push(line);
         }
     }
     let mut named = String::new();
     for raw in raws {
         if link_names.contains(&raw.name) {
             raw.seen = Seen::Link;
-        } else if !link_lines.is_empty() {
+        } else if !ambiguous_link_lines.is_empty() {
             // A link's name is what comes before " -> " in its LIST line, as far as the
             // parser can tell; a name that itself holds " -> " is cut short there. So a
             // name is found in the line instead, followed by the arrow.
@@ -1481,7 +1491,7 @@ fn mark_links(raws: &mut [Raw], lines: &[String]) -> std::collections::HashSet<S
             named.push(' ');
             named.push_str(&raw.name);
             named.push_str(" -> ");
-            if link_lines.iter().any(|line| line.contains(named.as_str())) {
+            if ambiguous_link_lines.iter().any(|line| line.contains(named.as_str())) {
                 raw.seen = Seen::Link;
             }
         }

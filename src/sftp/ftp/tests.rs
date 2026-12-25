@@ -1106,3 +1106,29 @@ fn reply_text_handles_multibyte_utf8_continuations_without_panicking() {
     let reply = suppaftp::types::Response::new(suppaftp::Status::Ready, b"220-Welcome\r\n1\xe2\x82\xac\r\n220 Ready\r\n".to_vec());
     assert_eq!(reply_text(&reply), "Welcome 1€ Ready");
 }
+
+#[test]
+fn mark_links_handles_normal_arrow_names_and_unparseable_link_lines() {
+    let lines = vec![
+        "-rw-r--r-- 1 1000 1000 42 Jan 02 03:04 regular.txt".to_string(),
+        "drwxr-xr-x 2 1000 1000 4096 Jan 02 03:04 sub".to_string(),
+        "lrwxrwxrwx 1 1000 1000 6 Jan 02 03:04 plain_link -> target".to_string(),
+        "lrwxrwxrwx 1 1000 1000 14 Jan 02 03:04 a -> b -> target".to_string(),
+        "l? nonstandard weird_link -> /somewhere".to_string(),
+    ];
+    let mut raws = vec![
+        Raw::unknown("regular.txt", Seen::File),
+        Raw::unknown("sub", Seen::Dir),
+        Raw::unknown("plain_link", Seen::Dir),
+        Raw::unknown("a -> b", Seen::Dir),
+        Raw::unknown("weird_link", Seen::Dir),
+    ];
+    let dirs = mark_links(&mut raws, &lines);
+    assert!(dirs.contains("sub"));
+    assert_eq!(dirs.len(), 1);
+    assert_eq!(raws[0].seen, Seen::File);
+    assert_eq!(raws[1].seen, Seen::Dir);
+    assert_eq!(raws[2].seen, Seen::Link);
+    assert_eq!(raws[3].seen, Seen::Link);
+    assert_eq!(raws[4].seen, Seen::Link);
+}
