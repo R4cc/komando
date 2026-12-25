@@ -179,8 +179,17 @@ impl TerminalView {
             Prompt::Input { label, secret, remember, error, reply } => {
                 let input = cx.new(|cx| InputState::new(window, cx).masked(secret).placeholder(label.clone()));
                 let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.answer_input(true, window, cx);
+                    match event {
+                        InputEvent::PressEnter { .. } => this.answer_input(true, window, cx),
+                        // Typing again answers the complaint.
+                        InputEvent::Change => {
+                            if let Some(ActivePrompt::Input { error, .. }) = this.prompt.as_mut()
+                                && error.take().is_some()
+                            {
+                                cx.notify();
+                            }
+                        }
+                        _ => {}
                     }
                 });
                 self._subscriptions.push(sub);

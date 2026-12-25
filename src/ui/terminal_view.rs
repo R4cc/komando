@@ -50,6 +50,8 @@ use crate::ui::widgets::{button, caps_lock_indicator, icon_text_button, password
 mod banners;
 mod events;
 mod grid;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod headless;
 mod input;
 mod mouse;
 mod predict;

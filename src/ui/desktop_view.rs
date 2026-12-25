@@ -762,8 +762,17 @@ impl DesktopView {
         match prompt {
             DesktopPrompt::SignIn { user, needs_user, error, reply } => {
                 let submit = |this: &mut Self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.answer_sign_in(true, window, cx);
+                    match event {
+                        InputEvent::PressEnter { .. } => this.answer_sign_in(true, window, cx),
+                        // Typing again answers the complaint.
+                        InputEvent::Change => {
+                            if let Some(ActivePrompt::SignIn { error, .. }) = this.prompt.as_mut()
+                                && error.take().is_some()
+                            {
+                                cx.notify();
+                            }
+                        }
+                        _ => {}
                     }
                 };
                 let user = needs_user.then(|| {
@@ -1498,6 +1507,38 @@ impl Render for DesktopView {
             .font_family(app.font_family)
             // In full screen the toolbar floats over the desktop, drawn after it.
             .map(|el| if fullscreen { el.child(picture).child(toolbar) } else { el.child(toolbar).child(picture) })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod window_tests {
+    use super::*;
+    use crate::ui::terminal_view::headless;
+
+    #[test]
+    fn typing_clears_the_sign_in_error() {
+        // Typing in either field.
+        for in_password in [false, true] {
+            let build = |window: &mut Window, cx: &mut Context<DesktopView>| {
+                DesktopView::new(Protocol::Rdp, "web01".into(), "web01:3389".into(), window, cx)
+            };
+            headless::in_window(900., build, move |window, view, cx| {
+                let (reply, _answer) = oneshot::channel();
+                let error = Some("Wrong user name or password.".into());
+                let prompt = DesktopPrompt::SignIn { user: None, needs_user: true, error, reply };
+                cx.update_window(window, |_, window, cx| view.update(cx, |this, cx| this.show_prompt(prompt, window, cx))).unwrap();
+                let shown = |cx: &gpui::App| match &view.read(cx).prompt {
+                    Some(ActivePrompt::SignIn { user, password, error, .. }) => {
+                        (if in_password { password.clone() } else { user.clone().unwrap() }, error.is_some())
+                    }
+                    _ => panic!("no question"),
+                };
+                let (input, wrong) = shown(cx);
+                assert!(wrong);
+                input.update(cx, |_, cx| cx.emit(InputEvent::Change));
+                assert!(!shown(cx).1);
+            });
+        }
     }
 }
 

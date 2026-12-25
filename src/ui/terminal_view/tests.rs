@@ -851,3 +851,25 @@ fn shared_glyph_cache_reuses_shaped_glyphs_across_views() {
     assert_eq!(a.frame("shown again"), 3);
     assert_eq!(a.cache.rows.len(), 3);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn typing_clears_the_sign_in_error() {
+    use super::{ActivePrompt, TerminalView, headless};
+    use gpui::AppContext as _;
+    headless::in_window(900., |window, cx| TerminalView::new("web01", 100, window, cx), |window, view, cx| {
+        let (reply, _answer) = futures::channel::oneshot::channel();
+        let error = Some("Wrong password.".to_string());
+        let prompt = crate::session::Prompt::Input { label: "Password".into(), secret: true, remember: None, error, reply };
+        let event = crate::session::SessionEvent::Prompt(prompt);
+        cx.update_window(window, |_, window, cx| view.update(cx, |this, cx| this.on_session_event(event, window, cx))).unwrap();
+        let shown = |cx: &gpui::App| match &view.read(cx).prompt {
+            Some(ActivePrompt::Input { input, error, .. }) => (input.clone(), error.is_some()),
+            _ => panic!("no question"),
+        };
+        let (input, wrong) = shown(cx);
+        assert!(wrong);
+        input.update(cx, |_, cx| cx.emit(gpui_component::input::InputEvent::Change));
+        assert!(!shown(cx).1);
+    });
+}
