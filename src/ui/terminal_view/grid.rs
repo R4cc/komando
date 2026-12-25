@@ -699,8 +699,7 @@ impl Snapshot {
             let (mut h1, mut h2) = digest_init(input, copy_len);
             let compute_digest = !has_overlay;
             let stored_end = copy_len.min(stored.len());
-            for col in 0..copy_len {
-                let cell = if col < stored_end { &stored[col] } else { &blank };
+            for (col, cell) in stored[..stored_end].iter().chain(std::iter::repeat_n(&blank, copy_len - stored_end)).enumerate() {
                 if compute_digest {
                     digest_cell(&mut h1, &mut h2, col, cell, can_trim);
                 }

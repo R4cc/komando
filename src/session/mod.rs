@@ -1539,7 +1539,7 @@ root@web01:~# ");
                 0 => format!("\x1b[2m2026-11-13\x1b[0m \x1b[31mERROR\x1b[0m line {i}\r\n"),
                 1 => format!("\x1b[32mwrapped\x1b[0m {} end\r\n", "abcde".repeat(8)),
                 2 => format!("UTF-8 café Привет 日本語 {i}\r\n"),
-                3 => format!("\x1b[41mred trailing   \x1b[0m   \r\n"),
+                3 => "\x1b[41mred trailing   \x1b[0m   \r\n".into(),
                 4 => format!("tab\tcol\t{i}\x1b[K\r\n"),
                 5 => "\r\n".into(),
                 6 => format!("{}   next\r\n", "x".repeat(27)),
