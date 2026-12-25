@@ -685,6 +685,44 @@ fn hint_text(text: String, p: AppPalette) -> AnyElement {
     div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(text).into_any_element()
 }
 
+/// `shown`, in the room of the tallest of `others` too: text that switches between them doesn't
+/// move what is below it. The others are laid out unseen in the same place.
+pub(super) fn in_room_of(others: impl IntoIterator<Item = AnyElement>, shown: impl IntoElement) -> gpui::Div {
+    let place = || div().col_start(1).row_start(1).min_w_0();
+    div()
+        .grid()
+        .grid_cols(1)
+        .children(others.into_iter().map(|other| place().invisible().child(other)))
+        .child(place().child(shown))
+}
+
+/// [`stacked`], for a hint that goes with the choice made below it: it keeps the room of the
+/// longest of `hints`, so the choices stay under the pointer as they are clicked.
+fn stacked_steady(label: &str, hint: &str, hints: &[&str], p: AppPalette) -> gpui::Div {
+    let hints = hints.iter().map(|hint| hint_text(hint.to_string(), p));
+    div().flex().flex_col().gap(px(12.)).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(label.to_string()))
+            .child(in_room_of(hints, hint_text(hint.to_string(), p))),
+    )
+}
+
+/// [`setting_row`] for a switch whose hint says what it does as it is set, `(on, off)`: it keeps
+/// the room of the longer one.
+fn switch_row_steady(label: &str, on: bool, hints: (&str, &str), control: AnyElement, p: AppPalette) -> AnyElement {
+    let hint = if on { hints.0 } else { hints.1 };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(24.))
+        .child(stacked_steady(label, hint, &[hints.0, hints.1], p).flex_1().min_w_0())
+        .child(div().flex_shrink_0().child(control))
+        .into_any_element()
+}
+
 /// A port field: empty is 22.
 fn parse_port(text: &str) -> Option<u16> {
     match text {
@@ -766,6 +804,46 @@ mod tests {
                 assert_eq!(this.host_form().unwrap().error, None);
             });
         });
+    }
+
+    #[test]
+    fn a_hint_keeps_the_room_of_the_longest_one() {
+        use std::{cell::RefCell, rc::Rc};
+        const LONG: &str = "A hint that is long enough to need several lines in a column as narrow as the one it is drawn in here.";
+
+        /// Heights of a short hint in the long one's room, the long one there, and each alone.
+        struct Hints(Rc<RefCell<Vec<f32>>>);
+        impl gpui::Render for Hints {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let p = AppPalette::dark();
+                let heights = self.0.clone();
+                div()
+                    .w(px(200.))
+                    .flex()
+                    .flex_col()
+                    .child(stacked_steady("Label", "Short.", &["Short.", LONG], p))
+                    .child(stacked_steady("Label", LONG, &["Short.", LONG], p))
+                    .child(stacked_steady("Label", "Short.", &[], p))
+                    .child(stacked_steady("Label", LONG, &[], p))
+                    .child(switch_row_steady("Label", true, ("Short.", LONG), div().into_any_element(), p))
+                    .child(switch_row_steady("Label", false, ("Short.", LONG), div().into_any_element(), p))
+                    .on_children_prepainted(move |children, _, _| {
+                        *heights.borrow_mut() = children.iter().map(|bounds| f32::from(bounds.size.height)).collect();
+                    })
+            }
+        }
+
+        let heights = Rc::new(RefCell::new(vec![]));
+        let seen = heights.clone();
+        Probe::run(move |_, cx| {
+            let window = cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Hints(seen))).unwrap();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        });
+        let heights = heights.borrow();
+        let [short, long, short_alone, long_alone, on, off] = heights[..] else { panic!("{heights:?}") };
+        assert!(short_alone + 17. <= long_alone, "{heights:?}");
+        assert_eq!((short, long), (long_alone, long_alone), "{heights:?}");
+        assert_eq!(on, off, "{heights:?}");
     }
 
     /// A kind of Session picked in the + menu is switched on for the user, who changed nothing yet.

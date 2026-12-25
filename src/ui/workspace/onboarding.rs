@@ -626,9 +626,11 @@ impl Workspace {
                 ))
                 .into_any_element()
         } else {
+            let hint = || field_note("key-round", super::vault::MASTER_PASSWORD_HINT, p.text_muted);
+            // A shorter error keeps the hint's room, so it doesn't move what is below.
             let message = match &tour.error {
-                Some(error) => field_note("circle-alert", error.clone(), p.danger),
-                None => field_note("key-round", super::vault::MASTER_PASSWORD_HINT, p.text_muted),
+                Some(error) => super::forms::in_room_of([hint().into_any_element()], field_note("circle-alert", error.clone(), p.danger)),
+                None => hint(),
             };
             div()
                 .flex()
