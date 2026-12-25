@@ -385,6 +385,8 @@ pub struct Highlighter {
     pub skipped: Vec<(String, String)>,
     /// Also color full-screen programs (the alternate screen). Off, vim and htop are left alone.
     pub full_screen: bool,
+    /// Whether any active rule sets a background fill (in which case trailing spaces may be filled).
+    has_bg: bool,
 }
 
 impl Highlighter {
@@ -490,7 +492,8 @@ impl Highlighter {
         };
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        Self { set, rules, id, skipped, full_screen: false }
+        let has_bg = rules.iter().any(|r| r.display[0].bg.is_some() || r.display[1].bg.is_some());
+        Self { set, rules, id, skipped, full_screen: false, has_bg }
     }
 
     pub fn from_sets(sets: &[HighlightSet], disabled_sets: &[String]) -> Self {
@@ -531,6 +534,10 @@ impl Highlighter {
 
     pub fn rule_count(&self) -> usize {
         self.rules.len()
+    }
+
+    pub fn has_background_rules(&self) -> bool {
+        self.has_bg
     }
 
     /// One entry per byte of `line`: the style of the first rule that covers it.

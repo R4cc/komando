@@ -349,8 +349,7 @@ impl Grid {
             settle_cursor: None,
         };
         layout_grid(term, &FakeShaper, &look, cache);
-        let mut laid_out: Vec<i32> = cache.snapshot.cells.iter().map(|c| c.row).collect();
-        laid_out.dedup();
+        let laid_out = cache.snapshot.rows.len();
         let mut fresh = GridCache::default();
         layout_grid(term, &FakeShaper, &look, &mut fresh);
         assert_eq!(cache.rows.len(), fresh.rows.len(), "{what}: rows");
@@ -358,7 +357,7 @@ impl Grid {
         for (row, (kept, new)) in cache.rows.iter().zip(&fresh.rows).enumerate() {
             assert!(kept == new, "{what}: row {row} is not what it shows now\nkept: {kept:?}\nnow: {new:?}");
         }
-        laid_out.len()
+        laid_out
     }
 
     fn select(&mut self, ty: SelectionType, from: (i32, usize), to: (i32, usize)) {
@@ -534,12 +533,13 @@ fn grid_lays_out_only_the_rows_that_change() {
     g.term.lock().selection = None;
     assert!(g.frame("no selection") <= 2);
 
-    // Output at the bottom scrolls every row.
+    // Output at the bottom scrolls every row, reusing unchanged shifted rows (new row + old
+    // cursor row + the shifted box-drawing `prims` row).
     g.feed("\x1b[10;1H\r\nnext");
-    assert_eq!(g.frame("scrolled by output"), 10);
+    assert!(g.frame("scrolled by output") <= 3);
 
     g.term.lock().scroll_display(Scroll::Delta(5));
-    assert_eq!(g.frame("view scrolled up"), 10);
+    assert!(g.frame("view scrolled up") <= 6);
     assert!(g.frame("still scrolled up") <= 1);
     g.feed("x");
     g.frame("typing below the view");
@@ -675,7 +675,7 @@ fn scrolling_reuses_highlights_and_keeps_the_cache_bounded() {
     for i in 30..1230 {
         let before = g.cache.highlights.borrow().scans;
         g.feed(format!("line {i} ERROR 日本 e\u{301}\r\n"));
-        assert_eq!(g.frame("one new line, other rows moved"), 10);
+        assert!(g.frame("one new line, other rows moved") <= 2);
         assert!(g.cache.highlights.borrow().scans - before <= 2, "moved rows ran the rules again");
         assert!(g.cache.highlights.borrow().rows.len() <= 2 * (super::HIGHLIGHT_GENERATION + 10));
     }
@@ -872,4 +872,107 @@ fn typing_clears_the_sign_in_error() {
         input.update(cx, |_, cx| cx.emit(gpui_component::input::InputEvent::Change));
         assert!(!shown(cx).1);
     });
+}
+
+#[test]
+fn grid_reuses_rows_when_scrolling_output_and_scrollback() {
+    let mut g = Grid::new(80, 12);
+    for i in 0..40 {
+        // Include box-drawing on every 7th row to verify `prims` are re-laid out at their new `y`.
+        let extra = if i % 7 == 0 { " \u{2500}\u{2524}" } else { "" };
+        g.feed(format!("line {i:02} INFO api GET /items/{i} 200ms{extra}\r\n"));
+    }
+    assert_eq!(g.frame("initial"), 12);
+
+    // Output scrolls by 2 lines: only the 2 new lines + cursor/prims rows are laid out.
+    g.feed("line 40 ERROR timeout\r\nline 41 WARN retry\r\n");
+    let laid = g.frame("output scroll 2");
+    assert!(laid <= 5, "expected shifted rows reused, laid out {laid}");
+
+    // User scrolls up by 3 lines, then down by 3 lines into scrollback.
+    g.term.lock().scroll_display(Scroll::Delta(3));
+    let laid = g.frame("scroll up 3");
+    assert!(laid <= 6, "expected shifted rows reused on scroll up, laid out {laid}");
+
+    g.term.lock().scroll_display(Scroll::Delta(-3));
+    let laid = g.frame("scroll down 3");
+    assert!(laid <= 6, "expected shifted rows reused on scroll down, laid out {laid}");
+
+    // OSC 11 background override invalidates cached rows and prevents trailing-blank trim.
+    g.feed("\x1b]11;rgb:10/20/30\x07");
+    assert_eq!(g.frame("osc 11 background"), 12);
+    g.feed("\x1b]111\x07");
+    assert_eq!(g.frame("osc 111 reset"), 12);
+
+    // Background-fill highlight rules disable trailing-blank trim so full-line fills still work.
+    let kw = crate::highlight::Keyword {
+        text: "ERROR.*".into(),
+        enabled: true,
+        is_reg_exp: Some(true),
+        is_case_sensitive: Some(false),
+        foreground: None,
+        foreground_color: None,
+        background: Some(true),
+        background_color: Some("#441111".into()),
+        bold: None,
+        is_match_group: None,
+        match_group: None,
+        extra: Default::default(),
+    };
+    g.highlighter = Arc::new(Highlighter::new(&[kw]));
+    assert_eq!(g.frame("bg fill rule"), 12);
+    g.feed("line 42 INFO ok\r\n");
+    assert!(g.frame("scroll with bg fill rule") <= 5);
+}
+
+#[test]
+#[ignore]
+fn bench_grid_frames_while_user_scrolls() {
+    let sets = crate::highlight::load(std::path::Path::new("/nonexistent/komando-grid-scroll-bench")).0;
+    let rules = Arc::new(Highlighter::from_sets(&sets, &[]));
+    let mut g = Grid::new(160, 45);
+    g.highlighter = rules;
+    for i in 0..500u64 {
+        let level = ["\x1b[31mERROR", "\x1b[33mWARN ", "\x1b[32mINFO ", "\x1b[32mINFO "][(i % 4) as usize];
+        g.feed(format!(
+            "\x1b[2m2026-11-13 10:{:02}:{:02}.{:03}\x1b[0m {level}\x1b[0m api GET /api/items/{i} from 10.0.{}.{} 200 in {}ms healthy\r\n",
+            i / 60 % 60,
+            i % 60,
+            i % 1000,
+            i % 256,
+            i * 7 % 256,
+            i % 997,
+        ));
+    }
+    let look_and_run = |g: &mut Grid| {
+        let Grid { term, font, origin, scale, palette, highlighter, focused, cursor_visible, cache, .. } = g;
+        let look = GridLook {
+            font,
+            origin: *origin,
+            scale: *scale,
+            palette,
+            highlighter,
+            focused: *focused,
+            cursor_visible: *cursor_visible,
+            current_match: &[],
+            match_foreground: MATCH_TEXT,
+            prediction: None,
+            settle_cursor: None,
+        };
+        layout_grid(term, &FakeShaper, &look, cache);
+    };
+    look_and_run(&mut g);
+    let frames = 400u32;
+    let mut dir = 3i32;
+    let mut took = Duration::ZERO;
+    for f in 0..frames {
+        if f % 100 == 99 {
+            dir = -dir;
+        }
+        g.term.lock().scroll_display(Scroll::Delta(dir));
+        let start = Instant::now();
+        look_and_run(&mut g);
+        took += start.elapsed();
+    }
+    eprintln!("user scroll (3 lines/frame, 160x45, default rules): {:?}/frame", took / frames);
 }

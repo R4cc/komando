@@ -1121,7 +1121,7 @@ impl Render for TerminalView {
                     });
                 }
 
-                let mut frame = Frame { font_size, ..Frame::default() };
+                let mut frame = Frame { font_size, line_h, ..Frame::default() };
                 if let Some(row) = flash_row {
                     let y = bounds.origin.y + line_h * row as f32;
                     frame.flash = Some((Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, line_h)), flash_color));
@@ -1226,48 +1226,85 @@ impl Render for TerminalView {
                     // each of thousands of glyphs being placed in the scene on its own.
                     let grid = paint_cache.borrow();
                     let rows = &grid.rows;
+                    let origin_y = bounds.origin.y;
+                    let line_h = frame.line_h;
+                    let shift_bounds = |mut b: Bounds<Pixels>, dy: Pixels| {
+                        b.origin.y += dy;
+                        b
+                    };
                     window.paint_layer(bounds, |window| {
-                        let rects = frame.flash.iter().chain(rows.iter().flat_map(|r| &r.rects)).chain(&frame.matches);
-                        for (bounds, color) in rects {
+                        if let Some((bounds, color)) = &frame.flash {
+                            window.paint_quad(fill(*bounds, *color));
+                        }
+                        for (row_idx, row) in rows.iter().enumerate() {
+                            if row.rects.is_empty() {
+                                continue;
+                            }
+                            let row_y = origin_y + line_h * row_idx as f32;
+                            for (rect, color) in &row.rects {
+                                window.paint_quad(fill(shift_bounds(*rect, row_y), *color));
+                            }
+                        }
+                        for (bounds, color) in &frame.matches {
                             window.paint_quad(fill(*bounds, *color));
                         }
                         for (prim, color) in rows.iter().flat_map(|r| &r.prims) {
                             paint_prim(window, prim, *color);
                         }
-                        for d in rows.iter().flat_map(|r| &r.decorations) {
-                            let origin = point(d.x0, d.y);
-                            let width = d.x1 - d.x0;
-                            let line = UnderlineStyle { thickness: px(1.), color: Some(d.color), wavy: false };
-                            match d.kind {
-                                DecorationKind::Underline => window.paint_underline(origin, width, &line),
-                                DecorationKind::Curly => {
-                                    window.paint_underline(origin, width, &UnderlineStyle { wavy: true, ..line })
+                        for (row_idx, row) in rows.iter().enumerate() {
+                            if row.decorations.is_empty() {
+                                continue;
+                            }
+                            let row_y = origin_y + line_h * row_idx as f32;
+                            for d in &row.decorations {
+                                let dy = row_y + d.y;
+                                let origin = point(d.x0, dy);
+                                let width = d.x1 - d.x0;
+                                let line = UnderlineStyle { thickness: px(1.), color: Some(d.color), wavy: false };
+                                match d.kind {
+                                    DecorationKind::Underline => window.paint_underline(origin, width, &line),
+                                    DecorationKind::Curly => {
+                                        window.paint_underline(origin, width, &UnderlineStyle { wavy: true, ..line })
+                                    }
+                                    DecorationKind::Double => {
+                                        window.paint_underline(point(d.x0, dy - px(1.)), width, &line);
+                                        window.paint_underline(point(d.x0, dy + px(1.)), width, &line);
+                                    }
+                                    DecorationKind::Strike => window.paint_strikethrough(
+                                        origin,
+                                        width,
+                                        &StrikethroughStyle { thickness: px(1.), color: Some(d.color) },
+                                    ),
                                 }
-                                DecorationKind::Double => {
-                                    window.paint_underline(point(d.x0, d.y - px(1.)), width, &line);
-                                    window.paint_underline(point(d.x0, d.y + px(1.)), width, &line);
-                                }
-                                DecorationKind::Strike => window.paint_strikethrough(
-                                    origin,
-                                    width,
-                                    &StrikethroughStyle { thickness: px(1.), color: Some(d.color) },
-                                ),
                             }
                         }
-                        for g in rows.iter().flat_map(|r| &r.glyphs) {
-                            let _ = if g.emoji {
-                                window.paint_emoji(g.origin, g.font_id, g.id, frame.font_size)
-                            } else {
-                                window.paint_glyph(g.origin, g.font_id, g.id, frame.font_size, g.color)
-                            };
+                        for (row_idx, row) in rows.iter().enumerate() {
+                            if row.glyphs.is_empty() {
+                                continue;
+                            }
+                            let row_y = origin_y + line_h * row_idx as f32;
+                            for g in &row.glyphs {
+                                let origin = point(g.origin.x, g.origin.y + row_y);
+                                let _ = if g.emoji {
+                                    window.paint_emoji(origin, g.font_id, g.id, frame.font_size)
+                                } else {
+                                    window.paint_glyph(origin, g.font_id, g.id, frame.font_size, g.color)
+                                };
+                            }
                         }
                     });
                     // The cursor goes on top of the text.
-                    for (bounds, color) in rows.iter().flat_map(|r| &r.cursor_bars) {
-                        window.paint_quad(fill(*bounds, *color));
-                    }
-                    if let Some((bounds, color)) = rows.iter().find_map(|r| r.cursor_outline) {
-                        window.paint_quad(outline(bounds, color, gpui::BorderStyle::Solid));
+                    for (row_idx, row) in rows.iter().enumerate() {
+                        if row.cursor_bars.is_empty() && row.cursor_outline.is_none() {
+                            continue;
+                        }
+                        let row_y = origin_y + line_h * row_idx as f32;
+                        for (rect, color) in &row.cursor_bars {
+                            window.paint_quad(fill(shift_bounds(*rect, row_y), *color));
+                        }
+                        if let Some((rect, color)) = row.cursor_outline {
+                            window.paint_quad(outline(shift_bounds(rect, row_y), color, gpui::BorderStyle::Solid));
+                        }
                     }
                     for (bounds, color) in &frame.outlines {
                         window.paint_quad(outline(*bounds, *color, gpui::BorderStyle::Solid));
