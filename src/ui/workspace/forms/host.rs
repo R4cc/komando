@@ -46,6 +46,8 @@ impl Workspace {
             if !protocol.is_desktop() {
                 form.tab = FormTab::Sessions;
             }
+            // Switched on by the menu, not by the user: closing the form as it is loses nothing.
+            form.opened(cx);
         }
         if !protocol.is_desktop() {
             self.focus_form_page(window, cx);

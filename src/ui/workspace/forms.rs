@@ -767,4 +767,25 @@ mod tests {
             });
         });
     }
+
+    /// A kind of Session picked in the + menu is switched on for the user, who changed nothing yet.
+    #[test]
+    fn a_setup_closed_untouched_doesnt_ask_to_discard() {
+        Probe::run(|probe, cx| {
+            for protocol in [Protocol::Rdp, Protocol::Telnet, Protocol::Ftp] {
+                probe.with(cx, |this, window, cx| this.set_up_session("lab".into(), "web01".into(), protocol, window, cx));
+                assert!(probe.with(cx, |this, _, _| this.w.overlay.is_some()));
+                probe.press("escape", cx);
+                assert!(probe.with(cx, |this, _, _| this.w.overlay.is_none()), "{protocol:?}");
+            }
+            // A change still asks.
+            probe.with(cx, |this, window, cx| {
+                this.set_up_session("lab".into(), "web01".into(), Protocol::Telnet, window, cx);
+                let port = this.host_form().unwrap().telnet_port.clone();
+                port.update(cx, |field, cx| field.set_value("2323", window, cx));
+            });
+            probe.press("escape", cx);
+            assert!(probe.with(cx, |this, _, _| this.asking_discard().is_some_and(|asking| *asking)));
+        });
+    }
 }
