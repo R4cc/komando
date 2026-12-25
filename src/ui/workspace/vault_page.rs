@@ -13,7 +13,7 @@ use crate::vault::Secret;
 const CLIPBOARD_CLEAR: Duration = Duration::from_secs(30);
 
 /// Idle time before the vault locks, in minutes; 0 keeps it unlocked until Komando closes.
-const AUTO_LOCK_CHOICES: [(u32, &str); 8] = [
+pub(super) const AUTO_LOCK_CHOICES: [(u32, &str); 8] = [
     (crate::model::SHORTEST_AUTO_LOCK, "5 min"),
     (15, "15 min"),
     (30, "30 min"),

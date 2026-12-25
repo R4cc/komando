@@ -100,7 +100,7 @@ pub(super) struct UsageConsent {
     then: TourThen,
 }
 
-/// Lock-after choices offered in the tour: a shorter list than Settings → Vault's.
+/// Lock-after choices offered in the first tour: a shorter list than Settings → Vault's.
 const TOUR_AUTO_LOCK: [(u32, &str); 5] = [(15, "15 min"), (60, "1 h"), (8 * 60, "8 h"), (24 * 60, "1 day"), (0, "Until restart")];
 
 /// Whether this start should show the tour: never seen, and nothing set up yet. `None` means
@@ -113,6 +113,12 @@ pub(super) fn should_offer(settings: &Settings, library: &Library, vault_exists:
         return None;
     }
     Some(true)
+}
+
+/// The lock-after choices `steps`' tour offers. Replayed, it offers all of Settings → Vault's: the
+/// one in use may be any of them, and must show as picked.
+fn tour_auto_lock(steps: &[Step]) -> &'static [(u32, &'static str)] {
+    if steps == Step::sequence(true) { &super::vault_page::AUTO_LOCK_CHOICES } else { &TOUR_AUTO_LOCK }
 }
 
 impl Workspace {
@@ -417,6 +423,8 @@ impl Workspace {
             .id("usage-consent-privacy")
             .role(gpui::Role::Link)
             .aria_label("Privacy policy")
+            .tab_index(0)
+            .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
             .text_size(px(12.))
             .text_color(p.text_muted)
             .underline()
@@ -589,7 +597,7 @@ impl Workspace {
     }
 
     fn tour_vault(&self, tour: &Tour, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let auto_lock = self.auto_lock_choice("tour-auto-lock", &TOUR_AUTO_LOCK, p, cx);
+        let auto_lock = self.auto_lock_choice("tour-auto-lock", tour_auto_lock(tour.steps), p, cx);
         let auto_lock = group(
             p,
             vec![
@@ -1080,6 +1088,14 @@ mod tests {
         use Step::*;
         assert_eq!(Step::sequence(false), [Welcome, Essentials, Vault, Sessions]);
         assert_eq!(Step::sequence(true), [Welcome, Essentials, Vault, Minimap, RemoteDesktop, Sessions]);
+    }
+
+    /// Settings → Vault's "30 min" has a button to show as picked.
+    #[test]
+    fn a_replayed_tour_offers_every_lock_time_the_settings_do() {
+        let times = |replay| tour_auto_lock(Step::sequence(replay)).iter().map(|(minutes, _)| *minutes).collect::<Vec<_>>();
+        assert_eq!(times(true), super::super::vault_page::AUTO_LOCK_CHOICES.map(|(minutes, _)| minutes));
+        assert!(times(false).contains(&Settings::default().auto_lock_minutes));
     }
 
     #[test]
