@@ -741,6 +741,12 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             if b < 0x20 {
                 performer.execute(b);
                 i += 1;
+                if b == b'\n' {
+                    // Komando patch: a newline may leave the terminal on a blank row where
+                    // `process_ground` (and raw-line ingestion) can take over again instead of
+                    // staying in this fallback loop for the rest of a large chunk.
+                    return i;
+                }
                 continue;
             }
             break;

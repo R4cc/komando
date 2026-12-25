@@ -396,6 +396,44 @@ fn raw_lines_read_like_cells() {
     assert!(kept > 50_000, "only {kept} lines kept as bytes");
 }
 
+/// Komando patch: when `process_ground` hands a line off to `vte`'s fallback loop (e.g., a
+/// wrapped line while filling the screen or a chunk starting with `input_needs_wrap`), `vte`
+/// returns after `\n` so `process_ground` and raw-line storage re-engage on the next line
+/// within the same chunk instead of staying in the cell-by-cell fallback for the entire chunk.
+#[test]
+fn wrapped_line_reenters_raw_lines_in_same_chunk() {
+    let size = TermSize::new(40, 4);
+    let config = Config { scrolling_history: 500, ..Config::default() };
+    let mut term = Term::new(config, &size, VoidListener);
+    let mut parser: Processor = Processor::new();
+
+    // Case 1: starts on row 0, wraps before reaching the bottom row, then emits 100 log lines.
+    let mut chunk = Vec::new();
+    chunk.extend_from_slice(b"short\r\n");
+    chunk.extend_from_slice(&[b'x'; 70]);
+    chunk.extend_from_slice(b"\r\n");
+    for i in 0..100 {
+        chunk.extend_from_slice(format!("\x1b[32mINFO\x1b[0m line {i:03} ok\r\n").as_bytes());
+    }
+    parser.advance(&mut term, &chunk);
+
+    // Case 2: chunk 1 ends with `input_needs_wrap = true`; chunk 2 finishes the wrapped line
+    // and emits 100 more log lines.
+    parser.advance(&mut term, &[b'y'; 40]);
+    assert!(term.grid.cursor.input_needs_wrap);
+    let mut chunk2 = Vec::new();
+    chunk2.extend_from_slice(b"wrapped tail\r\n");
+    for i in 0..100 {
+        chunk2.extend_from_slice(format!("\x1b[33mWARN\x1b[0m line {i:03} ok\r\n").as_bytes());
+    }
+    parser.advance(&mut term, &chunk2);
+
+    let grid = term.grid();
+    let hist = grid.history_size() as i32;
+    let raw = (1..=hist).filter(|&l| grid.is_raw(Line(-l))).count();
+    assert!(raw > 140, "expected most lines in both chunks to stay raw, got {raw}/{hist}");
+}
+
 #[test]
 fn printable_ascii_is_one_cell_wide() {
     use unicode_width::UnicodeWidthChar;
