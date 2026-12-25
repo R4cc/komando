@@ -171,22 +171,12 @@ fn pixel_format(quality: Quality) -> PixelFormat {
 }
 
 /// Precomputed pixel-format converter from VNC's negotiated format into opaque BGRA.
-/// Built once per connection so 8-bit and 16-bit updates convert with table lookups instead of
-/// three integer divisions per pixel.
+/// Built once per connection so 8-bit and 16-bit updates convert with a single bounds-free
+/// table lookup per pixel instead of per-channel shifts, masks and divisions.
 enum Converter {
     Bgra32,
     Lut8(Box<[[u8; 4]; 256]>),
-    Lut16 {
-        r_shift: u8,
-        g_shift: u8,
-        b_shift: u8,
-        r_mask: u16,
-        g_mask: u16,
-        b_mask: u16,
-        r_lut: Vec<u8>,
-        g_lut: Vec<u8>,
-        b_lut: Vec<u8>,
-    },
+    Lut16(Box<[[u8; 4]; 65_536]>),
 }
 
 impl Converter {
@@ -196,17 +186,20 @@ impl Converter {
             4 => Self::Bgra32,
             2 => {
                 let table = |max: u16| (0..=u32::from(max)).map(|v| scale(v, max)).collect::<Vec<u8>>();
-                Self::Lut16 {
-                    r_shift: format.red_shift,
-                    g_shift: format.green_shift,
-                    b_shift: format.blue_shift,
-                    r_mask: format.red_max,
-                    g_mask: format.green_max,
-                    b_mask: format.blue_max,
-                    r_lut: table(format.red_max),
-                    g_lut: table(format.green_max),
-                    b_lut: table(format.blue_max),
+                let (r_lut, g_lut, b_lut) = (table(format.red_max), table(format.green_max), table(format.blue_max));
+                let (r_shift, g_shift, b_shift) = (format.red_shift, format.green_shift, format.blue_shift);
+                let (r_mask, g_mask, b_mask) = (format.red_max, format.green_max, format.blue_max);
+                // Built on the heap directly so a 256 KiB table never sits on the stack.
+                let mut lut = Vec::with_capacity(65_536);
+                for v in 0..=u16::MAX {
+                    lut.push([
+                        b_lut[((v >> b_shift) & b_mask) as usize],
+                        g_lut[((v >> g_shift) & g_mask) as usize],
+                        r_lut[((v >> r_shift) & r_mask) as usize],
+                        0xff,
+                    ]);
                 }
+                Self::Lut16(lut.into_boxed_slice().try_into().expect("65536 entries"))
             }
             _ => {
                 let mut lut = Box::new([[0u8; 4]; 256]);
@@ -226,30 +219,30 @@ impl Converter {
     }
 
     /// Convert `data` into BGRA. Returns `(pixels, opaque)`: `opaque` is true when alpha bytes
-    /// are guaranteed to be 0xff already.
+    /// are guaranteed to be 0xff already. `scratch` keeps its high-water length so small cursor
+    /// updates don't force the next full-screen frame to zero-fill megabytes before overwriting.
     fn convert<'a>(&self, data: &'a [u8], scratch: &'a mut Vec<u8>) -> (&'a [u8], bool) {
         match self {
             Self::Bgra32 => (data, false),
             Self::Lut8(lut) => {
-                scratch.resize(data.len() * 4, 0);
-                for (dst, &px) in scratch.as_chunks_mut::<4>().0.iter_mut().zip(data) {
+                let out_len = data.len() * 4;
+                if scratch.len() < out_len {
+                    scratch.resize(out_len, 0);
+                }
+                for (dst, &px) in scratch[..out_len].as_chunks_mut::<4>().0.iter_mut().zip(data) {
                     *dst = lut[px as usize];
                 }
-                (scratch.as_slice(), true)
+                (&scratch[..out_len], true)
             }
-            Self::Lut16 { r_shift, g_shift, b_shift, r_mask, g_mask, b_mask, r_lut, g_lut, b_lut } => {
-                let pixels = data.len() / 2;
-                scratch.resize(pixels * 4, 0);
-                for (dst, px) in scratch.as_chunks_mut::<4>().0.iter_mut().zip(data.as_chunks::<2>().0) {
-                    let v = u16::from_le_bytes([px[0], px[1]]);
-                    *dst = [
-                        b_lut[((v >> *b_shift) & *b_mask) as usize],
-                        g_lut[((v >> *g_shift) & *g_mask) as usize],
-                        r_lut[((v >> *r_shift) & *r_mask) as usize],
-                        0xff,
-                    ];
+            Self::Lut16(lut) => {
+                let out_len = (data.len() / 2) * 4;
+                if scratch.len() < out_len {
+                    scratch.resize(out_len, 0);
                 }
-                (scratch.as_slice(), true)
+                for (dst, px) in scratch[..out_len].as_chunks_mut::<4>().0.iter_mut().zip(data.as_chunks::<2>().0) {
+                    *dst = lut[u16::from_le_bytes(*px) as usize];
+                }
+                (&scratch[..out_len], true)
             }
         }
     }
@@ -298,10 +291,14 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
                     ) {
                         pending_refresh = true;
                     }
+                    let large_frame = matches!(
+                        &event,
+                        VncEvent::RawImage(rect, _) if usize::from(rect.width) * usize::from(rect.height) * 4 > SCRATCH_RETAIN
+                    );
                     if let Some(reason) = show(event, link, &converter, &mut scratch, sharing)? {
                         break reason;
                     }
-                    if scratch.len() > SCRATCH_RETAIN {
+                    if large_frame {
                         large_idle = 0;
                     }
                 }

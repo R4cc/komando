@@ -212,10 +212,21 @@ impl Picture {
 }
 
 /// Copy 4-byte BGRA pixels while setting every alpha byte to 0xff in a single pass.
+/// Processes 4 pixels (16 bytes) at a time with a bitwise OR so size-optimized (`opt-level = "s"`)
+/// and dev (`opt-level = 1`) builds emit wide vector/word loads and stores instead of byte copies.
 #[inline]
 fn copy_opaque(to: &mut [u8], from: &[u8]) {
-    for (dst, src) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
-        *dst = [src[0], src[1], src[2], 0xff];
+    const ALPHA_16: u128 = u128::from_ne_bytes([
+        0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff,
+    ]);
+    const ALPHA_4: u32 = u32::from_ne_bytes([0, 0, 0, 0xff]);
+    let (to_wide, to_tail) = to.as_chunks_mut::<16>();
+    let (from_wide, from_tail) = from.as_chunks::<16>();
+    for (dst, src) in to_wide.iter_mut().zip(from_wide) {
+        *dst = (u128::from_ne_bytes(*src) | ALPHA_16).to_ne_bytes();
+    }
+    for (dst, src) in to_tail.as_chunks_mut::<4>().0.iter_mut().zip(from_tail.as_chunks::<4>().0) {
+        *dst = (u32::from_ne_bytes(*src) | ALPHA_4).to_ne_bytes();
     }
 }
 
@@ -548,6 +559,18 @@ mod tests {
         let mut picture = Picture::default();
         picture.resize(width, height).unwrap();
         picture
+    }
+
+    #[test]
+    fn copy_opaque_sets_alpha_across_all_widths() {
+        for pixels in 0..=19 {
+            let src: Vec<u8> = (0..pixels * 4).map(|i| (i * 13) as u8).collect();
+            let mut dst = vec![0xaa; pixels * 4];
+            copy_opaque(&mut dst, &src);
+            for i in 0..pixels {
+                assert_eq!(&dst[i * 4..i * 4 + 4], &[src[i * 4], src[i * 4 + 1], src[i * 4 + 2], 0xff]);
+            }
+        }
     }
 
     #[test]
@@ -1013,6 +1036,37 @@ mod tests {
                     uploaded as f64 / 1024. / n as f64
                 );
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "Picture::put / copy_opaque micro-benchmark"]
+    fn bench_copy_opaque_frames() {
+        use std::time::Instant;
+        for (name, w, h, rw, rh, n) in [
+            ("1080p full", 1920u32, 1080u32, 1920u32, 1080u32, 40usize),
+            ("4k full", 3840, 2160, 3840, 2160, 20),
+            ("1080p partial 600x200", 1920, 1080, 600, 200, 400),
+        ] {
+            let mut p = picture(w, h);
+            let src: Vec<u8> = (0..(rw * rh * 4) as usize).map(|i| (i * 29) as u8).collect();
+            let stride = rw as usize * 4;
+            // Warm up once.
+            p.put(0, 0, rw, rh, &src, stride);
+            let t0 = Instant::now();
+            for i in 0..n {
+                let x = (i as u32 * 13) % (w - rw + 1);
+                let y = (i as u32 * 7) % (h - rh + 1);
+                p.put(x, y, rw, rh, &src, stride);
+            }
+            let elapsed = t0.elapsed();
+            std::hint::black_box(&p.bgra);
+            let bytes = (rw as f64 * rh as f64 * 4.0) * n as f64;
+            eprintln!(
+                "{name:<22} {:>8.1} us/frame  {:>7.2} GiB/s",
+                elapsed.as_secs_f64() * 1e6 / n as f64,
+                bytes / elapsed.as_secs_f64() / (1024.0 * 1024.0 * 1024.0),
+            );
         }
     }
 
