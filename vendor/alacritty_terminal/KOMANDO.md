@@ -142,8 +142,9 @@ printed them, and their cells are made when something first reads the row.
   its cells the first time, in a `OnceCell`. `IndexMut` turns the line into a plain row. Code that
   reads the whole Scrollback once uses `Grid::read_row`, which makes the cells into a row of the
   caller's instead of leaving them all in the grid, or `Term::first_char` and `Grid::is_raw`,
-  which need no cells. `Grid::trim_history` and `Grid::compact_row` drop the cells made of raw
-  lines.
+  which need no cells. `Term::append_raw_text` gives a raw line's text without its cells, for
+  exporting the whole Scrollback; it refuses lines with tabs. `Grid::trim_history` and
+  `Grid::compact_row` drop the cells made of raw lines.
 - **Resizing** leaves a raw line that fits as it is, and rewraps the others as rows.
 
 `Storage::swap` swaps whole slots now, so the unsafe version for `Row` is gone.

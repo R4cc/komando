@@ -1,6 +1,6 @@
 # vte 0.15.0, patched for Komando
 
-This is vte 0.15.0 from crates.io with five changes, used through `[patch.crates-io]` in
+This is vte 0.15.0 from crates.io with six changes, used through `[patch.crates-io]` in
 Komando's `Cargo.toml` (alacritty_terminal's dependency on vte resolves to it too).
 `komando.patch` holds the changes as a diff against the published crate. The first goes with the
 change to `vendor/alacritty_terminal` (see its `KOMANDO.md`): neither does much without the other.
@@ -105,6 +105,19 @@ release profile, medians of 3 runs alternating with the build without it), MB/s:
 | 100,000 lines | 113.0 | 119.4 |
 | 100,000 lines, already full | 137.8 | 151.1 (1.10x) |
 | accented / Cyrillic / CJK | 136.9 / 115.6 / 119.3 | 143.1 / 119.6 / 124.3 |
+
+## The change: the terminal takes ground-state output itself
+
+`advance_ground` first offers its bytes to `Perform::process_ground`, which the `ansi` performer
+passes to `Handler::process_ground`. It returns how many bytes it took and the last character for
+REP; the default takes none, and then the loop above runs. alacritty_terminal's
+`Term::process_ground` writes whole runs of text, colors and newlines there, or keeps whole lines
+as bytes (see "Lines kept as bytes" in its `KOMANDO.md`).
+
+It can refuse in the middle of a line, for example while the cursor waits to wrap. The loop
+therefore returns after every newline, which leaves the cursor where `process_ground` can start
+again. Without that, one such line kept the rest of the chunk (up to 128 KiB) in the loop.
+`wrapped_line_reenters_raw_lines_in_same_chunk` in `vendor/alacritty_terminal` covers it.
 
 ## The fix: a character after a split UTF-8 character was lost
 
