@@ -665,6 +665,12 @@ impl<T> Grid<T> {
         self.raw.raw_bytes(line)
     }
 
+    /// Komando patch: the bytes and wrap flag of the raw line at `line`, if it is one.
+    #[inline]
+    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
+        self.raw.raw_line(line)
+    }
+
     /// Komando patch: whether the row at `line` is kept as plain text and colors, without
     /// hyperlinks or anything else a cell stores apart.
     #[inline]

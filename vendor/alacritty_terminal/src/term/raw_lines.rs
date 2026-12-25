@@ -717,6 +717,53 @@ pub(super) fn first_char(bytes: &[u8]) -> char {
     }
 }
 
+/// Append the plain text of a raw line's `bytes` (which `scan` took) to `out`, stripping its
+/// escape sequences without decoding into cells. Returns `false` (leaving `out` unchanged) if
+/// the line contains a tab, which only the terminal's tab stops can lay out.
+#[inline]
+pub(super) fn append_text(bytes: &[u8], out: &mut String) -> bool {
+    let saved = out.len();
+    let len = bytes.len();
+    // SAFETY: we only commit complete valid UTF-8 spans from `scan`-validated bytes (`>= 0x20`
+    // outside `ESC [ ... m/K` and `\t`), and leave `buf`'s length at `saved` on bailout.
+    let buf = unsafe { out.as_mut_vec() };
+    buf.reserve(len);
+    let mut dst = unsafe { buf.as_mut_ptr().add(saved) };
+    let mut at = 0;
+    while at < len {
+        // SAFETY: `at < len` and `dst < buf.as_mut_ptr().add(saved + len)` since we write at
+        // most one byte per input byte.
+        let b = unsafe { *bytes.get_unchecked(at) };
+        if b >= 0x20 {
+            unsafe {
+                *dst = b;
+                dst = dst.add(1);
+            }
+            at += 1;
+        } else if b == ESC {
+            at += 2;
+            while at < len {
+                let p = unsafe { *bytes.get_unchecked(at) };
+                if !(p.is_ascii_digit() || p == b';') {
+                    break;
+                }
+                at += 1;
+            }
+            if at >= len {
+                return false;
+            }
+            at += 1;
+        } else {
+            return false;
+        }
+    }
+    // SAFETY: `written <= len`, so `saved + written <= buf.capacity()`, and all written bytes
+    // are valid UTF-8.
+    let written = unsafe { dst.offset_from(buf.as_ptr().add(saved)) as usize };
+    unsafe { buf.set_len(saved + written) };
+    true
+}
+
 enum Piece<'a> {
     Ascii(&'a [u8]),
     Char(char),

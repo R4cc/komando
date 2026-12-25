@@ -779,12 +779,19 @@ pub fn scrollback_text<T>(term: &Term<T>) -> String {
 
     let grid = term.grid();
     // About a log line per row, so a full Scrollback rarely grows the buffer (and copies it).
-    let mut out = String::with_capacity((grid.history_size() + grid.screen_lines()) * 64);
+    let mut out = String::with_capacity((grid.history_size() + grid.screen_lines()) * 80);
     // Where the line being written starts, and where the text ends without blank lines after.
     let (mut line_start, mut content_end) = (0, 0);
     // The cells of lines the terminal keeps as bytes are made here, not kept in the grid.
     let mut scratch = Default::default();
     for line in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
+        // Lines kept as raw bytes don't need to be decoded into cells just to extract plain text.
+        if let Some(wraps) = term.append_raw_text(Line(line), &mut out) {
+            if !wraps {
+                end_line(&mut out, &mut line_start, &mut content_end);
+            }
+            continue;
+        }
         let row = grid.read_row(Line(line), &mut scratch);
         let len = row.line_length().0;
         // The text ends before the cells a row doesn't store, which are blank.
@@ -1512,6 +1519,41 @@ root@web01:~# ");
             let want = if prefix.starts_with(b"A") { format!("A\r\n{line}") } else { line };
             assert_eq!(exported, want, "{prefix:?}");
         }
+    }
+
+    #[test]
+    fn scrollback_text_raw_lines_matches_terminals_own_text() {
+        let size = GridSize { cols: 30, rows: 4, cell_width: 8, cell_height: 18 };
+        let term = new_term(size, 500, EventProxy::new(mpsc::unbounded().0));
+        let mut parser: Processor = Processor::new();
+        // Big enough to enter the raw-line fast path (`min_bytes = 1024`), mixing SGR, UTF-8,
+        // CJK, wrapping, trailing spaces, CSI K, tabs, and blank lines.
+        let mut bytes = Vec::new();
+        for i in 0..80 {
+            let line = match i % 8 {
+                0 => format!("\x1b[2m2026-11-13\x1b[0m \x1b[31mERROR\x1b[0m line {i}\r\n"),
+                1 => format!("\x1b[32mwrapped\x1b[0m {} end\r\n", "abcde".repeat(8)),
+                2 => format!("UTF-8 café Привет 日本語 {i}\r\n"),
+                3 => format!("\x1b[41mred trailing   \x1b[0m   \r\n"),
+                4 => format!("tab\tcol\t{i}\x1b[K\r\n"),
+                5 => "\r\n".into(),
+                6 => format!("{}   next\r\n", "x".repeat(27)),
+                _ => format!("plain line {i}   \r\n"),
+            };
+            bytes.extend_from_slice(line.as_bytes());
+        }
+        parser.advance(&mut *term.lock(), &bytes);
+        let t = term.lock();
+        let grid = t.grid();
+        let raw_count = (1..=grid.history_size() as i32).filter(|&l| grid.is_raw(Line(-l))).count();
+        assert!(raw_count > 50, "expected raw lines in scrollback, got {raw_count}");
+        // Also touch one raw line so its `OnceCell` is populated while still raw.
+        let _ = &grid[Line(-1)];
+        let got = scrollback_text(&*t);
+        let start = Point::new(Line(-(grid.history_size() as i32)), Column(0));
+        let end = Point::new(Line(grid.screen_lines() as i32 - 1), grid.last_column());
+        let expected = tidy_export(&t.bounds_to_string(start, end));
+        assert_eq!(got, expected);
     }
 
     /// Fuzzed: terminal output as a server could send it, through the SSH output path, with

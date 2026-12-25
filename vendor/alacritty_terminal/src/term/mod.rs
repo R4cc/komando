@@ -617,6 +617,15 @@ impl<T> Term<T> {
         (!cell.flags.intersects(spacer)).then_some(cell.c)
     }
 
+    /// Komando patch: if `line` is kept as raw bytes and holds no tabs, append its plain text
+    /// (escape sequences stripped) to `out` without decoding into cells and return `Some(wraps)`.
+    /// Returns `None` (leaving `out` unchanged) if the row is stored as cells or holds a tab.
+    #[inline]
+    pub fn append_raw_text(&self, line: Line, out: &mut String) -> Option<bool> {
+        let (bytes, wraps) = self.grid.raw_line(line)?;
+        raw_lines::append_text(bytes, out).then_some(wraps)
+    }
+
     /// Convert a single line in the grid to a String.
     fn line_to_string(
         &self,

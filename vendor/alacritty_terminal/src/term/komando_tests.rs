@@ -4,7 +4,7 @@
 use crate::event::VoidListener;
 use crate::grid::{Dimensions, Scroll};
 use crate::index::{Column, Line, Point};
-use crate::term::cell::{Cell, Flags};
+use crate::term::cell::{Cell, Flags, LineLength};
 use crate::term::test::TermSize;
 use crate::term::{Config, Term, TermDamage};
 use crate::vte::ansi::cursor_icon::CursorIcon;
@@ -342,11 +342,39 @@ fn raw_lines_read_like_cells() {
             assert_eq!(grid.display_offset(), cells.grid.display_offset(), "{context}");
             assert_eq!(raw.vi_mode_cursor.point, cells.vi_mode_cursor.point, "{context}");
             let mut scratch = Default::default();
+            let mut raw_text = String::new();
             for line in (grid.topmost_line().0..=grid.bottommost_line().0).map(Line) {
                 let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
                 let first = &cells.grid[line][Column(0)];
                 let expected = (!first.flags.intersects(spacer)).then_some(first.c);
                 assert_eq!(raw.first_char(line), expected, "{line:?}: {context}");
+                raw_text.clear();
+                if let Some(wraps) = raw.append_raw_text(line, &mut raw_text) {
+                    let expected_row = &cells.grid[line];
+                    let expected_len = expected_row.line_length().0;
+                    let expected_cells = &expected_row.cells()[..expected_len];
+                    assert!(
+                        !expected_cells.iter().any(|c| c.c == '\t'),
+                        "raw text skipped a tab: {line:?}: {context}",
+                    );
+                    let expected_text: String = expected_cells
+                        .iter()
+                        .filter(|c| !c.flags.intersects(spacer))
+                        .map(|c| c.c)
+                        .collect();
+                    let expected_wraps =
+                        expected_len > 0 && expected_cells[expected_len - 1].flags.contains(Flags::WRAPLINE);
+                    assert_eq!(wraps, expected_wraps, "raw text wraps: {line:?}: {context}");
+                    if wraps {
+                        assert_eq!(raw_text, expected_text, "raw text wrapped: {line:?}: {context}");
+                    } else {
+                        assert_eq!(
+                            raw_text.trim_end_matches(' '),
+                            expected_text.trim_end_matches(' '),
+                            "raw text: {line:?}: {context}",
+                        );
+                    }
+                }
                 let row = grid.read_row(line, &mut scratch);
                 assert_eq!(row, &cells.grid[line], "{line:?}: {context}");
             }

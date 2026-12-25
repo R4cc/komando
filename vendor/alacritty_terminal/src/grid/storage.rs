@@ -382,6 +382,14 @@ impl<T> Storage<T> {
         slot.stored().is_none().then(|| self.raw.bytes(slot.raw().expect("no row, so a raw line")))
     }
 
+    /// Komando patch: the bytes and wrap flag of the raw line at `line`, whether or not its cells
+    /// were already decoded (any mutation releases the raw line first).
+    #[inline]
+    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
+        let raw = self.slot(line).raw()?;
+        Some((self.raw.bytes(raw), raw.wraps))
+    }
+
     /// Komando patch: forget the cells made of the raw line at `line`.
     #[inline]
     pub(crate) fn drop_decoded(&mut self, line: Line) {
