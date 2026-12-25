@@ -1352,7 +1352,8 @@ impl DesktopView {
                     .items_center()
                     .gap(px(10.))
                     .child(spinner("rd-connecting", 16., p.brand))
-                    .child(text(format!("Remote desktop ({protocol}) · {}", self.target)))
+                    // A long address wraps instead of running off the card.
+                    .child(div().flex_1().min_w_0().child(text(format!("Remote desktop ({protocol}) · {}", self.target))))
                     .into_any_element(),
                 vec![],
             )),
