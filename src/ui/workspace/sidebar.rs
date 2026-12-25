@@ -282,7 +282,8 @@ impl Workspace {
                             .child(project.name.clone()),
                     )
                     // When collapsed, show how many Sessions are live inside. It gives way to the
-                    // row's add button while hovered, so the two never sit on top of each other.
+                    // row's add button while hovered or under the keyboard's cursor, so the two never sit
+                    // on top of each other.
                     .when(collapsed && live > 0, |el| {
                         el.child(
                             div()
@@ -294,7 +295,7 @@ impl Workspace {
                                 .text_color(p.text_faint)
                                 .group_hover("project-row", |s| s.invisible())
                                 // "Move here" takes its place during a drag.
-                                .when(move_here, |el| el.invisible())
+                                .when(move_here || focused, |el| el.invisible())
                                 .when(busy, |el| {
                                     el.child(activity_icon(
                                         SharedString::from(format!("activity-project-{}", project.id)),
