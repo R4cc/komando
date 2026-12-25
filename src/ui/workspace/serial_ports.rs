@@ -579,6 +579,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A common speed picked from the menu beside the field. As typing one does, it answers a
+    /// complaint; setting the field reports no change to clear it.
+    fn pick_serial_speed(&mut self, speed: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = self.serial_form() {
+            form.error = None;
+            let field = form.speed.clone();
+            field.update(cx, |f, cx| f.set_value(speed.to_string(), window, cx));
+        }
+        cx.notify();
+    }
+
     pub(super) fn submit_serial_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Overlay::SerialForm(form)) = &self.w.overlay else { return };
         let typed = form.port.read(cx).value().trim().to_string();
@@ -705,11 +716,7 @@ impl Workspace {
                         let ws = ws.clone();
                         menu = menu.item(PopupMenuItem::new(preset.to_string()).checked(current == preset.to_string()).on_click(move |_, window, cx| {
                             let _ = ws.update(cx, |this, cx| {
-                                if let Some(form) = this.serial_form() {
-                                    let field = form.speed.clone();
-                                    field.update(cx, |f, cx| f.set_value(preset.to_string(), window, cx));
-                                }
-                                cx.notify();
+                                this.pick_serial_speed(preset, window, cx);
                             });
                         }));
                     }
@@ -733,19 +740,19 @@ impl Workspace {
                     p,
                     "Parity",
                     "",
-                    self.serial_choice("serial-parity", config.parity, &Parity::ALL, Parity::label, Parity::unsupported, |c, v| c.parity = v, p, cx),
+                    self.serial_choice("serial-parity", "Parity", config.parity, &Parity::ALL, Parity::label, Parity::unsupported, |c, v| c.parity = v, p, cx),
                 ),
                 setting_row(
                     p,
                     "Stop bits",
                     "",
-                    self.serial_choice("serial-stop-bits", config.stop_bits, &StopBits::ALL, StopBits::label, StopBits::unsupported, |c, v| c.stop_bits = v, p, cx),
+                    self.serial_choice("serial-stop-bits", "Stop bits", config.stop_bits, &StopBits::ALL, StopBits::label, StopBits::unsupported, |c, v| c.stop_bits = v, p, cx),
                 ),
                 setting_row(
                     p,
                     "Flow control",
                     "",
-                    self.serial_choice("serial-flow", config.flow, &FlowControl::ALL, FlowControl::label, FlowControl::unsupported, |c, v| c.flow = v, p, cx),
+                    self.serial_choice("serial-flow", "Flow control", config.flow, &FlowControl::ALL, FlowControl::label, FlowControl::unsupported, |c, v| c.flow = v, p, cx),
                 ),
             ],
         );
@@ -853,6 +860,7 @@ impl Workspace {
     fn serial_choice<T: Copy + PartialEq + 'static>(
         &self,
         id: &'static str,
+        name: &'static str,
         current: T,
         all: &'static [T],
         label: fn(T) -> &'static str,
@@ -866,7 +874,7 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         Button::new(id)
             .min_w(px(130.))
-            .accessibility_label(label(current))
+            .accessibility_label(format!("{name}: {}", label(current)))
             .bg(p.popover)
             .text_color(p.popover_text)
             .border_color(p.input)
@@ -944,6 +952,25 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::typed_port_on;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_speed_picked_from_the_menu_answers_the_complaint_about_it() {
+        super::super::keyboard_tests::Probe::run(|probe, cx| {
+            probe.with(cx, |this, window, cx| {
+                this.open_serial_settings(None, super::SerialFocus::Port, window, cx);
+                let form = this.serial_form().unwrap();
+                let (port, speed) = (form.port.clone(), form.speed.clone());
+                port.update(cx, |field, cx| field.set_value("/dev/ttyUSB9", window, cx));
+                speed.update(cx, |field, cx| field.set_value("fast", window, cx));
+                this.submit_serial_form(window, cx);
+                assert!(this.serial_form().unwrap().error.as_deref().is_some_and(|error| error.starts_with("Enter the speed")));
+                this.pick_serial_speed(115_200, window, cx);
+                assert_eq!(speed.read(cx).value().as_ref(), "115200");
+                assert_eq!(this.serial_form().unwrap().error, None);
+            });
+        });
+    }
 
     #[test]
     fn a_typed_port_is_a_com_port_on_windows_and_a_device_elsewhere() {
