@@ -122,8 +122,17 @@ impl Workspace {
         let confirm = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Repeat master password"));
         for input in [&password, &confirm] {
             let sub = cx.subscribe_entered(input, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.tour_create_vault(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => this.tour_create_vault(window, cx),
+                    // Typing again answers the complaint.
+                    InputEvent::Change => {
+                        if let Some(tour) = this.tour_mut()
+                            && tour.error.take().is_some()
+                        {
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
                 }
             });
             self._subscriptions.push(sub);
@@ -1138,6 +1147,29 @@ mod usage_consent_tests {
             assert!(Settings::load(dir).0.usage_ping, "the choice is saved");
             assert!(matches!(this.w.page, Page::Settings(SettingsSection::Import)));
         });
+    }
+
+    #[test]
+    fn typing_clears_the_tours_password_error() {
+        // Typing in either field.
+        for second in [false, true] {
+            let checked = std::rc::Rc::new(std::cell::Cell::new(false));
+            let done = checked.clone();
+            on_a_fresh_install(move |this, _, window, cx| {
+                this.start_tour(window, cx);
+                this.tour_create_vault(window, cx);
+                let tour = this.tour_mut().unwrap();
+                assert_eq!(tour.error.as_deref(), Some("The master password needs at least 8 characters."));
+                let input = if second { tour.confirm.clone() } else { tour.password.clone() };
+                input.update(cx, |_, cx| cx.emit(InputEvent::Change));
+                // Runs after the event has been delivered.
+                cx.defer_entered(window, move |this, _, _| {
+                    assert_eq!(this.tour_mut().unwrap().error, None);
+                    done.set(true);
+                });
+            });
+            assert!(checked.get());
+        }
     }
 
     #[test]

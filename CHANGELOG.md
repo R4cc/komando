@@ -9,6 +9,7 @@ All notable changes to Komando are listed here. The format follows
 ### Fixed
 
 - **Welcome tour:** The highlight around the new master password field is no longer cut off at the top.
+- **Welcome tour:** An error under the master password fields goes away when you type again.
 
 ## [1.0.0-rc6] - 2026-12-25
 
