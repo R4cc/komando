@@ -959,7 +959,7 @@ fn layout_strip_paced<T>(
         Some((shown, strip)) => {
             let defer = now.zip(state.built_at.get()).and_then(|(now, built)| {
                 let elapsed = now.saturating_duration_since(built);
-                (elapsed < FLOOD_REFRESH && shown.can_defer_flood(&key)).then_some(FLOOD_REFRESH - elapsed)
+                (elapsed < FLOOD_REFRESH && shown.can_defer_flood(&key)).then(|| FLOOD_REFRESH - elapsed)
             });
             match defer {
                 Some(wait) => Action::Reuse(strip.clone(), Some(wait)),
@@ -2039,6 +2039,15 @@ mod tests {
         let (cleared, _, defer) =
             layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t3), |_, _| Quads::new());
         assert!(!Rc::ptr_eq(&rethemed, &cleared), "clearing scrollback bypasses flood pacing");
+        assert_eq!(defer, None);
+
+        // Output after a quiet spell, long past FLOOD_REFRESH, rebuilds at once.
+        parser.advance(&mut *term.lock(), b"\x1b[31mERROR\x1b[0m after a pause\r\n");
+        state.output();
+        let t4 = t3 + FLOOD_REFRESH * 10;
+        let (resumed, _, defer) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t4), |_, _| Quads::new());
+        assert!(!Rc::ptr_eq(&cleared, &resumed), "output after a pause is not paced");
         assert_eq!(defer, None);
     }
 
