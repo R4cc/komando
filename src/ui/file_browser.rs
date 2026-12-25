@@ -1703,13 +1703,9 @@ impl FileBrowser {
 
     fn start_favorite_rename(&mut self, id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-        let fav_id = id.clone();
-        let subscription = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| match event {
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                let name = input.read(cx).value().to_string();
-                let id = fav_id.clone();
-                this.favorite_rename = None;
-                this.change_favorites(cx, |favs| favs.rename(&id, &name));
+                this.commit_favorite_rename(cx);
                 // Renamed with Enter: the keyboard stays in the favorites list.
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     window.focus(&this.favorites_focus, cx);
@@ -1724,6 +1720,13 @@ impl FileBrowser {
         });
         self.favorite_rename = Some((id, input, subscription));
         cx.notify();
+    }
+
+    /// Keep the name typed for the favorite being renamed, if one is.
+    fn commit_favorite_rename(&mut self, cx: &mut Context<Self>) {
+        let Some((id, input, _)) = self.favorite_rename.take() else { return };
+        let name = input.read(cx).value().to_string();
+        self.change_favorites(cx, |favs| favs.rename(&id, &name));
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1938,9 +1941,6 @@ fn list_names(names: &[&str]) -> String {
     }
 }
 
-/// The name a local file or folder gets on the server.
-fn upload_name(path: &std::path::Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "upload".into())
 /// Why `names` (pipes, sockets, devices) can't be "downloaded" or "uploaded".
 fn not_transferable(names: &[&str], done: &str) -> String {
     let named = list_names(names);
@@ -1951,6 +1951,9 @@ fn not_transferable(names: &[&str], done: &str) -> String {
     }
 }
 
+/// The name a local file or folder gets on the server.
+fn upload_name(path: &std::path::Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "upload".into())
 }
 
 /// The names uploads get on the server. With `taken` (Keep both), a name in it, or given to
@@ -3195,7 +3198,8 @@ impl FileBrowser {
                         .rounded(p.corner(6.))
                         .bg(p.surface)
                         .invisible()
-                        .group_hover("fav-row", |s| s.visible())
+                        // Not while renaming: they would cover the end of the field.
+                        .when(!editing, |el| el.group_hover("fav-row", |s| s.visible()))
                         // The first and last row keep theirs, faded, so the buttons sit in the same
                         // place on every row.
                         .children([("fav-up", "arrow-up", "Move up", true, !first), ("fav-down", "arrow-down", "Move down", false, !last)].map(
@@ -3307,7 +3311,8 @@ impl FileBrowser {
                 .border_color(p.border)
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.favorites_open = false;
-                    this.favorite_rename = None;
+                    // As clicking elsewhere in the list does; the field is gone before its blur.
+                    this.commit_favorite_rename(cx);
                     this.favorites_closed_at = Some(std::time::Instant::now());
                     // The click lands where it was aimed; when that takes no focus, the
                     // keyboard goes back to the files rather than staying in the closed list.
@@ -3796,11 +3801,6 @@ impl Render for FileBrowser {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
 #[cfg(all(test, target_os = "linux"))]
 mod window_tests {
     use super::*;
@@ -3847,17 +3847,43 @@ mod window_tests {
             });
         });
     }
+
+    #[test]
+    fn a_click_outside_the_favorites_keeps_the_name_being_typed() {
+        on_a_browser(|window, browser, cx| {
+            cx.update_window(window, |_, window, cx| {
+                browser.update(cx, |this, cx| {
+                    let id = this.favorites.update(cx, |store, _| store.data.add("/var/log", None));
+                    this.favorites_open = true;
+                    this.start_favorite_rename(id, "log".into(), window, cx);
+                    let input = this.favorite_rename.as_ref().unwrap().1.clone();
+                    input.update(cx, |state, cx| state.set_value("Logs", window, cx));
+                })
+            })
+            .unwrap();
+            headless::draw(window, cx);
+            headless::press_mouse(window, gpui::point(px(850.), px(700.)), cx);
+            let this = browser.read(cx);
+            assert!(!this.favorites_open && this.favorite_rename.is_none());
+            assert_eq!(this.favorites.read(cx).data.items[0].name, "Logs");
+        });
+    }
 }
 
-    fn keys_move_through_the_rows_and_stop_at_the_ends() {
-        let next = |key, current| next_row(key, current, 100, 10);
-        assert_eq!([next("up", Some(5)), next("down", Some(5)), next("pageup", Some(50)), next("pagedown", Some(50))], [4, 6, 40, 60]);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn what_cant_be_transferred_is_named_in_one_or_many() {
         assert_eq!(not_transferable(&["pipe"], "uploaded"), "\"pipe\" isn't a file or folder, so it can't be uploaded.");
         assert_eq!(not_transferable(&["a", "b"], "downloaded"), "\"a\" and 1 more aren't files or folders, so they can't be downloaded.");
     }
+
+    #[test]
+    fn keys_move_through_the_rows_and_stop_at_the_ends() {
+        let next = |key, current| next_row(key, current, 100, 10);
+        assert_eq!([next("up", Some(5)), next("down", Some(5)), next("pageup", Some(50)), next("pagedown", Some(50))], [4, 6, 40, 60]);
         assert_eq!([next("up", Some(0)), next("down", Some(99)), next("pageup", Some(3)), next("pagedown", Some(95))], [0, 99, 0, 99]);
         // Home and End go to their end from anywhere, also in a folder just opened, where the
         // keyboard isn't on a row yet.
