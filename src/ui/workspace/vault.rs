@@ -136,7 +136,8 @@ impl Workspace {
                 let pending = if asked { std::mem::take(&mut self.pending) } else { vec![] };
                 self.sync_remembered_unlock_with_notice(cx);
                 let here = self.w.id;
-                if asked_here && !pending.iter().any(|(window, _)| *window == here) {
+                // Not from under a dialog opened meanwhile: typing would go to the Session behind it.
+                if asked_here && self.w.overlay.is_none() && !pending.iter().any(|(window, _)| *window == here) {
                     self.focus_active(window, cx);
                 }
                 // Each goes ahead in the window it was asked for in.
@@ -512,5 +513,46 @@ impl Workspace {
                 .with_priority(5),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::super::keyboard_tests::Probe;
+    use super::*;
+
+    /// The popover works beside a dialog: unlocking there mustn't hand the keyboard to the
+    /// terminal behind the dialog.
+    #[test]
+    fn unlocking_beside_a_dialog_keeps_the_keyboard_from_the_session_behind_it() {
+        Probe::run(|probe, cx| {
+            let terminal = probe.with(cx, |this, window, cx| {
+                let item = ItemKey::Host { project: "lab".into(), host: "web01".into() };
+                this.add_session(item, SessionKind::Ssh { host_id: "web01".into() }, "web01", window, cx)
+            });
+            for dialog in [true, false] {
+                let vault = probe.with(cx, |this, window, cx| {
+                    let vault = match Vault::exists(&this.data_dir) {
+                        false => Vault::create(&this.data_dir, "correct horse").unwrap(),
+                        true => Vault::unlock(&this.data_dir, "correct horse").unwrap(),
+                    };
+                    this.vault = None;
+                    if dialog {
+                        this.open_new_host("lab".into(), window, cx);
+                    }
+                    this.show_unlock("Unlock to connect.", window, cx);
+                    vault
+                });
+                assert!(probe.with(cx, |this, window, cx| this.unlock_focused(window, cx)));
+                probe.with(cx, |this, window, cx| this.finish_unlock(Ok(vault), window, cx));
+                let typing = probe.with(cx, |_, window, cx| terminal.read(cx).focus_handle(cx).contains_focused(window, cx));
+                assert_eq!(typing, !dialog);
+                probe.with(cx, |this, window, cx| {
+                    assert!(this.vault.is_some() && this.w.unlock.is_none());
+                    assert_eq!(this.w.overlay.is_some(), dialog);
+                    this.close_overlay(window, cx);
+                });
+            }
+        });
     }
 }
