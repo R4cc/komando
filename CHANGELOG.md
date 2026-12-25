@@ -6,6 +6,12 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc6] - 2026-12-25
+
+### Changed
+
+- Updated dependencies.
+
 ## [1.0.0-rc5] - 2026-12-24
 
 ### Added
@@ -3363,7 +3369,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc5...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc6...HEAD
+[1.0.0-rc6]: https://github.com/R4cc/komando/compare/v1.0.0-rc5...v1.0.0-rc6
 [1.0.0-rc5]: https://github.com/R4cc/komando/compare/v1.0.0-rc4...v1.0.0-rc5
 [1.0.0-rc4]: https://github.com/R4cc/komando/compare/v1.0.0-rc3...v1.0.0-rc4
 [1.0.0-rc3]: https://github.com/R4cc/komando/compare/v1.0.0-rc2...v1.0.0-rc3
