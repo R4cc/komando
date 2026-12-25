@@ -259,7 +259,7 @@ impl Workspace {
             .gap(px(14.))
             .px(px(28.))
             .pt(px(24.))
-            .pb(px(18.))
+            .pb(px(14.))
             // Room for the dialog's close button.
             .pr(px(52.))
             .child(badge(step.icon(), p.brand, 40.))
@@ -364,7 +364,9 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(header)
-            .child(div().id(("tour-body", tour.step)).flex_1().min_h_0().overflow_y_scroll().px(px(28.)).pb(px(24.)).child(body))
+            // The body clips what it scrolls, so its top padding leaves room for the focus ring
+            // of a field at the top.
+            .child(div().id(("tour-body", tour.step)).flex_1().min_h_0().overflow_y_scroll().px(px(28.)).pt(px(4.)).pb(px(24.)).child(body))
             .child(footer)
             .into_any_element()
     }

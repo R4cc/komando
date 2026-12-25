@@ -6,6 +6,10 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Welcome tour:** The highlight around the new master password field is no longer cut off at the top.
+
 ## [1.0.0-rc6] - 2026-12-25
 
 ### Changed
