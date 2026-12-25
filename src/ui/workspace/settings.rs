@@ -125,6 +125,11 @@ impl Workspace {
         self.vault_revealed.clear();
         self.w.overlay = None;
         self.confirm_delete_set.clear();
+        self.confirm_remove_shell.clear();
+        // The pages share one scroll position: another page starts at its top.
+        if self.w.page != Page::Settings(section) {
+            self.settings_search.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        }
         // Picking a page, or a result, leaves the search.
         self.clear_settings_search(window, cx);
         self.w.page = Page::Settings(section);
@@ -732,5 +737,44 @@ mod tests {
             let icon = format!("icons/{}.svg", section.icon());
             assert!(crate::Assets.load(&icon).unwrap().is_some(), "{icon}, used by Settings → {}", section.label());
         }
+    }
+}
+
+/// Tried in a real (headless) window.
+#[cfg(all(test, target_os = "linux"))]
+mod page_tests {
+    use super::SettingsSection;
+    use crate::ui::workspace::keyboard_tests::Probe;
+    use gpui::{point, px};
+
+    #[test]
+    fn another_page_starts_at_its_top() {
+        Probe::run(|probe, cx| {
+            probe.with(cx, |this, window, cx| this.open_settings(SettingsSection::Terminal, window, cx));
+            let scrolled = point(px(0.), px(-50.));
+            probe.with(cx, |this, _, _| this.settings_search.page_scroll.set_offset(scrolled));
+            probe.with(cx, |this, window, cx| {
+                assert_eq!(this.settings_search.page_scroll.offset(), scrolled, "the page is long enough to scroll");
+                // Its own entry in the list of pages leaves it where it is.
+                this.open_settings(SettingsSection::Terminal, window, cx);
+                assert_eq!(this.settings_search.page_scroll.offset(), scrolled);
+                this.open_settings(SettingsSection::Appearance, window, cx);
+                assert_eq!(this.settings_search.page_scroll.offset().y, px(0.));
+            });
+        });
+    }
+
+    #[test]
+    fn leaving_the_page_disarms_removing_a_shell() {
+        Probe::run(|probe, cx| {
+            probe.with(cx, |this, window, cx| {
+                this.open_settings(SettingsSection::Shells, window, cx);
+                this.confirm_remove_shell.arm("bash".into());
+                assert!(this.confirm_remove_shell.armed_for("bash"));
+                this.open_settings(SettingsSection::General, window, cx);
+                this.open_settings(SettingsSection::Shells, window, cx);
+                assert!(!this.confirm_remove_shell.armed_for("bash"));
+            });
+        });
     }
 }

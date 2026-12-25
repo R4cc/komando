@@ -287,6 +287,8 @@ impl Workspace {
         }
         // Shown secrets don't stay on screen behind the results, as with another page.
         self.vault_revealed.clear();
+        self.confirm_delete_set.clear();
+        self.confirm_remove_shell.clear();
         let results = if query.trim().is_empty() {
             vec![]
         } else {
