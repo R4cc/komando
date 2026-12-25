@@ -1373,6 +1373,8 @@ impl Render for Transfers {
             return div().into_any_element();
         }
         let (all, ok, failed) = self.counts();
+        // The counts keep the digits of the largest, so the chips stay put while they go up.
+        let digits = all.to_string().len();
         let chip = |id: &'static str, label: &str, count: usize, filter: Filter, cx: &mut Context<Self>| {
             let selected = self.filter == filter;
             div()
@@ -1399,7 +1401,11 @@ impl Render for Transfers {
                     cx.notify();
                 }))
                 .child(label.to_string())
-                .child(div().text_color(if selected { p.active_text } else { p.text_faint }).child(count.to_string()))
+                .child(
+                    crate::ui::widgets::tabular(div())
+                        .text_color(if selected { p.active_text } else { p.text_faint })
+                        .child(format!("{count:\u{2007}<digits$}")),
+                )
         };
         let shown: Vec<AnyElement> = self
             .items
