@@ -743,7 +743,7 @@ mod tests {
 /// Tried in a real (headless) window.
 #[cfg(all(test, target_os = "linux"))]
 mod page_tests {
-    use super::SettingsSection;
+    use super::{FontNames, Page, SettingsSection};
     use crate::ui::workspace::keyboard_tests::Probe;
     use gpui::{point, px};
 
@@ -775,6 +775,30 @@ mod page_tests {
                 this.open_settings(SettingsSection::Shells, window, cx);
                 assert!(!this.confirm_remove_shell.armed_for("bash"));
             });
+        });
+    }
+
+    /// The first Escape closes the list and not Settings, which the next one does.
+    #[test]
+    fn escape_closes_the_font_suggestions_first() {
+        Probe::run(|probe, cx| {
+            probe.with(cx, |this, window, cx| {
+                this.open_settings(SettingsSection::Terminal, window, cx);
+                this.font_names = Some(FontNames::new(vec!["Fira Code".into(), "Fira Mono".into()]));
+                let input = this.font_input.clone().unwrap();
+                input.update(cx, |input, cx| {
+                    input.set_value("Fira", window, cx);
+                    input.focus(window, cx);
+                });
+                this.font_suggest = Some(0);
+            });
+            probe.press("escape", cx);
+            probe.with(cx, |this, _, _| {
+                assert_eq!(this.font_suggest, None);
+                assert!(this.w.page == Page::Settings(SettingsSection::Terminal));
+            });
+            probe.press("escape", cx);
+            probe.with(cx, |this, _, _| assert!(this.w.page == Page::Sessions));
         });
     }
 }

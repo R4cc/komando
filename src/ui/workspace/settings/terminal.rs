@@ -433,7 +433,6 @@ impl Workspace {
                 match event.keystroke.key.as_str() {
                     "down" => this.font_suggest = Some((i + 1).min(count - 1)),
                     "up" => this.font_suggest = Some(i.saturating_sub(1)),
-                    "escape" => this.font_suggest = None,
                     "tab" => {
                         let query = this.font_input.as_ref().map(|f| f.read(cx).value().to_string()).unwrap_or_default();
                         if let Some(name) = this.font_names.as_ref().and_then(|names| names.matches(&query).nth(i)) {
@@ -448,6 +447,18 @@ impl Workspace {
             .children(input)
             .children(list)
             .into_any_element()
+    }
+
+    /// Escape in the font field: closes the list of suggestions, if one shows. The window asks
+    /// this before Escape closes Settings.
+    pub(in crate::ui::workspace) fn close_font_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(_), Some(input), Some(names)) = (self.font_suggest, &self.font_input, &self.font_names) else { return false };
+        let shown = names.matches(&input.read(cx).value()).next().is_some();
+        if shown {
+            self.font_suggest = None;
+            cx.notify();
+        }
+        shown
     }
 
     /// Use a font picked from the suggestions.

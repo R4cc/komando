@@ -1247,6 +1247,8 @@ impl Render for Workspace {
                         None => {}
                     }
                     cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.close_font_suggestions(cx) {
+                    cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && matches!(this.w.page, Page::Settings(_)) {
                     // A search is emptied first, as in a browser's settings.
                     if this.settings_search.has_text() {
