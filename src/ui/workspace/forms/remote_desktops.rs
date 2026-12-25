@@ -178,16 +178,7 @@ impl Workspace {
             port: self.form_input(&default, &port, window, cx),
             user: self.form_input("The host's user", &user, window, cx),
             domain: self.form_input("None (local account)", &domain, window, cx),
-            password: {
-                let field = cx.new(|cx| InputState::new(window, cx).masked(true));
-                let sub = cx.subscribe_entered(&field, window, |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.submit_form(window, cx);
-                    }
-                });
-                self._subscriptions.push(sub);
-                field
-            },
+            password: self.password_field("", window, cx),
             saved: desktop.and_then(|d| d.credential.clone()),
             forget_saved: false,
             // A new desktop connects straight to the Host, like other viewers do: many SSH

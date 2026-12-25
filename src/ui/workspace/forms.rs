@@ -387,7 +387,19 @@ impl Workspace {
     fn form_input(&mut self, placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let (placeholder, value) = (placeholder.to_string(), value.to_string());
         let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value));
-        let sub = cx.subscribe_entered(&field, window, |this, _, event: &InputEvent, window, cx| match event {
+        self.watch_form_input(&field, window, cx);
+        field
+    }
+
+    /// A form's field for a new password, saved to the Vault with the form.
+    fn password_field(&mut self, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let field = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(placeholder));
+        self.watch_form_input(&field, window, cx);
+        field
+    }
+
+    fn watch_form_input(&mut self, field: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        let sub = cx.subscribe_entered(field, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.submit_form(window, cx),
             // Typing answers the complaint: it goes until the next Save says otherwise.
             // The form shows what is typed elsewhere too (the jump host route, the rail's counts).
@@ -399,7 +411,6 @@ impl Workspace {
             _ => {}
         });
         self._subscriptions.push(sub);
-        field
     }
 
     pub(super) fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -679,5 +690,81 @@ fn parse_port(text: &str) -> Option<u16> {
     match text {
         "" => Some(22),
         port => port.parse::<u16>().ok().filter(|p| *p > 0),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::super::keyboard_tests::Probe;
+    use super::*;
+
+    fn error(probe: &Probe, cx: &mut App) -> Option<String> {
+        probe.with(cx, |this, _, _| this.shared_form().unwrap().error.clone())
+    }
+
+    /// "…unlock it, or leave them out": emptying the password leaves it out.
+    #[test]
+    fn typing_in_a_password_field_answers_the_forms_complaint() {
+        Probe::run(|probe, cx| {
+            for which in 0..4 {
+                let field = probe.with(cx, |this, window, cx| {
+                    this.open_edit_host("lab".into(), "web01".into(), window, cx);
+                    let jump = this.jump_row(None, window, cx);
+                    let form = this.host_form().unwrap();
+                    let field = match which {
+                        0 => jump.password.clone(),
+                        1 => form.ftp.password.clone(),
+                        n => form.desktops[n - 2].password.clone(),
+                    };
+                    form.jumps.push(jump);
+                    this.pending.push((this.w.id, super::super::Pending::Form));
+                    this.skip_unlock(window, cx);
+                    field
+                });
+                assert!(error(probe, cx).is_some());
+                probe.with(cx, |_, _, cx| field.update(cx, |_, cx| cx.emit(InputEvent::Change)));
+                assert_eq!(error(probe, cx), None, "field {which}");
+                probe.with(cx, |this, window, cx| this.close_overlay(window, cx));
+            }
+        });
+    }
+
+    #[test]
+    fn removing_the_row_at_fault_answers_the_forms_complaint() {
+        Probe::run(|probe, cx| {
+            probe.with(cx, |this, window, cx| {
+                this.open_edit_host("lab".into(), "web01".into(), window, cx);
+                let jump = this.jump_row(Some(&JumpHost::new("")), window, cx);
+                jump.user.update(cx, |field, cx| field.set_value("ops", window, cx));
+                this.host_form().unwrap().jumps.push(jump);
+                this.submit_form(window, cx);
+                let form = this.host_form().unwrap();
+                assert_eq!(form.error.as_deref(), Some("Type the host name or IP of jump host 1, or remove it."));
+                let key = form.jumps[0].key;
+                this.remove_jump_row(key);
+                assert_eq!(this.host_form().unwrap().error, None);
+
+                let waits = StartupCommand { wait_for: Some("$".into()), command: String::new() };
+                let command = this.command_row(Some(&waits), window, cx);
+                this.host_form().unwrap().commands.push(command);
+                this.submit_form(window, cx);
+                let form = this.host_form().unwrap();
+                assert_eq!(form.error.as_deref(), Some("Type the command to run in startup command 1, or remove it."));
+                let key = form.commands[0].key;
+                this.remove_command_row(key);
+                assert_eq!(this.host_form().unwrap().error, None);
+
+                for _ in 0..2 {
+                    let forward = this.forward_row(Some(&PortForward::socks(1080)), window, cx);
+                    this.host_form().unwrap().forwards.push(forward);
+                }
+                this.submit_form(window, cx);
+                let form = this.host_form().unwrap();
+                assert!(form.error.as_deref().is_some_and(|error| error.starts_with("Port forwards 1 and 2 both listen")));
+                let key = form.forwards[1].key;
+                this.remove_forward_row(key);
+                assert_eq!(this.host_form().unwrap().error, None);
+            });
+        });
     }
 }

@@ -215,7 +215,7 @@ impl Workspace {
                 // Connects without the saved password: the desktop asks for one.
                 Pending::Desktop { session } => self.connect_desktop_without_vault(session, window, cx),
                 Pending::Form => self.show_form_error(
-                    "Key files and jump host passwords go into the vault: unlock it, or leave them out.",
+                    "Key files and passwords go into the vault: unlock it, or leave them out.",
                     cx,
                 ),
                 // "Remember" was ticked: say why nothing was remembered.

@@ -5,7 +5,7 @@ use super::*;
 /// One Jump Host in a form's list: user, address and port side by side, and its password.
 pub(in crate::ui::workspace) struct JumpRow {
     /// Tells rows apart in element ids while rows are added and removed.
-    key: usize,
+    pub(super) key: usize,
     pub(super) user: Entity<InputState>,
     pub(super) address: Entity<InputState>,
     pub(super) port: Entity<InputState>,
@@ -124,13 +124,7 @@ impl Workspace {
         let user = self.form_input("user", jump.and_then(|j| j.user.as_deref()).unwrap_or(""), window, cx);
         let address = self.form_input("host name or IP", jump.map_or("", |j| j.address.as_str()), window, cx);
         let port = self.form_input("22", &port, window, cx);
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Password"));
-        let sub = cx.subscribe_entered(&password, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.submit_form(window, cx);
-            }
-        });
-        self._subscriptions.push(sub);
+        let password = self.password_field("Password", window, cx);
         self.next_jump_row += 1;
         JumpRow {
             key: self.next_jump_row,
@@ -158,6 +152,14 @@ impl Workspace {
     fn update_jump_row(&mut self, key: usize, change: impl FnOnce(&mut JumpRow)) {
         if let Some(row) = self.shared_form().map(|f| f.jumps).and_then(|rows| rows.iter_mut().find(|r| r.key == key)) {
             change(row);
+        }
+    }
+
+    /// Take the row with `key` out. A complaint about it, or one that counts the rows, goes too.
+    pub(super) fn remove_jump_row(&mut self, key: usize) {
+        if let Some(form) = self.shared_form() {
+            form.jumps.retain(|r| r.key != key);
+            *form.error = None;
         }
     }
 
@@ -220,9 +222,7 @@ impl Workspace {
                                 .aria_label(format!("Remove jump host {}", i + 1))
                                 .tooltip(|window, cx| Tooltip::new("Remove jump host").build(window, cx))
                                 .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(rows) = this.shared_form().map(|f| f.jumps) {
-                                        rows.retain(|r| r.key != key);
-                                    }
+                                    this.remove_jump_row(key);
                                     cx.notify();
                                 })),
                         ),

@@ -57,13 +57,7 @@ impl Workspace {
     pub(super) fn ftp_row(&mut self, on: bool, server: &FtpServer, window: &mut Window, cx: &mut Context<Self>) -> FtpRow {
         let default = Protocol::Ftp.default_port().to_string();
         let port = Some(server.port).filter(|p| *p != Protocol::Ftp.default_port()).map(|p| p.to_string()).unwrap_or_default();
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let sub = cx.subscribe_entered(&password, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.submit_form(window, cx);
-            }
-        });
-        self._subscriptions.push(sub);
+        let password = self.password_field("", window, cx);
         FtpRow {
             on,
             port: self.form_input(&default, &port, window, cx),
