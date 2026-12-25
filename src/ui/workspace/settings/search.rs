@@ -42,7 +42,7 @@ pub(in crate::ui::workspace) struct SettingsSearch {
     selected: usize,
     results_scroll: ScrollHandle,
     /// The scroll of the page a result is shown on.
-    pub(super) page_scroll: ScrollHandle,
+    pub(in crate::ui::workspace) page_scroll: ScrollHandle,
     reveal: Option<Reveal>,
     /// Counts picks, so picking the same row again lights it up again.
     picks: usize,

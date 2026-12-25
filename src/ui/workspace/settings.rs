@@ -140,6 +140,7 @@ impl Workspace {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.w.page = Page::Sessions;
         self.vault_revealed.clear();
+        self.forget_import_result();
         self.clear_settings_search(window, cx);
         self.focus_active(window, cx);
         cx.notify();

@@ -9,7 +9,32 @@ All notable changes to Komando are listed here. The format follows
 ### Fixed
 
 - **Welcome tour:** The highlight around the new master password field is no longer cut off at the top.
-- **Welcome tour:** An error under the master password fields goes away when you type again.
+- **Welcome tour:** An error under the master password fields goes away when you type again. When you open
+  the tour again later, it shows the vault lock time you chose, whichever it is.
+- **Vault:** Unlocking while a dialog is open no longer sends what you type to the terminal behind it.
+- **Signing in:** A wrong password message for a host or remote desktop goes away when you type again.
+- **Host and project forms:** An error goes away when you type in a password field, or remove or move the
+  row it is about. Buttons and fields no longer move when a hint changes length.
+- **Set up a session:** Closing the form without changing anything no longer asks to discard changes.
+- **Connecting:** Long connection errors and addresses wrap instead of being cut off.
+- **Terminal:** Connection notices no longer cover the search bar. Point at a search pattern error to read
+  all of it.
+- **Remote desktops:** All toolbar buttons stay in reach in narrow Split View panes.
+- **Files:** "Couldn't open that folder" goes away once a folder opens, and refreshing an empty folder no
+  longer blanks the list. Clicking outside the favorites keeps the name you were typing.
+- **Transfers:** After you remove, cancel or retry a transfer, Escape closes Transfers instead of going to
+  the terminal. The filter buttons no longer shift as counts go up.
+- **Settings:** Pages open at their top. Removing a local shell asks again after you leave the page, and
+  choosing its program with Browse… clears the error. Escape in the terminal font field closes the
+  suggestions instead of Settings.
+- **Import:** The review opens at its top and counts projects correctly when several groups go into the same
+  one. The result of an earlier import is gone when you open Settings again.
+- **Serial ports:** Choosing a common speed clears the error about the speed.
+- **Sidebar:** The add button no longer covers a project's live count when you use the keyboard. Pressing
+  Enter on the update button opens the release page once.
+- **Command history:** Long host names and addresses are shortened instead of squeezing the header.
+- **Accessibility:** The privacy policy link in the usage statistics question can be reached with Tab, and
+  screen readers name the parity, stop bits and flow control menus.
 
 ## [1.0.0-rc6] - 2026-12-25
 

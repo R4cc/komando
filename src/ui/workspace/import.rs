@@ -256,7 +256,17 @@ impl Workspace {
             ImportFlow::Pick(s) | ImportFlow::Review(s) => ImportFlow::Pick(s),
             other => other,
         };
+        // Each step starts at its top.
+        self.settings_search.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
+    }
+
+    /// Settings closed: how the last import went is old news when they open again. Hosts being
+    /// picked stay, and so does the way around Tabby's encryption, which is followed in Tabby.
+    pub(super) fn forget_import_result(&mut self) {
+        if matches!(self.import, ImportFlow::Done(_) | ImportFlow::NotFound(_) | ImportFlow::Failed { .. }) {
+            self.import = ImportFlow::Start;
+        }
     }
 
     fn cancel_import(&mut self, cx: &mut Context<Self>) {
@@ -1119,6 +1129,34 @@ mod tests {
                 probe.with(cx, |this, _, _| this.selection_mut().is_some_and(|s| s.picked_count() == 1))
             });
             assert!(picked);
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closing_settings_forgets_how_an_import_went_but_not_the_picked_hosts() {
+        super::super::keyboard_tests::Probe::run(|probe, cx| {
+            probe.with(cx, |this, window, cx| {
+                this.open_settings(SettingsSection::Import, window, cx);
+                this.import = ImportFlow::NotFound(Source::Tabby);
+                this.close_settings(window, cx);
+                assert!(matches!(this.import, ImportFlow::Start));
+
+                let group = FoundGroup { name: "Lab".into(), hosts: vec![FoundHost::default()], ..FoundGroup::default() };
+                let found = Found { groups: vec![group], ..Found::default() };
+                let plan = import::plan(&found, &this.library);
+                let picked = vec![vec![true]];
+                let selection = Selection { from: Source::Tabby, source: PathBuf::new(), found, plan, picked, open: HashSet::new() };
+                this.import = ImportFlow::Pick(selection);
+                this.open_settings(SettingsSection::Import, window, cx);
+                let scroll = this.settings_search.page_scroll.clone();
+                scroll.set_offset(gpui::point(px(0.), px(-50.)));
+                this.import_step(true, cx);
+                assert!(matches!(this.import, ImportFlow::Review(_)));
+                assert_eq!(scroll.offset().y, px(0.));
+                this.close_settings(window, cx);
+                assert!(matches!(this.import, ImportFlow::Review(_)));
+            });
         });
     }
 
