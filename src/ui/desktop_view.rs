@@ -1148,7 +1148,11 @@ impl DesktopView {
         let scaling = self.options.scaling;
         canvas(
             move |bounds, window, _| {
-                pane.set(Some((bounds, window.scale_factor())));
+                let before = pane.replace(Some((bounds, window.scale_factor())));
+                // The toolbar was laid out for the width before: again if it shows more or less now.
+                if before.is_none_or(|(before, _)| toolbar::room(before.size.width) != toolbar::room(bounds.size.width)) {
+                    window.request_animation_frame();
+                }
             },
             move |bounds, _, window, _| {
                 let Some(image) = image else { return };
@@ -1538,6 +1542,24 @@ mod window_tests {
                 assert!(wrong);
                 input.update(cx, |_, cx| cx.emit(InputEvent::Change));
                 assert!(!shown(cx).1);
+            });
+        }
+    }
+
+    /// Side by side in Split View, the toolbar's last buttons used to run off its end.
+    #[test]
+    fn the_toolbar_fits_narrow_panes() {
+        for width in [250., 439., 440., 560., 779., 780., 1200.] {
+            let build = |window: &mut Window, cx: &mut Context<DesktopView>| {
+                let mut view = DesktopView::new(Protocol::Rdp, "web01".into(), "web01:3389".into(), window, cx);
+                view.remote_size = (1920, 1080);
+                view
+            };
+            headless::in_window(width, build, move |window, _, cx| {
+                // The first frame measured the pane. Full screen is the last button.
+                headless::draw(window, cx);
+                headless::click(window, gpui::point(px(width - 18.), px(20.)), cx);
+                assert!(cx.update_window(window, |_, window, _| window.is_fullscreen()).unwrap(), "at {width}");
             });
         }
     }

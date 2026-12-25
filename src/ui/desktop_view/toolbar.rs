@@ -19,6 +19,15 @@ use crate::theme::{AppPalette, Appearance};
 
 const HEIGHT: f32 = 40.;
 
+/// How wide the pane has to be for what is on the bar besides its icons: the remote screen's
+/// size and the zoom, the labels, and the label of the offer to share a copied secret.
+const WIDTHS: [f32; 3] = [440., 780., 970.];
+
+/// How many of `WIDTHS` a pane `width` wide has room for.
+pub(super) fn room(width: gpui::Pixels) -> usize {
+    WIDTHS.iter().filter(|needed| f32::from(width) >= **needed).count()
+}
+
 const ESCAPE: Code = Code { scancode: 0x01, keysym: 0xff1b };
 const PRINT_SCREEN: Code = Code { scancode: 0xe037, keysym: 0xff61 };
 
@@ -62,6 +71,10 @@ impl DesktopView {
         let protocol = self.protocol;
         let input = self.accepts_input();
         let fit_desktop = self.fit_desktop;
+        // In a narrow pane (Split View) the buttons are icons, named by their tooltips, so the
+        // last ones don't run off the bar.
+        let room = self.pane_size().map_or(WIDTHS.len(), |pane| room(pane.width));
+        let labels = room >= 2;
 
         // What you are looking at.
         let (w, h) = self.remote_size;
@@ -71,8 +84,9 @@ impl DesktopView {
             .items_center()
             .gap(px(8.))
             .min_w_0()
+            .overflow_hidden()
             .child(tag(protocol.label(), p))
-            .when(w > 0 && h > 0, |el| {
+            .when(room >= 1 && w > 0 && h > 0, |el| {
                 el.child(
                     crate::ui::widgets::tabular(div())
                         .flex_shrink_0()
@@ -81,7 +95,7 @@ impl DesktopView {
                         .child(format!("{w} × {h}")),
                 )
             })
-            .when_some(zoom, |el, zoom| {
+            .when_some(zoom.filter(|_| room >= 1), |el, zoom| {
                 el.child(crate::ui::widgets::tabular(div()).flex_shrink_0().text_size(px(12.)).text_color(p.text_faint).child(format!("{zoom}%")))
             });
 
@@ -205,7 +219,7 @@ impl DesktopView {
                         .custom(plain)
                         .small()
                         .icon(icon("key-round"))
-                        .label(format!("Share copied {kind}"))
+                        .when(room >= 3, |el| el.label(format!("Share copied {kind}")))
                         .tooltip(format!("The {kind} you copied from the vault stays off this desktop's clipboard until you share it"))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.share_withheld(window, cx))),
                 )
@@ -216,8 +230,7 @@ impl DesktopView {
                     .custom(plain)
                     .small()
                     .icon(icon(scaling_icon))
-                    .label(options.scaling.label())
-                    .dropdown_caret(true)
+                    .when(labels, |el| el.label(options.scaling.label()).dropdown_caret(true))
                     .tooltip("Scaling")
                     .dropdown_menu(scale_menu),
             )
@@ -227,8 +240,7 @@ impl DesktopView {
                     .small()
                     .icon(icon("gauge"))
                     // Named, so "High" doesn't need the gauge to be read as the picture's quality.
-                    .label(quality_label)
-                    .dropdown_caret(true)
+                    .when(labels, |el| el.label(quality_label).dropdown_caret(true))
                     .tooltip(quality_tooltip)
                     .dropdown_menu(quality_menu),
             )
@@ -238,10 +250,9 @@ impl DesktopView {
                     .custom(plain)
                     .small()
                     .icon(icon("keyboard"))
-                    // A label keeps it a normal button: an icon-only one is a fixed square the
-                    // caret spills out of.
-                    .label("Keys")
-                    .dropdown_caret(true)
+                    // The caret only beside a label: an icon-only button is a fixed square it
+                    // spills out of.
+                    .when(labels, |el| el.label("Keys").dropdown_caret(true))
                     .tooltip("Keyboard")
                     .dropdown_menu(keys_menu),
             )
@@ -286,7 +297,7 @@ impl DesktopView {
                         })
                         .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip).build(window, cx))
                         .child(icon(glyph).size(px(13.)).text_color(fg))
-                        .child(label)
+                        .when(labels, |el| el.child(label))
                 };
                 div()
                     .id("rd-input")
@@ -334,8 +345,8 @@ impl DesktopView {
             .h(px(HEIGHT))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .pl(px(12.))
+            .gap(px(if room >= 1 { 12. } else { 4. }))
+            .pl(px(if room >= 1 { 12. } else { 6. }))
             .pr(px(6.))
             .text_size(px(12.5))
             .text_color(p.text)
