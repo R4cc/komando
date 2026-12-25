@@ -247,6 +247,9 @@ pub struct FileBrowser {
     load_error: Option<OpError>,
     notice: Option<Notice>,
     notice_seq: u64,
+    /// The notice (its `seq`) saying that a folder couldn't be opened: opening one that can
+    /// takes it away.
+    open_failed: Option<u64>,
     /// A running operation, shown in the footer.
     busy: Option<SharedString>,
     /// Starting SFTP, loading a folder or running an operation: the footer's spinner, then
@@ -357,6 +360,7 @@ impl FileBrowser {
             load_error: None,
             notice: None,
             notice_seq: 0,
+            open_failed: None,
             busy: None,
             indicator: Busy::default(),
             indicator_label: SharedString::default(),
@@ -747,6 +751,12 @@ impl FileBrowser {
         let ok = result.is_ok();
         match result {
             Ok(listing) => {
+                if !matches!(history, History::Stay)
+                    && let Some(seq) = self.open_failed.take()
+                    && self.notice.as_ref().is_some_and(|n| n.seq == seq)
+                {
+                    self.notice = None;
+                }
                 let same_folder = self.cwd.as_deref() == Some(listing.path.as_str());
                 match history {
                     History::Push if !same_folder => {
@@ -813,6 +823,7 @@ impl FileBrowser {
                             _ => format!("Couldn't open that folder: {}", err.message),
                         };
                         self.notify_error(message, cx);
+                        self.open_failed = Some(self.notice_seq);
                     }
                 }
             }
@@ -1141,7 +1152,11 @@ impl FileBrowser {
         let locked: Vec<&str> = entries.iter().filter(|e| e.locked()).map(|e| e.name.as_str()).collect();
         if !locked.is_empty() {
             self.notify_error(
-                format!("You don't have permission to read {}. Nothing was downloaded for it.", list_names(&locked)),
+                format!(
+                    "You don't have permission to read {}. Nothing was downloaded for {}.",
+                    list_names(&locked),
+                    if locked.len() == 1 { "it" } else { "them" },
+                ),
                 cx,
             );
         }
@@ -1151,7 +1166,7 @@ impl FileBrowser {
         // Sockets, pipes, devices and broken links have nothing to download.
         let special: Vec<&str> = entries.iter().filter(|e| !e.locked() && e.kind == Kind::Other).map(|e| e.name.as_str()).collect();
         if !special.is_empty() && locked.is_empty() {
-            self.notify_error(format!("{} isn't a file or folder, so it can't be downloaded.", list_names(&special)), cx);
+            self.notify_error(not_transferable(&special, "downloaded"), cx);
         }
         let wanted: Vec<Entry> = entries.into_iter().filter(|e| !e.locked() && e.kind != Kind::Other).collect();
         if wanted.is_empty() {
@@ -1194,7 +1209,7 @@ impl FileBrowser {
         if !special.is_empty() {
             let names: Vec<String> = special.iter().map(|p| upload_name(p)).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            self.notify_error(format!("{} isn't a file or folder, so it can't be uploaded.", list_names(&names)), cx);
+            self.notify_error(not_transferable(&names, "uploaded"), cx);
         }
         if paths.is_empty() {
             return;
@@ -1926,6 +1941,16 @@ fn list_names(names: &[&str]) -> String {
 /// The name a local file or folder gets on the server.
 fn upload_name(path: &std::path::Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "upload".into())
+/// Why `names` (pipes, sockets, devices) can't be "downloaded" or "uploaded".
+fn not_transferable(names: &[&str], done: &str) -> String {
+    let named = list_names(names);
+    if names.len() == 1 {
+        format!("{named} isn't a file or folder, so it can't be {done}.")
+    } else {
+        format!("{named} aren't files or folders, so they can't be {done}.")
+    }
+}
+
 }
 
 /// The names uploads get on the server. With `taken` (Keep both), a name in it, or given to
@@ -2906,7 +2931,8 @@ impl FileBrowser {
                         .into_any_element()
                 } else if self.cwd.is_none() {
                     after_delay("sftp-state-wait", message("loader-circle", p.text_faint, "Loading…".into(), None))
-                } else if self.rows.is_empty() && self.edit.is_none() && !self.loading {
+                } else if self.rows.is_empty() && self.edit.is_none() {
+                    // Also while it is listed again, so a refresh doesn't blank the panel.
                     if self.entries().is_empty() {
                         let hint = (self.dir_access.write != Allowed::No).then(|| "Drop files here to upload them.".into());
                         message("folder-open", p.text_faint, "This folder is empty".into(), hint).into_any_element()
@@ -3775,9 +3801,63 @@ mod tests {
     use super::*;
 
     #[test]
+#[cfg(all(test, target_os = "linux"))]
+mod window_tests {
+    use super::*;
+    use crate::ui::terminal_view::headless;
+    use gpui::{AnyWindowHandle, App};
+
+    /// Run `test` on a File Browser in a headless window, then quit.
+    fn on_a_browser(test: impl FnOnce(AnyWindowHandle, &Entity<FileBrowser>, &mut App) + 'static) {
+        let dir = std::env::temp_dir().join(format!("komando-browser-{}", crate::model::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let data_dir = dir.clone();
+        let build = move |window: &mut Window, cx: &mut Context<FileBrowser>| {
+            let favorites = cx.new(|_| FavoriteStore::new(data_dir, Favorites::default(), None));
+            let transfers = cx.new(Transfers::new);
+            FileBrowser::new("web01".into(), "web01".into(), "ops@web01:22".into(), favorites, transfers, false, window, cx)
+        };
+        headless::in_window(900., build, test);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn listing(path: &str) -> Result<Arc<Listing>, OpError> {
+        Ok(Arc::new(Listing { path: path.into(), entries: vec![], access: Access::UNKNOWN }))
+    }
+
+    #[test]
+    fn opening_a_folder_takes_away_why_the_last_one_couldnt_be() {
+        on_a_browser(|_, browser, cx| {
+            browser.update(cx, |this, cx| {
+                let missing = || Err(OpError::new(ErrorKind::NotFound, "No such file"));
+                this.loaded(listing("/srv"), History::Push, false, cx);
+                this.loaded(missing(), History::Push, false, cx);
+                assert!(this.notice.is_some());
+                // The folder on screen listed again: nothing was opened.
+                this.loaded(listing("/srv"), History::Stay, false, cx);
+                assert!(this.notice.is_some());
+                this.loaded(listing("/srv/app"), History::Push, false, cx);
+                assert!(this.notice.is_none());
+
+                // Any other notice stays for its time.
+                this.loaded(missing(), History::Push, false, cx);
+                this.notify_error("Couldn't rename a.", cx);
+                this.loaded(listing("/srv"), History::Push, false, cx);
+                assert_eq!(this.notice.as_ref().unwrap().text, "Couldn't rename a.");
+            });
+        });
+    }
+}
+
     fn keys_move_through_the_rows_and_stop_at_the_ends() {
         let next = |key, current| next_row(key, current, 100, 10);
         assert_eq!([next("up", Some(5)), next("down", Some(5)), next("pageup", Some(50)), next("pagedown", Some(50))], [4, 6, 40, 60]);
+
+    #[test]
+    fn what_cant_be_transferred_is_named_in_one_or_many() {
+        assert_eq!(not_transferable(&["pipe"], "uploaded"), "\"pipe\" isn't a file or folder, so it can't be uploaded.");
+        assert_eq!(not_transferable(&["a", "b"], "downloaded"), "\"a\" and 1 more aren't files or folders, so they can't be downloaded.");
+    }
         assert_eq!([next("up", Some(0)), next("down", Some(99)), next("pageup", Some(3)), next("pagedown", Some(95))], [0, 99, 0, 99]);
         // Home and End go to their end from anywhere, also in a folder just opened, where the
         // keyboard isn't on a row yet.
