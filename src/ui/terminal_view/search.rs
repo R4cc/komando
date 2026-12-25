@@ -31,6 +31,11 @@ use crate::ui::widgets::{icon_el, thousands};
 /// waits four times as long, so a huge Scrollback receiving output isn't copied over and over.
 const REFRESH_MIN: Duration = Duration::from_millis(250);
 
+/// The bar's distance from the output's top, its height, and where it ends.
+const BAR_TOP: f32 = 6.;
+const BAR_HEIGHT: f32 = 36.;
+pub(super) const BAR_BOTTOM: f32 = BAR_TOP + BAR_HEIGHT;
+
 /// The open search bar and what it found.
 pub(super) struct SearchBar {
     input: Entity<InputState>,
@@ -454,7 +459,7 @@ impl TerminalView {
         };
         // At least as wide as a usual count, right-aligned, so "9 of 17" becoming "10 of 17"
         // doesn't resize the field beside it.
-        let status = crate::ui::widgets::tabular(div())
+        let status = crate::ui::widgets::tabular(div().id("search-status"))
             .min_w(px(64.))
             .text_right()
             .max_w(px(150.))
@@ -463,6 +468,8 @@ impl TerminalView {
             .whitespace_nowrap()
             .text_size(px(12.))
             .text_color(status_color)
+            // Most reasons a pattern can't be used are longer than there is room for.
+            .when_some(bar.error.clone(), |el, error| el.tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx)))
             .child(status);
         let stop = |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
             // Clicks on the bar are not clicks on the terminal: no selection, and the keyboard
@@ -475,9 +482,10 @@ impl TerminalView {
                 .id("search-bar")
                 .key_context(SEARCH_CONTEXT)
                 .absolute()
-                .top(px(6.))
+                .top(px(BAR_TOP))
                 .right(px(6.))
                 .w(px(400.))
+                .h(px(BAR_HEIGHT))
                 .max_w(gpui::relative(0.92))
                 .flex()
                 .items_center()

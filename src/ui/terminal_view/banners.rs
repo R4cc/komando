@@ -520,7 +520,8 @@ impl TerminalView {
     }
 
     /// What floats at the top of the output, stacked so one never covers another: the
-    /// connection banner, then the Restore scrollback button.
+    /// connection banner, then the Restore scrollback button. Below the search bar while that is
+    /// open: in a pane too narrow to show both side by side, they would cover its field.
     pub(super) fn render_top_notices(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let banner = self.render_connection_banner(cx);
         // The route page covers the output, so there is nothing to restore in view under it.
@@ -531,7 +532,7 @@ impl TerminalView {
         Some(
             div()
                 .absolute()
-                .top(px(8.))
+                .top(px(if self.search.is_some() && self.route.is_none() { search::BAR_BOTTOM + 6. } else { 8. }))
                 .left(px(16.))
                 .right(px(16.))
                 .flex()
