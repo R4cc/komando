@@ -359,7 +359,7 @@ fn runs_when_opened(path: &std::path::Path) -> bool {
 fn combined_progress(parts: impl Iterator<Item = (u64, u64)>) -> Option<f32> {
     let (done, total) =
         parts.filter(|(_, total)| *total > 0).fold((0u128, 0u128), |(d, t), (done, total)| (d + u128::from(done.min(total)), t + u128::from(total)));
-    (total > 0).then(|| done as f32 / total as f32)
+    (total > 0).then_some(done as f32 / total as f32)
 }
 
 /// Tells the workspace that the counts on the Transfers entry changed.
