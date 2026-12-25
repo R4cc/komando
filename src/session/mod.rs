@@ -553,6 +553,11 @@ impl EventProxy {
         self.dirty.store(false, Ordering::Release);
     }
 
+    /// Whether output arrived since the UI last cleared the dirty flag on Wakeup.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+
     pub fn send(&self, event: SessionEvent) {
         self.queue(event);
     }
