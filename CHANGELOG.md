@@ -16,8 +16,10 @@ All notable changes to Komando are listed here. The format follows
   extension info no longer add a one-second delay.
 - **Files:** Opening Files starts faster, uploading many small files over SFTP takes fewer round trips,
   and deleting large FTP folders runs over several connections in parallel.
-- **Remote desktops:** VNC sessions in background tabs or minimized windows pause continuous frame
-  requests until shown again.
+- **Remote desktops:** Unchanged screen regions are no longer re-uploaded to the GPU, low- and medium-quality
+  VNC sessions convert pixels directly into the frame buffer without extra memory copies, multi-rectangle
+  updates land together with fewer redraws, VNC requests the next frame right away after a pause, and
+  background or minimized VNC tabs pause continuous frame requests until shown again.
 
 ### Fixed
 
