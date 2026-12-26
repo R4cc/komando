@@ -535,6 +535,13 @@ impl<P> Sessions<P> {
         self.view_of(window).into_iter().flat_map(View::displayed)
     }
 
+    /// Whether some window shows a row of tabs with Session `id` in it: that of its item.
+    pub fn has_tab_shown(&self, id: usize) -> bool {
+        let Some(entry) = self.get(id) else { return false };
+        let shown = |id: usize| self.get(id).is_some_and(|other| other.item == entry.item);
+        self.all_views().any(|(_, view)| view.displayed().any(shown))
+    }
+
     /// The current window claims the Sessions it displays that no window draws (one that drew
     /// them stopped, or closed). Returns the ones it claimed.
     pub fn claim_displayed(&mut self) -> Vec<usize> {
