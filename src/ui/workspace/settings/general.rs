@@ -15,13 +15,12 @@ impl Workspace {
             && self.library.project(project).is_some_and(|proj| proj.hosts.contains(host))
             && let Some(saved) = self.library.host(host)
         {
-            let policy = crate::policy::current();
-            let available = saved.sessions().into_iter().filter(|p| !policy.blocks(*p)).collect();
+            let offered = saved.offers(*protocol) && !crate::policy::current().blocks(*protocol);
             startup_rows.push(setting_row(
                 p,
                 "Open as",
                 "Which session to open for that host on launch. Only sessions enabled on the host are listed.",
-                self.on_launch_protocol_dropdown(project.clone(), host.clone(), *protocol, available, p, cx),
+                self.on_launch_protocol_dropdown(*protocol, offered, p, cx),
             ));
         }
         let startup = group(p, startup_rows);
@@ -171,13 +170,11 @@ impl Workspace {
         use gpui_component::button::Button;
         use gpui_component::menu::DropdownMenu as _;
 
-        let current = self.settings.on_launch.clone();
-        let shells: Vec<String> = self.library.standalone_shells().into_iter().map(|s| s.name).collect();
-        let label = match &current {
+        let label = match &self.settings.on_launch {
             OnLaunch::Nothing => "Do nothing".to_string(),
             OnLaunch::RestoreTabs => "Restore last tabs".to_string(),
             OnLaunch::Shell { project: None, shell } => {
-                if shells.iter().any(|s| s == shell) { shell.clone() } else { format!("{shell} (not found)") }
+                if self.library.has_standalone_shell(shell) { shell.clone() } else { format!("{shell} (not found)") }
             }
             OnLaunch::Shell { project: Some(project_id), shell } => match self.library.project(project_id) {
                 Some(project) if project.shells.iter().any(|s| s.name == *shell) => format!("{} · {shell}", project.name),
@@ -191,7 +188,6 @@ impl Workspace {
             }
         };
         let display = truncate_button_label(&label, 36);
-        let picked_from_modal = matches!(current, OnLaunch::Shell { project: Some(_), .. } | OnLaunch::Host { .. });
         let ws = cx.entity().downgrade();
         Button::new("on-launch")
             .accessibility_label(format!("On launch: {label}"))
@@ -200,7 +196,18 @@ impl Workspace {
             .border_color(p.input)
             .label(display)
             .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu(move |mut menu, _, cx| {
+                // Build menu entries lazily on open instead of cloning standalone shells every frame.
+                let Some(entity) = ws.upgrade() else { return menu };
+                let (current, shells) = {
+                    let this = entity.read(cx);
+                    let shells: Vec<String> = match &this.library.shells {
+                        Some(saved) => saved.iter().map(|s| s.name.clone()).collect(),
+                        None => crate::model::default_shells().into_iter().map(|s| s.name).collect(),
+                    };
+                    (this.settings.on_launch.clone(), shells)
+                };
+                let picked_from_modal = matches!(current, OnLaunch::Shell { project: Some(_), .. } | OnLaunch::Host { .. });
                 let ws_nothing = ws.clone();
                 menu = menu.item(
                     PopupMenuItem::new("Do nothing")
@@ -219,11 +226,11 @@ impl Workspace {
                 );
                 if !shells.is_empty() {
                     menu = menu.separator();
-                    for name in &shells {
+                    for name in shells {
                         let choice = OnLaunch::Shell { project: None, shell: name.clone() };
                         let checked = current == choice;
                         let ws_shell = ws.clone();
-                        menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(move |_, _, cx| {
+                        menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(move |_, _, cx| {
                             let _ = ws_shell.update(cx, |this, cx| this.set_on_launch(choice.clone(), cx));
                         }));
                     }
@@ -244,17 +251,14 @@ impl Workspace {
     /// to open for the Host chosen in On launch.
     fn on_launch_protocol_dropdown(
         &self,
-        project: String,
-        host: String,
         current: Protocol,
-        available: Vec<Protocol>,
+        offered: bool,
         p: AppPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         use gpui_component::button::Button;
         use gpui_component::menu::DropdownMenu as _;
 
-        let offered = available.contains(&current);
         let label = if offered {
             current.session_label().to_string()
         } else {
@@ -268,12 +272,25 @@ impl Workspace {
             .border_color(p.input)
             .label(label)
             .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
+            .dropdown_menu(move |mut menu, _, cx| {
+                let Some(entity) = ws.upgrade() else { return menu };
+                let (project, host, current, available) = {
+                    let this = entity.read(cx);
+                    let crate::model::OnLaunch::Host { project, host, protocol } = &this.settings.on_launch else {
+                        return menu;
+                    };
+                    let policy = crate::policy::current();
+                    let available: Vec<Protocol> = this
+                        .library
+                        .host(host)
+                        .map(|h| h.sessions().into_iter().filter(|p| !policy.blocks(*p)).collect())
+                        .unwrap_or_default();
+                    (project.clone(), host.clone(), *protocol, available)
+                };
                 if available.is_empty() {
                     return menu.item(PopupMenuItem::new("No sessions enabled on this host").disabled(true));
                 }
-                for protocol in &available {
-                    let protocol = *protocol;
+                for protocol in available {
                     let project = project.clone();
                     let host = host.clone();
                     let ws = ws.clone();

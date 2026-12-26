@@ -54,7 +54,7 @@ impl Workspace {
                 if let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut this.w.overlay {
                     *results = found;
                     *selected = 0;
-                    scroll.scroll_to_item(0);
+                    scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
                 }
                 cx.notify()
             }
@@ -75,7 +75,13 @@ impl Workspace {
         self._subscriptions.push(sub);
         query.update(cx, |q, cx| q.focus(window, cx));
         let results = self.picker_results("", purpose);
-        self.w.overlay = Some(Overlay::Picker { query, results, selected: 0, scroll: ScrollHandle::new(), purpose });
+        self.w.overlay = Some(Overlay::Picker {
+            query,
+            results,
+            selected: 0,
+            scroll: gpui::UniformListScrollHandle::new(),
+            purpose,
+        });
         cx.notify();
     }
 
@@ -91,12 +97,12 @@ impl Workspace {
         *selected = if down { (current + 1) % count } else { (current + count - 1) % count };
         // The cards stay above the list; only the Hosts scroll.
         let local = local_results(results);
-        scroll.scroll_to_item(selected.saturating_sub(local));
+        scroll.scroll_to_item(selected.saturating_sub(local), gpui::ScrollStrategy::Nearest);
         cx.notify();
     }
 
     /// Quick connect (or startup session picker): every sidebar item, filtered by name, address
-    /// (with its port), user or Project. Only matching Hosts are cloned into `Arc`s.
+    /// (with its port), user or Project. Only matching Hosts and shells are cloned.
     fn picker_results(&self, query: &str, purpose: PickerPurpose) -> Vec<PickerResult> {
         use std::fmt::Write as _;
 
@@ -108,49 +114,34 @@ impl Workspace {
             HashSet::new()
         };
         let is_open = |item: &SidebarItem| !open_items.is_empty() && open_items.contains(&item.key());
+        // Collect shells, serial ports and hosts in separate buckets so they land in final
+        // order (shells -> serial ports -> hosts) without an O(N log N) sort per keystroke.
         let mut results: Vec<PickerResult> = Vec::new();
-
-        let standalone: Vec<LocalShell> = if purpose == PickerPurpose::Connect {
-            self.library.standalone_shells().into_iter().chain(self.orphan_shells()).collect()
-        } else {
-            self.library.standalone_shells()
-        };
-        for shell in standalone {
+        let mut push_standalone = |shell: &LocalShell| {
             if !needle.is_empty() {
                 hay.clear();
                 let _ = write!(&mut hay, "{}  local", shell.name);
                 if !contains_ignore_case(&hay, &needle) {
-                    continue;
+                    return;
                 }
             }
-            let icon = crate::icons::shell_icon(&shell).to_string();
+            let icon = crate::icons::shell_icon(shell).to_string();
             let name = shell.name.clone();
-            let item = SidebarItem::Shell { project: None, shell };
+            let item = SidebarItem::Shell { project: None, shell: shell.clone() };
             let open = is_open(&item);
             results.push(PickerResult { item, icon, color: None, name: name.into(), detail: "Local shell".into(), open });
+        };
+        match &self.library.shells {
+            Some(saved) => saved.iter().for_each(&mut push_standalone),
+            None => crate::model::default_shells().iter().for_each(&mut push_standalone),
         }
-
         if purpose == PickerPurpose::Connect {
-            for port in self.serial_items() {
-                if !needle.is_empty() {
-                    hay.clear();
-                    let product = port.product.as_deref().unwrap_or("");
-                    let _ = write!(&mut hay, "{} {} {product} serial console", port.name, port.port);
-                    if !contains_ignore_case(&hay, &needle) {
-                        continue;
-                    }
-                }
-                let detail = match port.detail() {
-                    Some(detail) if detail != port.name => format!("Serial port · {detail}"),
-                    _ => "Serial port".to_string(),
-                };
-                let name = port.name.clone();
-                let item = SidebarItem::Serial(Arc::new(port));
-                let open = is_open(&item);
-                results.push(PickerResult { item, icon: "usb".into(), color: None, name: name.into(), detail: detail.into(), open });
+            for shell in &self.orphan_shells() {
+                push_standalone(shell);
             }
         }
 
+        let mut hosts: Vec<PickerResult> = Vec::new();
         let host_map = self.library.host_indices();
         for project in &self.library.projects {
             let mut project_tag = None;
@@ -161,7 +152,7 @@ impl Workspace {
                 let tag = Arc::clone(project_tag.get_or_insert_with(|| ProjectTag::of(project)));
                 let item = SidebarItem::Host { project: tag, host: Arc::new(host.clone()) };
                 let open = is_open(&item);
-                results.push(PickerResult {
+                hosts.push(PickerResult {
                     icon: item.icon(),
                     item,
                     color: Some(project_color(host.color.as_deref().unwrap_or(&project.color))),
@@ -189,15 +180,29 @@ impl Workspace {
         }
 
         if purpose == PickerPurpose::Connect {
+            for port in self.serial_items() {
+                if !needle.is_empty() {
+                    hay.clear();
+                    let product = port.product.as_deref().unwrap_or("");
+                    let _ = write!(&mut hay, "{} {} {product} serial console", port.name, port.port);
+                    if !contains_ignore_case(&hay, &needle) {
+                        continue;
+                    }
+                }
+                let detail = match port.detail() {
+                    Some(detail) if detail != port.name => format!("Serial port · {detail}"),
+                    _ => "Serial port".to_string(),
+                };
+                let name = port.name.clone();
+                let item = SidebarItem::Serial(Arc::new(port));
+                let open = is_open(&item);
+                results.push(PickerResult { item, icon: "usb".into(), color: None, name: name.into(), detail: detail.into(), open });
+            }
             let extras = self.serial_picker_extras(query, &results);
             results.extend(extras);
         }
-        // What runs on this PC first, as cards over the Hosts: shells, then serial ports.
-        results.sort_by_key(|r| match r.item {
-            SidebarItem::Shell { .. } => 0,
-            SidebarItem::Serial(_) => 1,
-            SidebarItem::Host { .. } => 2,
-        });
+
+        results.extend(hosts);
         results
     }
 
@@ -532,6 +537,65 @@ fn picker_width(window: f32) -> f32 {
 }
 
 impl Workspace {
+    /// Render only the visible slice of host rows for `Overlay::Picker`'s `uniform_list`.
+    fn render_picker_host_rows(
+        &self,
+        range: std::ops::Range<usize>,
+        p: AppPalette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(Overlay::Picker { results, selected, .. }) = self.w.overlay.as_ref() else {
+            return Vec::new();
+        };
+        let count = results.len();
+        let selected = (*selected).min(count.saturating_sub(1));
+        let local = local_results(results);
+        let hosts = &results[local..];
+        let end = range.end.min(hosts.len());
+        let start = range.start.min(end);
+        let mut out = Vec::with_capacity(end - start);
+        for (offset, PickerResult { item, icon, color, name, detail, open }) in hosts[start..end].iter().enumerate() {
+            let i = local + start + offset;
+            let color = color.unwrap_or_else(|| shell_icon_color(icon, p));
+            let item = item.clone();
+            let tp = if i == selected { p.highlighted() } else { p };
+            let row = div()
+                .id(("pick", i))
+                .role(gpui::Role::ListBoxOption)
+                .aria_label(if *open { format!("{name}, {detail}, switch to tab") } else { format!("{name}, {detail}") })
+                .aria_selected(i == selected)
+                .aria_position_in_set(i + 1)
+                .aria_size_of_set(count)
+                .cursor_pointer()
+                .when(i == selected, |el| el.bg(p.active))
+                .when(i != selected, |el| el.hover(|s| s.bg(p.hover)))
+                .h(px(44.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .rounded(p.corner(8.))
+                .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
+                    this.pick(item.clone(), event.modifiers().control, window, cx)
+                }))
+                .child(badge(icon, color, 26.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(tp.text).truncate().child(name.clone()))
+                        .child(div().text_size(px(12.)).text_color(tp.text_faint).truncate().child(detail.clone())),
+                )
+                // Like a browser's address bar offering an open tab: picking it shows
+                // the open Session instead of connecting again.
+                .when(*open, |el| el.child(switch_to_tab_badge(i == selected, p)));
+            out.push(div().h(px(46.)).pb(px(2.)).child(row).into_any_element());
+        }
+        out
+    }
+
     /// `window_size`: forms take two columns where it is wide enough, and quick connect grows
     /// with it. `top`: the height of the title bar above it, 0 in a full-screen desktop.
     pub(super) fn render_overlay(&self, window_size: gpui::Size<gpui::Pixels>, top: f32, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -631,61 +695,46 @@ impl Workspace {
                         )))
                 });
 
-                let hosts = &results[local..];
-                let mut list = div()
-                    .id("picker-list")
-                    .role(gpui::Role::ListBox)
-                    .aria_label("Hosts")
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .max_h(px(list_height))
-                    .min_h_0()
-                    .flex_shrink_1()
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    .p(px(6.));
-                if results.is_empty() {
+                let host_count = results.len().saturating_sub(local);
+                let list = if results.is_empty() {
                     // A typo, or nothing to find yet: say which, and how to go on.
                     let hint = if self.library.hosts.is_empty() {
                         "No matches. Add a host with the + next to a project."
                     } else {
                         "No host or local shell matches. Search by name, address, port, user or project."
                     };
-                    list = list.child(div().p(px(16.)).text_size(px(13.)).text_color(p.text_faint).child(hint));
-                }
-                for (n, PickerResult { item, icon, color, name, detail, open }) in hosts.iter().enumerate() {
-                    let i = local + n;
-                    let color = color.unwrap_or_else(|| shell_icon_color(icon, p));
-                    let item = item.clone();
-                    let tp = if i == selected { p.highlighted() } else { p };
-                    list = list.child(
-                        option(i, name, detail, *open, div().id(("pick", i)))
-                            .h(px(44.))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .rounded(p.corner(8.))
-                            .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
-                                this.pick(item.clone(), event.modifiers().control, window, cx)
-                            }))
-                            .child(badge(icon, color, 26.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(tp.text).truncate().child(name.clone()))
-                                    .child(div().text_size(px(12.)).text_color(tp.text_faint).truncate().child(detail.clone())),
+                    div()
+                        .id("picker-list")
+                        .role(gpui::Role::ListBox)
+                        .aria_label("Hosts")
+                        .p(px(22.))
+                        .text_size(px(13.))
+                        .text_color(p.text_faint)
+                        .child(hint)
+                        .into_any_element()
+                } else {
+                    // Virtualize the host rows so pickers with hundreds of hosts build only what's visible.
+                    const ROW_H: f32 = 46.;
+                    let content_h = (host_count as f32 * ROW_H).min(list_height);
+                    div()
+                        .id("picker-list-box")
+                        .role(gpui::Role::ListBox)
+                        .aria_label("Hosts")
+                        .p(px(6.))
+                        .child(
+                            gpui::uniform_list(
+                                "picker-list",
+                                host_count,
+                                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                                    this.render_picker_host_rows(range, p, cx)
+                                }),
                             )
-                            // Like a browser's address bar offering an open tab: picking it shows
-                            // the open Session instead of connecting again.
-                            .when(*open, |el| el.child(switch_to_tab_badge(i == selected, p))),
-                    );
-                }
-                let show_list = !hosts.is_empty() || results.is_empty();
+                            .track_scroll(scroll)
+                            .h(px(content_h)),
+                        )
+                        .into_any_element()
+                };
+                let show_list = host_count > 0 || results.is_empty();
                 div()
                     .key_context(PICKER_CONTEXT)
                     .on_action(cx.listener_in(|this, _: &PickerUp, _, cx| this.step_picker(false, cx)))
@@ -710,7 +759,7 @@ impl Workspace {
                             .child(Input::new(query)),
                     )
                     .children(cards.map(|cards| div().flex_shrink_0().child(cards)))
-                    .when(local > 0 && !hosts.is_empty(), |el| {
+                    .when(local > 0 && host_count > 0, |el| {
                         el.child(div().flex_shrink_0().px(px(14.)).pt(px(10.)).child(section_label("Hosts", p)))
                     })
                     .when(show_list, |el| el.child(list))

@@ -31,26 +31,24 @@ if (!$makeAppx) { throw 'Install the Windows SDK with MakeAppx.exe.' }
 $makePri = Join-Path $makeAppx.DirectoryName 'makepri.exe'
 if (!(Test-Path -LiteralPath $makePri)) { throw 'Install the Windows SDK with MakePri.exe.' }
 
-function Save-ScaledIcon($Icon, [int] $Size, [string] $Path) {
+function New-ScaledBitmap($Source, [int] $Size, $Attrs) {
     $bitmap = [System.Drawing.Bitmap]::new($Size, $Size)
     try {
         $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-        $attrs = [System.Drawing.Imaging.ImageAttributes]::new()
         try {
-            $attrs.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
             $graphics.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
             $graphics.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
             $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
             $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
             $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
             $dest = [System.Drawing.Rectangle]::new(0, 0, $Size, $Size)
-            $graphics.DrawImage($Icon, $dest, 0, 0, $Icon.Width, $Icon.Height, [System.Drawing.GraphicsUnit]::Pixel, $attrs)
-        } finally {
-            $attrs.Dispose()
-            $graphics.Dispose()
-        }
-        $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
-    } finally { $bitmap.Dispose() }
+            $graphics.DrawImage($Source, $dest, 0, 0, $Source.Width, $Source.Height, [System.Drawing.GraphicsUnit]::Pixel, $Attrs)
+        } finally { $graphics.Dispose() }
+        return $bitmap
+    } catch {
+        $bitmap.Dispose()
+        throw
+    }
 }
 
 # Use a fresh directory so the package contains only the intended release files.
@@ -67,7 +65,29 @@ try {
     Add-Type -AssemblyName System.Drawing
     $assets = New-Item -ItemType Directory -Path "$stage\Assets"
     $icon = [System.Drawing.Image]::FromFile((Resolve-Path 'assets\icon.png').Path)
+    $attrs = [System.Drawing.Imaging.ImageAttributes]::new()
+    $mip256 = $null
     try {
+        $attrs.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
+        # Render a 256 px mip once from the 1024 px source so sizes <= 128 px sample 16x fewer pixels.
+        $mip256 = New-ScaledBitmap $icon 256 $attrs
+        $renderedBySize = @{}
+        $saveSized = {
+            param([int] $Size, [string] $Path)
+            if ($renderedBySize.ContainsKey($Size)) {
+                Copy-Item -LiteralPath $renderedBySize[$Size] -Destination $Path
+                return
+            }
+            if ($Size -eq 256) {
+                $mip256.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+            } else {
+                $src = if ($Size -le 128) { $mip256 } else { $icon }
+                $bmp = New-ScaledBitmap $src $Size $attrs
+                try { $bmp.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png) }
+                finally { $bmp.Dispose() }
+            }
+            $renderedBySize[$Size] = $Path
+        }
         # Scale-qualified logos for crisp rendering at 100%-400% DPI (no unqualified duplicates
         # alongside scale-100, which MakePri rejects).
         $logos = @{ StoreLogo = 50; Square44x44Logo = 44; Square150x150Logo = 150 }
@@ -76,7 +96,7 @@ try {
             $base = $logos[$name]
             foreach ($scale in $scales) {
                 $size = [int][Math]::Ceiling($base * $scale / 100.0)
-                Save-ScaledIcon $icon $size (Join-Path $assets.FullName "$name.scale-$scale.png")
+                & $saveSized $size (Join-Path $assets.FullName "$name.scale-$scale.png")
             }
         }
         # Target-size and unplated taskbar/Start icons so Windows does not place Komando's
@@ -84,11 +104,15 @@ try {
         $targetSizes = @(16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256)
         foreach ($size in $targetSizes) {
             $plated = Join-Path $assets.FullName "Square44x44Logo.targetsize-$size.png"
-            Save-ScaledIcon $icon $size $plated
+            & $saveSized $size $plated
             Copy-Item -LiteralPath $plated -Destination (Join-Path $assets.FullName "Square44x44Logo.altform-unplated_targetsize-$size.png")
             Copy-Item -LiteralPath $plated -Destination (Join-Path $assets.FullName "Square44x44Logo.altform-lightunplated_targetsize-$size.png")
         }
-    } finally { $icon.Dispose() }
+    } finally {
+        if ($mip256) { $mip256.Dispose() }
+        $attrs.Dispose()
+        $icon.Dispose()
+    }
 
     # Index the qualified icon assets into a single resources.pri (no split scale packages).
     & $makePri createconfig /cf $priConfig /dq lang-en-US /pv 10.0.0 /o

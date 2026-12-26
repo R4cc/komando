@@ -1187,6 +1187,22 @@ impl Library {
         self.shells.clone().unwrap_or_else(default_shells)
     }
 
+    /// Look up one standalone Local Shell by name without cloning the rest when saved.
+    pub fn find_standalone_shell(&self, name: &str) -> Option<LocalShell> {
+        match &self.shells {
+            Some(shells) => shells.iter().find(|s| s.name == name).cloned(),
+            None => default_shells().into_iter().find(|s| s.name == name),
+        }
+    }
+
+    /// Whether a standalone Local Shell with `name` exists, without cloning `LocalShell`s when saved.
+    pub fn has_standalone_shell(&self, name: &str) -> bool {
+        match &self.shells {
+            Some(shells) => shells.iter().any(|s| s.name == name),
+            None => default_shells().iter().any(|s| s.name == name),
+        }
+    }
+
     /// The standalone shells to change: the detected ones become a saved list on first change.
     pub fn standalone_shells_mut(&mut self) -> &mut Vec<LocalShell> {
         self.shells.get_or_insert_with(default_shells)

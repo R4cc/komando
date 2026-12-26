@@ -440,7 +440,7 @@ enum Overlay {
         query: Entity<InputState>,
         results: Vec<PickerResult>,
         selected: usize,
-        scroll: ScrollHandle,
+        scroll: gpui::UniformListScrollHandle,
         purpose: PickerPurpose,
     },
     /// Add a Host to a Project, or edit one.

@@ -61,6 +61,10 @@ impl Workspace {
 
     /// Settings → General → On launch: save what opens at start, and turn tab memory on or off.
     pub(super) fn set_on_launch(&mut self, on_launch: crate::model::OnLaunch, cx: &mut Context<Self>) {
+        if self.settings.on_launch == on_launch {
+            return;
+        }
+        let was_restore = self.settings.restores_tabs();
         let on = on_launch == crate::model::OnLaunch::RestoreTabs;
         self.settings.on_launch = on_launch;
         self.save_settings(cx);
@@ -78,7 +82,7 @@ impl Workspace {
             // Differs from any real set of tabs, so the next frame writes them.
             let differs = OpenTabs { active: Some(usize::MAX), ..OpenTabs::default() };
             self.tab_memory = Some(TabMemory { written: differs, revision: None });
-        } else {
+        } else if was_restore || self.tab_memory.is_some() {
             self.tab_memory = None;
             if let Err(err) = OpenTabs::clear(&self.data_dir) {
                 log::warn!("Could not forget the open tabs: {err:#}");
@@ -92,7 +96,7 @@ impl Workspace {
         match target {
             crate::model::OnLaunch::Shell { project, shell } => {
                 let found = match &project {
-                    None => self.library.standalone_shells().into_iter().find(|s| s.name == shell),
+                    None => self.library.find_standalone_shell(&shell),
                     Some(project_id) => self
                         .library
                         .project(project_id)
@@ -111,19 +115,22 @@ impl Workspace {
             }
             crate::model::OnLaunch::Host { project, host, protocol } => {
                 let exists = self.library.project(&project).is_some_and(|p| p.hosts.contains(&host));
-                let Some(saved) = exists.then(|| self.library.host(&host)).flatten().cloned() else {
-                    self.show_toast("Your startup session couldn't be opened: the host is no longer saved.".to_string(), cx);
-                    return;
+                let missing_offer = match exists.then(|| self.library.host(&host)).flatten() {
+                    None => {
+                        self.show_toast("Your startup session couldn't be opened: the host is no longer saved.".to_string(), cx);
+                        return;
+                    }
+                    Some(saved) => (!saved.offers(protocol)).then(|| saved.name.clone()),
                 };
                 if crate::policy::current().blocks(protocol) {
                     let what = protocol.session_label();
                     self.show_toast(format!("Your startup session couldn't be opened: {what} is turned off by policy."), cx);
                     return;
                 }
-                if !saved.offers(protocol) {
+                if let Some(name) = missing_offer {
                     let what = protocol.session_label();
                     self.show_toast(
-                        format!("{} doesn't offer {what} any more. Switch it on in Edit host… → Sessions.", saved.name),
+                        format!("{name} doesn't offer {what} any more. Switch it on in Edit host… → Sessions."),
                         cx,
                     );
                     return;
