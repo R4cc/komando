@@ -414,6 +414,11 @@ impl Link {
         result
     }
 
+    /// Whether the view hasn't drawn since it was told the picture changed.
+    fn undrawn(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
     async fn ask_sign_in(&self, user: Option<String>, needs_user: bool, error: Option<String>) -> Option<SignIn> {
         let (reply, answer) = oneshot::channel();
         self.send(DesktopEvent::Prompt(DesktopPrompt::SignIn { user, needs_user, error, reply }));
@@ -738,6 +743,66 @@ mod tests {
         })
         .await
         .expect("clipboard round trip");
+    }
+
+    /// A desktop nobody looks at isn't paid for: the server is asked for the next picture only
+    /// while the last one gets drawn, and again as soon as it is.
+    #[tokio::test]
+    async fn vnc_stops_asking_for_pictures_nobody_draws() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut target = target(Protocol::Vnc, listener.local_addr().unwrap().port());
+        target.password = None;
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let _server = tokio::spawn(async move {
+            let mut socket = rfb_accept(&listener, false).await;
+            while let Ok(message) = socket.read_u8().await {
+                match message {
+                    0 => drop(socket.read_exact(&mut [0; 19]).await.unwrap()),
+                    2 => {
+                        socket.read_u8().await.unwrap();
+                        let count = socket.read_u16().await.unwrap();
+                        socket.read_exact(&mut vec![0; usize::from(count) * 4]).await.unwrap();
+                    }
+                    3 => {
+                        // Something always changed, as with a video playing.
+                        socket.read_exact(&mut [0; 9]).await.unwrap();
+                        let n = count.fetch_add(1, Ordering::Relaxed) as u8;
+                        socket.write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, n, 2, 3, 0, 4, 5, 6, 0]).await.unwrap();
+                    }
+                    other => panic!("unexpected RFB message {other}"),
+                }
+            }
+        });
+        let connection = spawn(target);
+        let draw_for = async |time: Duration| {
+            let end = std::time::Instant::now() + time;
+            while std::time::Instant::now() < end {
+                connection.drawn();
+                tokio::time::sleep(Duration::from_millis(16)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while asked.load(Ordering::Relaxed) < 3 {
+                draw_for(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("pictures while drawn");
+        // Not drawn: a few more ticks, then only the idle refresh, seconds apart.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let before = asked.load(Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let undrawn = asked.load(Ordering::Relaxed) - before;
+        assert!(undrawn <= 1, "asked {undrawn} times for pictures nobody drew");
+        // Shown again: at once, not at the next idle refresh.
+        let before = asked.load(Ordering::Relaxed);
+        draw_for(Duration::from_millis(1000)).await;
+        let drawn = asked.load(Ordering::Relaxed) - before;
+        assert!(drawn >= 5, "asked only {drawn} times once drawn again");
     }
 
     /// A loopback RFB server exercises the real adapter, not just the framebuffer helpers.

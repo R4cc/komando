@@ -259,6 +259,10 @@ fn to_bgra<'a>(data: &'a [u8], format: &PixelFormat, scratch: &'a mut Vec<u8>) -
 /// Scratch capacity kept after a burst of full-screen pixel conversion (512 KiB). Larger
 /// buffers (up to 33 MiB on a 4K Low/Medium frame) are released once updates settle.
 const SCRATCH_RETAIN: usize = 512 * 1024;
+/// Refresh ticks (~1/3 s) the view may leave a changed picture undrawn before the server is no
+/// longer asked for each next one: the desktop is in a tab not shown, or the window is
+/// minimized. The [`IDLE_REFRESH`] goes on, and drawing it again resumes at the next tick.
+const UNDRAWN_TICKS: u32 = 10;
 /// Idle refresh ticks (~3 s at 33 ms) before releasing an oversized conversion buffer.
 const SCRATCH_IDLE_TICKS: u32 = 90;
 
@@ -280,6 +284,7 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
     // vnc-rs already asked for the initial whole screen at the end of the handshake. Ask for
     // the next incremental update after a frame arrives, or gently while idle.
     let mut pending_refresh = false;
+    let mut undrawn_ticks: u32 = 0;
     let mut last_refresh = std::time::Instant::now();
     let reason = loop {
         tokio::select! {
@@ -367,7 +372,11 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
                         large_idle = 0;
                     }
                 }
-                if pending_refresh || last_refresh.elapsed() >= IDLE_REFRESH {
+                // A VNC server sends only what it is asked for, so nobody pays for frames of a
+                // desktop that isn't on screen: not the server, the link, nor this PC.
+                undrawn_ticks = if link.undrawn() { undrawn_ticks.saturating_add(1) } else { 0 };
+                let shown = undrawn_ticks < UNDRAWN_TICKS;
+                if (pending_refresh && shown) || last_refresh.elapsed() >= IDLE_REFRESH {
                     pending_refresh = false;
                     last_refresh = std::time::Instant::now();
                     if client.input(X11Event::Refresh).await.is_err() {
