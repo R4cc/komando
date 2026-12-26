@@ -602,6 +602,19 @@ impl<T> Term<T> {
             let start_col = if line == start.line { start.column } else { Column(0) };
             let end_col = if line == end.line { end.column } else { self.last_column() };
 
+            // Komando patch: a whole line kept as bytes gives its text without its cells. Blanks at
+            // the end of a line aren't copied.
+            if line != start.line && line != end.line {
+                let line_start = res.len();
+                if let Some(wraps) = self.append_raw_text(line, &mut res) {
+                    if !wraps {
+                        res.truncate(line_start + res[line_start..].trim_end_matches(' ').len());
+                        res.push('\n');
+                    }
+                    continue;
+                }
+            }
+
             res += &self.line_to_string(line, start_col..end_col, line == end.line);
         }
 
@@ -622,6 +635,7 @@ impl<T> Term<T> {
 
     /// Komando patch: if `line` is kept as raw bytes and holds no tabs, append its plain text
     /// (escape sequences stripped) to `out` without decoding into cells and return `Some(wraps)`.
+    /// Blanks at the end of the line may be among it.
     /// Returns `None` (leaving `out` unchanged) if the row is stored as cells or holds a tab.
     #[inline]
     pub fn append_raw_text(&self, line: Line, out: &mut String) -> Option<bool> {

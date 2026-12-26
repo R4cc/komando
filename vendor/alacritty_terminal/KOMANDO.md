@@ -144,7 +144,8 @@ printed them, and their cells are made when something first reads the row.
   reads the whole Scrollback once uses `Grid::read_row`, which makes the cells into a row of the
   caller's instead of leaving them all in the grid, or `Term::first_char` and `Grid::is_raw`,
   which need no cells. `Term::append_raw_text` gives a raw line's text without its cells, for
-  exporting the whole Scrollback; it refuses lines with tabs. `Grid::trim_history` and
+  exporting the whole Scrollback and, in `Term::bounds_to_string`, copying a selection (100,000 log
+  lines in 12 ms instead of 120 ms, dev build at opt-level 2); it refuses lines with tabs. `Grid::trim_history` and
   `Grid::compact_row` drop the cells made of raw lines.
 - **Rows that were cells.** Output that arrives a line at a time, wraps on the screen or has what
   `scan` doesn't take is written to cells. When `Grid::trim_history` or `Grid::compact_row`

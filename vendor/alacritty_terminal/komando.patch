@@ -2996,10 +2996,10 @@ index 0000000..e2d9610
 +}
 diff --git b/src/term/komando_tests.rs b/src/term/komando_tests.rs
 new file mode 100644
-index 0000000..2c23fe5
+index 0000000..f56b41d
 --- /dev/null
 +++ b/src/term/komando_tests.rs
-@@ -0,0 +1,807 @@
+@@ -0,0 +1,813 @@
 +//! Komando patch: tests that `Term::input_ascii` leaves the terminal exactly as calling
 +//! `Term::input` for each character does.
 +
@@ -3380,6 +3380,12 @@ index 0000000..2c23fe5
 +                let row = grid.read_row(line, &mut scratch);
 +                assert_eq!(row, &cells.grid[line], "{line:?}: {context}");
 +            }
++            let point = |rng: &mut Rng| {
++                Point::new(grid.topmost_line() + rng.below(grid.total_lines()), Column(rng.below(columns)))
++            };
++            let (a, b) = (point(&mut rng), point(&mut rng));
++            let copied = |term: &Term<VoidListener>| term.bounds_to_string(a.min(b), a.max(b));
++            assert_eq!(copied(&raw), copied(&cells), "{a:?} to {b:?}: {context}");
 +            if rng.below(2) == 0 {
 +                assert_same(&raw, &cells, &context);
 +            }
@@ -3808,7 +3814,7 @@ index 0000000..2c23fe5
 +    assert_eq!(text, "abcde");
 +}
 diff --git a/src/term/mod.rs b/src/term/mod.rs
-index 8eb6797..d6d4262 100644
+index 8eb6797..45b84ba 100644
 --- a/src/term/mod.rs
 +++ b/src/term/mod.rs
 @@ -14,11 +14,13 @@ use log::{debug, trace};
@@ -3911,7 +3917,26 @@ index 8eb6797..d6d4262 100644
              grid,
              tabs,
              inactive_keyboard_mode_stack: Default::default(),
-@@ -568,6 +608,27 @@ impl<T> Term<T> {
+@@ -562,12 +602,47 @@ impl<T> Term<T> {
+             let start_col = if line == start.line { start.column } else { Column(0) };
+             let end_col = if line == end.line { end.column } else { self.last_column() };
+ 
++            // Komando patch: a whole line kept as bytes gives its text without its cells. Blanks at
++            // the end of a line aren't copied.
++            if line != start.line && line != end.line {
++                let line_start = res.len();
++                if let Some(wraps) = self.append_raw_text(line, &mut res) {
++                    if !wraps {
++                        res.truncate(line_start + res[line_start..].trim_end_matches(' ').len());
++                        res.push('\n');
++                    }
++                    continue;
++                }
++            }
++
+             res += &self.line_to_string(line, start_col..end_col, line == end.line);
+         }
+ 
          res.strip_suffix('\n').map(str::to_owned).unwrap_or(res)
      }
  
@@ -3929,6 +3954,7 @@ index 8eb6797..d6d4262 100644
 +
 +    /// Komando patch: if `line` is kept as raw bytes and holds no tabs, append its plain text
 +    /// (escape sequences stripped) to `out` without decoding into cells and return `Some(wraps)`.
++    /// Blanks at the end of the line may be among it.
 +    /// Returns `None` (leaving `out` unchanged) if the row is stored as cells or holds a tab.
 +    #[inline]
 +    pub fn append_raw_text(&self, line: Line, out: &mut String) -> Option<bool> {
@@ -3939,7 +3965,7 @@ index 8eb6797..d6d4262 100644
      /// Convert a single line in the grid to a String.
      fn line_to_string(
          &self,
-@@ -577,7 +638,9 @@ impl<T> Term<T> {
+@@ -577,7 +652,9 @@ impl<T> Term<T> {
      ) -> String {
          let mut text = String::new();
  
@@ -3950,7 +3976,7 @@ index 8eb6797..d6d4262 100644
          let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
  
          // Include wide char when trailing spacer is selected.
-@@ -615,18 +678,21 @@ impl<T> Term<T> {
+@@ -615,18 +692,21 @@ impl<T> Term<T> {
  
          if cols.end >= self.columns() - 1
              && (line_length.0 == 0
@@ -3975,7 +4001,7 @@ index 8eb6797..d6d4262 100644
          }
  
          text
-@@ -979,6 +1045,52 @@ impl<T> Term<T> {
+@@ -979,6 +1059,52 @@ impl<T> Term<T> {
          self.damage_cursor();
      }
  
@@ -4028,7 +4054,7 @@ index 8eb6797..d6d4262 100644
      /// Write `c` to the cell at the cursor position.
      #[inline(always)]
      fn write_at_cursor(&mut self, c: char) {
-@@ -1025,6 +1137,107 @@ impl<T> Term<T> {
+@@ -1025,6 +1151,107 @@ impl<T> Term<T> {
          self.damage.damage_point(point);
      }
  
@@ -4136,7 +4162,7 @@ index 8eb6797..d6d4262 100644
      #[inline]
      fn set_keyboard_mode(&mut self, mode: TermMode, apply: KeyboardModesApplyBehavior) {
          let active_mode = self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL;
-@@ -1081,6 +1294,7 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1081,6 +1308,7 @@ impl<T: EventListener> Handler for Term<T> {
              }
  
              self.grid[line][column].push_zerowidth(c);
@@ -4144,7 +4170,7 @@ index 8eb6797..d6d4262 100644
              return;
          }
  
-@@ -1137,6 +1351,425 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1137,6 +1365,425 @@ impl<T: EventListener> Handler for Term<T> {
          }
      }
  
@@ -4570,7 +4596,7 @@ index 8eb6797..d6d4262 100644
      #[inline]
      fn decaln(&mut self) {
          trace!("Decalnning");
-@@ -1798,12 +2431,18 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1798,12 +2445,18 @@ impl<T: EventListener> Handler for Term<T> {
  
                      self.vi_mode_cursor.point.line =
                          (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
@@ -4590,7 +4616,7 @@ index 8eb6797..d6d4262 100644
  
                  self.vi_mode_cursor.point.line =
                      self.vi_mode_cursor.point.line.grid_clamp(self, Boundary::Cursor);
-@@ -1873,6 +2512,9 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1873,6 +2526,9 @@ impl<T: EventListener> Handler for Term<T> {
      #[inline]
      fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
          trace!("Setting hyperlink: {hyperlink:?}");
@@ -4600,7 +4626,7 @@ index 8eb6797..d6d4262 100644
          self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
      }
  
-@@ -1884,12 +2526,19 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1884,12 +2540,19 @@ impl<T: EventListener> Handler for Term<T> {
          match attr {
              Attr::Foreground(color) => cursor.template.fg = color,
              Attr::Background(color) => cursor.template.bg = color,
@@ -4622,7 +4648,7 @@ index 8eb6797..d6d4262 100644
              },
              Attr::Reverse => cursor.template.flags.insert(Flags::INVERSE),
              Attr::CancelReverse => cursor.template.flags.remove(Flags::INVERSE),
-@@ -2218,9 +2867,14 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -2218,9 +2881,14 @@ impl<T: EventListener> Handler for Term<T> {
      }
  
      #[inline]
@@ -4638,7 +4664,7 @@ index 8eb6797..d6d4262 100644
          self.title.clone_from(&title);
  
          let title_event = match title {
-@@ -2318,17 +2972,22 @@ pub enum ClipboardType {
+@@ -2318,17 +2986,22 @@ pub enum ClipboardType {
  
  struct TabStops {
      tabs: Vec<bool>,
@@ -4662,7 +4688,7 @@ index 8eb6797..d6d4262 100644
          unsafe {
              ptr::write_bytes(self.tabs.as_mut_ptr(), 0, self.tabs.len());
          }
-@@ -2356,6 +3015,7 @@ impl Index<Column> for TabStops {
+@@ -2356,6 +3029,7 @@ impl Index<Column> for TabStops {
  
  impl IndexMut<Column> for TabStops {
      fn index_mut(&mut self, index: Column) -> &mut bool {
@@ -4670,7 +4696,7 @@ index 8eb6797..d6d4262 100644
          self.tabs.index_mut(index.0)
      }
  }
-@@ -2504,6 +3164,12 @@ pub mod test {
+@@ -2504,6 +3178,12 @@ pub mod test {
      }
  }
  
@@ -4683,7 +4709,7 @@ index 8eb6797..d6d4262 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -2775,7 +3441,9 @@ mod tests {
+@@ -2775,7 +3455,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4694,7 +4720,7 @@ index 8eb6797..d6d4262 100644
      }
  
      #[test]
-@@ -2800,8 +3468,9 @@ mod tests {
+@@ -2800,8 +3482,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4706,7 +4732,7 @@ index 8eb6797..d6d4262 100644
      }
  
      #[test]
-@@ -3300,3 +3969,151 @@ mod tests {
+@@ -3300,3 +3983,151 @@ mod tests {
          assert_eq!(version_number("999.99.99"), 9_99_99_99);
      }
  }

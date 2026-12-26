@@ -378,6 +378,12 @@ fn raw_lines_read_like_cells() {
                 let row = grid.read_row(line, &mut scratch);
                 assert_eq!(row, &cells.grid[line], "{line:?}: {context}");
             }
+            let point = |rng: &mut Rng| {
+                Point::new(grid.topmost_line() + rng.below(grid.total_lines()), Column(rng.below(columns)))
+            };
+            let (a, b) = (point(&mut rng), point(&mut rng));
+            let copied = |term: &Term<VoidListener>| term.bounds_to_string(a.min(b), a.max(b));
+            assert_eq!(copied(&raw), copied(&cells), "{a:?} to {b:?}: {context}");
             if rng.below(2) == 0 {
                 assert_same(&raw, &cells, &context);
             }
