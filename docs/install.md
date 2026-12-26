@@ -1,7 +1,7 @@
 # Installing Komando
 
 <p>
-  <a href="https://get.microsoft.com/installer/download/9pfr7gf2gznc?referrer=appbadge"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download from the Microsoft Store"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/latest"><img src="../assets/badge-github-releases.svg" width="200" alt="Download latest release from GitHub Releases"></a><br>
+  <a href="https://apps.microsoft.com/detail/9PFR7GF2GZNC?launch=true&mode=full"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Download from the Microsoft Store"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/latest"><img src="../assets/badge-github-releases.svg" width="200" alt="Download latest release from GitHub Releases"></a><br>
   <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-x64.msi"><img src="../assets/badge-windows.svg" width="130" alt="Download Komando for Windows (x64 MSI installer)"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-macos-arm64.dmg"><img src="../assets/badge-macos.svg" width="130" alt="Download Komando for macOS (Apple Silicon DMG)"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-linux-x86_64.tar.gz"><img src="../assets/badge-linux.svg" width="130" alt="Download Komando for Linux (x86_64 tar.gz)"></a>
 </p>
 
