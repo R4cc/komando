@@ -1,17 +1,8 @@
 # Installing Komando
 
 <p>
-  <a href="https://apps.microsoft.com/detail/9PFR7GF2GZNC"><img src="../assets/badge-microsoft-store.svg" height="56" alt="Download from the Microsoft Store"></a>
-  &nbsp;
-  <a href="https://github.com/R4cc/komando/releases/latest"><img src="../assets/badge-github-releases.svg" height="56" alt="Download latest release from GitHub Releases"></a>
-</p>
-
-<p>
-  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-x64.msi"><img src="../assets/badge-windows.svg" height="48" alt="Download Komando for Windows (x64 MSI installer)"></a>
-  &nbsp;
-  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-macos-arm64.dmg"><img src="../assets/badge-macos.svg" height="48" alt="Download Komando for macOS (Apple Silicon DMG)"></a>
-  &nbsp;
-  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-linux-x86_64.tar.gz"><img src="../assets/badge-linux.svg" height="48" alt="Download Komando for Linux (x86_64 tar.gz)"></a>
+  <a href="https://apps.microsoft.com/detail/9PFR7GF2GZNC"><img src="../assets/badge-microsoft-store.svg" height="52" alt="Download from the Microsoft Store"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/latest"><img src="../assets/badge-github-releases.svg" height="52" alt="Download latest release from GitHub Releases"></a><br>
+  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-x64.msi"><img src="../assets/badge-windows.svg" height="50" alt="Download Komando for Windows (x64 MSI installer)"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-macos-arm64.dmg"><img src="../assets/badge-macos.svg" height="50" alt="Download Komando for macOS (Apple Silicon DMG)"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-linux-x86_64.tar.gz"><img src="../assets/badge-linux.svg" height="50" alt="Download Komando for Linux (x86_64 tar.gz)"></a>
 </p>
 
 Get the latest release from the

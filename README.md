@@ -28,34 +28,17 @@ Komando is an all-in-one SSH terminal, file transfer client, serial console and 
 ## Install
 
 <p>
-  <a href="https://apps.microsoft.com/detail/9PFR7GF2GZNC"><img src="assets/badge-microsoft-store.svg" height="56" alt="Download from the Microsoft Store"></a>
-  &nbsp;
-  <a href="https://github.com/R4cc/komando/releases/latest"><img src="assets/badge-github-releases.svg" height="56" alt="Download latest release from GitHub Releases"></a>
+  <a href="https://apps.microsoft.com/detail/9PFR7GF2GZNC"><img src="assets/badge-microsoft-store.svg" height="52" alt="Download from the Microsoft Store"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/latest"><img src="assets/badge-github-releases.svg" height="52" alt="Download latest release from GitHub Releases"></a><br>
+  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-x64.msi"><img src="assets/badge-windows.svg" height="50" alt="Download Komando for Windows (x64 MSI installer)"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-macos-arm64.dmg"><img src="assets/badge-macos.svg" height="50" alt="Download Komando for macOS (Apple Silicon DMG)"></a>&nbsp;&nbsp;<a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-linux-x86_64.tar.gz"><img src="assets/badge-linux.svg" height="50" alt="Download Komando for Linux (x86_64 tar.gz)"></a>
 </p>
 
-<p>
-  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-x64.msi"><img src="assets/badge-windows.svg" height="48" alt="Download Komando for Windows (x64 MSI installer)"></a>
-  &nbsp;
-  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-macos-arm64.dmg"><img src="assets/badge-macos.svg" height="48" alt="Download Komando for macOS (Apple Silicon DMG)"></a>
-  &nbsp;
-  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-linux-x86_64.tar.gz"><img src="assets/badge-linux.svg" height="48" alt="Download Komando for Linux (x86_64 tar.gz)"></a>
-</p>
+- **Windows 11:** install from the Microsoft Store, run the `.msi` installer, or grab the [portable `.exe`](https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-x64.exe).
+- **macOS 12+ (Apple Silicon):** open the `.dmg` and drag Komando to Applications.
+- **Linux (x86_64, glibc 2.35+):** unpack the `.tar.gz` and run `./install.sh`.
 
-On Windows 11, get [Komando Terminal from the Microsoft Store](https://apps.microsoft.com/detail/9PFR7GF2GZNC),
-use the quick downloads above, or open the [latest release](https://github.com/R4cc/komando/releases/latest)
-to pick any file under **Assets**:
-
-| System | File | Then |
-|---|---|---|
-| Windows 11 | `Komando-<version>-x64.msi` | Recommended way of installing. |
-| Windows 11, portable | `Komando-<version>-x64.exe` | Portable executable |
-| Linux x86_64 | `Komando-<version>-linux-x86_64.tar.gz` | Unpack it and run `./install.sh`. |
-| macOS 12+, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
-
-> Windows SmartScreen and macOS may warn on first launch. The [install guide](docs/install.md)
-> explains how to check the publisher and verify the release signature, what Linux needs
-> (glibc 2.35 or later) and how to uninstall. Administrators can read
-> [Komando on company computers](docs/deployment.md).
+> Windows SmartScreen and macOS may warn on first launch. See the [install guide](docs/install.md)
+> for signature verification and uninstall steps, or [Komando on company computers](docs/deployment.md)
+> for managed rollouts.
 
 ## Getting started
 
