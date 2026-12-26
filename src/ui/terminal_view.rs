@@ -360,6 +360,7 @@ pub struct TerminalView {
     /// `trim_after_output`).
     trimming: Option<Task<()>>,
     trim_cancel: Option<Arc<AtomicBool>>,
+    trim_schedule: TrimSchedule,
     reflow: Rc<Cell<Reflow>>,
     /// Lines of Scrollback the Session keeps.
     scrollback: usize,
@@ -380,6 +381,30 @@ const COMPACT_DELAY: Duration = Duration::from_millis(500);
 /// How long output must pause before the rows that scrolled into the Scrollback are trimmed, so
 /// a flood of output is trimmed once it stops rather than while it is parsed.
 const TRIM_DELAY: Duration = Duration::from_millis(500);
+
+/// How long rows wait to be trimmed at most: a log followed for hours may never pause.
+const TRIM_LATEST: Duration = Duration::from_secs(5);
+
+/// When the rows that scroll into the Scrollback are trimmed.
+#[derive(Default)]
+struct TrimSchedule {
+    /// The first output since the last pass that finished.
+    since: Option<Instant>,
+}
+
+impl TrimSchedule {
+    /// Output arrived: how long until the pass that takes the place of the one waiting or under
+    /// way. `None` once the rows waited long enough, so that one goes on.
+    fn output(&mut self, now: Instant) -> Option<Duration> {
+        let since = *self.since.get_or_insert(now);
+        let left = TRIM_LATEST.saturating_sub(now.saturating_duration_since(since));
+        (!left.is_zero()).then_some(TRIM_DELAY.min(left))
+    }
+
+    fn finished(&mut self) {
+        self.since = None;
+    }
+}
 
 /// Limit repeated Scrollback reflows during a divider/window drag, while still drawing the
 /// terminal at its existing column count between them. After a reflow, leave as long again
@@ -602,6 +627,7 @@ impl TerminalView {
             compaction_cancel: None,
             trimming: None,
             trim_cancel: None,
+            trim_schedule: TrimSchedule::default(),
             reflow: Rc::default(),
             scrollback,
             search: None,
@@ -719,22 +745,30 @@ impl TerminalView {
         }));
     }
 
-    /// Once output has paused for `TRIM_DELAY`, trim the rows that scrolled into the Scrollback
-    /// meanwhile, off the UI thread. More output stops a pass under way; the next pause carries
-    /// on where it stopped.
+    /// Once output has paused for `TRIM_DELAY`, or gone on for `TRIM_LATEST`, trim the rows that
+    /// scrolled into the Scrollback meanwhile, off the UI thread. More output stops a pass that
+    /// started in a pause; the next one carries on where it stopped.
     fn trim_after_output(&mut self, cx: &mut Context<Self>) {
         if self.scrollback < crate::session::TRIM_MIN_SCROLLBACK {
             return;
         }
+        let Some(delay) = self.trim_schedule.output(Instant::now()) else { return };
         if let Some(canceled) = self.trim_cancel.take() {
             canceled.store(true, Ordering::Relaxed);
         }
         let canceled = Arc::new(AtomicBool::new(false));
         self.trim_cancel = Some(canceled.clone());
         let term = self.term.clone();
-        self.trimming = Some(cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(TRIM_DELAY).await;
-            cx.background_spawn(async move { crate::session::trim_scrollback(&term, &canceled) }).await;
+        self.trimming = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let left = cx.background_spawn(async move { crate::session::trim_scrollback(&term, &canceled) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.trim_schedule.finished();
+                // Output that came meanwhile didn't start another pass.
+                if left > 0 {
+                    this.trim_after_output(cx);
+                }
+            });
         }));
     }
 

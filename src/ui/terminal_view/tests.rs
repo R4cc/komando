@@ -1015,3 +1015,28 @@ fn highlight_rules_see_the_same_row_with_the_cursor_or_a_selection_on_it() {
         assert_eq!(color(&mut g, "selection") != plain, colored, "{pattern}: selection past the text");
     }
 }
+
+/// A log that never pauses for long is trimmed all the same, and a pass that waited its time isn't
+/// put off again.
+#[test]
+fn rows_are_trimmed_while_output_never_pauses() {
+    use super::{TRIM_DELAY, TRIM_LATEST, TrimSchedule};
+    let start = Instant::now();
+    let ms = Duration::from_millis;
+    let mut schedule = TrimSchedule::default();
+    // Output every 100 ms: each puts the pass off, but never past the latest time.
+    let mut due = start;
+    let mut at = start;
+    while let Some(delay) = schedule.output(at) {
+        assert!(delay <= TRIM_DELAY);
+        assert!(due == start || due > at, "the pass started and was stopped again");
+        due = at + delay;
+        at += ms(100);
+        assert!(at <= start + TRIM_LATEST, "put off for good");
+    }
+    assert_eq!(due, start + TRIM_LATEST);
+    assert_eq!(schedule.output(at + ms(700)), None, "still under way");
+    // The next rows wait for a pause again.
+    schedule.finished();
+    assert_eq!(schedule.output(at + ms(800)), Some(TRIM_DELAY));
+}

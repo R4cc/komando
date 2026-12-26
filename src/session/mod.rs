@@ -691,24 +691,24 @@ pub const TRIM_MIN_SCROLLBACK: usize = 4_096;
 /// For when output has paused: trimming costs about as much as parsing the lines did, too
 /// much to do while parsing them. Works through the rows a stretch at a time, so the parser and
 /// the UI never wait long for the terminal (see `compact_rows_until`), and stops when
-/// `canceled`; the rows left are trimmed the next time.
-pub fn trim_scrollback<T>(term: &FairMutex<Term<T>>, canceled: &AtomicBool) {
+/// `canceled` or once it went through as many rows as there were at the start, so output that
+/// arrives as fast can't keep it going. Returns how many rows are left for the next time.
+pub fn trim_scrollback<T>(term: &FairMutex<Term<T>>, canceled: &AtomicBool) -> usize {
     // About a millisecond.
     const STRETCH: usize = 512;
-    if term.lock().grid().untrimmed_history() == 0 {
-        return;
-    }
-    loop {
+    let pending = term.lock().grid().untrimmed_history();
+    let mut left = pending;
+    for _ in 0..pending.div_ceil(STRETCH) {
         if canceled.load(Ordering::Relaxed) {
-            return;
+            return left;
         }
-        let left = term.lock().grid_mut().trim_history(STRETCH);
-        if left == 0 {
-            // The rows' full-width allocations are free now.
-            crate::memory::release_soon();
-            return;
-        }
+        left = term.lock().grid_mut().trim_history(STRETCH);
     }
+    // The rows' full-width allocations are free now.
+    if pending > 0 && left == 0 {
+        crate::memory::release_soon();
+    }
+    left
 }
 
 /// Give back the memory the rows don't need once the width has settled after a resize.
