@@ -723,6 +723,56 @@ fn trimmed_rows_kept_as_bytes_read_the_same() {
     assert!(packed * 10 > rows * 8, "only {packed} of {rows} rows kept as bytes");
 }
 
+/// Wrapped lines kept as bytes wrap at another width into the rows their cells do, and stay bytes.
+#[test]
+fn wrapped_raw_lines_rewrap_like_cells() {
+    let mut rng = Rng(0x7777_1234_5678_9abc);
+    let (mut kept, mut wrapped) = (0, 0);
+    for case in 0..4000 {
+        let columns = 2 + rng.below(12);
+        let size = TermSize::new(columns, 3);
+        let mut raw = Term::new(Config::default(), &size, VoidListener);
+        raw.raw.min_bytes = 1;
+        let mut cells = Term::new(Config::default(), &size, VoidListener);
+        let mut bytes = Vec::new();
+        for _ in 0..1 + rng.below(3) {
+            for _ in 0..rng.below(6) {
+                match rng.below(8) {
+                    0 | 1 => bytes.resize(bytes.len() + rng.below(columns), b' '),
+                    2 => bytes.extend(format!("\x1b[{}m", rng.pick(&["", "31", "7", "2", "4;48;5;3", "49"])).bytes()),
+                    3 => bytes.extend(rng.pick(&["é", "→", "中", "\t"]).bytes()),
+                    _ => bytes.extend((0..rng.below(2 * columns)).map(|i| b'a' + i as u8 % 26)),
+                }
+            }
+            bytes.extend_from_slice(b"\x1b[m\r\n");
+        }
+        bytes.extend_from_slice(b"\r\n\r\n\r\n");
+        let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
+        parsers[0].advance(&mut raw, b"\r\n\r\n\r\n");
+        parsers[0].advance(&mut raw, &bytes);
+        parsers[1].advance(&mut Scalar(&mut cells), b"\r\n\r\n\r\n");
+        parsers[1].advance(&mut Scalar(&mut cells), &bytes);
+        let mut context = format!("case {case}: {:?} at {columns}", String::from_utf8_lossy(&bytes));
+        for _ in 0..3 {
+            let scroll = Scroll::Delta(rng.below(12) as i32 - 4);
+            raw.scroll_display(scroll);
+            cells.scroll_display(scroll);
+            let columns = 2 + rng.below(20);
+            context += &format!(", then {columns} (view {})", raw.grid.display_offset());
+            raw.resize(TermSize::new(columns, 3));
+            cells.resize(TermSize::new(columns, 3));
+            assert_same(&raw, &cells, &context);
+            for l in (raw.grid.topmost_line().0..0).map(Line) {
+                if raw.grid[l][raw.grid.last_column()].flags.contains(Flags::WRAPLINE) {
+                    wrapped += 1;
+                    kept += raw.grid.is_raw(l) as usize;
+                }
+            }
+        }
+    }
+    assert!(kept * 2 > wrapped, "only {kept} of {wrapped} wrapped rows are still bytes");
+}
+
 /// A cursor saved while it waited to wrap comes back in the middle of a line once the terminal is
 /// wider. With line wrapping off, all the text after it is written, not only its last character.
 #[test]

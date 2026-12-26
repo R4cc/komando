@@ -20,7 +20,7 @@ use crate::grid::raw::{Codec, RawLine};
 use crate::term::cell::{Cell, Flags};
 use crate::vte::ansi::{Color, NamedColor, Rgb};
 
-pub(super) const CODEC: Codec<Cell> = Codec { decode, encode };
+pub(super) const CODEC: Codec<Cell> = Codec { decode, encode, rewrap };
 
 /// The most bytes and rows of one batch: both fit in the first level caches.
 pub(super) const BATCH_BYTES: usize = 64 * 1024;
@@ -945,6 +945,96 @@ fn encode(row: &Row<Cell>, out: &mut Vec<u8>) -> Option<RawLine> {
     let wraps = cells.len() == columns && cells[columns - 1].flags.contains(Flags::WRAPLINE);
     let short = out.len() <= most.min(u16::MAX as usize) && cells.len() <= u16::MAX as usize;
     short.then(|| RawLine { wraps, ..RawLine::new(0, out.len(), cells.len(), start.fg, start.flags) })
+}
+
+/// See [`crate::grid::raw::Rewrap`]. The rows are those `Grid::resize` makes of the cells, which
+/// it leaves for lines with tabs or wide characters, and for those that would start a row with a
+/// background or whose rows don't go on in the style the one before ended in.
+fn rewrap(bytes: &[u8], lines: &[RawLine], old: usize, columns: usize, rows: &mut Vec<RawLine>) -> bool {
+    let style_at = |line: &RawLine| Style { fg: line.fg, flags: line.flags, ..Style::DEFAULT };
+    let mut style = style_at(&lines[0]);
+    let mut row_style = style;
+    let (mut row_start, mut col) = (0, 0);
+    // Cells of the last row up to its last one that isn't blank.
+    let mut content = 0;
+    let mut styled_end = false;
+    let row = |bytes: Range<usize>, cells: usize, style: Style, wraps: bool| {
+        let short = bytes.len() <= u16::MAX as usize;
+        short.then(|| RawLine {
+            wraps,
+            ..RawLine::new(bytes.start, bytes.len(), cells, style.fg, style.flags)
+        })
+    };
+    let mut at = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if style != style_at(line) {
+            return false;
+        }
+        let last = i + 1 == lines.len();
+        let end = at + line.len as usize;
+        let mut cells = 0;
+        while at < end {
+            let len = match bytes[at] {
+                0x20..=0x7e if col < columns => ascii_run(&bytes[at..end.min(at + columns - col)]),
+                0x20..=0x7e => 0,
+                ESC => {
+                    let Some(params) = params_end(bytes, at + 2) else { return false };
+                    if bytes[params] == b'm' {
+                        apply_sgr(&bytes[at + 2..params], &mut style);
+                    }
+                    at = params + 1;
+                    continue;
+                },
+                0x80.. => match next_char(&bytes[at..end]) {
+                    Some((c, _)) if cells_of(c) != Some(1) => return false,
+                    Some(_) if col == columns => 0,
+                    Some((_, len)) => len,
+                    None => return false,
+                },
+                _ => return false,
+            };
+            // The next character goes on in a new row.
+            if len == 0 {
+                if !style.has_default_bg() {
+                    return false;
+                }
+                let Some(row) = row(row_start..at, columns, row_style, true) else { return false };
+                rows.push(row);
+                (row_start, row_style, col) = (at, style, 0);
+                continue;
+            }
+            let text = &bytes[at..at + len];
+            let run = if text[0] < 0x80 { len } else { 1 };
+            if last && let Some(kept) = text.iter().rposition(|&b| b != b' ') {
+                content = cells + kept.min(run - 1) + 1;
+            }
+            // Blanks at the end of the line in another style may or may not wrap.
+            let blank = Cell { fg: style.fg, bg: style.bg, flags: style.flags, ..Cell::default() };
+            styled_end = if last && text[len - 1] == b' ' { blank != Cell::default() } else { false };
+            cells += run;
+            col += run;
+            at += len;
+        }
+    }
+    if styled_end {
+        return false;
+    }
+    let Some(line_end) = row(row_start..at, col, row_style, false) else { return false };
+    rows.push(line_end);
+
+    // Empty cells at the end of the line don't wrap, but its last row stays one of its own if the
+    // others fill theirs.
+    let full = (lines.len() - 1) * old;
+    let count = full / columns + (full % columns + content).div_ceil(columns).max(1);
+    let rows_so_far = rows.len();
+    rows.truncate(count);
+    if let Some(last) = rows.last_mut() {
+        last.wraps = rows_so_far < count;
+    }
+    if rows_so_far < count {
+        rows.push(RawLine::new(at, 0, 0, Style::DEFAULT.fg, Style::DEFAULT.flags));
+    }
+    true
 }
 
 const fn sgr_flags() -> Flags {

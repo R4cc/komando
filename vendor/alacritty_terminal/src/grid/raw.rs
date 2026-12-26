@@ -75,10 +75,16 @@ pub(crate) type Decode<T> = fn(&RawLine, &[u8], usize, &mut Row<T>);
 /// are any (and few enough to be worth it). The bytes it appended are to be dropped otherwise.
 pub(crate) type Encode<T> = fn(&Row<T>, &mut Vec<u8>) -> Option<RawLine>;
 
+/// Splits a line that wrapped at one width into the rows it wraps into at another. Given the
+/// line's bytes, its rows (their bytes follow each other), the two widths and where the new rows
+/// go, offsets from the start of the bytes. Returns `false` if only their cells can tell.
+pub(crate) type Rewrap = fn(&[u8], &[RawLine], usize, usize, &mut Vec<RawLine>) -> bool;
+
 /// How raw lines are made and read.
 pub(crate) struct Codec<T> {
     pub decode: Decode<T>,
     pub encode: Encode<T>,
+    pub rewrap: Rewrap,
 }
 
 impl<T> Clone for Codec<T> {
@@ -227,6 +233,36 @@ impl<T> RawStore<T> {
         }
         self.packed = packed;
         line.is_some()
+    }
+
+    /// Wrap a line at `columns` instead, without making its cells. `rows` are its rows, the last
+    /// first; the new ones take their place, in the same order. Returns `false` and leaves them as
+    /// they are if they aren't in one piece or only their cells can tell where they wrap.
+    pub(crate) fn rewrap(&mut self, rows: &mut Vec<Slot<T>>, columns: usize, lines: &mut Vec<RawLine>) -> bool {
+        let Some(codec) = self.codec else { return false };
+        lines.clear();
+        lines.extend(rows.iter().rev().map(|slot| slot.raw));
+        let in_one_piece = |pair: &[RawLine]| {
+            pair[0].slab == pair[1].slab && pair[0].offset + pair[0].len as u32 == pair[1].offset
+        };
+        if !lines.windows(2).all(in_one_piece) {
+            return false;
+        }
+        let old = lines.len();
+        let (first, last) = (lines[0], lines[old - 1]);
+        let slab = &mut self.slabs[first.slab as usize];
+        let bytes = &slab.bytes[first.offset as usize..last.offset as usize + last.len as usize];
+        let mut new = Vec::new();
+        if !(codec.rewrap)(bytes, lines, self.columns, columns, &mut new) {
+            return false;
+        }
+        slab.live = slab.live + new.len() as u32 - old as u32;
+        rows.clear();
+        rows.extend(new.iter().rev().map(|line| Slot {
+            row: OnceCell::new(),
+            raw: RawLine { offset: first.offset + line.offset, slab: first.slab, ..*line },
+        }));
+        true
     }
 
     /// Store the bytes of `lines` lines in one piece. Returns the slab and where they start in it.

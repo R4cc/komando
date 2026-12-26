@@ -531,10 +531,10 @@ index 4e394d9..5d02e1f 100644
          let last_column = self.grid.last_column();
 diff --git b/src/grid/raw.rs b/src/grid/raw.rs
 new file mode 100644
-index 0000000..f1eb0ce
+index 0000000..ab1f980
 --- /dev/null
 +++ b/src/grid/raw.rs
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,442 @@
 +//! Komando patch: lines kept as the bytes that printed them.
 +//!
 +//! A line of output is about 100 bytes but, as cells, 24 bytes for every column it uses: 2 to 4
@@ -612,10 +612,16 @@ index 0000000..f1eb0ce
 +/// are any (and few enough to be worth it). The bytes it appended are to be dropped otherwise.
 +pub(crate) type Encode<T> = fn(&Row<T>, &mut Vec<u8>) -> Option<RawLine>;
 +
++/// Splits a line that wrapped at one width into the rows it wraps into at another. Given the
++/// line's bytes, its rows (their bytes follow each other), the two widths and where the new rows
++/// go, offsets from the start of the bytes. Returns `false` if only their cells can tell.
++pub(crate) type Rewrap = fn(&[u8], &[RawLine], usize, usize, &mut Vec<RawLine>) -> bool;
++
 +/// How raw lines are made and read.
 +pub(crate) struct Codec<T> {
 +    pub decode: Decode<T>,
 +    pub encode: Encode<T>,
++    pub rewrap: Rewrap,
 +}
 +
 +impl<T> Clone for Codec<T> {
@@ -764,6 +770,36 @@ index 0000000..f1eb0ce
 +        }
 +        self.packed = packed;
 +        line.is_some()
++    }
++
++    /// Wrap a line at `columns` instead, without making its cells. `rows` are its rows, the last
++    /// first; the new ones take their place, in the same order. Returns `false` and leaves them as
++    /// they are if they aren't in one piece or only their cells can tell where they wrap.
++    pub(crate) fn rewrap(&mut self, rows: &mut Vec<Slot<T>>, columns: usize, lines: &mut Vec<RawLine>) -> bool {
++        let Some(codec) = self.codec else { return false };
++        lines.clear();
++        lines.extend(rows.iter().rev().map(|slot| slot.raw));
++        let in_one_piece = |pair: &[RawLine]| {
++            pair[0].slab == pair[1].slab && pair[0].offset + pair[0].len as u32 == pair[1].offset
++        };
++        if !lines.windows(2).all(in_one_piece) {
++            return false;
++        }
++        let old = lines.len();
++        let (first, last) = (lines[0], lines[old - 1]);
++        let slab = &mut self.slabs[first.slab as usize];
++        let bytes = &slab.bytes[first.offset as usize..last.offset as usize + last.len as usize];
++        let mut new = Vec::new();
++        if !(codec.rewrap)(bytes, lines, self.columns, columns, &mut new) {
++            return false;
++        }
++        slab.live = slab.live + new.len() as u32 - old as u32;
++        rows.clear();
++        rows.extend(new.iter().rev().map(|line| Slot {
++            row: OnceCell::new(),
++            raw: RawLine { offset: first.offset + line.offset, slab: first.slab, ..*line },
++        }));
++        true
 +    }
 +
 +    /// Store the bytes of `lines` lines in one piece. Returns the slab and where they start in it.
@@ -942,7 +978,7 @@ index 0000000..f1eb0ce
 +    slot.row.take();
 +}
 diff --git a/src/grid/resize.rs b/src/grid/resize.rs
-index 37f9369..f034056 100644
+index 37f9369..b253484 100644
 --- a/src/grid/resize.rs
 +++ b/src/grid/resize.rs
 @@ -6,6 +6,7 @@ use std::mem;
@@ -998,7 +1034,56 @@ index 37f9369..f034056 100644
      }
  
      /// Add lines to the visible area.
-@@ -107,7 +139,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -97,6 +129,48 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+         self.lines = target;
+     }
+ 
++    /// Komando patch: rewrap the raw lines of the history that wrapped at the old width, for
++    /// `grow_columns` and `shrink_columns` to leave alone: they'd have to make their cells, on a
++    /// Scrollback of long lines ten times the work and memory. `rows` are all rows, the bottom one
++    /// first. The view stays on the lines it is on, as they'd have it.
++    fn rewrap_raw_lines(&mut self, rows: Vec<Slot<T>>, columns: usize) -> Vec<Slot<T>> {
++        let old = self.raw.raw_store().columns();
++        let raw_wraps = |slot: &Slot<T>| slot.raw().is_some_and(|line| line.wraps && line.cols as usize == old);
++        if !rows.iter().any(raw_wraps) {
++            return rows;
++        }
++        let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
++        let display_offset = self.display_offset;
++        let mut new = Vec::with_capacity(rows.len());
++        let (mut line, mut scratch) = (Vec::new(), Vec::new());
++        let mut rows = rows.into_iter().enumerate().peekable();
++        while let Some((i, slot)) = rows.next() {
++            let ends_line = i > cursor_buffer_line && slot.raw().is_some_and(|_| !raw_wraps(&slot));
++            if !ends_line || !rows.peek().is_some_and(|(_, above)| raw_wraps(above)) {
++                new.push(slot);
++                continue;
++            }
++            line.push(slot);
++            while let Some((_, slot)) = rows.next_if(|(_, slot)| raw_wraps(slot)) {
++                line.push(slot);
++            }
++            // The line may have started in a row that isn't raw.
++            let whole = rows.peek().and_then(|(_, above)| above.stored()).is_none_or(|above| {
++                !above[Column(above.len() - 1)].flags().contains(Flags::WRAPLINE)
++            });
++            // Of the line's rows, this many are below the top row of the view, which stays put.
++            let count = line.len();
++            let below = display_offset.saturating_sub(i).min(count);
++            if whole && self.raw.raw_store().rewrap(&mut line, columns, &mut scratch) && below > 0 {
++                let above = (count - below) * old;
++                let above = if columns < old { above / columns } else { above.div_ceil(columns) };
++                self.display_offset = (self.display_offset + line.len() - above).saturating_sub(below);
++            }
++            new.append(&mut line);
++        }
++        new
++    }
++
+     /// Grow number of columns in each row, reflowing if necessary.
+     fn grow_columns(&mut self, reflow: bool, columns: usize) {
+         // Check if a row needs to be wrapped.
+@@ -107,7 +181,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
  
          self.columns = columns;
  
@@ -1007,9 +1092,13 @@ index 37f9369..f034056 100644
          let mut cursor_line_delta = 0;
  
          // Remove the linewrap special case, by moving the cursor outside of the grid.
-@@ -118,15 +150,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -117,16 +191,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+         }
  
          let mut rows = self.raw.take_all();
++        if reflow {
++            rows = self.rewrap_raw_lines(rows, columns);
++        }
  
 -        for (i, mut row) in rows.drain(..).enumerate().rev() {
 +        for (i, slot) in rows.drain(..).enumerate().rev() {
@@ -1020,34 +1109,35 @@ index 37f9369..f034056 100644
 -                    reversed.push(row);
 -                    continue;
 -                },
-+                // Komando patch: a raw line says whether it wraps without its cells.
-+                Some(last) if last.raw().is_some_and(|line| !line.wraps) => None,
++                // Komando patch: a raw line says whether it wraps without its cells, and one that
++                // was rewrapped already is as wide as it gets.
++                Some(last) if last.raw().is_some_and(|line| !line.wraps || line.cols as usize == columns) => None,
 +                Some(last) if should_reflow(self.raw.raw_store().row(last)) => Some(last),
 +                _ => None,
-             };
++            };
 +            let Some(last_row) = last_row else {
 +                reversed.push(slot);
 +                continue;
-+            };
+             };
 +            let last_row = self.raw.raw_store().row_mut(last_row);
 +            let mut row = self.raw.raw_store().into_row(slot);
  
              // Remove wrap flag before appending additional cells.
              if let Some(cell) = last_row.last_mut() {
-@@ -206,14 +243,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -206,14 +289,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                  cell.flags_mut().insert(Flags::WRAPLINE);
              }
  
 -            reversed.push(row);
 +            reversed.push(row.into());
-         }
- 
++        }
++
 +        // Komando patch: every row is as wide as the grid from here on.
 +        for slot in &mut reversed {
 +            slot.drop_decoded();
-+        }
+         }
 +        self.raw.raw_store().set_columns(columns);
-+
+ 
          // Make sure we have at least the viewport filled.
          if reversed.len() < self.lines {
              let delta = (self.lines - reversed.len()) as i32;
@@ -1057,7 +1147,7 @@ index 37f9369..f034056 100644
          }
  
          // Pull content down to put cursor in correct position, or move cursor up if there's no
-@@ -222,17 +265,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -222,17 +311,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
              let available = min(cursor_buffer_line, reversed.len() - self.lines);
              let overflow = cursor_line_delta.saturating_sub(available);
@@ -1085,7 +1175,7 @@ index 37f9369..f034056 100644
          }
  
          self.raw.replace_inner(new_raw);
-@@ -251,11 +299,23 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -251,11 +345,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              self.cursor.point.column += 1;
          }
  
@@ -1095,13 +1185,16 @@ index 37f9369..f034056 100644
  
          let mut rows = self.raw.take_all();
 -        for (i, mut row) in rows.drain(..).enumerate().rev() {
++        if reflow {
++            rows = self.rewrap_raw_lines(rows, columns);
++        }
 +        for (i, slot) in rows.drain(..).enumerate().rev() {
-+            // Komando patch: a raw line that fits stays as it is. The cursor's own may have to
-+            // wrap blank cells before the cursor.
++            // Komando patch: a raw line that fits stays as it is, and so does one that was
++            // rewrapped already. The cursor's own may have to wrap blank cells before the cursor.
 +            let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
 +            if buffered.is_none()
 +                && i != cursor_buffer_line
-+                && slot.raw().is_some_and(|line| !line.wraps && line.cols as usize <= columns)
++                && slot.raw().is_some_and(|line| line.cols as usize <= columns)
 +            {
 +                new_raw.push(slot);
 +                continue;
@@ -1111,7 +1204,7 @@ index 37f9369..f034056 100644
              // Append lines left over from the previous row.
              if let Some(buffered) = buffered.take() {
                  // Add a column for every cell added before the cursor, if it goes beyond the new
-@@ -280,7 +340,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -280,7 +389,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                              Vec::new()
                          } else {
                              // Since it fits, just push the existing line without any reflow.
@@ -1120,7 +1213,7 @@ index 37f9369..f034056 100644
                              break;
                          }
                      },
-@@ -302,7 +362,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -302,7 +411,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                  if len > 0 && wrapped[len - 1].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                      if len == 1 {
                          row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
@@ -1129,7 +1222,7 @@ index 37f9369..f034056 100644
                          break;
                      } else {
                          // Remove the leading spacer from the end of the wrapped row.
-@@ -311,12 +371,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -311,12 +420,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                      }
                  }
  
@@ -1144,7 +1237,7 @@ index 37f9369..f034056 100644
  
                  if wrapped
                      .last()
-@@ -364,8 +423,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -364,8 +472,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
  
          // Reverse iterator and use it as the new grid storage.
@@ -2903,10 +2996,10 @@ index 0000000..e2d9610
 +}
 diff --git b/src/term/komando_tests.rs b/src/term/komando_tests.rs
 new file mode 100644
-index 0000000..2585f4a
+index 0000000..2c23fe5
 --- /dev/null
 +++ b/src/term/komando_tests.rs
-@@ -0,0 +1,757 @@
+@@ -0,0 +1,807 @@
 +//! Komando patch: tests that `Term::input_ascii` leaves the terminal exactly as calling
 +//! `Term::input` for each character does.
 +
@@ -3630,6 +3723,56 @@ index 0000000..2585f4a
 +        }
 +    }
 +    assert!(packed * 10 > rows * 8, "only {packed} of {rows} rows kept as bytes");
++}
++
++/// Wrapped lines kept as bytes wrap at another width into the rows their cells do, and stay bytes.
++#[test]
++fn wrapped_raw_lines_rewrap_like_cells() {
++    let mut rng = Rng(0x7777_1234_5678_9abc);
++    let (mut kept, mut wrapped) = (0, 0);
++    for case in 0..4000 {
++        let columns = 2 + rng.below(12);
++        let size = TermSize::new(columns, 3);
++        let mut raw = Term::new(Config::default(), &size, VoidListener);
++        raw.raw.min_bytes = 1;
++        let mut cells = Term::new(Config::default(), &size, VoidListener);
++        let mut bytes = Vec::new();
++        for _ in 0..1 + rng.below(3) {
++            for _ in 0..rng.below(6) {
++                match rng.below(8) {
++                    0 | 1 => bytes.resize(bytes.len() + rng.below(columns), b' '),
++                    2 => bytes.extend(format!("\x1b[{}m", rng.pick(&["", "31", "7", "2", "4;48;5;3", "49"])).bytes()),
++                    3 => bytes.extend(rng.pick(&["é", "→", "中", "\t"]).bytes()),
++                    _ => bytes.extend((0..rng.below(2 * columns)).map(|i| b'a' + i as u8 % 26)),
++                }
++            }
++            bytes.extend_from_slice(b"\x1b[m\r\n");
++        }
++        bytes.extend_from_slice(b"\r\n\r\n\r\n");
++        let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
++        parsers[0].advance(&mut raw, b"\r\n\r\n\r\n");
++        parsers[0].advance(&mut raw, &bytes);
++        parsers[1].advance(&mut Scalar(&mut cells), b"\r\n\r\n\r\n");
++        parsers[1].advance(&mut Scalar(&mut cells), &bytes);
++        let mut context = format!("case {case}: {:?} at {columns}", String::from_utf8_lossy(&bytes));
++        for _ in 0..3 {
++            let scroll = Scroll::Delta(rng.below(12) as i32 - 4);
++            raw.scroll_display(scroll);
++            cells.scroll_display(scroll);
++            let columns = 2 + rng.below(20);
++            context += &format!(", then {columns} (view {})", raw.grid.display_offset());
++            raw.resize(TermSize::new(columns, 3));
++            cells.resize(TermSize::new(columns, 3));
++            assert_same(&raw, &cells, &context);
++            for l in (raw.grid.topmost_line().0..0).map(Line) {
++                if raw.grid[l][raw.grid.last_column()].flags.contains(Flags::WRAPLINE) {
++                    wrapped += 1;
++                    kept += raw.grid.is_raw(l) as usize;
++                }
++            }
++        }
++    }
++    assert!(kept * 2 > wrapped, "only {kept} of {wrapped} wrapped rows are still bytes");
 +}
 +
 +/// A cursor saved while it waited to wrap comes back in the middle of a line once the terminal is
@@ -4717,10 +4860,10 @@ index 8eb6797..d6d4262 100644
 +}
 diff --git b/src/term/raw_lines.rs b/src/term/raw_lines.rs
 new file mode 100644
-index 0000000..1b9f928
+index 0000000..b3fcbd8
 --- /dev/null
 +++ b/src/term/raw_lines.rs
-@@ -0,0 +1,1105 @@
+@@ -0,0 +1,1195 @@
 +//! Komando patch: which lines of output are kept as bytes (see `grid::raw`), and their cells.
 +//!
 +//! [`scan`] takes whole lines, up to and including their CR LF, that only hold text, color and
@@ -4743,7 +4886,7 @@ index 0000000..1b9f928
 +use crate::term::cell::{Cell, Flags};
 +use crate::vte::ansi::{Color, NamedColor, Rgb};
 +
-+pub(super) const CODEC: Codec<Cell> = Codec { decode, encode };
++pub(super) const CODEC: Codec<Cell> = Codec { decode, encode, rewrap };
 +
 +/// The most bytes and rows of one batch: both fit in the first level caches.
 +pub(super) const BATCH_BYTES: usize = 64 * 1024;
@@ -5668,6 +5811,96 @@ index 0000000..1b9f928
 +    let wraps = cells.len() == columns && cells[columns - 1].flags.contains(Flags::WRAPLINE);
 +    let short = out.len() <= most.min(u16::MAX as usize) && cells.len() <= u16::MAX as usize;
 +    short.then(|| RawLine { wraps, ..RawLine::new(0, out.len(), cells.len(), start.fg, start.flags) })
++}
++
++/// See [`crate::grid::raw::Rewrap`]. The rows are those `Grid::resize` makes of the cells, which
++/// it leaves for lines with tabs or wide characters, and for those that would start a row with a
++/// background or whose rows don't go on in the style the one before ended in.
++fn rewrap(bytes: &[u8], lines: &[RawLine], old: usize, columns: usize, rows: &mut Vec<RawLine>) -> bool {
++    let style_at = |line: &RawLine| Style { fg: line.fg, flags: line.flags, ..Style::DEFAULT };
++    let mut style = style_at(&lines[0]);
++    let mut row_style = style;
++    let (mut row_start, mut col) = (0, 0);
++    // Cells of the last row up to its last one that isn't blank.
++    let mut content = 0;
++    let mut styled_end = false;
++    let row = |bytes: Range<usize>, cells: usize, style: Style, wraps: bool| {
++        let short = bytes.len() <= u16::MAX as usize;
++        short.then(|| RawLine {
++            wraps,
++            ..RawLine::new(bytes.start, bytes.len(), cells, style.fg, style.flags)
++        })
++    };
++    let mut at = 0;
++    for (i, line) in lines.iter().enumerate() {
++        if style != style_at(line) {
++            return false;
++        }
++        let last = i + 1 == lines.len();
++        let end = at + line.len as usize;
++        let mut cells = 0;
++        while at < end {
++            let len = match bytes[at] {
++                0x20..=0x7e if col < columns => ascii_run(&bytes[at..end.min(at + columns - col)]),
++                0x20..=0x7e => 0,
++                ESC => {
++                    let Some(params) = params_end(bytes, at + 2) else { return false };
++                    if bytes[params] == b'm' {
++                        apply_sgr(&bytes[at + 2..params], &mut style);
++                    }
++                    at = params + 1;
++                    continue;
++                },
++                0x80.. => match next_char(&bytes[at..end]) {
++                    Some((c, _)) if cells_of(c) != Some(1) => return false,
++                    Some(_) if col == columns => 0,
++                    Some((_, len)) => len,
++                    None => return false,
++                },
++                _ => return false,
++            };
++            // The next character goes on in a new row.
++            if len == 0 {
++                if !style.has_default_bg() {
++                    return false;
++                }
++                let Some(row) = row(row_start..at, columns, row_style, true) else { return false };
++                rows.push(row);
++                (row_start, row_style, col) = (at, style, 0);
++                continue;
++            }
++            let text = &bytes[at..at + len];
++            let run = if text[0] < 0x80 { len } else { 1 };
++            if last && let Some(kept) = text.iter().rposition(|&b| b != b' ') {
++                content = cells + kept.min(run - 1) + 1;
++            }
++            // Blanks at the end of the line in another style may or may not wrap.
++            let blank = Cell { fg: style.fg, bg: style.bg, flags: style.flags, ..Cell::default() };
++            styled_end = if last && text[len - 1] == b' ' { blank != Cell::default() } else { false };
++            cells += run;
++            col += run;
++            at += len;
++        }
++    }
++    if styled_end {
++        return false;
++    }
++    let Some(line_end) = row(row_start..at, col, row_style, false) else { return false };
++    rows.push(line_end);
++
++    // Empty cells at the end of the line don't wrap, but its last row stays one of its own if the
++    // others fill theirs.
++    let full = (lines.len() - 1) * old;
++    let count = full / columns + (full % columns + content).div_ceil(columns).max(1);
++    let rows_so_far = rows.len();
++    rows.truncate(count);
++    if let Some(last) = rows.last_mut() {
++        last.wraps = rows_so_far < count;
++    }
++    if rows_so_far < count {
++        rows.push(RawLine::new(at, 0, 0, Style::DEFAULT.fg, Style::DEFAULT.flags));
++    }
++    true
 +}
 +
 +const fn sgr_flags() -> Flags {

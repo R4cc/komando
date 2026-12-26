@@ -157,7 +157,15 @@ printed them, and their cells are made when something first reads the row.
   Trimming it takes 175 ms instead of 128 ms (dev build at opt-level 2, off the UI thread, in
   stretches of 512 rows).
   `trimmed_rows_kept_as_bytes_read_the_same` compares random rows before and after.
-- **Resizing** leaves a raw line that fits as it is, and rewraps the others as rows.
+- **Resizing** leaves a raw line that fits as it is. `Grid::rewrap_raw_lines` splits a line that
+  wrapped, or no longer fits, anew without making its cells: `raw_lines::rewrap` finds where the
+  new rows start in the bytes and in which style, and the bytes stay where they are. Lines with
+  tabs or wide characters, with a background where a row would start, or with styled blanks at
+  their end, and the cursor's own, go through the cells as before. With 60,000 JSON lines of 270
+  characters (100,000 rows) narrowing from 177 to 120 columns takes 27 ms instead of 115 ms, 26 ms
+  instead of 550 ms the first time (when the cells' memory has to be got from the system), and
+  widening again 16 ms instead of 48 ms (dev build at opt-level 2). The Scrollback stays bytes.
+  `wrapped_raw_lines_rewrap_like_cells` compares every row with the cells' way.
 
 `Storage::swap` swaps whole slots now, so the unsafe version for `Row` is gone.
 
