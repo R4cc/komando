@@ -1574,6 +1574,9 @@ impl Sftp {
             _ => OpError::connection(),
         })?;
         channel.exec(true, command).await.map_err(|_| OpError::connection())?;
+        // Nothing is typed into it. An account forced into an SFTP server or a menu runs that
+        // instead of the command, and would wait for input until the caller gave up.
+        channel.eof().await.map_err(|_| OpError::connection())?;
         let (mut stdout, mut stderr, mut code) = (Vec::new(), Vec::new(), None);
         loop {
             match channel.wait().await {

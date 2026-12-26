@@ -768,6 +768,31 @@ fn compat_sftp_uses_one_channel_when_the_server_refuses_another() {
     r.sink.close();
 }
 
+/// An account forced into an SFTP server of its own runs that instead of `id`, and it waits for
+/// input. Files must not wait along with it.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_sftp_opens_for_an_account_forced_into_sftp() {
+    let Some(program) = ["/usr/lib/openssh/sftp-server", "/usr/libexec/openssh/sftp-server", "/usr/libexec/sftp-server"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+    else {
+        eprintln!("skipped: no sftp-server program");
+        return;
+    };
+    let sshd = LocalSshd::start_with("sftp-forced", 10, "ed25519", &format!("ForceCommand {program}\n")).expect("sshd and ssh-keygen");
+    let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+    let mut r = sshd.connect_target(vec![sshd.hop("local", "127.0.0.1")], size, true);
+    r.wait("sign-in", |r| r.hops.iter().any(|(_, step)| *step == HopStep::Done));
+    let start = Instant::now();
+    let remote = futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap();
+    let opened = start.elapsed();
+    eprintln!("forced into SFTP: ready in {opened:?}");
+    assert!(opened < Duration::from_secs(5), "waited {opened:?} for a command that never ends");
+    assert!(remote.identity.uid.is_none());
+    r.sink.close();
+}
+
 /// Deterministic bytes that don't compress, so SSH compression can't flatter the numbers.
 /// Keep TCP open without forwarding, then lose the whole connection on a new download.
 #[test]
