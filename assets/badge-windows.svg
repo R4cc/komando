@@ -1,8 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 64" width="150" height="64" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" role="img" aria-label="Download Komando for Windows (x64 MSI installer)">
-  <rect x="1" y="9" width="148" height="54" rx="8" fill="#1c1c1e" stroke="#48484f" stroke-width="1.5"/>
-  <g transform="translate(15, 23) scale(0.203125)">
+<svg width="105" height="42" viewBox="0 0 105 42" fill="none" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" role="img" aria-label="Download Komando for Windows (x64 MSI installer)">
+  <rect x="1" y="6" width="103" height="35" rx="4" fill="#202020"/>
+  <rect x="0.5" y="5.5" width="104" height="36" rx="4.5" stroke="black" stroke-opacity="0.1"/>
+  <g transform="translate(10.5, 15) scale(0.1328125)">
     <path fill="#0078d4" d="M67.328 67.331h60.669V128H67.328zm-67.325 0h60.669V128H.003zM67.328 0h60.669v60.669H67.328zM.003 0h60.669v60.669H.003z"/>
   </g>
-  <text x="52" y="34.5" fill="#ffffff" font-size="16.5" font-weight="600" letter-spacing="-0.2">Windows</text>
-  <text x="52" y="50.5" fill="#a8adb8" font-size="11.5" font-weight="400">x64 · .msi</text>
+  <text x="34.5" y="22.5" fill="#ffffff" font-size="11.5" font-weight="600" letter-spacing="-0.1">Windows</text>
+  <text x="34.5" y="33" fill="#ffffff" fill-opacity="0.72" font-size="8.2" font-weight="400">x64 · .msi</text>
 </svg>

@@ -1,8 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 64" width="150" height="64" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" role="img" aria-label="Download Komando for macOS (Apple Silicon DMG)">
-  <rect x="1" y="9" width="148" height="54" rx="8" fill="#1c1c1e" stroke="#48484f" stroke-width="1.5"/>
-  <g transform="translate(15, 22) scale(0.2109375)" fill="#ffffff">
+<svg width="105" height="42" viewBox="0 0 105 42" fill="none" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Helvetica Neue, Arial, sans-serif" role="img" aria-label="Download Komando for macOS (Apple Silicon DMG)">
+  <rect x="1" y="6" width="103" height="35" rx="4" fill="#202020"/>
+  <rect x="0.5" y="5.5" width="104" height="36" rx="4.5" stroke="black" stroke-opacity="0.1"/>
+  <g transform="translate(10.5, 14.2) scale(0.140625)" fill="#ffffff">
     <path d="M97.905 67.885c.174 18.8 16.494 25.057 16.674 25.137-.138.44-2.607 8.916-8.597 17.669-5.178 7.568-10.553 15.108-19.018 15.266-8.318.152-10.993-4.934-20.504-4.934-9.508 0-12.479 4.776-20.354 5.086-8.172.31-14.395-8.185-19.616-15.724C15.822 94.961 7.669 66.8 18.616 47.791c5.438-9.44 15.158-15.417 25.707-15.571 8.024-.153 15.598 5.398 20.503 5.398 4.902 0 14.106-6.676 23.782-5.696 4.051.169 15.421 1.636 22.722 12.324-.587.365-13.566 7.921-13.425 23.639M82.272 21.719c4.338-5.251 7.258-12.563 6.462-19.836-6.254.251-13.816 4.167-18.301 9.416-4.02 4.647-7.54 12.087-6.591 19.216 6.971.54 14.091-3.542 18.43-8.796"/>
   </g>
-  <text x="52" y="34.5" fill="#ffffff" font-size="16.5" font-weight="600" letter-spacing="-0.2">macOS</text>
-  <text x="52" y="50.5" fill="#a8adb8" font-size="11.5" font-weight="400">ARM64 · .dmg</text>
+  <text x="34.5" y="22.5" fill="#ffffff" font-size="11.5" font-weight="600" letter-spacing="-0.1">macOS</text>
+  <text x="34.5" y="33" fill="#ffffff" fill-opacity="0.72" font-size="8.2" font-weight="400">ARM64 · .dmg</text>
 </svg>
