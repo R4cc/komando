@@ -6,7 +6,7 @@ use std::sync::Arc;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use super::raw::{Decode, RawLine, RawStore, Slot};
+use super::raw::{RawLine, RawStore, Slot};
 use super::{Row, RowSource};
 use crate::index::Line;
 
@@ -333,12 +333,11 @@ impl<T> Storage<T> {
         bytes: &[u8],
         columns: usize,
         (grow, max_rows): (usize, usize),
-        decode: Decode<T>,
     ) {
         if grow != 0 {
             self.initialize_unstored(grow, columns, max_rows);
         }
-        self.raw.prepare(columns, decode);
+        self.raw.set_columns(columns);
         // The rest would scroll out again right here.
         let lines = &lines[lines.len().saturating_sub(self.len - 1)..];
         if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
@@ -392,11 +391,11 @@ impl<T> Storage<T> {
         settled.then(|| (self.raw.bytes(raw), raw.wraps))
     }
 
-    /// Komando patch: forget the cells made of the raw line at `line`.
+    /// Komando patch: keep the row at `line` as bytes, if it can be (see `RawStore::pack`).
     #[inline]
-    pub(crate) fn drop_decoded(&mut self, line: Line) {
+    pub(crate) fn pack(&mut self, line: Line, columns: usize) -> bool {
         let index = self.compute_index(line);
-        self.inner[index].drop_decoded();
+        self.raw.pack(&mut self.inner[index], columns)
     }
 
     pub(crate) fn raw_store(&mut self) -> &mut RawStore<T> {

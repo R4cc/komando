@@ -683,18 +683,18 @@ pub fn drop_blank_scrollback<T>(term: &mut Term<T>) -> bool {
 /// the parser's thread, which would have to store a trimmed row's cells in full again.
 pub const TRIM_MIN_SCROLLBACK: usize = 4_096;
 
-/// Trim the rows that scrolled into the Scrollback since the last pass: each keeps its cells
-/// only up to the blank end of its line (see `Grid::trim_history` in the patched
-/// alacritty_terminal). Most lines are much shorter than the terminal is wide: a full
-/// Scrollback of 100,000 rows of 177 columns took 413 MiB, and about 165 MiB trimmed.
+/// Trim the rows that scrolled into the Scrollback since the last pass: each is kept as the bytes
+/// that would print it or, where they can't stand in for it, as its cells up to the blank end of
+/// its line (see `Grid::trim_history` in the patched alacritty_terminal). A full Scrollback of
+/// 100,000 log lines of 177 columns, written as cells, took 412 MiB, and 13 MiB trimmed.
 ///
 /// For when output has paused: trimming costs about as much as parsing the lines did, too
 /// much to do while parsing them. Works through the rows a stretch at a time, so the parser and
 /// the UI never wait long for the terminal (see `compact_rows_until`), and stops when
 /// `canceled`; the rows left are trimmed the next time.
 pub fn trim_scrollback<T>(term: &FairMutex<Term<T>>, canceled: &AtomicBool) {
-    // About half a millisecond.
-    const STRETCH: usize = 1024;
+    // About a millisecond.
+    const STRETCH: usize = 512;
     if term.lock().grid().untrimmed_history() == 0 {
         return;
     }

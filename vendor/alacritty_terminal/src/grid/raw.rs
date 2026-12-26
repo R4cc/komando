@@ -71,6 +71,24 @@ impl RawLine {
 /// Makes the cells of a line `columns` wide into the row given, whose allocation it reuses.
 pub(crate) type Decode<T> = fn(&RawLine, &[u8], usize, &mut Row<T>);
 
+/// Appends to the bytes given the ones that `Decode` makes the row's cells from again, if there
+/// are any (and few enough to be worth it). The bytes it appended are to be dropped otherwise.
+pub(crate) type Encode<T> = fn(&Row<T>, &mut Vec<u8>) -> Option<RawLine>;
+
+/// How raw lines are made and read.
+pub(crate) struct Codec<T> {
+    pub decode: Decode<T>,
+    pub encode: Encode<T>,
+}
+
+impl<T> Clone for Codec<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Codec<T> {}
+
 /// One place in the grid's ring. Without a raw line, the row is always there.
 #[derive(Clone, Debug)]
 pub(crate) struct Slot<T> {
@@ -147,7 +165,9 @@ pub(crate) struct RawStore<T> {
     current: u32,
     /// The width of every raw line's row.
     columns: usize,
-    decode: Option<Decode<T>>,
+    codec: Option<Codec<T>>,
+    /// The bytes `encode` makes, before they go to a slab.
+    packed: Vec<u8>,
 }
 
 impl<T> Default for RawStore<T> {
@@ -158,7 +178,8 @@ impl<T> Default for RawStore<T> {
             spare: Vec::new(),
             current: NO_SLAB,
             columns: 0,
-            decode: None,
+            codec: None,
+            packed: Vec::new(),
         }
     }
 }
@@ -183,11 +204,29 @@ impl<T> RawStore<T> {
         self.columns = columns;
     }
 
-    /// Get ready to store lines of `columns` cells, which `decode` makes.
-    #[inline]
-    pub(crate) fn prepare(&mut self, columns: usize, decode: Decode<T>) {
-        self.columns = columns;
-        self.decode = Some(decode);
+    /// Without a codec, no row is kept as bytes.
+    pub(crate) fn set_codec(&mut self, codec: Codec<T>) {
+        self.codec = Some(codec);
+    }
+
+    /// Keep the row in the slot, `columns` wide, as the bytes that would print it, if it can be.
+    /// Returns whether the slot holds a raw line now, without cells.
+    pub(crate) fn pack(&mut self, slot: &mut Slot<T>, columns: usize) -> bool {
+        if slot.is_raw() {
+            slot.row.take();
+            return true;
+        }
+        let (Some(codec), Some(row)) = (self.codec, slot.row.get()) else { return false };
+        let mut packed = std::mem::take(&mut self.packed);
+        packed.clear();
+        let line = (codec.encode)(row, &mut packed);
+        if let Some(line) = line {
+            self.columns = columns;
+            let (slab, offset) = self.store(&packed, 1);
+            self.put(slot, RawLine { offset, ..line }, slab);
+        }
+        self.packed = packed;
+        line.is_some()
     }
 
     /// Store the bytes of `lines` lines in one piece. Returns the slab and where they start in it.
@@ -254,6 +293,7 @@ impl<T> RawStore<T> {
     /// Give back the memory of slabs without lines.
     pub(crate) fn release_spare(&mut self) {
         self.spare = Vec::new();
+        self.packed = Vec::new();
         let current = self.current;
         if self.slabs.get(current as usize).is_some_and(|slab| slab.live == 0) {
             self.current = NO_SLAB;
@@ -302,8 +342,8 @@ impl<T> RawStore<T> {
 
     /// Make the cells of the slot's raw line into `row`.
     pub(crate) fn decode(&self, slot: &Slot<T>, row: &mut Row<T>) {
-        let decode = self.decode.expect("raw lines come with a decoder");
-        decode(&slot.raw, self.bytes(&slot.raw), self.columns, row);
+        let codec = self.codec.expect("raw lines come with a codec");
+        (codec.decode)(&slot.raw, self.bytes(&slot.raw), self.columns, row);
     }
 
     /// The slot's row, its cells made now if they weren't yet.

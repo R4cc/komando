@@ -692,6 +692,37 @@ fn a_cell_keeps_a_bounded_number_of_combining_characters() {
     assert_eq!((row[Column(0)].c, row[Column(1)].c), ('e', 'x'));
 }
 
+/// Rows written as cells that `trim_history` keeps as bytes read the same after it, and nearly
+/// all rows of ordinary output can be kept so. Rows that hold more than a raw line does stay.
+#[test]
+fn trimmed_rows_kept_as_bytes_read_the_same() {
+    let mut rng = Rng(0x0bad_cafe_1234_5678);
+    let (mut packed, mut rows) = (0, 0);
+    for case in 0..1500 {
+        let (columns, lines) = ([2, 5, 9, 16, 40, 80][rng.below(6)], [1, 3, 8][rng.below(3)]);
+        let mut term = Term::new(Config::default(), &TermSize::new(columns, lines), VoidListener);
+        term.raw.min_bytes = usize::MAX;
+        let mut parser: Processor = Processor::new();
+        let mut bytes = Vec::new();
+        for _ in 0..rng.below(80) {
+            line(&mut rng, columns, lines, &mut bytes);
+        }
+        parser.advance(&mut term, &bytes);
+        if term.mode.contains(crate::term::TermMode::ALT_SCREEN) {
+            continue;
+        }
+        let before = term.grid.clone();
+        while term.grid.trim_history(1 + rng.below(50)) > 0 {}
+        term.grid.assert_raw_counts();
+        for l in (term.grid.topmost_line().0..0).map(Line) {
+            rows += 1;
+            packed += term.grid.is_raw(l) as usize;
+            assert_eq!(term.grid[l], before[l], "{l:?}, case {case}");
+        }
+    }
+    assert!(packed * 10 > rows * 8, "only {packed} of {rows} rows kept as bytes");
+}
+
 /// A cursor saved while it waited to wrap comes back in the middle of a line once the terminal is
 /// wider. With line wrapping off, all the text after it is written, not only its last character.
 #[test]
