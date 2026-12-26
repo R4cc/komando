@@ -1508,17 +1508,19 @@ impl Sftp {
             ..Default::default()
         };
         let (stream, receive_activity) = Watched::new(channel.into_stream());
-        let sftp = tokio::time::timeout(OPEN_TIMEOUT, SftpSession::new_with_config(stream, config))
-            .await
-            .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
-            .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
-        // The home folder and identity are independent. Open the primary channel first so
-        // a server with only one session slot gives it to SFTP, rather than to `id`.
-        let (home, who) = tokio::join!(
-            sftp.canonicalize("."),
-            tokio::time::timeout(Duration::from_secs(10), Self::exec_on(&handle, "id")),
-        );
-        let home = home.unwrap_or_else(|_| "/".into());
+        let start = async {
+            let sftp = tokio::time::timeout(OPEN_TIMEOUT, SftpSession::new_with_config(stream, config))
+                .await
+                .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
+                .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
+            let home = sftp.canonicalize(".").await.unwrap_or_else(|_| "/".into());
+            Ok::<_, anyhow::Error>((sftp, home))
+        };
+        // The identity doesn't depend on SFTP: asked for while it starts, which saves a round
+        // trip. The server has opened SFTP's channel by now, so one with a single session slot
+        // gave it to SFTP, rather than to `id`.
+        let who = async { Ok(tokio::time::timeout(Duration::from_secs(10), Self::exec_on(&handle, "id")).await) };
+        let ((sftp, home), who) = tokio::try_join!(start, who)?;
         let identity = match who {
             Ok(Ok(out)) if out.code == Some(0) => Identity::parse_id(&out.stdout),
             _ => Identity::default(),
