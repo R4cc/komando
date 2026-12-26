@@ -27,10 +27,23 @@ Komando is an all-in-one SSH terminal, file transfer client, serial console and 
 
 ## Install
 
-On Windows 11, get [Komando Terminal from the Microsoft Store](https://apps.microsoft.com/detail/9PFR7GF2GZNC).
+<p>
+  <a href="https://apps.microsoft.com/detail/9PFR7GF2GZNC"><img src="assets/badge-microsoft-store.svg" height="56" alt="Download from the Microsoft Store"></a>
+  &nbsp;
+  <a href="https://github.com/R4cc/komando/releases/latest"><img src="assets/badge-github-releases.svg" height="56" alt="Download latest release from GitHub Releases"></a>
+</p>
 
-Or open the [latest release](https://github.com/R4cc/komando/releases/latest) and download one
-file from **Assets**:
+<p>
+  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-x64.msi"><img src="assets/badge-windows.svg" height="48" alt="Download Komando for Windows (x64 MSI installer)"></a>
+  &nbsp;
+  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-macos-arm64.dmg"><img src="assets/badge-macos.svg" height="48" alt="Download Komando for macOS (Apple Silicon DMG)"></a>
+  &nbsp;
+  <a href="https://github.com/R4cc/komando/releases/download/v1.0.0/Komando-1.0.0-linux-x86_64.tar.gz"><img src="assets/badge-linux.svg" height="48" alt="Download Komando for Linux (x86_64 tar.gz)"></a>
+</p>
+
+On Windows 11, get [Komando Terminal from the Microsoft Store](https://apps.microsoft.com/detail/9PFR7GF2GZNC),
+use the quick downloads above, or open the [latest release](https://github.com/R4cc/komando/releases/latest)
+to pick any file under **Assets**:
 
 | System | File | Then |
 |---|---|---|

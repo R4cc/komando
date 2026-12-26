@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 244 72" width="244" height="72" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Download from the Microsoft Store">
+  <defs>
+    <linearGradient id="bag" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#dfe3e8"/>
+    </linearGradient>
+    <linearGradient id="handle" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#28a8ff"/>
+      <stop offset="100%" stop-color="#0078d4"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="242" height="70" rx="8" fill="#1c1c1e" stroke="#48484f" stroke-width="1.5"/>
+  <g transform="translate(17, 15)">
+    <path d="M12.5 8V5.5A4.5 4.5 0 0 1 17 1h4a4.5 4.5 0 0 1 4.5 4.5V8" fill="none" stroke="url(#handle)" stroke-width="3" stroke-linecap="round"/>
+    <rect x="2" y="8" width="34" height="33" rx="4.5" fill="url(#bag)"/>
+    <rect x="10.5" y="16" width="7.8" height="7.8" fill="#f25022"/>
+    <rect x="19.7" y="16" width="7.8" height="7.8" fill="#7fba00"/>
+    <rect x="10.5" y="25.2" width="7.8" height="7.8" fill="#00a4ef"/>
+    <rect x="19.7" y="25.2" width="7.8" height="7.8" fill="#ffb900"/>
+  </g>
+  <text x="67" y="28" fill="#d0d3d9" font-size="13" font-weight="400">Download from the</text>
+  <text x="67" y="51" fill="#ffffff" font-size="20" font-weight="600" letter-spacing="-0.2">Microsoft Store</text>
+</svg>
