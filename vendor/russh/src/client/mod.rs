@@ -2509,6 +2509,59 @@ mod tests {
         assert!(replies.try_recv().is_err());
     }
 
+    /// The payload of every packet in `written`, which holds them before encryption.
+    fn payloads(mut written: &[u8]) -> Vec<Vec<u8>> {
+        let mut payloads = vec![];
+        while !written.is_empty() {
+            payloads.push(Vec::<u8>::decode(&mut written).unwrap());
+        }
+        payloads
+    }
+
+    /// Komando patch: a key held here signs at once, without asking whether it would do.
+    #[tokio::test]
+    async fn publickey_auth_sends_the_signature_first() {
+        let (mut session, _sender, _replies) = keyboard_interactive_session();
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        session.common.auth_method = Some(Method::PublicKey {
+            key: crate::keys::PrivateKeyWithHashAlg::new(Arc::new(key.clone()), None),
+        });
+        let enc = session.common.encrypted.as_mut().unwrap();
+        enc.session_id = CryptoVec::from(b"session".as_slice());
+        enc.state = EncryptedState::WaitingAuthServiceRequest {
+            sent: true,
+            accepted: false,
+        };
+        let mut packet = vec![msg::SERVICE_ACCEPT];
+        "ssh-userauth".encode(&mut packet).unwrap();
+        session
+            .process_packet(&mut TestHandler, &packet)
+            .await
+            .unwrap();
+
+        let packets = payloads(&session.common.encrypted.as_ref().unwrap().write);
+        assert_eq!(packets.len(), 1);
+        let mut r = packets[0].as_slice();
+        assert_eq!(u8::decode(&mut r).unwrap(), msg::USERAUTH_REQUEST);
+        for expected in ["user", "ssh-connection", "publickey"] {
+            assert_eq!(String::decode(&mut r).unwrap(), expected);
+        }
+        assert_eq!(u8::decode(&mut r).unwrap(), 1, "a signature, not a question");
+        assert_eq!(String::decode(&mut r).unwrap(), "ssh-ed25519");
+        assert_eq!(
+            Vec::<u8>::decode(&mut r).unwrap(),
+            key.public_key().to_bytes().unwrap()
+        );
+        // It signs the session identifier and all of the request before the signature.
+        let mut signed = Vec::new();
+        b"session".as_slice().encode(&mut signed).unwrap();
+        signed.extend_from_slice(&packets[0][..packets[0].len() - r.len()]);
+        let blob = Vec::<u8>::decode(&mut r).unwrap();
+        assert!(r.is_empty());
+        let signature = ssh_key::Signature::decode(&mut blob.as_slice()).unwrap();
+        signature::Verifier::verify(key.public_key(), &signed, &signature).unwrap();
+    }
+
     /// Komando patch: EXT_INFO comes before the answer to the service request or not at all, so
     /// the wait for it asks for the service, once, and ends with the answer.
     #[tokio::test]

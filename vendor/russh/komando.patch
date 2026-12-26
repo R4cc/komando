@@ -409,7 +409,7 @@ index ec96ac3..dd29bc6 100644
  mod tests {
      use super::*;
 diff --git a/src/client/encrypted.rs b/src/client/encrypted.rs
-index 5b7a676..fbdb7c9 100644
+index 5b7a676..aa25ff5 100644
 --- a/src/client/encrypted.rs
 +++ b/src/client/encrypted.rs
 @@ -29,6 +29,7 @@ use crate::helpers::{AlgorithmExt, EncodedExt, NameList, sign_with_hash_alg};
@@ -550,6 +550,19 @@ index 5b7a676..fbdb7c9 100644
  #[cfg(test)]
  mod tests {
      use std::collections::HashMap;
+@@ -1448,6 +1534,12 @@ impl Encrypted {
+         user: &str,
+         auth_method: &auth::Method,
+     ) -> Result<bool, crate::Error> {
++        // Komando patch: with the private key at hand, the signature goes out at once (RFC 4252,
++        // section 7) instead of asking first whether the key would do, which costs a round trip.
++        if matches!(auth_method, auth::Method::PublicKey { .. }) {
++            self.client_send_signature(user, auth_method, &mut Vec::new())?;
++            return Ok(true);
++        }
+         // The server is waiting for our USERAUTH_REQUEST.
+         Ok(push_packet!(self.write, {
+             self.write.push(msg::USERAUTH_REQUEST);
 diff --git a/src/client/kex.rs b/src/client/kex.rs
 index 1987f47..979be4d 100644
 --- a/src/client/kex.rs
@@ -569,7 +582,7 @@ index 1987f47..979be4d 100644
                      None
                  };
 diff --git a/src/client/mod.rs b/src/client/mod.rs
-index 442f1c7..0615ea7 100644
+index 442f1c7..535f330 100644
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
 @@ -42,6 +42,7 @@ use std::pin::Pin;
@@ -1106,10 +1119,63 @@ index 442f1c7..0615ea7 100644
                          }
  
                          handler
-@@ -2302,6 +2509,49 @@ mod tests {
+@@ -2302,6 +2509,102 @@ mod tests {
          assert!(replies.try_recv().is_err());
      }
  
++    /// The payload of every packet in `written`, which holds them before encryption.
++    fn payloads(mut written: &[u8]) -> Vec<Vec<u8>> {
++        let mut payloads = vec![];
++        while !written.is_empty() {
++            payloads.push(Vec::<u8>::decode(&mut written).unwrap());
++        }
++        payloads
++    }
++
++    /// Komando patch: a key held here signs at once, without asking whether it would do.
++    #[tokio::test]
++    async fn publickey_auth_sends_the_signature_first() {
++        let (mut session, _sender, _replies) = keyboard_interactive_session();
++        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
++        session.common.auth_method = Some(Method::PublicKey {
++            key: crate::keys::PrivateKeyWithHashAlg::new(Arc::new(key.clone()), None),
++        });
++        let enc = session.common.encrypted.as_mut().unwrap();
++        enc.session_id = CryptoVec::from(b"session".as_slice());
++        enc.state = EncryptedState::WaitingAuthServiceRequest {
++            sent: true,
++            accepted: false,
++        };
++        let mut packet = vec![msg::SERVICE_ACCEPT];
++        "ssh-userauth".encode(&mut packet).unwrap();
++        session
++            .process_packet(&mut TestHandler, &packet)
++            .await
++            .unwrap();
++
++        let packets = payloads(&session.common.encrypted.as_ref().unwrap().write);
++        assert_eq!(packets.len(), 1);
++        let mut r = packets[0].as_slice();
++        assert_eq!(u8::decode(&mut r).unwrap(), msg::USERAUTH_REQUEST);
++        for expected in ["user", "ssh-connection", "publickey"] {
++            assert_eq!(String::decode(&mut r).unwrap(), expected);
++        }
++        assert_eq!(u8::decode(&mut r).unwrap(), 1, "a signature, not a question");
++        assert_eq!(String::decode(&mut r).unwrap(), "ssh-ed25519");
++        assert_eq!(
++            Vec::<u8>::decode(&mut r).unwrap(),
++            key.public_key().to_bytes().unwrap()
++        );
++        // It signs the session identifier and all of the request before the signature.
++        let mut signed = Vec::new();
++        b"session".as_slice().encode(&mut signed).unwrap();
++        signed.extend_from_slice(&packets[0][..packets[0].len() - r.len()]);
++        let blob = Vec::<u8>::decode(&mut r).unwrap();
++        assert!(r.is_empty());
++        let signature = ssh_key::Signature::decode(&mut blob.as_slice()).unwrap();
++        signature::Verifier::verify(key.public_key(), &signed, &signature).unwrap();
++    }
++
 +    /// Komando patch: EXT_INFO comes before the answer to the service request or not at all, so
 +    /// the wait for it asks for the service, once, and ends with the answer.
 +    #[tokio::test]
@@ -1156,7 +1222,7 @@ index 442f1c7..0615ea7 100644
      #[tokio::test]
      async fn third_ext_info_is_rejected() {
          let (mut session, _sender, _reply) = keyboard_interactive_session();
-@@ -2316,12 +2566,20 @@ mod tests {
+@@ -2316,12 +2619,20 @@ mod tests {
                  .await
                  .unwrap();
          }
@@ -1182,7 +1248,7 @@ index 442f1c7..0615ea7 100644
              2
          );
      }
-@@ -2407,10 +2665,16 @@ mod tests {
+@@ -2407,10 +2718,16 @@ mod tests {
      #[test]
      fn limit_triggered_rekey_waits_for_authentication() {
          let (mut session, _sender, _replies) = keyboard_interactive_session();
@@ -1201,7 +1267,7 @@ index 442f1c7..0615ea7 100644
          assert_eq!(session.rekey_time_remaining(), None);
  
          session.common.encrypted.as_mut().unwrap().state = EncryptedState::Authenticated;
-@@ -2429,6 +2693,382 @@ mod tests {
+@@ -2429,6 +2746,382 @@ mod tests {
          assert!(session.kex.active());
      }
  
@@ -1584,7 +1650,7 @@ index 442f1c7..0615ea7 100644
      /// Drives the client event loop on one end of an in-memory stream and
      /// returns the type of the first packet it writes.
      async fn first_packet_from_event_loop(
-@@ -2578,7 +3218,8 @@ mod tests {
+@@ -2578,7 +3271,8 @@ mod tests {
  
          let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
          encoder.write_all(&payload).unwrap();
@@ -1594,7 +1660,7 @@ index 442f1c7..0615ea7 100644
          assert!(compressed.len() < 256 * 1024);
          compressed
      }
-@@ -2811,6 +3452,20 @@ impl Default for Config {
+@@ -2811,6 +3505,20 @@ impl Default for Config {
      }
  }
  
@@ -1615,7 +1681,7 @@ index 442f1c7..0615ea7 100644
  /// A client handler. Note that messages can be received from the
  /// server at any time during a session.
  ///
-@@ -2842,6 +3497,9 @@ pub trait Handler: Sized + Send {
+@@ -2842,6 +3550,9 @@ pub trait Handler: Sized + Send {
      /// The library verifies the key exchange signature before this call,
      /// but it's up to the implementation to decide whether the key or certificate
      /// is trusted.
@@ -1625,7 +1691,7 @@ index 442f1c7..0615ea7 100644
      #[allow(unused_variables)]
      fn check_server_key(
          &mut self,
-@@ -2850,12 +3508,48 @@ pub trait Handler: Sized + Send {
+@@ -2850,12 +3561,48 @@ pub trait Handler: Sized + Send {
          async { Ok(false) }
      }
  

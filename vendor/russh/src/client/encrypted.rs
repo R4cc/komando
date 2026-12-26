@@ -1534,6 +1534,12 @@ impl Encrypted {
         user: &str,
         auth_method: &auth::Method,
     ) -> Result<bool, crate::Error> {
+        // Komando patch: with the private key at hand, the signature goes out at once (RFC 4252,
+        // section 7) instead of asking first whether the key would do, which costs a round trip.
+        if matches!(auth_method, auth::Method::PublicKey { .. }) {
+            self.client_send_signature(user, auth_method, &mut Vec::new())?;
+            return Ok(true);
+        }
         // The server is waiting for our USERAUTH_REQUEST.
         Ok(push_packet!(self.write, {
             self.write.push(msg::USERAUTH_REQUEST);
