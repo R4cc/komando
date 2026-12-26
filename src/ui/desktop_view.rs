@@ -703,21 +703,24 @@ impl DesktopView {
                     self.offer_clipboard(cx);
                 }
                 cx.emit(DesktopViewEvent::Changed);
+                cx.notify();
             }
             DesktopEvent::Clipboard(text) => self.take_clipboard(text, cx),
             DesktopEvent::Quality(quality) => {
                 self.picked = Some(quality);
                 cx.notify();
             }
-            DesktopEvent::Picture => {}
-            DesktopEvent::Prompt(prompt) => self.show_prompt(prompt, window, cx),
+            DesktopEvent::Picture => cx.notify(),
+            DesktopEvent::Prompt(prompt) => {
+                self.show_prompt(prompt, window, cx);
+                cx.notify();
+            }
             DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember {
                 user,
                 password,
                 endpoint: self.connected_endpoint.clone(),
             }),
         }
-        cx.notify();
     }
 
     /// An event while the pane has no open window: a question waits for the next one.
