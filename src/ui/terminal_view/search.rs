@@ -69,8 +69,9 @@ pub(super) struct SearchBar {
     _subscription: Subscription,
 }
 
-/// Cached `Snapshot::shift` result, reused across frames while the grid's scrollback cannot
-/// have moved (no Wakeup arrived, proxy is not dirty, and history/size/screen mode match).
+/// Cached `Snapshot::shift` result, reused across frames while the grid's scrollback hasn't
+/// moved (no Wakeup arrived, proxy is not dirty, history/size/screen mode match, and a sample of
+/// the rows is still where it was).
 #[derive(Default)]
 struct ShiftCache {
     cached: Cell<Option<(ShiftKey, Option<usize>)>>,
@@ -113,6 +114,9 @@ impl ShiftCache {
         if !dirty
             && let Some((cached_key, cached_moved)) = self.cached.get()
             && cached_key == key
+            // The parser lets go of the terminal between the pieces of a batch and tells the UI only
+            // at its end, so rows of a full Scrollback may have moved without a sign of it.
+            && cached_moved.is_none_or(|moved| snapshot.is_shifted_by(term, moved))
         {
             return cached_moved;
         }
@@ -687,11 +691,17 @@ mod tests {
         assert_eq!(cache.shift(&snapshot, &term, max_history, 1, true), Some(5));
         // Once Wakeup bumps `seen` and clears `dirty`, the new shift is cached.
         assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), Some(5));
+        // The parser wakes the UI only after a whole batch, and lets go of the terminal in
+        // between: rows can have moved with nothing to show for it yet.
+        for i in 85..88 {
+            parser.advance(&mut term, format!("log {i}\r\n").as_bytes());
+        }
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), Some(8));
         // Clearing history or entering alt screen invalidates even with the same `seen`.
         parser.advance(&mut term, b"\x1b[?1049h");
         assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), None);
         parser.advance(&mut term, b"\x1b[?1049l");
-        assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), Some(5));
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), Some(8));
         term.resize(TermSize::new(20, 4));
         assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), None);
     }

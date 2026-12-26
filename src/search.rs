@@ -542,6 +542,11 @@ impl Snapshot {
         })
     }
 
+    /// Whether a distance [`Self::shift`] found earlier still holds, going by a sample of the rows.
+    pub fn is_shifted_by<T>(&self, term: &Term<T>, moved: usize) -> bool {
+        self.history == 0 || self.history_matches_with(term, moved, &mut Row::default())
+    }
+
     /// Whether the copy's Scrollback rows, moved up by `moved`, are in the grid's Scrollback.
     fn history_matches_with<T>(&self, term: &Term<T>, moved: usize, scratch: &mut Row<Cell>) -> bool {
         let grid = term.grid();
