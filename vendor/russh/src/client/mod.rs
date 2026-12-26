@@ -1954,9 +1954,21 @@ impl Session {
                 if let Some(ref mut enc) = self.common.encrypted {
                     // Drop if the extension has been seen already
                     if !enc.received_extensions.contains(&extension_name) {
-                        // There will be no new extension info after authentication
-                        // has succeeded
-                        if !matches!(enc.state, EncryptedState::Authenticated) {
+                        // Komando patch: a server sends EXT_INFO right behind its NEWKEYS or
+                        // not at all until signing in succeeds (RFC 8308, section 2.4). So it is
+                        // ahead of the answer to the service request, which signing in needs
+                        // anyway: ask for it now, and stop waiting when it is answered.
+                        if let EncryptedState::WaitingAuthServiceRequest {
+                            accepted: false,
+                            ref mut sent,
+                        } = enc.state
+                        {
+                            if !*sent {
+                                encrypted::write_auth_service_request(
+                                    &mut self.common.packet_writer,
+                                )?;
+                                *sent = true;
+                            }
                             enc.extension_info_awaiters
                                 .entry(extension_name)
                                 .or_insert(vec![])
@@ -2495,6 +2507,49 @@ mod tests {
         ));
         assert!(matches!(replies.try_recv(), Ok(Reply::AuthFailure { .. })));
         assert!(replies.try_recv().is_err());
+    }
+
+    /// Komando patch: EXT_INFO comes before the answer to the service request or not at all, so
+    /// the wait for it asks for the service, once, and ends with the answer.
+    #[tokio::test]
+    async fn waiting_for_ext_info_ends_when_the_service_is_accepted() {
+        let (mut session, _sender, _replies) = keyboard_interactive_session();
+        session.common.auth_method = None;
+        session.common.encrypted.as_mut().unwrap().state =
+            EncryptedState::WaitingAuthServiceRequest {
+                sent: false,
+                accepted: false,
+            };
+        let ask = |session: &mut Session| {
+            let (reply_channel, reply) = oneshot::channel();
+            session
+                .handle_msg(Msg::AwaitExtensionInfo {
+                    extension_name: "server-sig-algs".into(),
+                    reply_channel,
+                })
+                .unwrap();
+            reply
+        };
+        let mut first = ask(&mut session);
+        let mut second = ask(&mut session);
+        let sent = |session: &Session| match session.common.encrypted.as_ref().unwrap().state {
+            EncryptedState::WaitingAuthServiceRequest { sent, accepted } => (sent, accepted),
+            _ => panic!("another state"),
+        };
+        assert_eq!(sent(&session), (true, false));
+        use oneshot::error::TryRecvError;
+        assert_eq!(first.try_recv(), Err(TryRecvError::Empty));
+
+        let mut packet = vec![msg::SERVICE_ACCEPT];
+        "ssh-userauth".encode(&mut packet).unwrap();
+        session
+            .process_packet(&mut TestHandler, &packet)
+            .await
+            .unwrap();
+        assert_eq!(sent(&session), (true, true));
+        assert_eq!(first.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(second.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(ask(&mut session).try_recv(), Err(TryRecvError::Closed));
     }
 
     #[tokio::test]
