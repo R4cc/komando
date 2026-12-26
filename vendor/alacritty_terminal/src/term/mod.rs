@@ -1160,8 +1160,9 @@ impl<T> Term<T> {
                 self.wrapline();
 
                 // Line wrapping is off: every character left lands on the last column, so
-                // only the last of them is still there afterwards.
-                if self.grid.cursor.input_needs_wrap {
+                // only the last of them is still there afterwards. Unless the cursor isn't there:
+                // `ESC 8` brings one back that waited at the end of a narrower terminal's line.
+                if self.grid.cursor.input_needs_wrap && self.grid.cursor.point.column + 1 == columns {
                     self.write_at_cursor(last as char);
                     return;
                 }

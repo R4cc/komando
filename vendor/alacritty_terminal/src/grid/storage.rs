@@ -383,11 +383,13 @@ impl<T> Storage<T> {
     }
 
     /// Komando patch: the bytes and wrap flag of the raw line at `line`, whether or not its cells
-    /// were already decoded (any mutation releases the raw line first).
+    /// were already decoded (any mutation releases the raw line first). None for a row that wrapped
+    /// before the alternate screen got wider: whether it still does depends on its last cell.
     #[inline]
     pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
         let raw = self.slot(line).raw()?;
-        Some((self.raw.bytes(raw), raw.wraps))
+        let settled = !raw.wraps || raw.cols as usize == self.raw.columns();
+        settled.then(|| (self.raw.bytes(raw), raw.wraps))
     }
 
     /// Komando patch: forget the cells made of the raw line at `line`.

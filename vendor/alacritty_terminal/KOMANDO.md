@@ -20,7 +20,8 @@ lookup. It leaves to `input`:
   any leading spacer on the line above), and the run carries on after it.
 
 With line wrapping off (DECAWM, `CSI ? 7 l`) and the cursor already waiting to wrap, every
-character left lands on the last column, so only the last one is written. Damage is recorded as
+character left lands on the last column, so only the last one is written (unless `ESC 8` brought
+the cursor back from a narrower terminal, short of that column). Damage is recorded as
 `input` records it: `input` itself only damages through `wrapline` (and the `linefeed` that can
 call), the rest coming from the cursor's movement when the damage is read, and `input_ascii`
 calls `wrapline` at the same points.

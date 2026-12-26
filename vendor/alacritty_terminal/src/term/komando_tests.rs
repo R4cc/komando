@@ -691,3 +691,36 @@ fn a_cell_keeps_a_bounded_number_of_combining_characters() {
     assert_eq!(row[Column(0)].zerowidth().map(<[char]>::len), Some(32));
     assert_eq!((row[Column(0)].c, row[Column(1)].c), ('e', 'x'));
 }
+
+/// A cursor saved while it waited to wrap comes back in the middle of a line once the terminal is
+/// wider. With line wrapping off, all the text after it is written, not only its last character.
+#[test]
+fn text_after_a_cursor_restored_in_a_wider_terminal_is_kept() {
+    let mut terms = [(), ()].map(|()| Term::new(Config::default(), &TermSize::new(5, 2), VoidListener));
+    let [batched, scalar] = &mut terms;
+    let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
+    for (bytes, columns) in [(&b"abcde\x1b7"[..], 12), (b"\x1b[?7l\x1b8fghij", 12), (b"klmnopqr", 12)] {
+        parsers[0].advance(batched, bytes);
+        parsers[1].advance(&mut Scalar(scalar), bytes);
+        assert_same(batched, scalar, &format!("{:?}", String::from_utf8_lossy(bytes)));
+        batched.resize(TermSize::new(columns, 2));
+        scalar.resize(TermSize::new(columns, 2));
+    }
+    assert_eq!(batched.grid[Line(0)].iter().map(|c| c.c).collect::<String>(), "abcdfghijklr");
+}
+
+/// The alternate screen isn't rewrapped, so a line that wrapped ends short of a wider one's edge
+/// until the program draws it again. Whether it goes on in the next row is up to its cells then.
+#[test]
+fn a_raw_line_that_wrapped_in_a_narrower_alternate_screen_reads_as_cells() {
+    let mut term = Term::new(Config::default(), &TermSize::new(5, 3), VoidListener);
+    term.raw.min_bytes = 1;
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, b"\x1b[?1049h\r\n\r\n");
+    parser.advance(&mut term, b"abcdefg\r\n");
+    let mut text = String::new();
+    assert_eq!(term.append_raw_text(Line(0), &mut text), Some(true));
+    term.resize(TermSize::new(9, 3));
+    assert_eq!(term.append_raw_text(Line(0), &mut text), None);
+    assert_eq!(text, "abcde");
+}

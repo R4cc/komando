@@ -1718,7 +1718,7 @@ index 040f724..6f8abb8 100644
          &mut self.inner[..=(index.end.0)]
      }
 diff --git a/src/grid/storage.rs b/src/grid/storage.rs
-index 6d7984d..0b58130 100644
+index 6d7984d..da01764 100644
 --- a/src/grid/storage.rs
 +++ b/src/grid/storage.rs
 @@ -1,12 +1,13 @@
@@ -1992,7 +1992,7 @@ index 6d7984d..0b58130 100644
      }
  
      /// Rotate the grid, moving all lines up/down in history.
-@@ -181,7 +302,207 @@ impl<T> Storage<T> {
+@@ -181,7 +302,209 @@ impl<T> Storage<T> {
          debug_assert!(count.unsigned_abs() <= self.inner.len());
  
          let len = self.inner.len();
@@ -2078,11 +2078,13 @@ index 6d7984d..0b58130 100644
 +    }
 +
 +    /// Komando patch: the bytes and wrap flag of the raw line at `line`, whether or not its cells
-+    /// were already decoded (any mutation releases the raw line first).
++    /// were already decoded (any mutation releases the raw line first). None for a row that wrapped
++    /// before the alternate screen got wider: whether it still does depends on its last cell.
 +    #[inline]
 +    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
 +        let raw = self.slot(line).raw()?;
-+        Some((self.raw.bytes(raw), raw.wraps))
++        let settled = !raw.wraps || raw.cols as usize == self.raw.columns();
++        settled.then(|| (self.raw.bytes(raw), raw.wraps))
 +    }
 +
 +    /// Komando patch: forget the cells made of the raw line at `line`.
@@ -2201,7 +2203,7 @@ index 6d7984d..0b58130 100644
      }
  
      /// Rotate all existing lines down in history.
-@@ -196,7 +517,7 @@ impl<T> Storage<T> {
+@@ -196,7 +519,7 @@ impl<T> Storage<T> {
  
      /// Update the raw storage buffer.
      #[inline]
@@ -2210,7 +2212,7 @@ index 6d7984d..0b58130 100644
          self.len = vec.len();
          self.inner = vec;
          self.zero = 0;
-@@ -204,7 +525,7 @@ impl<T> Storage<T> {
+@@ -204,7 +527,7 @@ impl<T> Storage<T> {
  
      /// Remove all rows from storage.
      #[inline]
@@ -2219,7 +2221,7 @@ index 6d7984d..0b58130 100644
          self.truncate();
  
          let mut buffer = Vec::new();
-@@ -251,7 +572,7 @@ impl<T> Index<Line> for Storage<T> {
+@@ -251,7 +574,7 @@ impl<T> Index<Line> for Storage<T> {
      #[inline]
      fn index(&self, index: Line) -> &Self::Output {
          let index = self.compute_index(index);
@@ -2228,7 +2230,7 @@ index 6d7984d..0b58130 100644
      }
  }
  
-@@ -259,15 +580,16 @@ impl<T> IndexMut<Line> for Storage<T> {
+@@ -259,15 +582,16 @@ impl<T> IndexMut<Line> for Storage<T> {
      #[inline]
      fn index_mut(&mut self, index: Line) -> &mut Self::Output {
          let index = self.compute_index(index);
@@ -2247,7 +2249,7 @@ index 6d7984d..0b58130 100644
      use crate::index::{Column, Line};
      use crate::term::cell::Flags;
  
-@@ -276,6 +598,10 @@ mod tests {
+@@ -276,6 +600,10 @@ mod tests {
              *self == ' ' || *self == '\t'
          }
  
@@ -2258,7 +2260,7 @@ index 6d7984d..0b58130 100644
          fn reset(&mut self, template: &Self) {
              *self = *template;
          }
-@@ -303,15 +629,15 @@ mod tests {
+@@ -303,15 +631,15 @@ mod tests {
      fn indexing() {
          let mut storage = Storage::<char>::with_capacity(3, 1);
  
@@ -2280,7 +2282,7 @@ index 6d7984d..0b58130 100644
      }
  
      #[test]
-@@ -354,6 +680,9 @@ mod tests {
+@@ -354,6 +682,9 @@ mod tests {
              zero: 0,
              visible_lines: 3,
              len: 3,
@@ -2290,7 +2292,7 @@ index 6d7984d..0b58130 100644
          };
  
          // Grow buffer.
-@@ -365,11 +694,14 @@ mod tests {
+@@ -365,11 +696,14 @@ mod tests {
              zero: 0,
              visible_lines: 4,
              len: 4,
@@ -2306,7 +2308,7 @@ index 6d7984d..0b58130 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -395,6 +727,9 @@ mod tests {
+@@ -395,6 +729,9 @@ mod tests {
              zero: 1,
              visible_lines: 3,
              len: 3,
@@ -2316,7 +2318,7 @@ index 6d7984d..0b58130 100644
          };
  
          // Grow buffer.
-@@ -406,11 +741,14 @@ mod tests {
+@@ -406,11 +743,14 @@ mod tests {
              zero: 0,
              visible_lines: 4,
              len: 4,
@@ -2332,7 +2334,7 @@ index 6d7984d..0b58130 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -433,6 +771,9 @@ mod tests {
+@@ -433,6 +773,9 @@ mod tests {
              zero: 1,
              visible_lines: 3,
              len: 3,
@@ -2342,7 +2344,7 @@ index 6d7984d..0b58130 100644
          };
  
          // Shrink buffer.
-@@ -444,9 +785,12 @@ mod tests {
+@@ -444,9 +787,12 @@ mod tests {
              zero: 1,
              visible_lines: 2,
              len: 2,
@@ -2356,7 +2358,7 @@ index 6d7984d..0b58130 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -469,6 +813,9 @@ mod tests {
+@@ -469,6 +815,9 @@ mod tests {
              zero: 0,
              visible_lines: 3,
              len: 3,
@@ -2366,7 +2368,7 @@ index 6d7984d..0b58130 100644
          };
  
          // Shrink buffer.
-@@ -480,9 +827,12 @@ mod tests {
+@@ -480,9 +829,12 @@ mod tests {
              zero: 0,
              visible_lines: 2,
              len: 2,
@@ -2380,7 +2382,7 @@ index 6d7984d..0b58130 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -518,6 +868,9 @@ mod tests {
+@@ -518,6 +870,9 @@ mod tests {
              zero: 2,
              visible_lines: 6,
              len: 6,
@@ -2390,7 +2392,7 @@ index 6d7984d..0b58130 100644
          };
  
          // Shrink buffer.
-@@ -536,9 +889,12 @@ mod tests {
+@@ -536,9 +891,12 @@ mod tests {
              zero: 2,
              visible_lines: 2,
              len: 2,
@@ -2404,7 +2406,7 @@ index 6d7984d..0b58130 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -570,6 +926,9 @@ mod tests {
+@@ -570,6 +928,9 @@ mod tests {
              zero: 2,
              visible_lines: 1,
              len: 2,
@@ -2414,7 +2416,7 @@ index 6d7984d..0b58130 100644
          };
  
          // Truncate buffer.
-@@ -581,9 +940,12 @@ mod tests {
+@@ -581,9 +942,12 @@ mod tests {
              zero: 0,
              visible_lines: 1,
              len: 2,
@@ -2428,7 +2430,7 @@ index 6d7984d..0b58130 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -605,6 +967,9 @@ mod tests {
+@@ -605,6 +969,9 @@ mod tests {
              zero: 2,
              visible_lines: 1,
              len: 2,
@@ -2438,7 +2440,7 @@ index 6d7984d..0b58130 100644
          };
  
          // Truncate buffer.
-@@ -616,9 +981,12 @@ mod tests {
+@@ -616,9 +983,12 @@ mod tests {
              zero: 0,
              visible_lines: 1,
              len: 2,
@@ -2452,7 +2454,7 @@ index 6d7984d..0b58130 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -662,6 +1030,9 @@ mod tests {
+@@ -662,6 +1032,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 6,
@@ -2462,7 +2464,7 @@ index 6d7984d..0b58130 100644
          };
  
          // Shrink buffer.
-@@ -680,8 +1051,11 @@ mod tests {
+@@ -680,8 +1053,11 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 3,
@@ -2475,7 +2477,7 @@ index 6d7984d..0b58130 100644
          assert_eq!(storage.zero, shrinking_expected.zero);
          assert_eq!(storage.len, shrinking_expected.len);
  
-@@ -701,9 +1075,12 @@ mod tests {
+@@ -701,9 +1077,12 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 4,
@@ -2489,7 +2491,7 @@ index 6d7984d..0b58130 100644
          assert_eq!(storage.zero, growing_expected.zero);
          assert_eq!(storage.len, growing_expected.len);
      }
-@@ -723,6 +1100,9 @@ mod tests {
+@@ -723,6 +1102,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 6,
@@ -2499,7 +2501,7 @@ index 6d7984d..0b58130 100644
          };
  
          // Initialize additional lines.
-@@ -740,11 +1120,12 @@ mod tests {
+@@ -740,11 +1122,12 @@ mod tests {
          ];
          let expected_init_size = std::cmp::max(init_size, MAX_CACHE_SIZE);
          expected_inner.append(&mut vec![filled_row('\0'); expected_init_size]);
@@ -2514,7 +2516,7 @@ index 6d7984d..0b58130 100644
      }
  
      #[test]
-@@ -754,6 +1135,9 @@ mod tests {
+@@ -754,6 +1137,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 3,
@@ -2524,7 +2526,7 @@ index 6d7984d..0b58130 100644
          };
  
          storage.rotate(2);
-@@ -761,9 +1145,13 @@ mod tests {
+@@ -761,9 +1147,13 @@ mod tests {
          assert!(storage.zero < storage.inner.len());
      }
  
@@ -2858,10 +2860,10 @@ index 0000000..e2d9610
 +}
 diff --git b/src/term/komando_tests.rs b/src/term/komando_tests.rs
 new file mode 100644
-index 0000000..8ead1a9
+index 0000000..7ce9b69
 --- /dev/null
 +++ b/src/term/komando_tests.rs
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,726 @@
 +//! Komando patch: tests that `Term::input_ascii` leaves the terminal exactly as calling
 +//! `Term::input` for each character does.
 +
@@ -3555,8 +3557,41 @@ index 0000000..8ead1a9
 +    assert_eq!(row[Column(0)].zerowidth().map(<[char]>::len), Some(32));
 +    assert_eq!((row[Column(0)].c, row[Column(1)].c), ('e', 'x'));
 +}
++
++/// A cursor saved while it waited to wrap comes back in the middle of a line once the terminal is
++/// wider. With line wrapping off, all the text after it is written, not only its last character.
++#[test]
++fn text_after_a_cursor_restored_in_a_wider_terminal_is_kept() {
++    let mut terms = [(), ()].map(|()| Term::new(Config::default(), &TermSize::new(5, 2), VoidListener));
++    let [batched, scalar] = &mut terms;
++    let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
++    for (bytes, columns) in [(&b"abcde\x1b7"[..], 12), (b"\x1b[?7l\x1b8fghij", 12), (b"klmnopqr", 12)] {
++        parsers[0].advance(batched, bytes);
++        parsers[1].advance(&mut Scalar(scalar), bytes);
++        assert_same(batched, scalar, &format!("{:?}", String::from_utf8_lossy(bytes)));
++        batched.resize(TermSize::new(columns, 2));
++        scalar.resize(TermSize::new(columns, 2));
++    }
++    assert_eq!(batched.grid[Line(0)].iter().map(|c| c.c).collect::<String>(), "abcdfghijklr");
++}
++
++/// The alternate screen isn't rewrapped, so a line that wrapped ends short of a wider one's edge
++/// until the program draws it again. Whether it goes on in the next row is up to its cells then.
++#[test]
++fn a_raw_line_that_wrapped_in_a_narrower_alternate_screen_reads_as_cells() {
++    let mut term = Term::new(Config::default(), &TermSize::new(5, 3), VoidListener);
++    term.raw.min_bytes = 1;
++    let mut parser: Processor = Processor::new();
++    parser.advance(&mut term, b"\x1b[?1049h\r\n\r\n");
++    parser.advance(&mut term, b"abcdefg\r\n");
++    let mut text = String::new();
++    assert_eq!(term.append_raw_text(Line(0), &mut text), Some(true));
++    term.resize(TermSize::new(9, 3));
++    assert_eq!(term.append_raw_text(Line(0), &mut text), None);
++    assert_eq!(text, "abcde");
++}
 diff --git a/src/term/mod.rs b/src/term/mod.rs
-index 8eb6797..03a8f59 100644
+index 8eb6797..2fc20cc 100644
 --- a/src/term/mod.rs
 +++ b/src/term/mod.rs
 @@ -14,11 +14,13 @@ use log::{debug, trace};
@@ -3762,7 +3797,7 @@ index 8eb6797..03a8f59 100644
      /// Write `c` to the cell at the cursor position.
      #[inline(always)]
      fn write_at_cursor(&mut self, c: char) {
-@@ -1025,6 +1134,106 @@ impl<T> Term<T> {
+@@ -1025,6 +1134,107 @@ impl<T> Term<T> {
          self.damage.damage_point(point);
      }
  
@@ -3792,8 +3827,9 @@ index 8eb6797..03a8f59 100644
 +                self.wrapline();
 +
 +                // Line wrapping is off: every character left lands on the last column, so
-+                // only the last of them is still there afterwards.
-+                if self.grid.cursor.input_needs_wrap {
++                // only the last of them is still there afterwards. Unless the cursor isn't there:
++                // `ESC 8` brings one back that waited at the end of a narrower terminal's line.
++                if self.grid.cursor.input_needs_wrap && self.grid.cursor.point.column + 1 == columns {
 +                    self.write_at_cursor(last as char);
 +                    return;
 +                }
@@ -3869,7 +3905,7 @@ index 8eb6797..03a8f59 100644
      #[inline]
      fn set_keyboard_mode(&mut self, mode: TermMode, apply: KeyboardModesApplyBehavior) {
          let active_mode = self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL;
-@@ -1081,6 +1290,7 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1081,6 +1291,7 @@ impl<T: EventListener> Handler for Term<T> {
              }
  
              self.grid[line][column].push_zerowidth(c);
@@ -3877,7 +3913,7 @@ index 8eb6797..03a8f59 100644
              return;
          }
  
-@@ -1137,6 +1347,425 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1137,6 +1348,425 @@ impl<T: EventListener> Handler for Term<T> {
          }
      }
  
@@ -4303,7 +4339,7 @@ index 8eb6797..03a8f59 100644
      #[inline]
      fn decaln(&mut self) {
          trace!("Decalnning");
-@@ -1798,12 +2427,18 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1798,12 +2428,18 @@ impl<T: EventListener> Handler for Term<T> {
  
                      self.vi_mode_cursor.point.line =
                          (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
@@ -4323,7 +4359,7 @@ index 8eb6797..03a8f59 100644
  
                  self.vi_mode_cursor.point.line =
                      self.vi_mode_cursor.point.line.grid_clamp(self, Boundary::Cursor);
-@@ -1873,6 +2508,9 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1873,6 +2509,9 @@ impl<T: EventListener> Handler for Term<T> {
      #[inline]
      fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
          trace!("Setting hyperlink: {hyperlink:?}");
@@ -4333,7 +4369,7 @@ index 8eb6797..03a8f59 100644
          self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
      }
  
-@@ -1884,12 +2522,19 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1884,12 +2523,19 @@ impl<T: EventListener> Handler for Term<T> {
          match attr {
              Attr::Foreground(color) => cursor.template.fg = color,
              Attr::Background(color) => cursor.template.bg = color,
@@ -4355,7 +4391,7 @@ index 8eb6797..03a8f59 100644
              },
              Attr::Reverse => cursor.template.flags.insert(Flags::INVERSE),
              Attr::CancelReverse => cursor.template.flags.remove(Flags::INVERSE),
-@@ -2218,9 +2863,14 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -2218,9 +2864,14 @@ impl<T: EventListener> Handler for Term<T> {
      }
  
      #[inline]
@@ -4371,7 +4407,7 @@ index 8eb6797..03a8f59 100644
          self.title.clone_from(&title);
  
          let title_event = match title {
-@@ -2318,17 +2968,22 @@ pub enum ClipboardType {
+@@ -2318,17 +2969,22 @@ pub enum ClipboardType {
  
  struct TabStops {
      tabs: Vec<bool>,
@@ -4395,7 +4431,7 @@ index 8eb6797..03a8f59 100644
          unsafe {
              ptr::write_bytes(self.tabs.as_mut_ptr(), 0, self.tabs.len());
          }
-@@ -2356,6 +3011,7 @@ impl Index<Column> for TabStops {
+@@ -2356,6 +3012,7 @@ impl Index<Column> for TabStops {
  
  impl IndexMut<Column> for TabStops {
      fn index_mut(&mut self, index: Column) -> &mut bool {
@@ -4403,7 +4439,7 @@ index 8eb6797..03a8f59 100644
          self.tabs.index_mut(index.0)
      }
  }
-@@ -2504,6 +3160,12 @@ pub mod test {
+@@ -2504,6 +3161,12 @@ pub mod test {
      }
  }
  
@@ -4416,7 +4452,7 @@ index 8eb6797..03a8f59 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -2775,7 +3437,9 @@ mod tests {
+@@ -2775,7 +3438,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4427,7 +4463,7 @@ index 8eb6797..03a8f59 100644
      }
  
      #[test]
-@@ -2800,8 +3464,9 @@ mod tests {
+@@ -2800,8 +3465,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4439,7 +4475,7 @@ index 8eb6797..03a8f59 100644
      }
  
      #[test]
-@@ -3300,3 +3965,151 @@ mod tests {
+@@ -3300,3 +3966,151 @@ mod tests {
          assert_eq!(version_number("999.99.99"), 9_99_99_99);
      }
  }
