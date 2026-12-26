@@ -1519,16 +1519,21 @@ pub enum TerminalThemeSetting {
 }
 
 /// What shows through Komando's window (Windows only).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum WindowBackground {
     /// Nothing: the window paints its own background.
-    #[default]
     Opaque,
     /// Windows 11 Mica: the desktop, blurred and tinted.
     Mica,
     /// The desktop and the windows behind, as they are.
     Transparent,
+}
+
+impl Default for WindowBackground {
+    fn default() -> Self {
+        if crate::platform::SUPPORTS_BACKDROP { Self::Mica } else { Self::Opaque }
+    }
 }
 
 impl WindowBackground {
@@ -1879,7 +1884,7 @@ impl Default for Settings {
             background_blur: false,
             minimize_to_tray: false,
             disconnect_on_close_to_tray: true,
-            background_blur_intensity: 60,
+            background_blur_intensity: 100,
             check_for_updates: true,
             usage_ping: false,
             ssh_agent: String::new(),
@@ -2856,7 +2861,7 @@ mod tests {
 
     #[test]
     fn background_blur_becomes_the_mica_window_background() {
-        let old: Settings = toml::from_str("background_blur = true").unwrap();
+        let old: Settings = toml::from_str("background_blur = true\nwindow_background = \"opaque\"").unwrap();
         let old = old.migrated();
         assert_eq!(old.window_background, WindowBackground::Mica);
         let text = toml::to_string_pretty(&old).unwrap();
@@ -2865,8 +2870,13 @@ mod tests {
         // Picked since: the old switch, if still in the file, doesn't override it.
         let picked: Settings = toml::from_str("background_blur = true\nwindow_background = \"transparent\"").unwrap();
         assert_eq!(picked.migrated().window_background, WindowBackground::Transparent);
-        let off: Settings = toml::from_str("background_blur = false").unwrap();
+        let off: Settings = toml::from_str("background_blur = false\nwindow_background = \"opaque\"").unwrap();
         assert_eq!(off.migrated().window_background, WindowBackground::Opaque);
+        let unset: Settings = toml::from_str("background_blur = false").unwrap();
+        assert_eq!(unset.migrated().window_background, WindowBackground::default());
+        let fresh = Settings::default();
+        assert_eq!(fresh.window_background, if crate::platform::SUPPORTS_BACKDROP { WindowBackground::Mica } else { WindowBackground::Opaque });
+        assert_eq!(fresh.background_blur_intensity, 100);
     }
 
     #[test]

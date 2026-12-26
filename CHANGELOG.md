@@ -6,6 +6,17 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Appearance:** New Windows installs now default to the Blur (Mica) window background at 100%
+  transparency, and the Background setting notes that Windows disables Mica while battery or energy
+  saver is on or transparency effects are off.
+
+### Fixed
+
+- **Microsoft Store:** Package unplated and high-DPI icon assets indexed in `resources.pri` so the
+  taskbar and Start icons render cleanly without an accent-colored square behind them.
+
 ## [1.0.0] - 2026-12-26
 
 ### Changed
