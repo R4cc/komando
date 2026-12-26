@@ -52,6 +52,11 @@ pub(super) struct WindowState {
     pub sidebar_compact: bool,
     /// The sidebar's width as last drawn, for what fits in its rows.
     pub sidebar_width_px: f32,
+    /// The sidebar as a view of its own (see `sidebar::SidebarView`), made when first drawn.
+    pub sidebar_view: Option<Entity<sidebar::SidebarView>>,
+    /// What the sidebar was last drawn from, for the tests to compare with what it should show.
+    #[cfg(test)]
+    pub sidebar_drawn: Option<String>,
     /// Keyboard use of the sidebar (see `nav.rs`).
     pub nav: nav::NavState,
     /// Navigation visibility; the title-bar toggle stays available when hidden.
@@ -130,6 +135,9 @@ impl WindowState {
             sidebar_serial: vec![],
             sidebar_compact: false,
             sidebar_width_px: SIDEBAR_WIDTH,
+            sidebar_view: None,
+            #[cfg(test)]
+            sidebar_drawn: None,
             nav: nav::NavState::new(cx),
             sidebar_visible,
             sidebar_resizing: false,

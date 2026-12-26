@@ -101,11 +101,19 @@ impl Workspace {
         }
         let owns = self.w.nav.focus.is_focused(window);
         if owns {
-            self.w.nav.keyboard = true;
+            self.set_nav_keyboard(true, cx);
         } else {
             cx.propagate();
         }
         owns
+    }
+
+    /// The keyboard or the pointer was last used in the list (see `NavState::keyboard`).
+    pub(super) fn set_nav_keyboard(&mut self, keyboard: bool, cx: &mut Context<Self>) {
+        if self.w.nav.keyboard != keyboard {
+            self.w.nav.keyboard = keyboard;
+            cx.notify();
+        }
     }
 
     /// Whether the keyboard cursor is on this row and should be drawn.
@@ -114,9 +122,9 @@ impl Workspace {
     }
 
     /// A click on a row: the cursor follows it, without showing until a key is used.
-    pub(super) fn nav_clicked(&mut self, target: NavTarget) {
+    pub(super) fn nav_clicked(&mut self, target: NavTarget, cx: &mut Context<Self>) {
         self.w.nav.cursor = Some(target);
-        self.w.nav.keyboard = false;
+        self.set_nav_keyboard(false, cx);
     }
 
     /// The Session a row stands for: an item's only one, or with several the one a click on

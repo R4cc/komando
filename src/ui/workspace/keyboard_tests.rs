@@ -6,7 +6,7 @@ use gpui::{AnyWindowHandle, KeyUpEvent, Keystroke, WindowOptions};
 
 /// A window with a project "Lab" that has the host web01, and its Workspace.
 pub(super) struct Probe {
-    window: AnyWindowHandle,
+    pub(super) window: AnyWindowHandle,
     ws: Entity<Workspace>,
 }
 
@@ -46,8 +46,38 @@ impl Probe {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    fn draw(&self, cx: &mut App) {
-        cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    /// Draw the window. The sidebar may be the last frame's again: it must still say what the
+    /// Workspace does.
+    pub(super) fn draw(&self, cx: &mut App) {
+        let full_screen = cx
+            .update_window(self.window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.is_fullscreen()
+            })
+            .unwrap();
+        let ws = self.ws.read(cx);
+        if !full_screen
+            && ws.w.page == Page::Sessions
+            && ws.w.sidebar_visible
+            && let Some(drawn) = &ws.w.sidebar_drawn
+        {
+            assert_eq!(*drawn, ws.sidebar_state(cx), "the sidebar shows something that changed without a notify");
+        }
+    }
+
+    /// Whether the next frame, one only `view` asks for, builds the sidebar again.
+    pub(super) fn builds_sidebar_for(&self, view: &Entity<TerminalView>, cx: &mut App) -> bool {
+        let before = self.ws.update(cx, |this, _| this.w.sidebar_drawn.take());
+        view.update(cx, |_, cx| cx.notify());
+        self.draw(cx);
+        self.ws.update(cx, |this, cx| {
+            let built = this.w.sidebar_drawn.is_some();
+            if !built {
+                this.w.sidebar_drawn = before;
+                assert!(this.w.sidebar_drawn.as_ref().is_none_or(|drawn| *drawn == this.sidebar_state(cx)));
+            }
+            built
+        })
     }
 
     /// Work on the Workspace, then draw what came of it.
@@ -75,7 +105,7 @@ impl Probe {
     }
 
     /// Open a Session of `kind` without connecting it.
-    fn session(&self, kind: SessionKind, cx: &mut App) -> Entity<TerminalView> {
+    pub(super) fn session(&self, kind: SessionKind, cx: &mut App) -> Entity<TerminalView> {
         let item = ItemKey::Host { project: "lab".into(), host: "web01".into() };
         self.with(cx, |this, window, cx| this.add_session(item, kind, "web01", window, cx))
     }
@@ -119,7 +149,7 @@ fn a_dialog_shows_over_a_full_screen_desktop() {
     });
 }
 
-fn ssh() -> SessionKind {
+pub(super) fn ssh() -> SessionKind {
     SessionKind::Ssh { host_id: "web01".into() }
 }
 

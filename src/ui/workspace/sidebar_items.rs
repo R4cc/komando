@@ -315,7 +315,7 @@ impl Workspace {
             .when(!active, |el| el.hover(|s| s.bg(p.hover)))
             .when(beside && !active, |el| el.bg(p.hover))
             .on_click(cx.listener_in(move |this, event: &ClickEvent, window, cx| {
-                this.nav_clicked(NavTarget::Item(click_key.clone()));
+                this.nav_clicked(NavTarget::Item(click_key.clone()), cx);
                 this.activate_item(item_for_click.clone(), event.modifiers().control, window, cx)
             }))
             .when_some(middle_close, |el, close| {

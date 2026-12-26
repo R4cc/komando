@@ -128,13 +128,13 @@ impl Workspace {
 
         let host_map = self.library.host_indices();
         for project in &self.library.projects {
-            let mut project_arc: Option<Arc<model::Project>> = None;
+            let mut project_tag = None;
             for id in &project.hosts {
                 let Some(&host_ix) = host_map.get(id.as_str()) else { continue };
                 let host = &self.library.hosts[host_ix];
                 let Some(detail) = picker_host_detail(host, project, &needle, &mut hay) else { continue };
-                let project_shared = Arc::clone(project_arc.get_or_insert_with(|| Arc::new(project.clone())));
-                let item = SidebarItem::Host { project: project_shared, host: Arc::new(host.clone()) };
+                let tag = Arc::clone(project_tag.get_or_insert_with(|| ProjectTag::of(project)));
+                let item = SidebarItem::Host { project: tag, host: Arc::new(host.clone()) };
                 let open = is_open(&item);
                 results.push(PickerResult {
                     icon: item.icon(),
@@ -156,8 +156,8 @@ impl Workspace {
                 let icon = crate::icons::shell_icon(shell).to_string();
                 let name = shell.name.clone();
                 let detail = format!("Local shell · {}", project.name);
-                let project_shared = Arc::clone(project_arc.get_or_insert_with(|| Arc::new(project.clone())));
-                let item = SidebarItem::Shell { project: Some(project_shared), shell: shell.clone() };
+                let tag = Arc::clone(project_tag.get_or_insert_with(|| ProjectTag::of(project)));
+                let item = SidebarItem::Shell { project: Some(tag), shell: shell.clone() };
                 let open = is_open(&item);
                 results.push(PickerResult { item, icon, color: None, name: name.into(), detail: detail.into(), open });
             }

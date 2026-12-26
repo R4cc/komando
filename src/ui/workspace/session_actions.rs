@@ -18,11 +18,11 @@ impl Workspace {
             .collect();
         let hosts = self.library.host_indices();
         for project in &self.library.projects {
-            let project = Arc::new(project.clone());
+            let tag = ProjectTag::of(project);
             items.extend(project.hosts.iter().filter_map(|id| hosts.get(id.as_str())).map(|&index| {
-                SidebarItem::Host { project: project.clone(), host: Arc::new(self.library.hosts[index].clone()) }
+                SidebarItem::Host { project: tag.clone(), host: Arc::new(self.library.hosts[index].clone()) }
             }));
-            items.extend(project.shells.iter().map(|shell| SidebarItem::Shell { project: Some(project.clone()), shell: shell.clone() }));
+            items.extend(project.shells.iter().map(|shell| SidebarItem::Shell { project: Some(tag.clone()), shell: shell.clone() }));
         }
         items
     }
@@ -1377,12 +1377,12 @@ impl Workspace {
             ItemKey::Host { project, host } => {
                 let project = self.library.project(&project)?;
                 if !project.hosts.contains(&host) { return None; }
-                Some(SidebarItem::Host { project: Arc::new(project.clone()), host: Arc::new(self.library.host(&host)?.clone()) })
+                Some(SidebarItem::Host { project: ProjectTag::of(project), host: Arc::new(self.library.host(&host)?.clone()) })
             }
             ItemKey::Shell { project: Some(id), name } => {
                 let project = self.library.project(&id)?;
                 let shell = project.shells.iter().find(|sh| sh.name == name)?.clone();
-                Some(SidebarItem::Shell { project: Some(Arc::new(project.clone())), shell })
+                Some(SidebarItem::Shell { project: Some(ProjectTag::of(project)), shell })
             }
             ItemKey::Shell { project: None, name } => self.library.standalone_shells().into_iter()
                 .chain(self.orphan_shells()).find(|sh| sh.name == name)
