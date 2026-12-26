@@ -6,8 +6,25 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Sidebar:** Terminal output and idle session updates no longer rebuild the sidebar or redraw the whole
+  window when nothing in the sidebar changed.
+- **Terminal:** Scrollback memory stays compact during long or continuous output (such as `tail -f`), and
+  resizing, selecting, copying, or opening the terminal menu with a full scrollback is much faster.
+- **SSH:** Signing in with a saved key skips an extra round trip, and servers that do not send SSH
+  extension info no longer add a one-second delay.
+- **Files:** Opening Files starts faster, uploading many small files over SFTP takes fewer round trips,
+  and deleting large FTP folders runs over several connections in parallel.
+- **Remote desktops:** VNC sessions in background tabs or minimized windows pause continuous frame
+  requests until shown again.
+
 ### Fixed
 
+- **Files:** Opening Files on an SSH account forced into an external SFTP server no longer waits ten
+  seconds before opening.
+- **Terminal:** Highlight rules see full rows again regardless of cursor or selection position, search
+  match highlights stay aligned during rapid output, and two rare terminal output edge cases are fixed.
 - **Welcome tour:** The highlight around the new master password field is no longer cut off at the top.
 - **Welcome tour:** An error under the master password fields goes away when you type again. When you open
   the tour again later, it shows the vault lock time you chose, whichever it is.
