@@ -91,16 +91,22 @@ impl Workspace {
     pub(super) fn open_on_launch(&mut self, target: crate::model::OnLaunch, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             crate::model::OnLaunch::Shell { project, shell } => {
-                let key = ItemKey::Shell { project: project.clone(), name: shell };
-                let found = self.sidebar_items().into_iter().find(|item| item.key() == key);
+                let found = match &project {
+                    None => self.library.standalone_shells().into_iter().find(|s| s.name == shell),
+                    Some(project_id) => self
+                        .library
+                        .project(project_id)
+                        .and_then(|p| p.shells.iter().find(|s| s.name == shell))
+                        .cloned(),
+                };
                 match found {
-                    Some(SidebarItem::Shell { project, shell }) => {
-                        if let Some(proj) = &project {
-                            self.set_project_collapsed(&proj.id, false, cx);
+                    Some(shell) => {
+                        if let Some(project_id) = &project {
+                            self.set_project_collapsed(project_id, false, cx);
                         }
-                        self.open_local(project.map(|p| p.id.clone()), shell, window, cx);
+                        self.open_local(project, shell, window, cx);
                     }
-                    _ => self.show_toast("Your startup session couldn't be opened: the shell is no longer saved.".to_string(), cx),
+                    None => self.show_toast("Your startup session couldn't be opened: the shell is no longer saved.".to_string(), cx),
                 }
             }
             crate::model::OnLaunch::Host { project, host, protocol } => {
@@ -109,23 +115,26 @@ impl Workspace {
                     self.show_toast("Your startup session couldn't be opened: the host is no longer saved.".to_string(), cx);
                     return;
                 };
+                if crate::policy::current().blocks(protocol) {
+                    let what = protocol.session_label();
+                    self.show_toast(format!("Your startup session couldn't be opened: {what} is turned off by policy."), cx);
+                    return;
+                }
+                if !saved.offers(protocol) {
+                    let what = protocol.session_label();
+                    self.show_toast(
+                        format!("{} doesn't offer {what} any more. Switch it on in Edit host… → Sessions.", saved.name),
+                        cx,
+                    );
+                    return;
+                }
                 self.set_project_collapsed(&project, false, cx);
                 match protocol {
                     Protocol::Ssh => self.open_host(&project, &host, window, cx),
                     Protocol::Sftp => self.open_files(&project, &host, window, cx),
                     Protocol::Telnet => self.open_telnet(&project, &host, window, cx),
                     Protocol::Ftp => self.open_ftp(&project, &host, window, cx),
-                    Protocol::Rdp | Protocol::Vnc => {
-                        if saved.offers(protocol) {
-                            self.open_desktop(&project, &host, protocol, window, cx);
-                        } else {
-                            let what = protocol.session_label();
-                            self.show_toast(
-                                format!("{} doesn't offer {what} any more. Switch it on in Edit host… → Sessions.", saved.name),
-                                cx,
-                            );
-                        }
-                    }
+                    Protocol::Rdp | Protocol::Vnc => self.open_desktop(&project, &host, protocol, window, cx),
                 }
             }
             crate::model::OnLaunch::Nothing | crate::model::OnLaunch::RestoreTabs => {}

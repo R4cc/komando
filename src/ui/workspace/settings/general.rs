@@ -15,11 +15,13 @@ impl Workspace {
             && self.library.project(project).is_some_and(|proj| proj.hosts.contains(host))
             && let Some(saved) = self.library.host(host)
         {
+            let policy = crate::policy::current();
+            let available = saved.sessions().into_iter().filter(|p| !policy.blocks(*p)).collect();
             startup_rows.push(setting_row(
                 p,
                 "Open as",
                 "Which session to open for that host on launch. Only sessions enabled on the host are listed.",
-                self.on_launch_protocol_dropdown(project.clone(), host.clone(), *protocol, saved.sessions(), p, cx),
+                self.on_launch_protocol_dropdown(project.clone(), host.clone(), *protocol, available, p, cx),
             ));
         }
         let startup = group(p, startup_rows);
@@ -170,13 +172,7 @@ impl Workspace {
         use gpui_component::menu::DropdownMenu as _;
 
         let current = self.settings.on_launch.clone();
-        let shells: Vec<String> = self
-            .library
-            .standalone_shells()
-            .into_iter()
-            .chain(self.orphan_shells())
-            .map(|s| s.name)
-            .collect();
+        let shells: Vec<String> = self.library.standalone_shells().into_iter().map(|s| s.name).collect();
         let label = match &current {
             OnLaunch::Nothing => "Do nothing".to_string(),
             OnLaunch::RestoreTabs => "Restore last tabs".to_string(),

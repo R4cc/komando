@@ -110,7 +110,12 @@ impl Workspace {
         let is_open = |item: &SidebarItem| !open_items.is_empty() && open_items.contains(&item.key());
         let mut results: Vec<PickerResult> = Vec::new();
 
-        for shell in self.library.standalone_shells().into_iter().chain(self.orphan_shells()) {
+        let standalone: Vec<LocalShell> = if purpose == PickerPurpose::Connect {
+            self.library.standalone_shells().into_iter().chain(self.orphan_shells()).collect()
+        } else {
+            self.library.standalone_shells()
+        };
+        for shell in standalone {
             if !needle.is_empty() {
                 hay.clear();
                 let _ = write!(&mut hay, "{}  local", shell.name);
@@ -212,7 +217,23 @@ impl Workspace {
                     );
                 }
                 SidebarItem::Host { project, host } => {
-                    let protocol = host.opens_with();
+                    let policy = crate::policy::current();
+                    let keep = match &self.settings.on_launch {
+                        crate::model::OnLaunch::Host { project: p, host: h, protocol }
+                            if p == &project.id && h == &host.id && host.offers(*protocol) && !policy.blocks(*protocol) =>
+                        {
+                            Some(*protocol)
+                        }
+                        _ => None,
+                    };
+                    let protocol = keep.unwrap_or_else(|| {
+                        let preferred = host.opens_with();
+                        if !policy.blocks(preferred) {
+                            preferred
+                        } else {
+                            host.sessions().into_iter().find(|p| !policy.blocks(*p)).unwrap_or(preferred)
+                        }
+                    });
                     self.set_on_launch(
                         crate::model::OnLaunch::Host { project: project.id.clone(), host: host.id.clone(), protocol },
                         cx,
@@ -685,7 +706,7 @@ impl Workspace {
                             .border_b_1()
                             .border_color(p.border)
                             // As tall as the close button beside it, so the field starts below it.
-                            .child(div().h(px(30.)).flex().items_center().child(section_label(&title, p)))
+                            .child(div().h(px(30.)).flex().items_center().child(section_label(title, p)))
                             .child(Input::new(query)),
                     )
                     .children(cards.map(|cards| div().flex_shrink_0().child(cards)))
