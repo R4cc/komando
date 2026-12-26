@@ -279,11 +279,12 @@ impl Workspace {
             }
             cx.notify();
         });
-        let hint = match form.sign_in {
+        let hint_for = |sign_in| match sign_in {
             SignIn::Saved => "Its hosts use the key or password saved for the project.",
             SignIn::KeyFile => "The key is copied into the vault, encrypted, and shared by the project's hosts.",
             _ => "Hosts ask for a password when you connect. Komando can save a typed one for each host.",
         };
+        let hints: Vec<&str> = options.iter().map(|(_, sign_in)| hint_for(*sign_in)).collect();
         group(
             p,
             vec![
@@ -291,7 +292,7 @@ impl Workspace {
                     .child(Input::new(&form.default_user))
                     .children(reach_note(hosts, |h| matches!(h.user, Inherited::Project), p))
                     .into_any_element(),
-                stacked("Key or password", hint, p)
+                stacked_steady("Key or password", hint_for(form.sign_in), &hints, p)
                     .child(div().flex().child(choice))
                     .when(form.sign_in == SignIn::KeyFile, |el| el.child(key_file_row(&form.key_path, "pf", p, cx)))
                     .children(reach_note(hosts, |h| matches!(h.credential, Inherited::Project), p))
@@ -300,10 +301,10 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .child(setting_row(
-                        p,
+                    .child(switch_row_steady(
                         "Agent forwarding",
-                        if form.forward_agent { FORWARD_AGENT_WARNING } else { "Off: the SSH agent stays on this PC." },
+                        form.forward_agent,
+                        (FORWARD_AGENT_WARNING, "Off: the SSH agent stays on this PC."),
                         switch("pf-forward-agent".into(), "Agent forwarding", form.forward_agent, p)
                             .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| {
                                 if let Some(form) = this.project_form() {
@@ -312,6 +313,7 @@ impl Workspace {
                                 cx.notify();
                             }))
                             .into_any_element(),
+                        p,
                     ))
                     .children(reach_note(hosts, |h| h.forward_agent.is_none(), p))
                     .into_any_element(),

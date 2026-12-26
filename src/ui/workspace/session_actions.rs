@@ -18,11 +18,11 @@ impl Workspace {
             .collect();
         let hosts = self.library.host_indices();
         for project in &self.library.projects {
-            let project = Arc::new(project.clone());
+            let tag = ProjectTag::of(project);
             items.extend(project.hosts.iter().filter_map(|id| hosts.get(id.as_str())).map(|&index| {
-                SidebarItem::Host { project: project.clone(), host: Arc::new(self.library.hosts[index].clone()) }
+                SidebarItem::Host { project: tag.clone(), host: Arc::new(self.library.hosts[index].clone()) }
             }));
-            items.extend(project.shells.iter().map(|shell| SidebarItem::Shell { project: Some(project.clone()), shell: shell.clone() }));
+            items.extend(project.shells.iter().map(|shell| SidebarItem::Shell { project: Some(tag.clone()), shell: shell.clone() }));
         }
         items
     }
@@ -199,6 +199,11 @@ impl Workspace {
         made.expect("Sessions::add builds the payload")
     }
 
+    /// Whether Session `id` shows as printing out of sight, in the sidebar and on its tab.
+    fn busy_shown(&self, id: usize) -> bool {
+        self.sessions.get(id).is_some_and(|entry| self.sessions.busy_out_of_sight(entry))
+    }
+
     /// The Workspace's subscription to a terminal's view, in the window it is shown in.
     pub(super) fn subscribe_terminal(id: usize, view: &Entity<TerminalView>, window: &Window, cx: &mut Context<Self>) -> Subscription {
         cx.subscribe_entered(view, window, move |this, view, event: &TerminalEvent, window, cx| match event {
@@ -210,10 +215,17 @@ impl Workspace {
                 if connected {
                     cx.defer_entered(window, move |this, window, cx| this.ssh_connected(id, window, cx));
                 }
+                let was_busy = this.busy_shown(id);
                 this.sessions.set_busy(id, view.read(cx).busy);
                 let changed = this.sessions.set_status(id, status.clone());
+                // Most of these say nothing new for the window: a latency reply, a title a
+                // program keeps animating in another Host's tab.
+                let mut redraw = changed || this.busy_shown(id) != was_busy;
+                let has_tab = this.sessions.has_tab_shown(id);
                 if let Some(entry) = this.sessions.get_mut(id) {
-                    entry.ui.title = view.read(cx).title.clone();
+                    let title = view.read(cx).title.clone();
+                    redraw |= has_tab && entry.ui.title != title;
+                    entry.ui.title = title;
                     // A Files Session's browser follows its connection, and takes the
                     // keyboard from the connection log once it shows.
                     if changed && let Some(browser) = entry.ui.browser.clone() {
@@ -238,7 +250,9 @@ impl Workspace {
                     let label = entry.label().to_string();
                     this.notify_output_done(id, &label, cx);
                 }
-                cx.notify();
+                if redraw {
+                    cx.notify();
+                }
             }
             TerminalEvent::Remember { hop, at, what } => match what {
                 session::Remembered::User(user) => this.save_user(id, *hop, at, user.clone(), cx),
@@ -1363,12 +1377,12 @@ impl Workspace {
             ItemKey::Host { project, host } => {
                 let project = self.library.project(&project)?;
                 if !project.hosts.contains(&host) { return None; }
-                Some(SidebarItem::Host { project: Arc::new(project.clone()), host: Arc::new(self.library.host(&host)?.clone()) })
+                Some(SidebarItem::Host { project: ProjectTag::of(project), host: Arc::new(self.library.host(&host)?.clone()) })
             }
             ItemKey::Shell { project: Some(id), name } => {
                 let project = self.library.project(&id)?;
                 let shell = project.shells.iter().find(|sh| sh.name == name)?.clone();
-                Some(SidebarItem::Shell { project: Some(Arc::new(project.clone())), shell })
+                Some(SidebarItem::Shell { project: Some(ProjectTag::of(project)), shell })
             }
             ItemKey::Shell { project: None, name } => self.library.standalone_shells().into_iter()
                 .chain(self.orphan_shells()).find(|sh| sh.name == name)

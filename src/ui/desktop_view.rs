@@ -703,21 +703,24 @@ impl DesktopView {
                     self.offer_clipboard(cx);
                 }
                 cx.emit(DesktopViewEvent::Changed);
+                cx.notify();
             }
             DesktopEvent::Clipboard(text) => self.take_clipboard(text, cx),
             DesktopEvent::Quality(quality) => {
                 self.picked = Some(quality);
                 cx.notify();
             }
-            DesktopEvent::Picture => {}
-            DesktopEvent::Prompt(prompt) => self.show_prompt(prompt, window, cx),
+            DesktopEvent::Picture => cx.notify(),
+            DesktopEvent::Prompt(prompt) => {
+                self.show_prompt(prompt, window, cx);
+                cx.notify();
+            }
             DesktopEvent::Remember { user, password } => cx.emit(DesktopViewEvent::Remember {
                 user,
                 password,
                 endpoint: self.connected_endpoint.clone(),
             }),
         }
-        cx.notify();
     }
 
     /// An event while the pane has no open window: a question waits for the next one.
@@ -762,8 +765,17 @@ impl DesktopView {
         match prompt {
             DesktopPrompt::SignIn { user, needs_user, error, reply } => {
                 let submit = |this: &mut Self, _: &Entity<InputState>, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.answer_sign_in(true, window, cx);
+                    match event {
+                        InputEvent::PressEnter { .. } => this.answer_sign_in(true, window, cx),
+                        // Typing again answers the complaint.
+                        InputEvent::Change => {
+                            if let Some(ActivePrompt::SignIn { error, .. }) = this.prompt.as_mut()
+                                && error.take().is_some()
+                            {
+                                cx.notify();
+                            }
+                        }
+                        _ => {}
                     }
                 };
                 let user = needs_user.then(|| {
@@ -1139,7 +1151,11 @@ impl DesktopView {
         let scaling = self.options.scaling;
         canvas(
             move |bounds, window, _| {
-                pane.set(Some((bounds, window.scale_factor())));
+                let before = pane.replace(Some((bounds, window.scale_factor())));
+                // The toolbar was laid out for the width before: again if it shows more or less now.
+                if before.is_none_or(|(before, _)| toolbar::room(before.size.width) != toolbar::room(bounds.size.width)) {
+                    window.request_animation_frame();
+                }
             },
             move |bounds, _, window, _| {
                 let Some(image) = image else { return };
@@ -1343,7 +1359,8 @@ impl DesktopView {
                     .items_center()
                     .gap(px(10.))
                     .child(spinner("rd-connecting", 16., p.brand))
-                    .child(text(format!("Remote desktop ({protocol}) · {}", self.target)))
+                    // A long address wraps instead of running off the card.
+                    .child(div().flex_1().min_w_0().child(text(format!("Remote desktop ({protocol}) · {}", self.target))))
                     .into_any_element(),
                 vec![],
             )),
@@ -1498,6 +1515,56 @@ impl Render for DesktopView {
             .font_family(app.font_family)
             // In full screen the toolbar floats over the desktop, drawn after it.
             .map(|el| if fullscreen { el.child(picture).child(toolbar) } else { el.child(toolbar).child(picture) })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod window_tests {
+    use super::*;
+    use crate::ui::terminal_view::headless;
+
+    #[test]
+    fn typing_clears_the_sign_in_error() {
+        // Typing in either field.
+        for in_password in [false, true] {
+            let build = |window: &mut Window, cx: &mut Context<DesktopView>| {
+                DesktopView::new(Protocol::Rdp, "web01".into(), "web01:3389".into(), window, cx)
+            };
+            headless::in_window(900., build, move |window, view, cx| {
+                let (reply, _answer) = oneshot::channel();
+                let error = Some("Wrong user name or password.".into());
+                let prompt = DesktopPrompt::SignIn { user: None, needs_user: true, error, reply };
+                cx.update_window(window, |_, window, cx| view.update(cx, |this, cx| this.show_prompt(prompt, window, cx))).unwrap();
+                let shown = |cx: &gpui::App| match &view.read(cx).prompt {
+                    Some(ActivePrompt::SignIn { user, password, error, .. }) => {
+                        (if in_password { password.clone() } else { user.clone().unwrap() }, error.is_some())
+                    }
+                    _ => panic!("no question"),
+                };
+                let (input, wrong) = shown(cx);
+                assert!(wrong);
+                input.update(cx, |_, cx| cx.emit(InputEvent::Change));
+                assert!(!shown(cx).1);
+            });
+        }
+    }
+
+    /// Side by side in Split View, the toolbar's last buttons used to run off its end.
+    #[test]
+    fn the_toolbar_fits_narrow_panes() {
+        for width in [250., 439., 440., 560., 779., 780., 1200.] {
+            let build = |window: &mut Window, cx: &mut Context<DesktopView>| {
+                let mut view = DesktopView::new(Protocol::Rdp, "web01".into(), "web01:3389".into(), window, cx);
+                view.remote_size = (1920, 1080);
+                view
+            };
+            headless::in_window(width, build, move |window, _, cx| {
+                // The first frame measured the pane. Full screen is the last button.
+                headless::draw(window, cx);
+                headless::click(window, gpui::point(px(width - 18.), px(20.)), cx);
+                assert!(cx.update_window(window, |_, window, _| window.is_fullscreen()).unwrap(), "at {width}");
+            });
+        }
     }
 }
 

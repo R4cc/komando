@@ -6,6 +6,57 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+### Changed
+
+- **Sidebar:** Terminal output and idle session updates no longer rebuild the sidebar or redraw the whole
+  window when nothing in the sidebar changed.
+- **Terminal:** Scrollback memory stays compact during long or continuous output (such as `tail -f`), and
+  resizing, selecting, copying, or opening the terminal menu with a full scrollback is much faster.
+- **SSH:** Signing in with a saved key skips an extra round trip, and servers that do not send SSH
+  extension info no longer add a one-second delay.
+- **Files:** Opening Files starts faster, uploading many small files over SFTP takes fewer round trips,
+  and deleting large FTP folders runs over several connections in parallel.
+- **Remote desktops:** Unchanged screen regions are no longer re-uploaded to the GPU, low- and medium-quality
+  VNC sessions convert pixels directly into the frame buffer without extra memory copies, multi-rectangle
+  updates land together with fewer redraws, VNC requests the next frame right away after a pause, and
+  background or minimized VNC tabs pause continuous frame requests until shown again.
+
+### Fixed
+
+- **Files:** Opening Files on an SSH account forced into an external SFTP server no longer waits ten
+  seconds before opening.
+- **Terminal:** Highlight rules see full rows again regardless of cursor or selection position, search
+  match highlights stay aligned during rapid output, and two rare terminal output edge cases are fixed.
+- **Welcome tour:** The highlight around the new master password field is no longer cut off at the top.
+- **Welcome tour:** An error under the master password fields goes away when you type again. When you open
+  the tour again later, it shows the vault lock time you chose, whichever it is.
+- **Vault:** Unlocking while a dialog is open no longer sends what you type to the terminal behind it.
+- **Signing in:** A wrong password message for a host or remote desktop goes away when you type again.
+- **Host and project forms:** An error goes away when you type in a password field, or remove or move the
+  row it is about. Buttons and fields no longer move when a hint changes length.
+- **Set up a session:** Closing the form without changing anything no longer asks to discard changes.
+- **Connecting:** Long connection errors and addresses wrap instead of being cut off.
+- **Terminal:** Connection notices no longer cover the search bar. Point at a search pattern error to read
+  all of it.
+- **Remote desktops:** All toolbar buttons stay in reach in narrow Split View panes.
+- **Files:** "Couldn't open that folder" goes away once a folder opens, and refreshing an empty folder no
+  longer blanks the list. Clicking outside the favorites keeps the name you were typing.
+- **Transfers:** After you remove, cancel or retry a transfer, Escape closes Transfers instead of going to
+  the terminal. The filter buttons no longer shift as counts go up.
+- **Settings:** Pages open at their top. Removing a local shell asks again after you leave the page, and
+  choosing its program with Browse… clears the error. Escape in the terminal font field closes the
+  suggestions instead of Settings.
+- **Import:** The review opens at its top and counts projects correctly when several groups go into the same
+  one. The result of an earlier import is gone when you open Settings again.
+- **Serial ports:** Choosing a common speed clears the error about the speed.
+- **Sidebar:** The add button no longer covers a project's live count when you use the keyboard. Pressing
+  Enter on the update button opens the release page once.
+- **Command history:** Long host names and addresses are shortened instead of squeezing the header.
+- **Accessibility:** The privacy policy link in the usage statistics question can be reached with Tab, and
+  screen readers name the parity, stop bits and flow control menus.
+
 ## [1.0.0-rc6] - 2026-12-25
 
 ### Changed
@@ -3369,7 +3420,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc6...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/R4cc/komando/compare/v1.0.0-rc6...v1.0.0
 [1.0.0-rc6]: https://github.com/R4cc/komando/compare/v1.0.0-rc5...v1.0.0-rc6
 [1.0.0-rc5]: https://github.com/R4cc/komando/compare/v1.0.0-rc4...v1.0.0-rc5
 [1.0.0-rc4]: https://github.com/R4cc/komando/compare/v1.0.0-rc3...v1.0.0-rc4

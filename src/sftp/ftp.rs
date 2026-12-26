@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use futures::{StreamExt as _, TryStreamExt as _};
 use suppaftp::list::{ListParser, PosixPexQuery};
 use suppaftp::tokio::AsyncRustlsConnector;
 use suppaftp::types::FileType;
@@ -658,26 +659,51 @@ impl Ftp {
         if !is_dir {
             return Err(reply_error(&refused).at(path));
         }
-        // Folders are emptied from the top down, then removed from the bottom up.
-        let mut queue = vec![path.to_string()];
-        let mut folders = vec![];
+        // Every file costs a round trip: they share the connection pool, as downloads do, which
+        // this connection goes back to first.
+        drop(c);
+        // A level of folders at a time: list them, delete their files as they are found. Then
+        // the folders themselves, deepest level first.
+        let mut levels = vec![vec![path.to_string()]];
         let mut plan = crate::sftp::PlanSize::default();
-        while let Some(dir) = queue.pop() {
-            for raw in self.list_unfollowed_on(&mut c, &dir).await? {
-                let child = join(&dir, &raw.name);
-                if raw.seen == Seen::Dir {
-                    plan.add(std::iter::once(child.as_str()))?;
-                    queue.push(child);
-                } else {
-                    let result = timed(c.rm(child.as_str())).await;
-                    c.settle(result).map_err(|err| ftp_error(err).at(&child))?;
-                }
+        loop {
+            let level = levels.last().expect("starts with one");
+            let below: Vec<Vec<String>> = futures::stream::iter(level.clone())
+                .map(|dir| async move {
+                    let mut c = self.conn().await?;
+                    let raws = self.list_unfollowed_on(&mut c, &dir).await?;
+                    drop(c);
+                    let (folders, files): (Vec<Raw>, Vec<Raw>) = raws.into_iter().partition(|raw| raw.seen == Seen::Dir);
+                    let at_once = deletes_at_once(files.len());
+                    let jobs = files.into_iter().map(|raw| {
+                        let file = join(&dir, &raw.name);
+                        async move {
+                            let mut c = self.conn().await?;
+                            let result = timed(c.rm(file.as_str())).await;
+                            c.settle(result).map_err(|err| ftp_error(err).at(&file))
+                        }
+                    });
+                    all(jobs, at_once).await?;
+                    Ok::<_, OpError>(folders.into_iter().map(|raw| join(&dir, &raw.name)).collect())
+                })
+                .buffer_unordered(MAX_CONNECTIONS)
+                .try_collect()
+                .await?;
+            let below: Vec<String> = below.into_iter().flatten().collect();
+            plan.add(below.iter().map(String::as_str))?;
+            if below.is_empty() {
+                break;
             }
-            folders.push(dir);
+            levels.push(below);
         }
-        for dir in folders.into_iter().rev() {
-            let result = timed(c.rmdir(dir.as_str())).await;
-            c.settle(result).map_err(|err| ftp_error(err).at(&dir))?;
+        for level in levels.into_iter().rev() {
+            let at_once = deletes_at_once(level.len());
+            let jobs = level.into_iter().map(|dir| async move {
+                let mut c = self.conn().await?;
+                let result = timed(c.rmdir(dir.as_str())).await;
+                c.settle(result).map_err(|err| ftp_error(err).at(&dir))
+            });
+            all(jobs, at_once).await?;
         }
         Ok(())
     }
@@ -1078,6 +1104,12 @@ impl Ftp {
     }
 }
 
+/// How many connections deleting `count` things uses. Opening one costs several round trips, as
+/// many as deleting that many files, so a few are deleted on the connection already open.
+fn deletes_at_once(count: usize) -> usize {
+    (count / 8).clamp(1, MAX_CONNECTIONS)
+}
+
 fn revision_fact<T>(c: &mut Conn<'_>, result: FtpResult<T>, path: &str) -> Result<Option<T>, OpError> {
     match c.settle(result) {
         Ok(value) => Ok(Some(value)),
@@ -1318,8 +1350,8 @@ fn parse_mlsx_perm(value: &str) -> u8 {
 
 /// An MLSD or MLST line's facts (RFC 3659), parsed without intermediate allocations.
 #[derive(Debug, Default)]
-struct Facts {
-    name: String,
+struct Facts<'a> {
+    name: &'a str,
     kind: Option<MlsxKind>,
     size: Option<u64>,
     modified: Option<chrono::NaiveDateTime>,
@@ -1331,13 +1363,13 @@ struct Facts {
 
 /// `type=file;size=12;modify=20240102030405; name.txt`: the facts, then a space and the name
 /// (which may have spaces and semicolons of its own).
-fn mlsx_facts(line: &str) -> Option<Facts> {
+fn mlsx_facts(line: &str) -> Option<Facts<'_>> {
     let line = line.trim_end_matches(['\r', '\n']);
     let (facts, name) = line.split_once(' ')?;
     if name.is_empty() || name == "." || name == ".." {
         return None;
     }
-    let mut out = Facts { name: name.to_string(), ..Facts::default() };
+    let mut out = Facts { name, ..Facts::default() };
     for fact in facts.split(';').filter(|f| !f.is_empty()) {
         let Some((key, value)) = fact.split_once('=') else { continue };
         if key.eq_ignore_ascii_case("type") {
@@ -1362,7 +1394,7 @@ fn mlsx_facts(line: &str) -> Option<Facts> {
 /// MLST's one line about a path, as a [`Raw`] named by its last part.
 fn parse_mlsx(line: &str) -> Option<Raw> {
     let mut facts = mlsx_facts(line.trim_start())?;
-    facts.name = file_name(&facts.name).to_string();
+    facts.name = file_name(facts.name);
     let seen = facts.seen();
     // MLST of a folder says "cdir" for it.
     let mut raw = facts.raw().unwrap_or_else(|| Raw::unknown("", Seen::Dir));
@@ -1372,7 +1404,7 @@ fn parse_mlsx(line: &str) -> Option<Raw> {
     Some(raw)
 }
 
-impl Facts {
+impl Facts<'_> {
     fn seen(&self) -> Option<Seen> {
         let kind = self.kind?;
         Some(match kind {
@@ -1403,7 +1435,7 @@ impl Facts {
         }
         let seen = self.seen().unwrap_or(Seen::File);
         Some(Raw {
-            name: self.name.clone(),
+            name: self.name.to_string(),
             seen,
             size: self.size,
             mtime: self.modified.and_then(|time| u32::try_from(time.and_utc().timestamp()).ok()),
@@ -1451,29 +1483,39 @@ fn ftp_time(value: &str) -> Option<chrono::NaiveDateTime> {
 fn mark_links(raws: &mut [Raw], lines: &[String]) -> std::collections::HashSet<String> {
     let mut confirmed_dirs = std::collections::HashSet::new();
     let mut link_names = std::collections::HashSet::new();
-    let mut link_lines: Vec<&String> = Vec::new();
+    // Only links whose parsed name may not be the whole name (see `cut_link_name`) and
+    // non-standard `l...` lines that failed to parse need the fallback substring scan.
+    let mut ambiguous_link_lines: Vec<&String> = Vec::new();
     for line in lines {
-        if let Some(parsed) = parse_list_line(line) {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        // Regular POSIX file lines (the overwhelming majority) can neither confirm a directory
+        // nor mark a symlink, so skip parsing them completely.
+        if trimmed.as_bytes().first() == Some(&b'-') {
+            continue;
+        }
+        if let Some(parsed) = parse_list_line(trimmed) {
             match parsed.seen {
                 Seen::Link => {
+                    if cut_link_name(trimmed, &parsed.name) {
+                        ambiguous_link_lines.push(line);
+                    }
                     link_names.insert(parsed.name);
-                    link_lines.push(line);
                 }
                 Seen::Dir => {
                     confirmed_dirs.insert(parsed.name);
                 }
                 _ => {}
             }
-        } else if line.trim_start().starts_with('l') {
+        } else if trimmed.trim_start().starts_with('l') {
             // Fallback for non-standard `ls -l` symlink lines ListParser couldn't parse.
-            link_lines.push(line);
+            ambiguous_link_lines.push(line);
         }
     }
     let mut named = String::new();
     for raw in raws {
         if link_names.contains(&raw.name) {
             raw.seen = Seen::Link;
-        } else if !link_lines.is_empty() {
+        } else if !ambiguous_link_lines.is_empty() {
             // A link's name is what comes before " -> " in its LIST line, as far as the
             // parser can tell; a name that itself holds " -> " is cut short there. So a
             // name is found in the line instead, followed by the arrow.
@@ -1481,12 +1523,21 @@ fn mark_links(raws: &mut [Raw], lines: &[String]) -> std::collections::HashSet<S
             named.push(' ');
             named.push_str(&raw.name);
             named.push_str(" -> ");
-            if link_lines.iter().any(|line| line.contains(named.as_str())) {
+            if ambiguous_link_lines.iter().any(|line| line.contains(named.as_str())) {
                 raw.seen = Seen::Link;
             }
         }
     }
     confirmed_dirs
+}
+
+/// Whether `name`, as parsed from a link's LIST `line`, may be only part of the link's name: the
+/// parser takes what is before the first " -> ", and drops the white space the name starts with.
+fn cut_link_name(line: &str, name: &str) -> bool {
+    let Some((before, after)) = line.split_once(" -> ") else { return false };
+    // The arrows of "a -> -> b" share a space.
+    let another_arrow = after.starts_with("-> ") || after.contains(" -> ");
+    another_arrow || before.strip_suffix(name).is_none_or(|rest| rest.trim_end().len() + 1 != rest.len())
 }
 
 /// One line of a LIST, in the Unix `ls -l` style or the Windows `dir` style. `None` for lines

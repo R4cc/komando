@@ -79,6 +79,22 @@ from "signed in" to the open connection, so a server that sent a lot right behin
 answer reached a state russh doesn't expect, and the connection dropped. A batch now ends
 unless the connection is `EncryptedState::Authenticated`.
 
+## The change: no wait for an EXT_INFO that isn't coming
+
+`Handle::best_supported_rsa_hash`, which Komando calls before signing in with any key, waits for the
+server's EXT_INFO. Servers that never send one (older network gear and SSH servers) made it wait
+the full second. A server sends EXT_INFO right behind its NEWKEYS or not until signing in succeeds
+(RFC 8308, section 2.4), so ahead of its answer to the service request. `Msg::AwaitExtensionInfo` now
+sends that request, which signing in needs anyway, and stops waiting when it is answered. The algorithm
+chosen is the same. Sign-in to such a server on the same PC went from 1.00 s to 3 ms.
+
+## The change: a key held here signs at once
+
+`authenticate_publickey` first asked the server whether the key would do, and signed only after its
+answer. It now sends the signature in the first request, as RFC 4252, section 7, allows, which saves a
+round trip. A refused key counts as one failed try either way. Keys of an SSH agent, which may ask the
+user or need a touch, and certificates are still offered first.
+
 ## Fixes taken over from newer releases
 
 russh 0.66 moves to an `ssh-key` that IronRDP's pins don't allow yet (see above), so these are

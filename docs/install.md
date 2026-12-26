@@ -10,7 +10,8 @@ Get the latest release from the
 | **Linux** x86_64, X11 and Wayland | `Komando-<version>-linux-x86_64.tar.gz` | Run `./install.sh`, or `./komando` from the folder. |
 | **macOS 12+**, Apple Silicon | `Komando-<version>-macos-arm64.dmg` | Drag Komando to Applications. |
 
-The Microsoft Store edition requires Windows 11 x64. The Store manages updates and
+Komando is also in the [Microsoft Store](https://apps.microsoft.com/detail/9PFR7GF2GZNC) as Komando Terminal.
+The Store edition requires Windows 11 x64. The Store manages updates and
 **Run as administrator** is disabled for local shells.
 
 ## Windows warns about a download

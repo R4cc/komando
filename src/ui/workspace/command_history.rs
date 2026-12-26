@@ -317,10 +317,12 @@ impl Workspace {
                             .flex()
                             .items_baseline()
                             .gap(px(8.))
-                            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(name))
-                            .child(div().text_size(px(12.5)).text_color(p.text_muted).child(panel.current.clone()))
+                            .child(
+                                div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(name),
+                            )
+                            .child(div().min_w_0().truncate().text_size(px(12.5)).text_color(p.text_muted).child(panel.current.clone()))
                             .child(div().flex_1())
-                            .child(div().text_size(px(12.)).text_color(p.text_faint).child(summary)),
+                            .child(div().flex_shrink_0().text_size(px(12.)).text_color(p.text_faint).child(summary)),
                     )
                     .child(Input::new(&panel.filter)),
             )

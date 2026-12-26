@@ -20,7 +20,8 @@ lookup. It leaves to `input`:
   any leading spacer on the line above), and the run carries on after it.
 
 With line wrapping off (DECAWM, `CSI ? 7 l`) and the cursor already waiting to wrap, every
-character left lands on the last column, so only the last one is written. Damage is recorded as
+character left lands on the last column, so only the last one is written (unless `ESC 8` brought
+the cursor back from a narrower terminal, short of that column). Damage is recorded as
 `input` records it: `input` itself only damages through `wrapline` (and the `linefeed` that can
 call), the rest coming from the cursor's movement when the damage is read, and `input_ascii`
 calls `wrapline` at the same points.
@@ -142,9 +143,30 @@ printed them, and their cells are made when something first reads the row.
   its cells the first time, in a `OnceCell`. `IndexMut` turns the line into a plain row. Code that
   reads the whole Scrollback once uses `Grid::read_row`, which makes the cells into a row of the
   caller's instead of leaving them all in the grid, or `Term::first_char` and `Grid::is_raw`,
-  which need no cells. `Grid::trim_history` and `Grid::compact_row` drop the cells made of raw
-  lines.
-- **Resizing** leaves a raw line that fits as it is, and rewraps the others as rows.
+  which need no cells. `Term::append_raw_text` gives a raw line's text without its cells, for
+  exporting the whole Scrollback and, in `Term::bounds_to_string`, copying a selection (100,000 log
+  lines in 12 ms instead of 120 ms, dev build at opt-level 2); it refuses lines with tabs. `Grid::trim_history` and
+  `Grid::compact_row` drop the cells made of raw lines.
+- **Rows that were cells.** Output that arrives a line at a time, wraps on the screen or has what
+  `scan` doesn't take is written to cells. When `Grid::trim_history` or `Grid::compact_row`
+  (with `trim`) gets to such a row, `raw_lines::encode` turns it into bytes that `decode` makes the
+  same cells from: its text, and an SGR sequence wherever the style changes. The row stays cells
+  if that isn't possible: links, combining characters and colored underlines, a `WRAPLINE`
+  anywhere but in the last column, half a wide character. It also stays if the bytes would take
+  more than half the memory its cells do. A full Scrollback of 100,000 such log lines at
+  177 columns took 412 MiB until output paused, and 154 MiB trimmed; it now takes 13 MiB trimmed.
+  Trimming it takes 175 ms instead of 128 ms (dev build at opt-level 2, off the UI thread, in
+  stretches of 512 rows).
+  `trimmed_rows_kept_as_bytes_read_the_same` compares random rows before and after.
+- **Resizing** leaves a raw line that fits as it is. `Grid::rewrap_raw_lines` splits a line that
+  wrapped, or no longer fits, anew without making its cells: `raw_lines::rewrap` finds where the
+  new rows start in the bytes and in which style, and the bytes stay where they are. Lines with
+  tabs or wide characters, with a background where a row would start, or with styled blanks at
+  their end, and the cursor's own, go through the cells as before. With 60,000 JSON lines of 270
+  characters (100,000 rows) narrowing from 177 to 120 columns takes 27 ms instead of 115 ms, 26 ms
+  instead of 550 ms the first time (when the cells' memory has to be got from the system), and
+  widening again 16 ms instead of 48 ms (dev build at opt-level 2). The Scrollback stays bytes.
+  `wrapped_raw_lines_rewrap_like_cells` compares every row with the cells' way.
 
 `Storage::swap` swaps whole slots now, so the unsafe version for `Row` is gone.
 
@@ -308,6 +330,7 @@ what is past it as blank.
   its `occ` raised to its old width first, since `reset` takes every cell past `occ` to match
   the last one. Komando's `occupied` did this when it reserved the width.
 - `Grid::trim_history(max_rows)` trims up to `max_rows` of the rows that entered the history
+  (those it can't keep as bytes, see "Lines kept as bytes")
   since the last pass, oldest first, and returns how many are left. The scroll paths only count
   them (`note_new_history`, an add), so output is parsed as fast as before.
 - Serialized rows read without `len` (the reference test recordings) take their stored width.
@@ -315,7 +338,7 @@ what is past it as blank.
 Trimming every row as it enters the history would make parsing 5 to 9 times slower: a row
 allocated and freed per line costs 0.5 to 0.8 us, against about 0.26 us to parse the line.
 Komando trims only once output pauses (`trim_scrollback` in `src/session/mod.rs`, run off the
-UI thread 500 ms after the last output, in stretches of 1,024 rows, given up when more output
+UI thread 500 ms after the last output, in stretches of 512 rows, given up when more output
 arrives). A trimmed row that is recycled has to be stored in full again; Komando's row pool
 builds a new row for it on its worker thread rather than growing it.
 

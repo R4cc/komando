@@ -27,7 +27,9 @@ Komando is an all-in-one SSH terminal, file transfer client, serial console and 
 
 ## Install
 
-Open the [latest release](https://github.com/R4cc/komando/releases/latest) and download one
+On Windows 11, get [Komando Terminal from the Microsoft Store](https://apps.microsoft.com/detail/9PFR7GF2GZNC).
+
+Or open the [latest release](https://github.com/R4cc/komando/releases/latest) and download one
 file from **Assets**:
 
 | System | File | Then |

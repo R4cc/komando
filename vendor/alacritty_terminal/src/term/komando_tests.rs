@@ -4,7 +4,7 @@
 use crate::event::VoidListener;
 use crate::grid::{Dimensions, Scroll};
 use crate::index::{Column, Line, Point};
-use crate::term::cell::{Cell, Flags};
+use crate::term::cell::{Cell, Flags, LineLength};
 use crate::term::test::TermSize;
 use crate::term::{Config, Term, TermDamage};
 use crate::vte::ansi::cursor_icon::CursorIcon;
@@ -342,14 +342,48 @@ fn raw_lines_read_like_cells() {
             assert_eq!(grid.display_offset(), cells.grid.display_offset(), "{context}");
             assert_eq!(raw.vi_mode_cursor.point, cells.vi_mode_cursor.point, "{context}");
             let mut scratch = Default::default();
+            let mut raw_text = String::new();
             for line in (grid.topmost_line().0..=grid.bottommost_line().0).map(Line) {
                 let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
                 let first = &cells.grid[line][Column(0)];
                 let expected = (!first.flags.intersects(spacer)).then_some(first.c);
                 assert_eq!(raw.first_char(line), expected, "{line:?}: {context}");
+                raw_text.clear();
+                if let Some(wraps) = raw.append_raw_text(line, &mut raw_text) {
+                    let expected_row = &cells.grid[line];
+                    let expected_len = expected_row.line_length().0;
+                    let expected_cells = &expected_row.cells()[..expected_len];
+                    assert!(
+                        !expected_cells.iter().any(|c| c.c == '\t'),
+                        "raw text skipped a tab: {line:?}: {context}",
+                    );
+                    let expected_text: String = expected_cells
+                        .iter()
+                        .filter(|c| !c.flags.intersects(spacer))
+                        .map(|c| c.c)
+                        .collect();
+                    let expected_wraps =
+                        expected_len > 0 && expected_cells[expected_len - 1].flags.contains(Flags::WRAPLINE);
+                    assert_eq!(wraps, expected_wraps, "raw text wraps: {line:?}: {context}");
+                    if wraps {
+                        assert_eq!(raw_text, expected_text, "raw text wrapped: {line:?}: {context}");
+                    } else {
+                        assert_eq!(
+                            raw_text.trim_end_matches(' '),
+                            expected_text.trim_end_matches(' '),
+                            "raw text: {line:?}: {context}",
+                        );
+                    }
+                }
                 let row = grid.read_row(line, &mut scratch);
                 assert_eq!(row, &cells.grid[line], "{line:?}: {context}");
             }
+            let point = |rng: &mut Rng| {
+                Point::new(grid.topmost_line() + rng.below(grid.total_lines()), Column(rng.below(columns)))
+            };
+            let (a, b) = (point(&mut rng), point(&mut rng));
+            let copied = |term: &Term<VoidListener>| term.bounds_to_string(a.min(b), a.max(b));
+            assert_eq!(copied(&raw), copied(&cells), "{a:?} to {b:?}: {context}");
             if rng.below(2) == 0 {
                 assert_same(&raw, &cells, &context);
             }
@@ -394,6 +428,44 @@ fn raw_lines_read_like_cells() {
         }
     }
     assert!(kept > 50_000, "only {kept} lines kept as bytes");
+}
+
+/// Komando patch: when `process_ground` hands a line off to `vte`'s fallback loop (e.g., a
+/// wrapped line while filling the screen or a chunk starting with `input_needs_wrap`), `vte`
+/// returns after `\n` so `process_ground` and raw-line storage re-engage on the next line
+/// within the same chunk instead of staying in the cell-by-cell fallback for the entire chunk.
+#[test]
+fn wrapped_line_reenters_raw_lines_in_same_chunk() {
+    let size = TermSize::new(40, 4);
+    let config = Config { scrolling_history: 500, ..Config::default() };
+    let mut term = Term::new(config, &size, VoidListener);
+    let mut parser: Processor = Processor::new();
+
+    // Case 1: starts on row 0, wraps before reaching the bottom row, then emits 100 log lines.
+    let mut chunk = Vec::new();
+    chunk.extend_from_slice(b"short\r\n");
+    chunk.extend_from_slice(&[b'x'; 70]);
+    chunk.extend_from_slice(b"\r\n");
+    for i in 0..100 {
+        chunk.extend_from_slice(format!("\x1b[32mINFO\x1b[0m line {i:03} ok\r\n").as_bytes());
+    }
+    parser.advance(&mut term, &chunk);
+
+    // Case 2: chunk 1 ends with `input_needs_wrap = true`; chunk 2 finishes the wrapped line
+    // and emits 100 more log lines.
+    parser.advance(&mut term, &[b'y'; 40]);
+    assert!(term.grid.cursor.input_needs_wrap);
+    let mut chunk2 = Vec::new();
+    chunk2.extend_from_slice(b"wrapped tail\r\n");
+    for i in 0..100 {
+        chunk2.extend_from_slice(format!("\x1b[33mWARN\x1b[0m line {i:03} ok\r\n").as_bytes());
+    }
+    parser.advance(&mut term, &chunk2);
+
+    let grid = term.grid();
+    let hist = grid.history_size() as i32;
+    let raw = (1..=hist).filter(|&l| grid.is_raw(Line(-l))).count();
+    assert!(raw > 140, "expected most lines in both chunks to stay raw, got {raw}/{hist}");
 }
 
 #[test]
@@ -624,4 +696,118 @@ fn a_cell_keeps_a_bounded_number_of_combining_characters() {
     let row = &term.grid[Line(0)];
     assert_eq!(row[Column(0)].zerowidth().map(<[char]>::len), Some(32));
     assert_eq!((row[Column(0)].c, row[Column(1)].c), ('e', 'x'));
+}
+
+/// Rows written as cells that `trim_history` keeps as bytes read the same after it, and nearly
+/// all rows of ordinary output can be kept so. Rows that hold more than a raw line does stay.
+#[test]
+fn trimmed_rows_kept_as_bytes_read_the_same() {
+    let mut rng = Rng(0x0bad_cafe_1234_5678);
+    let (mut packed, mut rows) = (0, 0);
+    for case in 0..1500 {
+        let (columns, lines) = ([2, 5, 9, 16, 40, 80][rng.below(6)], [1, 3, 8][rng.below(3)]);
+        let mut term = Term::new(Config::default(), &TermSize::new(columns, lines), VoidListener);
+        term.raw.min_bytes = usize::MAX;
+        let mut parser: Processor = Processor::new();
+        let mut bytes = Vec::new();
+        for _ in 0..rng.below(80) {
+            line(&mut rng, columns, lines, &mut bytes);
+        }
+        parser.advance(&mut term, &bytes);
+        if term.mode.contains(crate::term::TermMode::ALT_SCREEN) {
+            continue;
+        }
+        let before = term.grid.clone();
+        while term.grid.trim_history(1 + rng.below(50)) > 0 {}
+        term.grid.assert_raw_counts();
+        for l in (term.grid.topmost_line().0..0).map(Line) {
+            rows += 1;
+            packed += term.grid.is_raw(l) as usize;
+            assert_eq!(term.grid[l], before[l], "{l:?}, case {case}");
+        }
+    }
+    assert!(packed * 10 > rows * 8, "only {packed} of {rows} rows kept as bytes");
+}
+
+/// Wrapped lines kept as bytes wrap at another width into the rows their cells do, and stay bytes.
+#[test]
+fn wrapped_raw_lines_rewrap_like_cells() {
+    let mut rng = Rng(0x7777_1234_5678_9abc);
+    let (mut kept, mut wrapped) = (0, 0);
+    for case in 0..4000 {
+        let columns = 2 + rng.below(12);
+        let size = TermSize::new(columns, 3);
+        let mut raw = Term::new(Config::default(), &size, VoidListener);
+        raw.raw.min_bytes = 1;
+        let mut cells = Term::new(Config::default(), &size, VoidListener);
+        let mut bytes = Vec::new();
+        for _ in 0..1 + rng.below(3) {
+            for _ in 0..rng.below(6) {
+                match rng.below(8) {
+                    0 | 1 => bytes.resize(bytes.len() + rng.below(columns), b' '),
+                    2 => bytes.extend(format!("\x1b[{}m", rng.pick(&["", "31", "7", "2", "4;48;5;3", "49"])).bytes()),
+                    3 => bytes.extend(rng.pick(&["é", "→", "中", "\t"]).bytes()),
+                    _ => bytes.extend((0..rng.below(2 * columns)).map(|i| b'a' + i as u8 % 26)),
+                }
+            }
+            bytes.extend_from_slice(b"\x1b[m\r\n");
+        }
+        bytes.extend_from_slice(b"\r\n\r\n\r\n");
+        let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
+        parsers[0].advance(&mut raw, b"\r\n\r\n\r\n");
+        parsers[0].advance(&mut raw, &bytes);
+        parsers[1].advance(&mut Scalar(&mut cells), b"\r\n\r\n\r\n");
+        parsers[1].advance(&mut Scalar(&mut cells), &bytes);
+        let mut context = format!("case {case}: {:?} at {columns}", String::from_utf8_lossy(&bytes));
+        for _ in 0..3 {
+            let scroll = Scroll::Delta(rng.below(12) as i32 - 4);
+            raw.scroll_display(scroll);
+            cells.scroll_display(scroll);
+            let columns = 2 + rng.below(20);
+            context += &format!(", then {columns} (view {})", raw.grid.display_offset());
+            raw.resize(TermSize::new(columns, 3));
+            cells.resize(TermSize::new(columns, 3));
+            assert_same(&raw, &cells, &context);
+            for l in (raw.grid.topmost_line().0..0).map(Line) {
+                if raw.grid[l][raw.grid.last_column()].flags.contains(Flags::WRAPLINE) {
+                    wrapped += 1;
+                    kept += raw.grid.is_raw(l) as usize;
+                }
+            }
+        }
+    }
+    assert!(kept * 2 > wrapped, "only {kept} of {wrapped} wrapped rows are still bytes");
+}
+
+/// A cursor saved while it waited to wrap comes back in the middle of a line once the terminal is
+/// wider. With line wrapping off, all the text after it is written, not only its last character.
+#[test]
+fn text_after_a_cursor_restored_in_a_wider_terminal_is_kept() {
+    let mut terms = [(), ()].map(|()| Term::new(Config::default(), &TermSize::new(5, 2), VoidListener));
+    let [batched, scalar] = &mut terms;
+    let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
+    for (bytes, columns) in [(&b"abcde\x1b7"[..], 12), (b"\x1b[?7l\x1b8fghij", 12), (b"klmnopqr", 12)] {
+        parsers[0].advance(batched, bytes);
+        parsers[1].advance(&mut Scalar(scalar), bytes);
+        assert_same(batched, scalar, &format!("{:?}", String::from_utf8_lossy(bytes)));
+        batched.resize(TermSize::new(columns, 2));
+        scalar.resize(TermSize::new(columns, 2));
+    }
+    assert_eq!(batched.grid[Line(0)].iter().map(|c| c.c).collect::<String>(), "abcdfghijklr");
+}
+
+/// The alternate screen isn't rewrapped, so a line that wrapped ends short of a wider one's edge
+/// until the program draws it again. Whether it goes on in the next row is up to its cells then.
+#[test]
+fn a_raw_line_that_wrapped_in_a_narrower_alternate_screen_reads_as_cells() {
+    let mut term = Term::new(Config::default(), &TermSize::new(5, 3), VoidListener);
+    term.raw.min_bytes = 1;
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, b"\x1b[?1049h\r\n\r\n");
+    parser.advance(&mut term, b"abcdefg\r\n");
+    let mut text = String::new();
+    assert_eq!(term.append_raw_text(Line(0), &mut text), Some(true));
+    term.resize(TermSize::new(9, 3));
+    assert_eq!(term.append_raw_text(Line(0), &mut text), None);
+    assert_eq!(text, "abcde");
 }

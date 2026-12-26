@@ -16,9 +16,11 @@ use unicode_width::UnicodeWidthChar;
 
 use super::{INITIAL_TABSTOPS, apply_sgr_param};
 use crate::grid::Row;
-use crate::grid::raw::RawLine;
+use crate::grid::raw::{Codec, RawLine};
 use crate::term::cell::{Cell, Flags};
 use crate::vte::ansi::{Color, NamedColor, Rgb};
+
+pub(super) const CODEC: Codec<Cell> = Codec { decode, encode, rewrap };
 
 /// The most bytes and rows of one batch: both fit in the first level caches.
 pub(super) const BATCH_BYTES: usize = 64 * 1024;
@@ -717,6 +719,53 @@ pub(super) fn first_char(bytes: &[u8]) -> char {
     }
 }
 
+/// Append the plain text of a raw line's `bytes` (which `scan` took) to `out`, stripping its
+/// escape sequences without decoding into cells. Returns `false` (leaving `out` unchanged) if
+/// the line contains a tab, which only the terminal's tab stops can lay out.
+#[inline]
+pub(super) fn append_text(bytes: &[u8], out: &mut String) -> bool {
+    let saved = out.len();
+    let len = bytes.len();
+    // SAFETY: we only commit complete valid UTF-8 spans from `scan`-validated bytes (`>= 0x20`
+    // outside `ESC [ ... m/K` and `\t`), and leave `buf`'s length at `saved` on bailout.
+    let buf = unsafe { out.as_mut_vec() };
+    buf.reserve(len);
+    let mut dst = unsafe { buf.as_mut_ptr().add(saved) };
+    let mut at = 0;
+    while at < len {
+        // SAFETY: `at < len` and `dst < buf.as_mut_ptr().add(saved + len)` since we write at
+        // most one byte per input byte.
+        let b = unsafe { *bytes.get_unchecked(at) };
+        if b >= 0x20 {
+            unsafe {
+                *dst = b;
+                dst = dst.add(1);
+            }
+            at += 1;
+        } else if b == ESC {
+            at += 2;
+            while at < len {
+                let p = unsafe { *bytes.get_unchecked(at) };
+                if !(p.is_ascii_digit() || p == b';') {
+                    break;
+                }
+                at += 1;
+            }
+            if at >= len {
+                return false;
+            }
+            at += 1;
+        } else {
+            return false;
+        }
+    }
+    // SAFETY: `written <= len`, so `saved + written <= buf.capacity()`, and all written bytes
+    // are valid UTF-8.
+    let written = unsafe { dst.offset_from(buf.as_ptr().add(saved)) as usize };
+    unsafe { buf.set_len(saved + written) };
+    true
+}
+
 enum Piece<'a> {
     Ascii(&'a [u8]),
     Char(char),
@@ -757,7 +806,7 @@ fn each(bytes: &[u8], mut piece: impl FnMut(Piece<'_>)) {
 
 /// Make the cells of `line`, which `scan` took: what printing its `bytes` leaves in a blank row
 /// of `columns` cells.
-pub(super) fn decode(line: &RawLine, bytes: &[u8], columns: usize, row: &mut Row<Cell>) {
+fn decode(line: &RawLine, bytes: &[u8], columns: usize, row: &mut Row<Cell>) {
     row.refill(columns, |cells| {
         cells.reserve_exact(line.cols as usize);
         let mut style = Style { fg: line.fg, flags: line.flags, ..Style::DEFAULT };
@@ -801,6 +850,269 @@ pub(super) fn decode(line: &RawLine, bytes: &[u8], columns: usize, row: &mut Row
             last.flags.insert(Flags::WRAPLINE);
         }
     });
+}
+
+/// How many of its cells a row's bytes may take the memory of: more isn't worth making them
+/// again, as for a picture drawn in 24-bit colors.
+const PACKED_MAX: usize = 2;
+
+/// The attributes `CSI m` can set on a raw line, and the parameters that do.
+const SGR_FLAGS: [(Flags, u8); 7] = [
+    (Flags::BOLD, b'1'),
+    (Flags::DIM, b'2'),
+    (Flags::ITALIC, b'3'),
+    (Flags::UNDERLINE, b'4'),
+    (Flags::INVERSE, b'7'),
+    (Flags::HIDDEN, b'8'),
+    (Flags::STRIKEOUT, b'9'),
+];
+
+/// The opposite of [`decode`]: append to `out` bytes that it makes the cells of `row` from, and
+/// return the line they are. `None` if the row holds something no raw line does (hyperlinks,
+/// combining characters, colored or curly underlines, half a wide character), or if the bytes
+/// wouldn't be much smaller.
+fn encode(row: &Row<Cell>, out: &mut Vec<u8>) -> Option<RawLine> {
+    let columns = row.len();
+    let cells = row.cells();
+    let blank = Cell::default();
+    // Every cell past `occ` equals the last one, so most rows' blank ends aren't looked at.
+    let end = match cells.last() {
+        Some(last) if *last == blank => row.occ.min(cells.len()),
+        _ => cells.len(),
+    };
+    let cells = &cells[..cells[..end].iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1)];
+    let most = cells.len() * size_of::<Cell>() / PACKED_MAX;
+
+    let style_of = |cell: &Cell| Style {
+        fg: cell.fg,
+        bg: cell.bg,
+        flags: cell.flags - (Flags::WRAPLINE | Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER),
+    };
+    // The line starts in its first cell's style, but for the background.
+    let first = cells.first().map_or(Style::DEFAULT, style_of);
+    let start = Style { bg: Style::DEFAULT.bg, ..first };
+    if !start.flags.difference(sgr_flags()).is_empty() {
+        return None;
+    }
+    let mut style = start;
+    let mut col = 0;
+    while let Some(cell) = cells.get(col) {
+        // Only the last column's cell says that the line goes on, and `decode` sets it there.
+        let misplaced = |col: usize, cell: &Cell| cell.flags.contains(Flags::WRAPLINE) && col + 1 != columns;
+        if cell.extra.is_some() || misplaced(col, cell) || out.len() > most {
+            return None;
+        }
+        if cell.c == '\t' {
+            // As `decode` has it: a cell without a style, then blank ones to the next tab stop.
+            let next = next_tab(col).min(cells.len());
+            let plain = style_of(cell) == Style::DEFAULT && cell.flags.is_empty();
+            if !plain || cells[col + 1..next].iter().any(|cell| *cell != blank) {
+                return None;
+            }
+            out.push(b'\t');
+            col = next;
+            continue;
+        }
+        let next = style_of(cell);
+        if next != style {
+            push_sgr(&style, &next, out)?;
+            style = next;
+        }
+        let wide = cell.flags.contains(Flags::WIDE_CHAR);
+        let width = if cell.c.is_ascii() {
+            (0x20..0x7f).contains(&(cell.c as u32)).then_some(1)
+        } else {
+            cells_of(cell.c)
+        };
+        if width != Some(1 + wide as usize) || cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+            return None;
+        }
+        if wide {
+            let spacer = cells.get(col + 1)?;
+            let flags = spacer.flags - Flags::WRAPLINE;
+            if spacer.c != ' '
+                || spacer.extra.is_some()
+                || misplaced(col + 1, spacer)
+                || style_of(spacer) != style
+                || flags != style.flags | Flags::WIDE_CHAR_SPACER
+            {
+                return None;
+            }
+        }
+        out.extend_from_slice(cell.c.encode_utf8(&mut [0; 4]).as_bytes());
+        col += 1 + wide as usize;
+    }
+    let wraps = cells.len() == columns && cells[columns - 1].flags.contains(Flags::WRAPLINE);
+    let short = out.len() <= most.min(u16::MAX as usize) && cells.len() <= u16::MAX as usize;
+    short.then(|| RawLine { wraps, ..RawLine::new(0, out.len(), cells.len(), start.fg, start.flags) })
+}
+
+/// See [`crate::grid::raw::Rewrap`]. The rows are those `Grid::resize` makes of the cells, which
+/// it leaves for lines with tabs or wide characters, and for those that would start a row with a
+/// background or whose rows don't go on in the style the one before ended in.
+fn rewrap(bytes: &[u8], lines: &[RawLine], old: usize, columns: usize, rows: &mut Vec<RawLine>) -> bool {
+    let style_at = |line: &RawLine| Style { fg: line.fg, flags: line.flags, ..Style::DEFAULT };
+    let mut style = style_at(&lines[0]);
+    let mut row_style = style;
+    let (mut row_start, mut col) = (0, 0);
+    // Cells of the last row up to its last one that isn't blank.
+    let mut content = 0;
+    let mut styled_end = false;
+    let row = |bytes: Range<usize>, cells: usize, style: Style, wraps: bool| {
+        let short = bytes.len() <= u16::MAX as usize;
+        short.then(|| RawLine {
+            wraps,
+            ..RawLine::new(bytes.start, bytes.len(), cells, style.fg, style.flags)
+        })
+    };
+    let mut at = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if style != style_at(line) {
+            return false;
+        }
+        let last = i + 1 == lines.len();
+        let end = at + line.len as usize;
+        let mut cells = 0;
+        while at < end {
+            let len = match bytes[at] {
+                0x20..=0x7e if col < columns => ascii_run(&bytes[at..end.min(at + columns - col)]),
+                0x20..=0x7e => 0,
+                ESC => {
+                    let Some(params) = params_end(bytes, at + 2) else { return false };
+                    if bytes[params] == b'm' {
+                        apply_sgr(&bytes[at + 2..params], &mut style);
+                    }
+                    at = params + 1;
+                    continue;
+                },
+                0x80.. => match next_char(&bytes[at..end]) {
+                    Some((c, _)) if cells_of(c) != Some(1) => return false,
+                    Some(_) if col == columns => 0,
+                    Some((_, len)) => len,
+                    None => return false,
+                },
+                _ => return false,
+            };
+            // The next character goes on in a new row.
+            if len == 0 {
+                if !style.has_default_bg() {
+                    return false;
+                }
+                let Some(row) = row(row_start..at, columns, row_style, true) else { return false };
+                rows.push(row);
+                (row_start, row_style, col) = (at, style, 0);
+                continue;
+            }
+            let text = &bytes[at..at + len];
+            let run = if text[0] < 0x80 { len } else { 1 };
+            if last && let Some(kept) = text.iter().rposition(|&b| b != b' ') {
+                content = cells + kept.min(run - 1) + 1;
+            }
+            // Blanks at the end of the line in another style may or may not wrap.
+            let blank = Cell { fg: style.fg, bg: style.bg, flags: style.flags, ..Cell::default() };
+            styled_end = if last && text[len - 1] == b' ' { blank != Cell::default() } else { false };
+            cells += run;
+            col += run;
+            at += len;
+        }
+    }
+    if styled_end {
+        return false;
+    }
+    let Some(line_end) = row(row_start..at, col, row_style, false) else { return false };
+    rows.push(line_end);
+
+    // Empty cells at the end of the line don't wrap, but its last row stays one of its own if the
+    // others fill theirs.
+    let full = (lines.len() - 1) * old;
+    let count = full / columns + (full % columns + content).div_ceil(columns).max(1);
+    let rows_so_far = rows.len();
+    rows.truncate(count);
+    if let Some(last) = rows.last_mut() {
+        last.wraps = rows_so_far < count;
+    }
+    if rows_so_far < count {
+        rows.push(RawLine::new(at, 0, 0, Style::DEFAULT.fg, Style::DEFAULT.flags));
+    }
+    true
+}
+
+const fn sgr_flags() -> Flags {
+    Flags::BOLD
+        .union(Flags::DIM)
+        .union(Flags::ITALIC)
+        .union(Flags::UNDERLINE)
+        .union(Flags::INVERSE)
+        .union(Flags::HIDDEN)
+        .union(Flags::STRIKEOUT)
+}
+
+/// Append the SGR sequence that changes the style `from` to `to`, or return `None` if none does.
+fn push_sgr(from: &Style, to: &Style, out: &mut Vec<u8>) -> Option<()> {
+    out.extend_from_slice(b"\x1b[");
+    // Going back to the default is shortest with a reset, and so is taking attributes away.
+    let gone = |from: Color, to: Color, default: Color| from != default && to == default;
+    let mut base = *from;
+    if gone(from.fg, to.fg, Style::DEFAULT.fg)
+        || gone(from.bg, to.bg, Style::DEFAULT.bg)
+        || !to.flags.contains(from.flags)
+    {
+        // Nothing after it is a reset too.
+        base = Style::DEFAULT;
+        if *to != base {
+            out.extend_from_slice(b"0;");
+        }
+    }
+    let added = to.flags - base.flags;
+    if !added.difference(sgr_flags()).is_empty() {
+        return None;
+    }
+    for (flag, param) in SGR_FLAGS {
+        if added.contains(flag) {
+            out.extend_from_slice(&[param, b';']);
+        }
+    }
+    if to.fg != base.fg {
+        push_color(to.fg, 30, out)?;
+    }
+    if to.bg != base.bg {
+        push_color(to.bg, 40, out)?;
+    }
+    // In place of the last semicolon.
+    match out.last_mut() {
+        Some(last) if *last == b';' => *last = b'm',
+        _ => out.push(b'm'),
+    }
+    Some(())
+}
+
+/// Append the SGR parameters for `color`, each with a semicolon after it. `base` is 30 for text
+/// and 40 for the background.
+fn push_color(color: Color, base: u8, out: &mut Vec<u8>) -> Option<()> {
+    match color {
+        Color::Named(name) => match name as usize {
+            n @ 0..=7 => push_param(base + n as u8, out),
+            n @ 8..=15 => push_param(base + 60 + n as u8 - 8, out),
+            _ => return None,
+        },
+        Color::Indexed(index) => {
+            [base + 8, 5, index].iter().for_each(|&param| push_param(param, out));
+        },
+        Color::Spec(Rgb { r, g, b }) => {
+            [base + 8, 2, r, g, b].iter().for_each(|&param| push_param(param, out));
+        },
+    }
+    Some(())
+}
+
+fn push_param(param: u8, out: &mut Vec<u8>) {
+    if param >= 100 {
+        out.push(b'0' + param / 100);
+    }
+    if param >= 10 {
+        out.push(b'0' + param / 10 % 10);
+    }
+    out.extend_from_slice(&[b'0' + param % 10, b';']);
 }
 
 #[cfg(test)]

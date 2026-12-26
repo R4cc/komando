@@ -29,6 +29,7 @@ use crate::helpers::{AlgorithmExt, EncodedExt, NameList, sign_with_hash_alg};
 use crate::keys::key::parse_public_key;
 use crate::parsing::{ChannelOpenConfirmation, ChannelType, OpenChannelMessage, ensure_end};
 use crate::session::{Encrypted, EncryptedState, GlobalRequestResponse};
+use crate::sshbuffer::PacketWriter;
 use crate::{
     Channel, ChannelId, ChannelMsg, ChannelOpenFailure, ChannelParams, CryptoVec, Error, MethodSet,
     Sig, auth, map_err, msg,
@@ -181,6 +182,9 @@ impl Session {
                             if map_err!(Bytes::decode(&mut r))?.as_ref() == b"ssh-userauth" {
                                 map_err!(ensure_end(&r))?;
                                 *accepted = true;
+                                // Komando patch: no EXT_INFO came before this answer, so none
+                                // is coming (see `Msg::AwaitExtensionInfo`).
+                                enc.extension_info_awaiters.clear();
                                 if let Some(ref meth) = self.common.auth_method {
                                     let auth_request = AuthRequest::new(meth);
                                     if enc.write_auth_request(&self.common.auth_user, meth)? {
@@ -1198,11 +1202,7 @@ impl Session {
                 } => {
                     debug!("sending ssh-userauth service requset");
                     if !*sent {
-                        self.common.packet_writer.write_packet(|w| {
-                            msg::SERVICE_REQUEST.encode(w)?;
-                            "ssh-userauth".encode(w)?;
-                            Ok(())
-                        })?;
+                        write_auth_service_request(&mut self.common.packet_writer)?;
                         *sent = true
                     }
                     accepted
@@ -1222,6 +1222,16 @@ impl Session {
         self.common.auth_method = Some(meth);
         Ok(is_waiting)
     }
+}
+
+/// Komando patch: moved out of `write_auth_request_if_needed`, to share it with
+/// `Msg::AwaitExtensionInfo`.
+pub(crate) fn write_auth_service_request(writer: &mut PacketWriter) -> Result<(), crate::Error> {
+    writer.write_packet(|w| {
+        msg::SERVICE_REQUEST.encode(w)?;
+        "ssh-userauth".encode(w)?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -1524,6 +1534,12 @@ impl Encrypted {
         user: &str,
         auth_method: &auth::Method,
     ) -> Result<bool, crate::Error> {
+        // Komando patch: with the private key at hand, the signature goes out at once (RFC 4252,
+        // section 7) instead of asking first whether the key would do, which costs a round trip.
+        if matches!(auth_method, auth::Method::PublicKey { .. }) {
+            self.client_send_signature(user, auth_method, &mut Vec::new())?;
+            return Ok(true);
+        }
         // The server is waiting for our USERAUTH_REQUEST.
         Ok(push_packet!(self.write, {
             self.write.push(msg::USERAUTH_REQUEST);

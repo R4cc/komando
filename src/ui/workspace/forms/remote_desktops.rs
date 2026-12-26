@@ -178,16 +178,7 @@ impl Workspace {
             port: self.form_input(&default, &port, window, cx),
             user: self.form_input("The host's user", &user, window, cx),
             domain: self.form_input("None (local account)", &domain, window, cx),
-            password: {
-                let field = cx.new(|cx| InputState::new(window, cx).masked(true));
-                let sub = cx.subscribe_entered(&field, window, |this, _, event: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.submit_form(window, cx);
-                    }
-                });
-                self._subscriptions.push(sub);
-                field
-            },
+            password: self.password_field("", window, cx),
             saved: desktop.and_then(|d| d.credential.clone()),
             forget_saved: false,
             // A new desktop connects straight to the Host, like other viewers do: many SSH
@@ -655,10 +646,10 @@ impl Workspace {
 
     /// A Remote Desktop's way there: straight, or through the Host's SSH session.
     fn desktop_security(&self, index: usize, row: &DesktopRow, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let ssh_hint = match (row.protocol, row.through_ssh) {
-            (_, true) => "A tunnel on the host's SSH session to this port on the host itself. The SSH session connects first.",
-            (Protocol::Vnc, false) => "Straight to the host's address. VNC sends the desktop unencrypted: prefer the SSH session.",
-            (_, false) => "Straight to the host's address.",
+        let tunnel = "A tunnel on the host's SSH session to this port on the host itself. The SSH session connects first.";
+        let direct = match row.protocol {
+            Protocol::Vnc => "Straight to the host's address. VNC sends the desktop unencrypted: prefer the SSH session.",
+            _ => "Straight to the host's address.",
         };
         let through_ssh = switch(format!("hf-desktop-ssh-{index}").into(), "Through the host's SSH session", row.through_ssh, p).on_click(
             cx.listener_in(move |this, _: &ClickEvent, _, cx| {
@@ -666,7 +657,7 @@ impl Workspace {
                 cx.notify();
             }),
         );
-        setting_row(p, "Through the host's SSH session", ssh_hint, through_ssh.into_any_element())
+        switch_row_steady("Through the host's SSH session", row.through_ssh, (tunnel, direct), through_ssh.into_any_element(), p)
     }
 
     /// A Remote Desktop's settings on their own, in its setup dialog.

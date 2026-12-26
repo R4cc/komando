@@ -19,7 +19,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
-use self::raw::{Decode, RawLine, Slot};
+use self::raw::{Codec, RawLine, Slot};
 pub use self::row::{Cells, Row};
 use self::storage::Storage;
 
@@ -228,25 +228,30 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     /// Komando patch: print raw `lines` on the blank bottom line, scrolling up by one after each,
     /// as `scroll_up_one_fast` would. The bottom line is blank again after.
-    pub(crate) fn push_raw(&mut self, lines: &[RawLine], bytes: &[u8], decode: Decode<T>) {
+    pub(crate) fn push_raw(&mut self, lines: &[RawLine], bytes: &[u8]) {
         let count = lines.len();
         if self.display_offset != 0 {
             self.display_offset = min(self.display_offset + count, self.max_scroll_limit);
         }
         let grow = min(count, self.max_scroll_limit - self.history_size());
         let max_rows = self.max_scroll_limit.saturating_add(self.lines);
-        self.raw.push_raw(lines, bytes, self.columns, (grow, max_rows), decode);
+        self.raw.push_raw(lines, bytes, self.columns, (grow, max_rows));
         if grow != 0 {
             self.trim_hidden();
         }
         self.note_new_history(count);
     }
 
+    /// Komando patch: how rows are kept as bytes. Without it they aren't.
+    pub(crate) fn set_codec(&mut self, codec: Codec<T>) {
+        self.raw.raw_store().set_codec(codec);
+    }
+
     /// Komando patch: give back the memory the row at `line` doesn't need: the cells made of a
-    /// raw line, the blank end of its line with `trim`, or what its allocation has left.
+    /// raw line, all its cells with `trim` if bytes can stand in for them, the blank end of its
+    /// line if not, or what its allocation has left.
     pub fn compact_row(&mut self, line: Line, trim: bool) {
-        if self.is_raw(line) {
-            self.raw.drop_decoded(line);
+        if (trim || self.is_raw(line)) && self.raw.pack(line, self.columns) {
             return;
         }
         let row = &mut self.raw[line];
@@ -264,8 +269,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.untrimmed = self.untrimmed.saturating_add(count);
     }
 
-    /// Komando patch: trim up to `max_rows` of the rows that scrolled into the history since the
-    /// last call (see `Row::trim`), so the history stores each line only up to its blank end.
+    /// Komando patch: go through up to `max_rows` of the rows that scrolled into the history since
+    /// the last call and keep each as bytes (see `grid::raw`), or, where they can't stand in for
+    /// it, store it only up to its blank end (see `Row::trim`).
     /// Returns how many such rows are left. For when output pauses: it costs about as much as
     /// parsing the lines did.
     pub fn trim_history(&mut self, max_rows: usize) -> usize {
@@ -274,9 +280,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // The oldest of them first, so the ones left are still the newest rows.
         for line in (pending - count + 1..=pending).rev() {
             let line = Line(-(line as i32));
-            if self.is_raw(line) {
-                self.raw.drop_decoded(line);
-            } else {
+            if !self.raw.pack(line, self.columns) {
                 self.raw[line].trim();
             }
         }
@@ -663,6 +667,12 @@ impl<T> Grid<T> {
     #[inline]
     pub(crate) fn raw_bytes(&self, line: Line) -> Option<&[u8]> {
         self.raw.raw_bytes(line)
+    }
+
+    /// Komando patch: the bytes and wrap flag of the raw line at `line`, if it is one.
+    #[inline]
+    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
+        self.raw.raw_line(line)
     }
 
     /// Komando patch: whether the row at `line` is kept as plain text and colors, without

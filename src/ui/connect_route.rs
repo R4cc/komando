@@ -138,28 +138,8 @@ impl ConnectRoute {
                 .flex()
                 .justify_center()
                 .child(
-                    div()
-                        .max_w(px(520.))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(14.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_start()
-                                .gap(px(8.))
-                                .px(px(12.))
-                                .py(px(9.))
-                                .rounded(p.corner(8.))
-                                .bg(p.danger.opacity(0.1))
-                                .text_size(px(12.5))
-                                .line_height(px(18.))
-                                // The words in the text color: red on its own tint reads at about 3:1.
-                                .text_color(p.text)
-                                .child(div().pt(px(2.)).child(icon_el("circle-alert", 14., p.danger)))
-                                .child(reason),
-                        )
+                    failure_column()
+                        .child(failure_note(reason, p))
                         .child(div().flex().gap(px(8.)).children(actions)),
                 )
         });
@@ -346,6 +326,30 @@ impl ConnectRoute {
     }
 }
 
+/// What went wrong and what to do about it, one above the other.
+fn failure_column() -> gpui::Div {
+    div().min_w_0().max_w(px(520.)).flex().flex_col().items_center().gap(px(14.))
+}
+
+/// Why the connection failed, on a red tint. A long reason wraps instead of running off it.
+fn failure_note(reason: String, p: AppPalette) -> gpui::Div {
+    div()
+        .max_w_full()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(p.corner(8.))
+        .bg(p.danger.opacity(0.1))
+        .text_size(px(12.5))
+        .line_height(px(18.))
+        // The words in the text color: red on its own tint reads at about 3:1.
+        .text_color(p.text)
+        .child(div().pt(px(2.)).child(icon_el("circle-alert", 14., p.danger)))
+        .child(div().min_w_0().child(reason))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CardState {
     Done,
@@ -357,6 +361,43 @@ enum CardState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_long_failure_wraps_inside_its_note() {
+        use crate::ui::terminal_view::headless;
+        use std::{cell::RefCell, rc::Rc};
+        /// Where a note's icon and words are.
+        type Parts = Rc<RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>;
+
+        /// A short and a long note, placed as on the page.
+        struct Probe([Parts; 2]);
+        impl gpui::Render for Probe {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let note = |reason: String, parts: &Parts| {
+                    let parts = parts.clone();
+                    let note = failure_note(reason, AppPalette::dark());
+                    let note = note.on_children_prepainted(move |now, _, _| *parts.borrow_mut() = now);
+                    div().w_full().flex().child(failure_column().child(note))
+                };
+                div()
+                    .w_full()
+                    .child(note("Timed out".into(), &self.0[0]))
+                    .child(note("The jump host couldn't open a tunnel. ".repeat(6), &self.0[1]))
+            }
+        }
+
+        // With room to spare, and in a pane narrower than the note gets at most.
+        for (pane, note) in [(900., 520.), (400., 400.)] {
+            let parts: [Parts; 2] = Default::default();
+            let seen = parts.clone();
+            headless::in_window(pane, |_, _| Probe(seen), |_, _, _| {});
+            let words = |note: &Parts| note.borrow()[1];
+            assert_eq!(f32::from(words(&parts[0]).size.height), 18., "a short reason stays on one line");
+            let long = words(&parts[1]);
+            assert!(f32::from(long.left()) >= 0. && f32::from(long.right()) <= note - 12., "{long:?}");
+        }
+    }
 
     fn route(hops: usize) -> ConnectRoute {
         let card = |n: usize| RouteCard { name: format!("h{n}"), detail: String::new(), icon: "server".into(), color: gpui::black() };

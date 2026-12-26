@@ -10,8 +10,8 @@ use chrono::{DateTime, Local};
 use futures::{SinkExt as _, StreamExt as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, MouseDownEvent, SharedString, WeakEntity,
-    Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -604,6 +604,12 @@ impl Transfers {
         }
     }
 
+    /// Take the keyboard to the panel itself, off a button that goes away: with the focus on
+    /// one no longer drawn, the keyboard would go to the Session behind, Escape included.
+    fn keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
     fn mark_seen(&mut self) {
         for t in &mut self.items {
             if !matches!(t.state, State::Active) {
@@ -1034,6 +1040,7 @@ impl Transfers {
     }
 
     pub fn remove(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_focus(window, cx);
         self.items.retain(|t| t.id != id || matches!(t.state, State::Active));
         if self.items.is_empty() {
             self.close_in(window, cx);
@@ -1044,6 +1051,7 @@ impl Transfers {
 
     /// Forget finished transfers. Downloaded files stay where they are.
     pub fn clear_finished(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_focus(window, cx);
         self.items.retain(|t| match self.filter {
             Filter::All => matches!(t.state, State::Active),
             Filter::Successful => !matches!(t.state, State::Done { .. }),
@@ -1194,7 +1202,10 @@ impl Transfers {
             State::Active => {
                 actions = actions.child(
                     row_button(("cancel", id), "x", "Cancel", p)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.cancel(id, cx))),
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.keep_focus(window, cx);
+                            this.cancel(id, cx)
+                        })),
                 );
             }
             State::Done { local: Some(path), .. } if local_exists == Some(true) => {
@@ -1227,7 +1238,10 @@ impl Transfers {
             State::Failed { .. } => {
                 actions = actions
                     .child(row_button(("retry", id), "refresh-cw", "Retry", p).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| this.retry(id, cx),
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.keep_focus(window, cx);
+                            this.retry(id, cx)
+                        },
                     )))
                     .child(row_button(("remove", id), "trash", "Remove from list", p).on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| this.remove(id, window, cx),
@@ -1359,6 +1373,8 @@ impl Render for Transfers {
             return div().into_any_element();
         }
         let (all, ok, failed) = self.counts();
+        // The counts keep the digits of the largest, so the chips stay put while they go up.
+        let digits = all.to_string().len();
         let chip = |id: &'static str, label: &str, count: usize, filter: Filter, cx: &mut Context<Self>| {
             let selected = self.filter == filter;
             div()
@@ -1385,7 +1401,11 @@ impl Render for Transfers {
                     cx.notify();
                 }))
                 .child(label.to_string())
-                .child(div().text_color(if selected { p.active_text } else { p.text_faint }).child(count.to_string()))
+                .child(
+                    crate::ui::widgets::tabular(div())
+                        .text_color(if selected { p.active_text } else { p.text_faint })
+                        .child(format!("{count:\u{2007}<digits$}")),
+                )
         };
         let shown: Vec<AnyElement> = self
             .items
@@ -1425,6 +1445,13 @@ impl Render for Transfers {
             .bg(p.surface)
             .border_1()
             .border_color(p.border)
+            // A click on a button leaves the keyboard with the panel, not on a button that may go
+            // away as its transfer ends.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                if !this.popup.is_open() {
+                    this.keep_focus(window, cx);
+                }
+            }))
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                 if !this.popup.is_open() {
                     this.close_in(window, cx);
@@ -1508,6 +1535,67 @@ impl Render for Transfers {
             })
             .children(self.popup.render())
             .into_any_element()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod keyboard_tests {
+    use super::*;
+    use crate::ui::terminal_view::headless;
+    use gpui::{AnyWindowHandle, App, Entity};
+
+    fn failed(id: usize) -> Transfer {
+        Transfer {
+            id,
+            job: Job::Upload { local: "a.txt".into(), remote_dir: "/srv".into(), name: "a.txt".into(), replace: false },
+            name: "a.txt".into(),
+            host: "web01".into(),
+            is_dir: false,
+            source: WeakEntity::new_invalid(),
+            copied_from: None,
+            destination: Default::default(),
+            download_retry: Arc::default(),
+            progress: Arc::default(),
+            state: State::Failed { at: Local::now(), error: OpError::new(ErrorKind::Other, "Failed") },
+            attempt: 1,
+            retry: None,
+            seen: true,
+            in_burst: false,
+            rate: Rate::default(),
+            local_exists: None,
+        }
+    }
+
+    /// Run `test` on the open panel with two failed transfers, in a headless window.
+    fn on_an_open_panel(test: impl FnOnce(AnyWindowHandle, &Entity<Transfers>, &mut App) + 'static) {
+        let build = |window: &mut Window, cx: &mut Context<Transfers>| {
+            let mut panel = Transfers::new(cx);
+            panel.items = vec![failed(2), failed(1)];
+            panel.toggle(window, cx);
+            panel
+        };
+        headless::in_window(400., build, test);
+    }
+
+    /// The button pressed goes with its row; Escape used to go to the Session behind the panel.
+    #[test]
+    fn removing_a_transfer_keeps_the_keyboard_in_the_panel() {
+        on_an_open_panel(|window, panel, cx| {
+            // Close, the three filters, then the first row's Retry and Remove.
+            (0..6).for_each(|_| headless::press_key(window, "tab", cx));
+            headless::press_key(window, "enter", cx);
+            assert_eq!(panel.read(cx).items.len(), 1);
+            cx.update_window(window, |_, window, cx| assert!(panel.read(cx).takes_escape(window, cx))).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_click_leaves_the_keyboard_with_the_panel() {
+        on_an_open_panel(|window, panel, cx| {
+            // On the All filter, which takes the keyboard when it is pressed.
+            headless::press_mouse(window, gpui::point(px(30.), px(52.)), cx);
+            cx.update_window(window, |_, window, cx| assert!(panel.read(cx).focus.is_focused(window))).unwrap();
+        });
     }
 }
 

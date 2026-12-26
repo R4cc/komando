@@ -429,21 +429,35 @@ impl Snapshot {
         if least > most {
             return None;
         }
-        // Fast-reject wrong distances with a single cell check on the newest Scrollback row
+        // Fast-reject wrong distances with single-cell checks on the newest Scrollback rows
         // before running the multi-row sample check. Keep scanning after the first match: if
         // another distance also passes the sample check (repeated output in a full Scrollback),
         // only keep the match if every kept row matches the grid verbatim; otherwise return
         // `None` so `refresh` copies afresh rather than keeping stale rows.
         let newest_row = self.history - 1;
-        let first_char = self.row_text(newest_row).chars().next();
+        let first_char = self.row_text(newest_row).chars().next().unwrap_or(' ');
+        // A second distinct leading character (one row older) rejects many repeated prefixes
+        // without decoding raw lines into cells.
+        let second = (self.history >= 2).then(|| {
+            let c = self.row_text(newest_row - 1).chars().next().unwrap_or(' ');
+            (newest_row - 1, c)
+        });
+        let mut scratch = Row::default();
         let mut found = None;
         for moved in least..most {
             if let Some(c) = term.first_char(Line(newest_row as i32 - moved as i32 - history as i32))
-                && shown(c) != first_char.unwrap_or(' ')
+                && shown(c) != first_char
             {
                 continue;
             }
-            if self.history_matches(term, moved) {
+            if let Some((row, expected)) = second
+                && row >= moved
+                && let Some(c) = term.first_char(Line(row as i32 - moved as i32 - history as i32))
+                && shown(c) != expected
+            {
+                continue;
+            }
+            if self.history_matches_with(term, moved, &mut scratch) {
                 if let Some(first) = found {
                     return self.history_matches_all(term, first).then_some(first);
                 }
@@ -453,7 +467,59 @@ impl Snapshot {
         if found.is_some() {
             return found;
         }
-        self.history_matches(term, most).then_some(most)
+        self.history_matches_with(term, most, &mut scratch).then_some(most)
+    }
+
+    /// Like [`Self::shift`], for display overlays (`search_view` / `reveal_search_match`) that
+    /// verify every painted row with [`row_equals`]. Checks a small window starting at `hint`
+    /// first so live output on a full 100k-line Scrollback avoids scanning all 100k rows on
+    /// every UI frame; falls back to [`Self::shift`] if zero or multiple candidates match.
+    pub fn shift_near<T>(&self, term: &Term<T>, max_history: usize, hint: usize) -> Option<usize> {
+        const WINDOW: usize = 256;
+        let grid = term.grid();
+        if self.columns != grid.columns() || self.alt_screen != term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let history = grid.history_size();
+        if self.history == 0 {
+            return Some(0);
+        }
+        let least = self.history.saturating_sub(history);
+        let most = if history >= max_history { self.history } else { 0 };
+        if least > most || most - least <= WINDOW {
+            return self.shift(term, max_history);
+        }
+        let start = hint.clamp(least, most);
+        let end = start.saturating_add(WINDOW).min(most);
+        let newest_row = self.history - 1;
+        let first_char = self.row_text(newest_row).chars().next().unwrap_or(' ');
+        let second = (self.history >= 2).then(|| {
+            let c = self.row_text(newest_row - 1).chars().next().unwrap_or(' ');
+            (newest_row - 1, c)
+        });
+        let mut scratch = Row::default();
+        let mut found = None;
+        for moved in start..end {
+            if let Some(c) = term.first_char(Line(newest_row as i32 - moved as i32 - history as i32))
+                && shown(c) != first_char
+            {
+                continue;
+            }
+            if let Some((row, expected)) = second
+                && row >= moved
+                && let Some(c) = term.first_char(Line(row as i32 - moved as i32 - history as i32))
+                && shown(c) != expected
+            {
+                continue;
+            }
+            if self.history_matches_with(term, moved, &mut scratch) {
+                if found.is_some() {
+                    return self.shift(term, max_history);
+                }
+                found = Some(moved);
+            }
+        }
+        found.or_else(|| self.shift(term, max_history))
     }
 
     /// Exact verification of every kept Scrollback row when sparse sampling found more than one
@@ -476,8 +542,13 @@ impl Snapshot {
         })
     }
 
+    /// Whether a distance [`Self::shift`] found earlier still holds, going by a sample of the rows.
+    pub fn is_shifted_by<T>(&self, term: &Term<T>, moved: usize) -> bool {
+        self.history == 0 || self.history_matches_with(term, moved, &mut Row::default())
+    }
+
     /// Whether the copy's Scrollback rows, moved up by `moved`, are in the grid's Scrollback.
-    fn history_matches<T>(&self, term: &Term<T>, moved: usize) -> bool {
+    fn history_matches_with<T>(&self, term: &Term<T>, moved: usize, scratch: &mut Row<Cell>) -> bool {
         let grid = term.grid();
         let history = grid.history_size();
         if moved >= self.history {
@@ -492,8 +563,7 @@ impl Snapshot {
         let span = self.history - moved;
         let newest = (moved.max(self.history.saturating_sub(SAMPLES))..self.history).rev();
         let spread = [moved, moved + span / 4, moved + span / 2, moved + (span * 3) / 4];
-        let mut scratch = Row::default();
-        newest.chain(spread).all(|row| row_equals(grid.read_row(line(row), &mut scratch), self.row_text(row)))
+        newest.chain(spread).all(|row| row_equals(grid.read_row(line(row), scratch), self.row_text(row)))
     }
 
     /// The text of the copy's row `row`.
@@ -589,6 +659,9 @@ pub fn row_equals(row: &Row<Cell>, text: &str) -> bool {
         return cells[..len]
             .iter()
             .all(|cell| cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER));
+    }
+    if text.is_ascii() && cells.len() < text.len() {
+        return false;
     }
     let mut rest = text.chars();
     let mut col = 0;
@@ -1166,6 +1239,31 @@ mod tests {
         let refound = prior.refind(&old, &new, refreshed, &regex);
         assert_eq!(expected.total, 2);
         same(&refound, &expected, "repeated full scrollback");
+        // `shift_near` must also detect repeated scrollback ambiguity and match `shift`.
+        assert_eq!(old.shift_near(&term, max_history, 0), old.shift(&term, max_history));
+    }
+
+    #[test]
+    fn shift_near_matches_shift_for_small_and_large_jumps() {
+        let max_history = 400;
+        let (mut term, mut p) = term(40, 4, max_history);
+        for i in 0..450 {
+            print(&mut term, &mut p, &format!("2026-12-10 row {i}\n"));
+        }
+        let old = Snapshot::copy(&term);
+        assert_eq!(old.shift_near(&term, max_history, 0), Some(0));
+        // Small jump within the window.
+        for i in 450..470 {
+            print(&mut term, &mut p, &format!("2026-12-10 row {i}\n"));
+        }
+        assert_eq!(old.shift_near(&term, max_history, 0), Some(20));
+        assert_eq!(old.shift_near(&term, max_history, 20), Some(20));
+        // Large jump past the window falls back cleanly.
+        for i in 470..770 {
+            print(&mut term, &mut p, &format!("2026-12-10 row {i}\n"));
+        }
+        assert_eq!(old.shift_near(&term, max_history, 20), Some(320));
+        assert_eq!(old.shift_near(&term, max_history, 20), old.shift(&term, max_history));
     }
 
     /// `cargo test --lib search::tests::bench -- --ignored --nocapture`
@@ -1218,5 +1316,111 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `Snapshot::shift` as it was before hoisting `scratch` and adding the second-row check.
+    fn shift_baseline<T>(snapshot: &Snapshot, term: &Term<T>, max_history: usize) -> Option<usize> {
+        let grid = term.grid();
+        if snapshot.columns != grid.columns() || snapshot.alt_screen != term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let history = grid.history_size();
+        if snapshot.history == 0 {
+            return Some(0);
+        }
+        let least = snapshot.history.saturating_sub(history);
+        let most = if history >= max_history { snapshot.history } else { 0 };
+        if least > most {
+            return None;
+        }
+        let history_matches = |moved: usize| {
+            if moved >= snapshot.history {
+                return moved == snapshot.history;
+            }
+            if snapshot.history - moved > history {
+                return false;
+            }
+            let line = |row: usize| Line(row as i32 - moved as i32 - history as i32);
+            let span = snapshot.history - moved;
+            let newest = (moved.max(snapshot.history.saturating_sub(SAMPLES))..snapshot.history).rev();
+            let spread = [moved, moved + span / 4, moved + span / 2, moved + (span * 3) / 4];
+            let mut scratch = Row::default();
+            newest.chain(spread).all(|row| row_equals(grid.read_row(line(row), &mut scratch), snapshot.row_text(row)))
+        };
+        let newest_row = snapshot.history - 1;
+        let first_char = snapshot.row_text(newest_row).chars().next();
+        let mut found = None;
+        for moved in least..most {
+            if let Some(c) = term.first_char(Line(newest_row as i32 - moved as i32 - history as i32))
+                && shown(c) != first_char.unwrap_or(' ')
+            {
+                continue;
+            }
+            if history_matches(moved) {
+                if let Some(first) = found {
+                    return snapshot.history_matches_all(term, first).then_some(first);
+                }
+                found = Some(moved);
+            }
+        }
+        if found.is_some() {
+            return found;
+        }
+        history_matches(most).then_some(most)
+    }
+
+    /// `cargo test --lib search::tests::bench_shift -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_shift_in_a_full_scrollback() {
+        use std::time::{Duration, Instant};
+        let line = |i: usize| {
+            let level = if i.is_multiple_of(997) { "ERROR" } else { "INFO" };
+            let (minute, second, worker, took) = (i / 60 % 60, i % 60, i % 16, i % 389);
+            format!("2026-12-10T12:{minute:02}:{second:02}Z {level} worker-{worker} GET /api/items/{i} 200 {took}ms\n")
+        };
+        let max_history = 100_000;
+        let (mut term, mut p) = term(120, 40, max_history);
+        let mut text = String::new();
+        for i in 0..100_050 {
+            text.push_str(&line(i));
+        }
+        print(&mut term, &mut p, &text);
+        let old = Snapshot::copy(&term);
+
+        fn measure(label: &str, mut f: impl FnMut()) {
+            let mut samples: Vec<Duration> = (0..5)
+                .map(|_| {
+                    let start = Instant::now();
+                    f();
+                    start.elapsed()
+                })
+                .collect();
+            samples.sort();
+            println!("{label:<42} median {:>9.2?}  min {:>9.2?}  max {:>9.2?}", samples[2], samples[0], samples[4]);
+        }
+
+        measure("shift baseline (idle, moved=0, 100k)", || {
+            assert_eq!(std::hint::black_box(shift_baseline(&old, &term, max_history)), Some(0));
+        });
+        measure("shift optimized (idle, moved=0, 100k)", || {
+            assert_eq!(std::hint::black_box(old.shift(&term, max_history)), Some(0));
+        });
+
+        let mut more = String::new();
+        for i in 100_050..100_100 {
+            more.push_str(&line(i));
+        }
+        print(&mut term, &mut p, &more);
+        measure("shift baseline (moved=50, 100k)", || {
+            assert_eq!(std::hint::black_box(shift_baseline(&old, &term, max_history)), Some(50));
+        });
+        measure("shift optimized (moved=50, 100k)", || {
+            assert_eq!(std::hint::black_box(old.shift(&term, max_history)), Some(50));
+        });
+        measure("refresh (moved=50, 100k full)", || {
+            let fresh = std::hint::black_box(old.refresh(&term, max_history));
+            assert_eq!(fresh.refreshed, Refreshed::Moved(50));
+        });
     }
 }

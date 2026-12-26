@@ -79,6 +79,22 @@ impl Selection {
         self.picked.iter().flatten().filter(|p| **p).count()
     }
 
+    /// How many projects the picked hosts go into, and how many of those are new. Groups of the
+    /// same name share one (see `import::apply`).
+    fn projects(&self) -> (usize, usize) {
+        let (mut existing, mut new) = (HashSet::new(), HashSet::new());
+        for (g, (found, planned)) in self.found.groups.iter().zip(&self.plan.groups).enumerate() {
+            if !self.picked[g].contains(&true) {
+                continue;
+            }
+            match &planned.target {
+                Target::Existing { id, .. } => existing.insert(id.clone()),
+                Target::New => new.insert(found.name.trim().to_lowercase()),
+            };
+        }
+        (existing.len() + new.len(), new.len())
+    }
+
     fn group_state(&self, g: usize) -> Toggled {
         let picked = &self.picked[g];
         match picked.iter().filter(|p| **p).count() {
@@ -240,7 +256,17 @@ impl Workspace {
             ImportFlow::Pick(s) | ImportFlow::Review(s) => ImportFlow::Pick(s),
             other => other,
         };
+        // Each step starts at its top.
+        self.settings_search.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
+    }
+
+    /// Settings closed: how the last import went is old news when they open again. Hosts being
+    /// picked stay, and so does the way around Tabby's encryption, which is followed in Tabby.
+    pub(super) fn forget_import_result(&mut self) {
+        if matches!(self.import, ImportFlow::Done(_) | ImportFlow::NotFound(_) | ImportFlow::Failed { .. }) {
+            self.import = ImportFlow::Start;
+        }
     }
 
     fn cancel_import(&mut self, cx: &mut Context<Self>) {
@@ -682,8 +708,7 @@ impl Workspace {
 
     fn import_review(&self, selection: &Selection, p: AppPalette) -> AnyElement {
         let picked = selection.picked_count();
-        let mut projects = 0;
-        let mut new_projects = 0;
+        let (projects, new_projects) = selection.projects();
         let mut any_left_out = false;
         let mut sections = div().flex().flex_col().gap(px(20.));
         let mut seen_new: Vec<String> = vec![];
@@ -693,14 +718,12 @@ impl Workspace {
             if hosts.is_empty() {
                 continue;
             }
-            projects += 1;
             let mut creates = false;
             let target = match &planned.target {
                 Target::Existing { name, .. } => format!("Adds to your project {name}"),
                 Target::New if seen_new.iter().any(|n| n.eq_ignore_ascii_case(found.name.trim())) => "Adds to the new project above".to_string(),
                 Target::New => {
                     creates = true;
-                    new_projects += 1;
                     seen_new.push(found.name.trim().to_string());
                     match &found.default_user {
                         Some(user) => format!("New project · default user {user}"),
@@ -1107,6 +1130,56 @@ mod tests {
             });
             assert!(picked);
         });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn closing_settings_forgets_how_an_import_went_but_not_the_picked_hosts() {
+        super::super::keyboard_tests::Probe::run(|probe, cx| {
+            probe.with(cx, |this, window, cx| {
+                this.open_settings(SettingsSection::Import, window, cx);
+                this.import = ImportFlow::NotFound(Source::Tabby);
+                this.close_settings(window, cx);
+                assert!(matches!(this.import, ImportFlow::Start));
+
+                let group = FoundGroup { name: "Lab".into(), hosts: vec![FoundHost::default()], ..FoundGroup::default() };
+                let found = Found { groups: vec![group], ..Found::default() };
+                let plan = import::plan(&found, &this.library);
+                let picked = vec![vec![true]];
+                let selection = Selection { from: Source::Tabby, source: PathBuf::new(), found, plan, picked, open: HashSet::new() };
+                this.import = ImportFlow::Pick(selection);
+                this.open_settings(SettingsSection::Import, window, cx);
+                let scroll = this.settings_search.page_scroll.clone();
+                scroll.set_offset(gpui::point(px(0.), px(-50.)));
+                this.import_step(true, cx);
+                assert!(matches!(this.import, ImportFlow::Review(_)));
+                assert_eq!(scroll.offset().y, px(0.));
+                this.close_settings(window, cx);
+                assert!(matches!(this.import, ImportFlow::Review(_)));
+            });
+        });
+    }
+
+    #[test]
+    fn groups_of_one_name_count_as_the_one_project_they_go_into() {
+        let group = |name: &str| FoundGroup {
+            name: name.into(),
+            hosts: vec![FoundHost { name: "h".into(), address: format!("{name}.test"), ..FoundHost::default() }],
+            ..FoundGroup::default()
+        };
+        let mut library = Library::default();
+        library.projects.push(Project::new("Lab", "blue", "folder"));
+        let found = Found { groups: vec![group("lab"), group("Lab"), group("Edge"), group("edge")], ..Found::default() };
+        let plan = import::plan(&found, &library);
+        let picked = vec![vec![true]; 4];
+        let mut selection = Selection { from: Source::Tabby, source: PathBuf::new(), found, plan, picked, open: HashSet::new() };
+        assert_eq!(selection.projects(), (2, 1));
+        // As the import itself counts them.
+        let applied = import::apply(&selection.found, &selection.plan, &selection.picked, &mut library);
+        assert_eq!((applied.new_projects + applied.extended_projects, applied.new_projects), (2, 1));
+        selection.picked[0] = vec![false];
+        selection.picked[1] = vec![false];
+        assert_eq!(selection.projects(), (1, 1));
     }
 
     #[test]

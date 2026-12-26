@@ -4,6 +4,7 @@
 //! The bar floats over the top-right corner of the output rather than taking a row of its own,
 //! so opening it never resizes the terminal (which the remote shell would have to redraw for).
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +31,11 @@ use crate::ui::widgets::{icon_el, thousands};
 /// Shortest wait between copying new output for an open search. A refresh that took longer
 /// waits four times as long, so a huge Scrollback receiving output isn't copied over and over.
 const REFRESH_MIN: Duration = Duration::from_millis(250);
+
+/// The bar's distance from the output's top, its height, and where it ends.
+const BAR_TOP: f32 = 6.;
+const BAR_HEIGHT: f32 = 36.;
+pub(super) const BAR_BOTTOM: f32 = BAR_TOP + BAR_HEIGHT;
 
 /// The open search bar and what it found.
 pub(super) struct SearchBar {
@@ -58,7 +64,71 @@ pub(super) struct SearchBar {
     /// A refresh is waiting for `refresh_wait` to pass.
     refresh_pending: bool,
     refresh_wait: Duration,
+    /// Cached `Snapshot::shift` for the current snapshot while no scrollback change occurred.
+    shift_cache: ShiftCache,
     _subscription: Subscription,
+}
+
+/// Cached `Snapshot::shift` result, reused across frames while the grid's scrollback hasn't
+/// moved (no Wakeup arrived, proxy is not dirty, history/size/screen mode match, and a sample of
+/// the rows is still where it was).
+#[derive(Default)]
+struct ShiftCache {
+    cached: Cell<Option<(ShiftKey, Option<usize>)>>,
+    /// Most recent known shift for the current snapshot, used as a hint for `shift_near` when
+    /// new output arrives between full background refreshes.
+    last_moved: Cell<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ShiftKey {
+    seen: u64,
+    history: usize,
+    hidden: usize,
+    columns: usize,
+    alt_screen: bool,
+}
+
+impl ShiftCache {
+    fn clear(&self) {
+        self.cached.set(None);
+        self.last_moved.set(0);
+    }
+
+    fn shift<T>(
+        &self,
+        snapshot: &Snapshot,
+        term: &alacritty_terminal::Term<T>,
+        max_history: usize,
+        seen: u64,
+        dirty: bool,
+    ) -> Option<usize> {
+        let grid = term.grid();
+        let key = ShiftKey {
+            seen,
+            history: grid.history_size(),
+            hidden: grid.hidden_history(),
+            columns: grid.columns(),
+            alt_screen: term.mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN),
+        };
+        if !dirty
+            && let Some((cached_key, cached_moved)) = self.cached.get()
+            && cached_key == key
+            // The parser lets go of the terminal between the pieces of a batch and tells the UI only
+            // at its end, so rows of a full Scrollback may have moved without a sign of it.
+            && cached_moved.is_none_or(|moved| snapshot.is_shifted_by(term, moved))
+        {
+            return cached_moved;
+        }
+        let moved = snapshot.shift_near(term, max_history, self.last_moved.get());
+        if let Some(m) = moved {
+            self.last_moved.set(m);
+        }
+        if !dirty {
+            self.cached.set(Some((key, moved)));
+        }
+        moved
+    }
 }
 
 impl SearchBar {
@@ -134,6 +204,7 @@ impl TerminalView {
                     generation: BARS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
                     refresh_pending: false,
                     refresh_wait: REFRESH_MIN,
+                    shift_cache: ShiftCache::default(),
                     _subscription: subscription,
                 });
                 if !last.text.is_empty() {
@@ -156,7 +227,7 @@ impl TerminalView {
         self.last_search = bar.query(cx);
         if let (Some(snapshot), Some(range)) = (&bar.snapshot, bar.current.and_then(|i| bar.matches.ranges.get(i))) {
             let mut term = self.term.lock();
-            if let Some(moved) = snapshot.shift(&term, self.scrollback)
+            if let Some(moved) = bar.shift_cache.shift(snapshot, &term, self.scrollback, bar.seen, self.proxy.is_dirty())
                 && let Some((start, end)) = search::grid_span(&term, snapshot, range.clone(), moved)
             {
                 let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
@@ -288,23 +359,24 @@ impl TerminalView {
         if !self.search.as_ref().is_some_and(|bar| bar.generation == generation) {
             return;
         }
+        let Some(bar) = self.search.as_mut() else { return };
+        bar.running = false;
+        bar.refresh_wait = (took * 4).max(REFRESH_MIN);
+        bar.snapshot = Some(snapshot.clone());
+        bar.shift_cache.clear();
+        bar.matches = Arc::new(matches);
+        bar.searched = Some(query);
+        if let Some(copied) = copied {
+            bar.copied = copied;
+        }
         // Where the match you were on is in the new copy, if its rows are still there.
         let anchor = match (anchor, refreshed) {
             (Some((row, byte)), Refreshed::Moved(moved)) if row >= moved => Some(snapshot.offset(row - moved, byte)),
             _ => None,
         };
         let anchor = anchor.or_else(|| self.view_bottom(&snapshot));
-        let current = anchor.and_then(|at| matches.at_or_before(at));
         let Some(bar) = self.search.as_mut() else { return };
-        bar.running = false;
-        bar.refresh_wait = (took * 4).max(REFRESH_MIN);
-        bar.snapshot = Some(snapshot);
-        bar.matches = Arc::new(matches);
-        bar.searched = Some(query);
-        bar.current = current;
-        if let Some(copied) = copied {
-            bar.copied = copied;
-        }
+        bar.current = anchor.and_then(|at| bar.matches.at_or_before(at));
         let stale = bar.stale();
         if reason == Reason::Query {
             self.reveal_search_match();
@@ -321,7 +393,10 @@ impl TerminalView {
             return None;
         }
         let term = self.term.lock();
-        let moved = snapshot.shift(&term, self.scrollback)?;
+        let moved = match &self.search {
+            Some(bar) => bar.shift_cache.shift(snapshot, &term, self.scrollback, bar.seen, self.proxy.is_dirty())?,
+            None => snapshot.shift(&term, self.scrollback)?,
+        };
         let grid = term.grid();
         let bottom = grid.screen_lines() as i64 - 1 - view_offset(&*term) as i64;
         let row = (bottom + grid.history_size() as i64 + moved as i64).max(0) as usize;
@@ -359,7 +434,9 @@ impl TerminalView {
             return;
         };
         let mut term = self.term.lock();
-        let Some(moved) = snapshot.shift(&term, self.scrollback) else { return };
+        let Some(moved) = bar.shift_cache.shift(snapshot, &term, self.scrollback, bar.seen, self.proxy.is_dirty()) else {
+            return;
+        };
         let Some((start, end)) = search::grid_span(&term, snapshot, range.clone(), moved) else { return };
         let grid = term.grid();
         let rows = grid.screen_lines() as i32;
@@ -383,7 +460,9 @@ impl TerminalView {
             return (Vec::new(), None);
         }
         let term = self.term.lock();
-        let Some(moved) = snapshot.shift(&term, self.scrollback) else { return (Vec::new(), None) };
+        let Some(moved) = bar.shift_cache.shift(snapshot, &term, self.scrollback, bar.seen, self.proxy.is_dirty()) else {
+            return (Vec::new(), None);
+        };
         let marks = SearchMarks { snapshot: snapshot.clone(), matches: bar.matches.clone(), moved, current: bar.current };
         (Self::on_screen(&term, bar, snapshot, moved), Some(marks))
     }
@@ -454,7 +533,7 @@ impl TerminalView {
         };
         // At least as wide as a usual count, right-aligned, so "9 of 17" becoming "10 of 17"
         // doesn't resize the field beside it.
-        let status = crate::ui::widgets::tabular(div())
+        let status = crate::ui::widgets::tabular(div().id("search-status"))
             .min_w(px(64.))
             .text_right()
             .max_w(px(150.))
@@ -463,6 +542,8 @@ impl TerminalView {
             .whitespace_nowrap()
             .text_size(px(12.))
             .text_color(status_color)
+            // Most reasons a pattern can't be used are longer than there is room for.
+            .when_some(bar.error.clone(), |el, error| el.tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx)))
             .child(status);
         let stop = |_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App| {
             // Clicks on the bar are not clicks on the terminal: no selection, and the keyboard
@@ -475,9 +556,10 @@ impl TerminalView {
                 .id("search-bar")
                 .key_context(SEARCH_CONTEXT)
                 .absolute()
-                .top(px(6.))
+                .top(px(BAR_TOP))
                 .right(px(6.))
                 .w(px(400.))
+                .h(px(BAR_HEIGHT))
                 .max_w(gpui::relative(0.92))
                 .flex()
                 .items_center()
@@ -577,4 +659,115 @@ fn toggle(id: &'static str, icon: &str, tip: &'static str, on: bool, p: AppPalet
         .when(!on, |el| el.hover(move |s| s.bg(p.hover)))
         .font_weight(crate::theme::MEDIUM)
         .child(icon_el(icon, 15., if on { p.active_text } else { p.text_muted }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::term::Config;
+    use alacritty_terminal::term::test::TermSize;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    #[test]
+    fn shift_cache_reuses_when_idle_and_invalidates_on_changes() {
+        let max_history = 40;
+        let config = Config { scrolling_history: max_history, ..Config::default() };
+        let mut term = alacritty_terminal::Term::new(config, &TermSize::new(30, 4), VoidListener);
+        let mut parser: Processor = Processor::new();
+        for i in 0..80 {
+            parser.advance(&mut term, format!("log {i}\r\n").as_bytes());
+        }
+        let snapshot = Snapshot::copy(&term);
+        let cache = ShiftCache::default();
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 1, false), Some(0));
+        // Scrolling the viewport does not invalidate the cached shift.
+        term.scroll_display(Scroll::Delta(10));
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 1, false), Some(0));
+        // Pending output (dirty proxy) bypasses the cache without staling it.
+        for i in 80..85 {
+            parser.advance(&mut term, format!("log {i}\r\n").as_bytes());
+        }
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 1, true), Some(5));
+        // Once Wakeup bumps `seen` and clears `dirty`, the new shift is cached.
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), Some(5));
+        // The parser wakes the UI only after a whole batch, and lets go of the terminal in
+        // between: rows can have moved with nothing to show for it yet.
+        for i in 85..88 {
+            parser.advance(&mut term, format!("log {i}\r\n").as_bytes());
+        }
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), Some(8));
+        // Clearing history or entering alt screen invalidates even with the same `seen`.
+        parser.advance(&mut term, b"\x1b[?1049h");
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), None);
+        parser.advance(&mut term, b"\x1b[?1049l");
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), Some(8));
+        term.resize(TermSize::new(20, 4));
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 2, false), None);
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_search_shift_cache_on_idle_frames() {
+        let max_history = 100_000;
+        let config = Config { scrolling_history: max_history, ..Config::default() };
+        let mut term = alacritty_terminal::Term::new(config, &TermSize::new(120, 40), VoidListener);
+        let mut parser: Processor = Processor::new();
+        let mut text = String::new();
+        for i in 0..100_050 {
+            text.push_str(&format!(
+                "2026-12-10T12:{:02}:{:02}Z INFO worker-{} GET /api/items/{i} 200 {}ms\r\n",
+                i / 60 % 60,
+                i % 60,
+                i % 16,
+                i % 389,
+            ));
+        }
+        parser.advance(&mut term, text.as_bytes());
+        let snapshot = Snapshot::copy(&term);
+        let cache = ShiftCache::default();
+        // Warm up cache once (like `search_done` does).
+        assert_eq!(cache.shift(&snapshot, &term, max_history, 1, false), Some(0));
+
+        let frames = 200u32;
+        let start = Instant::now();
+        for _ in 0..frames {
+            assert_eq!(std::hint::black_box(cache.shift(&snapshot, &term, max_history, 1, false)), Some(0));
+        }
+        let cached = start.elapsed() / frames;
+        let uncached_runs = 5u32;
+        let start = Instant::now();
+        for _ in 0..uncached_runs {
+            assert_eq!(std::hint::black_box(snapshot.shift(&term, max_history)), Some(0));
+        }
+        let uncached = start.elapsed() / uncached_runs;
+        println!("search_view shift (100k full log, idle):      uncached {uncached:?}/frame, cached {cached:?}/frame");
+
+        // Live streaming output (3 new lines per frame, before the 250ms background refresh).
+        let stream_frames = 20u32;
+        let mut next = 100_050usize;
+        let mut stream_took = Duration::ZERO;
+        for f in 0..stream_frames {
+            let mut batch = String::new();
+            for _ in 0..3 {
+                batch.push_str(&format!(
+                    "2026-12-10T12:{:02}:{:02}Z INFO worker-{} GET /api/items/{next} 200 {}ms\r\n",
+                    next / 60 % 60,
+                    next % 60,
+                    next % 16,
+                    next % 389,
+                ));
+                next += 1;
+            }
+            parser.advance(&mut term, batch.as_bytes());
+            let start = Instant::now();
+            let moved = cache.shift(&snapshot, &term, max_history, 2 + f as u64, false);
+            stream_took += start.elapsed();
+            assert_eq!(moved, Some(((f + 1) * 3) as usize));
+        }
+        println!(
+            "search_view shift (100k full log, streaming): uncached {uncached:?}/frame, shift_near {:?}/frame",
+            stream_took / stream_frames,
+        );
+    }
 }

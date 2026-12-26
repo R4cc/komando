@@ -447,8 +447,11 @@ impl<T> Term<T> {
         let num_lines = dimensions.screen_lines();
 
         let history_size = config.scrolling_history;
-        let grid = Grid::new(num_lines, num_cols, history_size);
-        let inactive_grid = Grid::new(num_lines, num_cols, 0);
+        let mut grid = Grid::new(num_lines, num_cols, history_size);
+        let mut inactive_grid = Grid::new(num_lines, num_cols, 0);
+        // Komando patch: rows are kept as bytes where they can be.
+        grid.set_codec(raw_lines::CODEC);
+        inactive_grid.set_codec(raw_lines::CODEC);
 
         let tabs = TabStops::new(grid.columns());
 
@@ -599,6 +602,19 @@ impl<T> Term<T> {
             let start_col = if line == start.line { start.column } else { Column(0) };
             let end_col = if line == end.line { end.column } else { self.last_column() };
 
+            // Komando patch: a whole line kept as bytes gives its text without its cells. Blanks at
+            // the end of a line aren't copied.
+            if line != start.line && line != end.line {
+                let line_start = res.len();
+                if let Some(wraps) = self.append_raw_text(line, &mut res) {
+                    if !wraps {
+                        res.truncate(line_start + res[line_start..].trim_end_matches(' ').len());
+                        res.push('\n');
+                    }
+                    continue;
+                }
+            }
+
             res += &self.line_to_string(line, start_col..end_col, line == end.line);
         }
 
@@ -615,6 +631,16 @@ impl<T> Term<T> {
         let cell = &self.grid[line][Column(0)];
         let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
         (!cell.flags.intersects(spacer)).then_some(cell.c)
+    }
+
+    /// Komando patch: if `line` is kept as raw bytes and holds no tabs, append its plain text
+    /// (escape sequences stripped) to `out` without decoding into cells and return `Some(wraps)`.
+    /// Blanks at the end of the line may be among it.
+    /// Returns `None` (leaving `out` unchanged) if the row is stored as cells or holds a tab.
+    #[inline]
+    pub fn append_raw_text(&self, line: Line, out: &mut String) -> Option<bool> {
+        let (bytes, wraps) = self.grid.raw_line(line)?;
+        raw_lines::append_text(bytes, out).then_some(wraps)
     }
 
     /// Convert a single line in the grid to a String.
@@ -1071,7 +1097,7 @@ impl<T> Term<T> {
             }
         }
 
-        self.grid.push_raw(&rows, &bytes[..taken], raw_lines::decode);
+        self.grid.push_raw(&rows, &bytes[..taken]);
         self.damage.full = true;
         let last = raw_lines::last_char(&rows, bytes);
         rows.clear();
@@ -1151,8 +1177,9 @@ impl<T> Term<T> {
                 self.wrapline();
 
                 // Line wrapping is off: every character left lands on the last column, so
-                // only the last of them is still there afterwards.
-                if self.grid.cursor.input_needs_wrap {
+                // only the last of them is still there afterwards. Unless the cursor isn't there:
+                // `ESC 8` brings one back that waited at the end of a narrower terminal's line.
+                if self.grid.cursor.input_needs_wrap && self.grid.cursor.point.column + 1 == columns {
                     self.write_at_cursor(last as char);
                     return;
                 }

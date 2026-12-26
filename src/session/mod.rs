@@ -553,6 +553,11 @@ impl EventProxy {
         self.dirty.store(false, Ordering::Release);
     }
 
+    /// Whether output arrived since the UI last cleared the dirty flag on Wakeup.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+
     pub fn send(&self, event: SessionEvent) {
         self.queue(event);
     }
@@ -678,32 +683,32 @@ pub fn drop_blank_scrollback<T>(term: &mut Term<T>) -> bool {
 /// the parser's thread, which would have to store a trimmed row's cells in full again.
 pub const TRIM_MIN_SCROLLBACK: usize = 4_096;
 
-/// Trim the rows that scrolled into the Scrollback since the last pass: each keeps its cells
-/// only up to the blank end of its line (see `Grid::trim_history` in the patched
-/// alacritty_terminal). Most lines are much shorter than the terminal is wide: a full
-/// Scrollback of 100,000 rows of 177 columns took 413 MiB, and about 165 MiB trimmed.
+/// Trim the rows that scrolled into the Scrollback since the last pass: each is kept as the bytes
+/// that would print it or, where they can't stand in for it, as its cells up to the blank end of
+/// its line (see `Grid::trim_history` in the patched alacritty_terminal). A full Scrollback of
+/// 100,000 log lines of 177 columns, written as cells, took 412 MiB, and 13 MiB trimmed.
 ///
 /// For when output has paused: trimming costs about as much as parsing the lines did, too
 /// much to do while parsing them. Works through the rows a stretch at a time, so the parser and
 /// the UI never wait long for the terminal (see `compact_rows_until`), and stops when
-/// `canceled`; the rows left are trimmed the next time.
-pub fn trim_scrollback<T>(term: &FairMutex<Term<T>>, canceled: &AtomicBool) {
-    // About half a millisecond.
-    const STRETCH: usize = 1024;
-    if term.lock().grid().untrimmed_history() == 0 {
-        return;
-    }
-    loop {
+/// `canceled` or once it went through as many rows as there were at the start, so output that
+/// arrives as fast can't keep it going. Returns how many rows are left for the next time.
+pub fn trim_scrollback<T>(term: &FairMutex<Term<T>>, canceled: &AtomicBool) -> usize {
+    // About a millisecond.
+    const STRETCH: usize = 512;
+    let pending = term.lock().grid().untrimmed_history();
+    let mut left = pending;
+    for _ in 0..pending.div_ceil(STRETCH) {
         if canceled.load(Ordering::Relaxed) {
-            return;
+            return left;
         }
-        let left = term.lock().grid_mut().trim_history(STRETCH);
-        if left == 0 {
-            // The rows' full-width allocations are free now.
-            crate::memory::release_soon();
-            return;
-        }
+        left = term.lock().grid_mut().trim_history(STRETCH);
     }
+    // The rows' full-width allocations are free now.
+    if pending > 0 && left == 0 {
+        crate::memory::release_soon();
+    }
+    left
 }
 
 /// Give back the memory the rows don't need once the width has settled after a resize.
@@ -779,12 +784,19 @@ pub fn scrollback_text<T>(term: &Term<T>) -> String {
 
     let grid = term.grid();
     // About a log line per row, so a full Scrollback rarely grows the buffer (and copies it).
-    let mut out = String::with_capacity((grid.history_size() + grid.screen_lines()) * 64);
+    let mut out = String::with_capacity((grid.history_size() + grid.screen_lines()) * 80);
     // Where the line being written starts, and where the text ends without blank lines after.
     let (mut line_start, mut content_end) = (0, 0);
     // The cells of lines the terminal keeps as bytes are made here, not kept in the grid.
     let mut scratch = Default::default();
     for line in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
+        // Lines kept as raw bytes don't need to be decoded into cells just to extract plain text.
+        if let Some(wraps) = term.append_raw_text(Line(line), &mut out) {
+            if !wraps {
+                end_line(&mut out, &mut line_start, &mut content_end);
+            }
+            continue;
+        }
         let row = grid.read_row(Line(line), &mut scratch);
         let len = row.line_length().0;
         // The text ends before the cells a row doesn't store, which are blank.
@@ -1512,6 +1524,41 @@ root@web01:~# ");
             let want = if prefix.starts_with(b"A") { format!("A\r\n{line}") } else { line };
             assert_eq!(exported, want, "{prefix:?}");
         }
+    }
+
+    #[test]
+    fn scrollback_text_raw_lines_matches_terminals_own_text() {
+        let size = GridSize { cols: 30, rows: 4, cell_width: 8, cell_height: 18 };
+        let term = new_term(size, 500, EventProxy::new(mpsc::unbounded().0));
+        let mut parser: Processor = Processor::new();
+        // Big enough to enter the raw-line fast path (`min_bytes = 1024`), mixing SGR, UTF-8,
+        // CJK, wrapping, trailing spaces, CSI K, tabs, and blank lines.
+        let mut bytes = Vec::new();
+        for i in 0..80 {
+            let line = match i % 8 {
+                0 => format!("\x1b[2m2026-11-13\x1b[0m \x1b[31mERROR\x1b[0m line {i}\r\n"),
+                1 => format!("\x1b[32mwrapped\x1b[0m {} end\r\n", "abcde".repeat(8)),
+                2 => format!("UTF-8 café Привет 日本語 {i}\r\n"),
+                3 => "\x1b[41mred trailing   \x1b[0m   \r\n".into(),
+                4 => format!("tab\tcol\t{i}\x1b[K\r\n"),
+                5 => "\r\n".into(),
+                6 => format!("{}   next\r\n", "x".repeat(27)),
+                _ => format!("plain line {i}   \r\n"),
+            };
+            bytes.extend_from_slice(line.as_bytes());
+        }
+        parser.advance(&mut *term.lock(), &bytes);
+        let t = term.lock();
+        let grid = t.grid();
+        let raw_count = (1..=grid.history_size() as i32).filter(|&l| grid.is_raw(Line(-l))).count();
+        assert!(raw_count > 50, "expected raw lines in scrollback, got {raw_count}");
+        // Also touch one raw line so its `OnceCell` is populated while still raw.
+        let _ = &grid[Line(-1)];
+        let got = scrollback_text(&*t);
+        let start = Point::new(Line(-(grid.history_size() as i32)), Column(0));
+        let end = Point::new(Line(grid.screen_lines() as i32 - 1), grid.last_column());
+        let expected = tidy_export(&t.bounds_to_string(start, end));
+        assert_eq!(got, expected);
     }
 
     /// Fuzzed: terminal output as a server could send it, through the SSH output path, with

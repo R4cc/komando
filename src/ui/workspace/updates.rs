@@ -306,12 +306,6 @@ impl Workspace {
                     .build(window, cx)
                 })
                 .on_click(cx.listener_in(|this, _: &ClickEvent, window, cx| this.activate_update_button(window, cx)))
-                .on_key_down(cx.listener_in(|this, event: &KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        this.activate_update_button(window, cx);
-                    }
-                }))
                 .into_any_element(),
         )
     }

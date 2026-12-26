@@ -7,9 +7,6 @@ use super::*;
 /// One cell copied out of the grid, so text layout runs without holding the terminal lock
 /// (the parser keeps reading output meanwhile).
 pub(super) struct SnapCell {
-    /// Row in the view (kept in tests to inspect which rows were laid out).
-    #[cfg(test)]
-    pub(super) row: i32,
     col: u16,
     flags: Flags,
     c: char,
@@ -67,6 +64,8 @@ struct RowContext<'a> {
     baseline: Pixels,
     underline_y: Pixels,
     strike_y: Pixels,
+    /// Cells in a row; the snapshot leaves out the blank ones at its end.
+    columns: usize,
     highlighter: Option<&'a highlight::Highlighter>,
     dark: bool,
     default_bg: Rgb,
@@ -250,6 +249,7 @@ pub(super) struct Frame {
     pub(super) links: Vec<(gpui::Point<Pixels>, Pixels)>,
     pub(super) link_color: Hsla,
     pub(super) font_size: Pixels,
+    pub(super) line_h: Pixels,
 }
 
 /// Lay out one row: merged background runs, glyphs placed on their cells, procedurally
@@ -270,7 +270,10 @@ fn layout_row(
     frame: &mut RowPaint,
     scratch: &mut RowScratch,
 ) {
-    let y = ctx.origin.y + ctx.line_h * row as f32;
+    // `prims` are snapped to device pixels at their absolute screen `y`; everything else in
+    // `RowPaint` is stored row-relative (`y = 0` at row top) so shifted rows can be reused on
+    // scroll without re-laying them out (the paint pass adds `bounds.origin.y + line_h * row`).
+    let abs_y = ctx.origin.y + ctx.line_h * row as f32;
     let col_x = |col: usize| ctx.origin.x + ctx.cell_w * col as f32;
     let cell_width = |cell: &SnapCell| if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
     let extra = |cell: &SnapCell| &extras[cell.extra.start as usize..cell.extra.end as usize];
@@ -278,20 +281,24 @@ fn layout_row(
     let RowScratch { text, spans: scratch_spans, backgrounds, selected, prims } = scratch;
     backgrounds.clear();
     selected.clear();
-    // Highlight rules match on the row's text; build it only when there are rules. What the
-    // user typed is left as the shell shows it.
+    // Highlight rules match on the row's text; build it only when there are rules and cells.
+    // What the user typed is left as the shell shows it.
     let cached_spans = ctx
         .highlighter
-        .filter(|_| input != Some(InputRow::All))
+        .filter(|_| !cells.is_empty() && input != Some(InputRow::All))
         .and_then(|h| {
             text.clear();
-            text.reserve(cells.len());
+            text.reserve(ctx.columns);
             for cell in cells {
                 text.push(cell.c);
                 if !cell.extra.is_empty() {
                     text.extend(extra(cell).iter());
                 }
             }
+            // Rules see the whole row, however much of its blank end was copied: that changes
+            // with the cursor and the selection, and `$` or `\s` would match differently.
+            let copied = cells.last().map_or(0, |cell| cell.col as usize + cell_width(cell));
+            text.extend(std::iter::repeat_n(' ', ctx.columns.saturating_sub(copied)));
             // On a command line, rules see only the prompt, so the command can't color it.
             let end = match input {
                 Some(InputRow::AfterPrompt) => crate::marks::prompt_end(text).unwrap_or(text.len()),
@@ -383,7 +390,7 @@ fn layout_row(
         if matches!(cell.c, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0b3}') {
             let geometry = box_drawing::Cell {
                 x: f32::from(x),
-                y: f32::from(y),
+                y: f32::from(abs_y),
                 w: f32::from(ctx.cell_w) * width as f32,
                 h: f32::from(ctx.line_h),
                 scale: ctx.scale,
@@ -395,7 +402,7 @@ fn layout_row(
             let style = bold as usize + 2 * cell.flags.contains(Flags::ITALIC) as usize;
             for g in glyphs.get(ctx, style, cell.c, extra(cell)) {
                 frame.glyphs.push(GlyphPaint {
-                    origin: point(x + g.x, y + ctx.baseline + g.y),
+                    origin: point(x + g.x, ctx.baseline + g.y),
                     font_id: g.font_id,
                     id: g.id,
                     color,
@@ -421,26 +428,27 @@ fn layout_row(
             ] {
                 let Some(kind) = kind else { continue };
                 let (x0, x1) = (x, col_x(col + width));
+                let dy = if kind == DecorationKind::Strike { ctx.strike_y } else { ctx.underline_y };
                 match frame.decorations.last_mut() {
-                    Some(d) if d.kind == kind && d.color == color && d.y == y && d.x1 == x0 => d.x1 = x1,
-                    _ => frame.decorations.push(Decoration { kind, x0, x1, y, color }),
+                    Some(d) if d.kind == kind && d.color == color && d.y == dy && d.x1 == x0 => d.x1 = x1,
+                    _ => frame.decorations.push(Decoration { kind, x0, x1, y: dy, color }),
                 }
             }
         }
     }
 
     for &(start, end, color) in backgrounds.iter() {
-        let bounds = Bounds::new(point(col_x(start), y), size(ctx.cell_w * (end - start) as f32, ctx.line_h));
+        let bounds = Bounds::new(point(col_x(start), px(0.)), size(ctx.cell_w * (end - start) as f32, ctx.line_h));
         frame.rects.push((bounds, rgb_to_hsla(color)));
     }
     for &(start, end) in selected.iter() {
-        let bounds = Bounds::new(point(col_x(start), y), size(ctx.cell_w * (end - start) as f32, ctx.line_h));
+        let bounds = Bounds::new(point(col_x(start), px(0.)), size(ctx.cell_w * (end - start) as f32, ctx.line_h));
         frame.rects.push((bounds, ctx.selection));
     }
 
     if let Some(k) = cursor_here {
         let width = ctx.cell_w * if k.wide { 2. } else { 1. };
-        let bounds = Bounds::new(point(col_x(k.col), y), size(width, ctx.line_h));
+        let bounds = Bounds::new(point(col_x(k.col), px(0.)), size(width, ctx.line_h));
         let color = rgb_to_hsla(k.color);
         let bar = px((2. * ctx.scale).round().max(1.) / ctx.scale);
         match k.shape {
@@ -449,7 +457,7 @@ fn layout_row(
             CursorShape::HollowBlock => frame.cursor_outline = Some((bounds, color)),
             CursorShape::Beam => frame.cursor_bars.push((Bounds::new(bounds.origin, size(bar, ctx.line_h)), color)),
             CursorShape::Underline => frame.cursor_bars.push((
-                Bounds::new(point(bounds.origin.x, y + ctx.line_h - bar), size(width, bar)),
+                Bounds::new(point(bounds.origin.x, ctx.line_h - bar), size(width, bar)),
                 color,
             )),
             CursorShape::Hidden => {}
@@ -465,28 +473,191 @@ pub(super) struct Snapshot {
     /// The zero-width characters of all cells (see `SnapCell::extra`).
     extras: Vec<char>,
     /// Each copied row's view row, range in `cells`, and whether it is part of a command line.
-    rows: Vec<(i32, Range<usize>, Option<InputRow>)>,
+    pub(super) rows: Vec<(i32, Range<usize>, Option<InputRow>)>,
 }
 
 /// How much of a row is a command the user typed, which highlight rules leave alone: the
 /// line at the cursor and lines entered earlier (Command Marks), after their prompt.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum InputRow {
+pub(super) enum InputRow {
     /// The first row of the line: what follows the prompt.
     AfterPrompt,
     /// A row the line wrapped onto: all of it.
     All,
 }
 
+type RowDigest = (u64, u64);
+
+const DIGEST_FLAGS: Flags = Flags::BOLD
+    .union(Flags::ITALIC)
+    .union(Flags::DIM)
+    .union(Flags::INVERSE)
+    .union(Flags::HIDDEN)
+    .union(Flags::ALL_UNDERLINES)
+    .union(Flags::STRIKEOUT)
+    .union(Flags::WIDE_CHAR)
+    .union(Flags::WIDE_CHAR_SPACER);
+
+#[inline]
+fn is_trivially_blank(cell: &alacritty_terminal::term::cell::Cell) -> bool {
+    cell.c == ' '
+        && cell.extra.is_none()
+        && cell.bg == Color::Named(NamedColor::Background)
+        && !cell.flags.intersects(
+            Flags::INVERSE
+                | Flags::ALL_UNDERLINES
+                | Flags::STRIKEOUT
+                | Flags::WIDE_CHAR
+                | Flags::WIDE_CHAR_SPACER,
+        )
+}
+
+#[inline]
+fn pack_color(c: Color) -> u64 {
+    match c {
+        Color::Spec(rgb) => (rgb.r as u64) << 16 | (rgb.g as u64) << 8 | rgb.b as u64,
+        Color::Named(n) => (1 << 24) | n as u64,
+        Color::Indexed(i) => (2 << 24) | i as u64,
+    }
+}
+
+#[inline]
+fn digest_init(input: Option<InputRow>, trim_len: usize) -> RowDigest {
+    let tag = match input {
+        None => 0u64,
+        Some(InputRow::AfterPrompt) => 1,
+        Some(InputRow::All) => 2,
+    };
+    let h1 = (0xcbf2_9ce4_8422_2325u64 ^ tag).wrapping_mul(0x0000_0100_0000_01b3);
+    let h2 = (0x9e37_79b9_7f4a_7c15u64 ^ (trim_len as u64)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (h1, h2)
+}
+
+#[inline]
+fn digest_cell(
+    h1: &mut u64,
+    h2: &mut u64,
+    col: usize,
+    cell: &alacritty_terminal::term::cell::Cell,
+    can_trim: bool,
+) {
+    if can_trim && is_trivially_blank(cell) {
+        return;
+    }
+    let flags = (cell.flags & DIGEST_FLAGS).bits() as u64;
+    let w1 = (col as u64) | ((cell.c as u64) << 16) | (flags << 40);
+    let w2 = pack_color(cell.fg) | (pack_color(cell.bg) << 26);
+    *h1 = (*h1 ^ w1).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
+    *h2 = (*h2 ^ w2).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(17);
+    if cell.extra.is_some() {
+        if let Some(extra) = cell.zerowidth() {
+            for &ch in extra {
+                *h1 = (*h1 ^ (ch as u64 | (1u64 << 32))).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(19);
+            }
+        }
+        if let Some(u) = cell.underline_color() {
+            *h2 = (*h2 ^ (pack_color(u) | (1u64 << 52))).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(13);
+        }
+    }
+}
+
+/// Number of leading cells that matter for a row: omits trailing trivially-blank cells when
+/// `can_trim` is true, while extending at least to `min_end` (for cursor or search match).
+#[inline]
+fn row_copy_len(
+    stored: &[alacritty_terminal::term::cell::Cell],
+    cols: usize,
+    can_trim: bool,
+    min_end: usize,
+) -> usize {
+    if !can_trim {
+        return cols;
+    }
+    let mut end = stored.len().min(cols);
+    while end > 0 && is_trivially_blank(&stored[end - 1]) {
+        end -= 1;
+    }
+    end.max(min_end).min(cols)
+}
+
+/// 128-bit digest of a row's visible cells and input-row state, plus whether the row is blank.
+fn row_digest_of(
+    stored: &[alacritty_terminal::term::cell::Cell],
+    cols: usize,
+    input: Option<InputRow>,
+    can_trim: bool,
+) -> (RowDigest, bool) {
+    let trim_len = row_copy_len(stored, cols, can_trim, 0);
+    let (mut h1, mut h2) = digest_init(input, trim_len);
+    let blank = alacritty_terminal::term::cell::Cell::default();
+    let stored_end = trim_len.min(stored.len());
+    for (col, cell) in stored[..stored_end].iter().enumerate() {
+        digest_cell(&mut h1, &mut h2, col, cell, can_trim);
+    }
+    if stored_end < trim_len {
+        for col in stored_end..trim_len {
+            digest_cell(&mut h1, &mut h2, col, &blank, can_trim);
+        }
+    }
+    ((h1, h2), trim_len == 0)
+}
+
+/// Fast `input_row` computation across contiguous rows: skips `logical_start` when the previous
+/// row did not wrap, and avoids promoting raw scrollback rows.
+#[derive(Default)]
+struct InputRowTracker {
+    prev_line: Option<Line>,
+    prev_wraps: bool,
+    prev_active: bool,
+}
+
+impl InputRowTracker {
+    fn for_row<T>(
+        &mut self,
+        term: &Term<T>,
+        line: Line,
+        stored: &[alacritty_terminal::term::cell::Cell],
+        cols: usize,
+        typing: Option<Line>,
+    ) -> Option<InputRow> {
+        let grid = term.grid();
+        let wraps_here = cols > 0 && stored.len() >= cols && stored[cols - 1].flags.contains(Flags::WRAPLINE);
+        let result = if self.prev_line == Some(Line(line.0 - 1)) {
+            if self.prev_wraps {
+                self.prev_active.then_some(InputRow::All)
+            } else {
+                let active = Some(line) == typing
+                    || (!grid.is_raw(line) && stored.first().is_some_and(crate::marks::is_marked));
+                self.prev_active = active;
+                active.then_some(InputRow::AfterPrompt)
+            }
+        } else {
+            let input = input_row(term, line, typing);
+            self.prev_active = input.is_some();
+            input
+        };
+        self.prev_line = Some(line);
+        self.prev_wraps = wraps_here;
+        result
+    }
+}
+
 impl Snapshot {
     /// Copy the cells of `rows` (rows of the view, top to bottom), colors resolved with
-    /// `palette`, after what is copied already.
+    /// `palette`, after what is copied already, updating `row_digests` inline.
+    #[allow(clippy::too_many_arguments)]
     fn copy_rows<T: alacritty_terminal::event::EventListener>(
         &mut self,
         term: &Term<T>,
         content: &alacritty_terminal::term::RenderableContent,
         palette: &crate::theme::TerminalPalette,
         need_input: bool,
+        has_bg_rules: bool,
+        cursor: Option<CursorSnap>,
+        current_match: &[(i32, Range<usize>)],
+        predicted_row: Option<i32>,
+        read_scratch: &mut alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Cell>,
+        row_digests: &mut [Option<RowDigest>],
         rows: impl IntoIterator<Item = usize>,
     ) {
         let grid = term.grid();
@@ -495,6 +666,7 @@ impl Snapshot {
         let selection = content.selection;
         let typing = need_input.then(|| typing_start(term)).flatten();
         let cols = grid.columns();
+        let named_bg_is_default = palette.resolve(Color::Named(NamedColor::Background), colors) == palette.background;
         let mut last_fg = (
             Color::Named(NamedColor::Foreground),
             palette.resolve(Color::Named(NamedColor::Foreground), colors),
@@ -503,15 +675,40 @@ impl Snapshot {
             Color::Named(NamedColor::Background),
             palette.resolve(Color::Named(NamedColor::Background), colors),
         );
+        let blank = alacritty_terminal::term::cell::Cell::default();
+        let mut input_tracker = InputRowTracker::default();
         for row in rows {
             let line = Line(row as i32 - offset);
-            let input = need_input.then(|| input_row(term, line, typing)).flatten();
+            let stored = grid.read_row(line, read_scratch).cells();
+            let input = need_input.then(|| input_tracker.for_row(term, line, stored, cols, typing)).flatten();
             let row_selection = selection.filter(|s| line >= s.start.line && line <= s.end.line);
+            let cursor_here = cursor.filter(|k| k.row == row as i32);
+            let match_here = current_match.iter().find(|(r, _)| *r == row as i32).map(|(_, c)| c);
+            let has_overlay = row_selection.is_some()
+                || cursor_here.is_some()
+                || match_here.is_some()
+                || predicted_row == Some(row as i32);
+            let can_trim = !has_bg_rules
+                && named_bg_is_default
+                && row_selection.is_none()
+                && predicted_row != Some(row as i32);
+            let mut min_end = 0usize;
+            if let Some(k) = cursor_here {
+                min_end = min_end.max(k.col + 1);
+            }
+            if let Some(m) = match_here {
+                min_end = min_end.max(m.end);
+            }
+            let copy_len = row_copy_len(stored, cols, can_trim, min_end);
             let start = self.cells.len();
-            // Every cell, the blank ones a Scrollback row doesn't store included.
-            let cells = &grid[line];
-            self.cells.reserve(cols);
-            for (col, cell) in cells.iter().enumerate() {
+            self.cells.reserve(copy_len);
+            let (mut h1, mut h2) = digest_init(input, copy_len);
+            let compute_digest = !has_overlay;
+            let stored_end = copy_len.min(stored.len());
+            for (col, cell) in stored[..stored_end].iter().chain(std::iter::repeat_n(&blank, copy_len - stored_end)).enumerate() {
+                if compute_digest {
+                    digest_cell(&mut h1, &mut h2, col, cell, can_trim);
+                }
                 if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                     continue;
                 }
@@ -545,8 +742,6 @@ impl Snapshot {
                     None
                 };
                 self.cells.push(SnapCell {
-                    #[cfg(test)]
-                    row: row as i32,
                     col: col as u16,
                     flags: cell.flags,
                     c: if hidden || cell.c == '\t' { ' ' } else { cell.c },
@@ -556,6 +751,9 @@ impl Snapshot {
                     underline,
                     selected: row_selection.is_some_and(|s| s.contains(GridPoint::new(line, Column(col)))),
                 });
+            }
+            if let Some(slot) = row_digests.get_mut(row) {
+                *slot = compute_digest.then_some((h1, h2));
             }
             self.rows.push((row as i32, start..self.cells.len(), input));
         }
@@ -614,7 +812,8 @@ fn typing_start<T>(term: &Term<T>) -> Option<Line> {
 /// starts at `typing`, or one entered earlier.
 fn input_row<T>(term: &Term<T>, line: Line, typing: Option<Line>) -> Option<InputRow> {
     let start = crate::marks::logical_start(term, line);
-    (Some(start) == typing || crate::marks::is_marked(&term.grid()[start][Column(0)]))
+    let grid = term.grid();
+    (Some(start) == typing || (!grid.is_raw(start) && crate::marks::is_marked(&grid[start][Column(0)])))
         .then_some(if start == line { InputRow::AfterPrompt } else { InputRow::All })
 }
 
@@ -930,8 +1129,17 @@ pub(super) struct GridCache {
     scratch: RowScratch,
     /// The rows of the view, laid out.
     pub(super) rows: Vec<RowPaint>,
+    /// 128-bit content digests of pure (overlay-free) cached rows, parallel to `rows`, used to
+    /// reuse unchanged/shifted rows across `TermDamage::Full` scrolls and redraws.
+    row_digests: Vec<Option<RowDigest>>,
+    /// Reusable scratch row for `grid.read_row` (avoids promoting raw scrollback rows).
+    read_scratch: alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Cell>,
     /// What `rows` were laid out with, besides the cells (`None` until the first frame).
     looked: Option<LaidOutWith>,
+    /// Terminal OSC 4/10/11/12 palette overrides `rows` were laid out with.
+    colors: Option<alacritty_terminal::term::color::Colors>,
+    /// Previous frame's `view_offset`, used as a shift hint when scrolling.
+    prev_offset: usize,
     /// The selection and cursor (with focus) that `rows` show.
     selection: Option<SelectionRange>,
     cursor: Option<(Option<CursorSnap>, bool)>,
@@ -962,7 +1170,11 @@ impl GridCache {
             snapshot: Snapshot::default(),
             scratch: RowScratch::default(),
             rows: Vec::new(),
+            row_digests: Vec::new(),
+            read_scratch: alacritty_terminal::grid::Row::default(),
             looked: None,
+            colors: None,
+            prev_offset: 0,
             selection: None,
             cursor: None,
             cursor_moved: None,
@@ -984,7 +1196,11 @@ impl GridCache {
         self.snapshot = Snapshot::default();
         self.scratch = RowScratch::default();
         self.rows = Vec::new();
+        self.row_digests = Vec::new();
+        self.read_scratch = alacritty_terminal::grid::Row::default();
         self.looked = None;
+        self.colors = None;
+        self.prev_offset = 0;
         self.selection = None;
         self.cursor = None;
         self.cursor_moved = None;
@@ -1012,8 +1228,6 @@ struct LaidOutWith {
     highlighter: Option<ByAddress<highlight::Highlighter>>,
     columns: usize,
     lines: usize,
-    /// How far the view is scrolled up (see `view_offset`).
-    offset: usize,
 }
 
 impl LaidOutWith {
@@ -1025,7 +1239,6 @@ impl LaidOutWith {
         highlight: Option<&Arc<highlight::Highlighter>>,
         columns: usize,
         lines: usize,
-        offset: usize,
     ) -> bool {
         self.family == font.family
             && self.font_size == font.size
@@ -1043,7 +1256,6 @@ impl LaidOutWith {
             }
             && self.columns == columns
             && self.lines == lines
-            && self.offset == offset
     }
 }
 
@@ -1068,7 +1280,11 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         snapshot,
         scratch,
         rows,
+        row_digests,
+        read_scratch,
         looked,
+        colors: last_colors,
+        prev_offset,
         selection,
         cursor: last_cursor,
         cursor_moved,
@@ -1078,7 +1294,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
     } = cache;
     let font = look.font;
     snapshot.clear();
-    let (cursor, highlight) = {
+    let (cursor, highlight, columns) = {
         let mut term = term.lock();
         let lines = term.screen_lines();
         dirty.clear();
@@ -1099,13 +1315,19 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         let content = term.renderable_content();
         let offset = view_offset(&*term);
         // The damage is for the terminal's own offset (see `view_offset`).
-        all |= offset != content.display_offset;
+        all |= offset != content.display_offset || offset != *prev_offset;
         // Highlight rules color plain output; full-screen programs (vim, htop) only when asked.
         let full_screen_ok = look.highlighter.full_screen || !content.mode.contains(TermMode::ALT_SCREEN);
         let highlight = (full_screen_ok && look.highlighter.rule_count() > 0)
             .then_some(look.highlighter);
+        let has_bg_rules = highlight.is_some_and(|h| h.has_background_rules());
         let columns = term.columns();
-        if !looked.as_ref().is_some_and(|l| l.matches(font, look, highlight, columns, lines, offset)) {
+        let colors_same = last_colors
+            .as_ref()
+            .is_some_and(|c| (0..alacritty_terminal::term::color::COUNT).all(|i| c[i] == content.colors[i]));
+        let looked_same = looked.as_ref().is_some_and(|l| l.matches(font, look, highlight, columns, lines));
+        let can_reuse = looked_same && colors_same && rows.len() == lines && row_digests.len() == lines;
+        if !looked_same {
             *looked = Some(LaidOutWith {
                 family: font.family.clone(),
                 font_size: font.size,
@@ -1119,8 +1341,11 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
                 highlighter: highlight.cloned().map(ByAddress),
                 columns,
                 lines,
-                offset,
             });
+            all = true;
+        }
+        if !colors_same {
+            *last_colors = Some(*content.colors);
             all = true;
         }
         // The row typing is predicted on, as a row of the view.
@@ -1129,17 +1354,120 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
             (0..lines as i32).contains(&row).then_some(row)
         };
         let mut cursor = cursor_snap(&term, &content, look.palette).filter(|_| look.cursor_visible);
+        let next_predicted = look.prediction.and_then(predicted_row);
         if let (Some(k), Some(p)) = (cursor.as_mut(), look.prediction)
-            && let Some(row) = predicted_row(p)
+            && let Some(row) = next_predicted
         {
             *k = CursorSnap { row, col: p.cursor, wide: false, ..*k };
         } else {
             cursor = settle_cursor(cursor, last_cursor.and_then(|(k, _)| k), look.settle_cursor, cursor_moved);
         }
         let cursor_state = (cursor, look.focused);
+
+        let mut reused_full = false;
+        // On `TermDamage::Full` (scrolling by output, scrolling the viewport, or TUI full
+        // redraws), probe up to 2 rows against previous 128-bit row digests: if shifted/unchanged
+        // rows match, rotate `rows` in place and lay out only the new/changed rows. Full floods
+        // miss on the 2 probes and bail out immediately.
+        if all && can_reuse && lines > 0 {
+            let grid = term.grid();
+            let named_bg_is_default =
+                look.palette.resolve(Color::Named(NamedColor::Background), content.colors) == look.palette.background;
+            let base_can_trim = !has_bg_rules && named_bg_is_default;
+            let typing = highlight.is_some().then(|| typing_start(&term)).flatten();
+            let has_overlay_at = |row: usize| {
+                let line = Line(row as i32 - offset as i32);
+                content.selection.is_some_and(|s| line >= s.start.line && line <= s.end.line)
+                    || cursor.is_some_and(|k| k.row == row as i32)
+                    || look.current_match.iter().any(|(r, _)| *r == row as i32)
+                    || next_predicted == Some(row as i32)
+            };
+            let hinted_s: Option<isize> = (offset != *prev_offset).then(|| *prev_offset as isize - offset as isize);
+            let mut found_shift: Option<isize> = None;
+            let mut probes_tried = 0usize;
+            for step in 0..lines {
+                let probe = (lines / 2 + step) % lines;
+                if has_overlay_at(probe) {
+                    continue;
+                }
+                let line = Line(probe as i32 - offset as i32);
+                let stored = grid.read_row(line, read_scratch).cells();
+                let input = highlight.is_some().then(|| input_row(&term, line, typing)).flatten();
+                let (digest, is_empty) = row_digest_of(stored, columns, input, base_can_trim);
+                if is_empty {
+                    continue;
+                }
+                if let Some(hs) = hinted_s {
+                    let old_p = probe as isize + hs;
+                    if (0..lines as isize).contains(&old_p) && row_digests[old_p as usize] == Some(digest) {
+                        found_shift = Some(hs);
+                        break;
+                    }
+                }
+                if row_digests[probe] == Some(digest) {
+                    found_shift = Some(0);
+                    break;
+                }
+                // Check forward shifts (output scrolling up, most common) then backward shifts.
+                if let Some(old_p) = (probe + 1..lines).find(|&i| row_digests[i] == Some(digest)) {
+                    found_shift = Some(old_p as isize - probe as isize);
+                    break;
+                }
+                if let Some(old_p) = (0..probe).rev().find(|&i| row_digests[i] == Some(digest)) {
+                    found_shift = Some(old_p as isize - probe as isize);
+                    break;
+                }
+                probes_tried += 1;
+                if probes_tried >= 2 {
+                    break;
+                }
+            }
+            if let Some(s) = found_shift
+                && s.unsigned_abs() < lines
+            {
+                if s > 0 {
+                    let u = s as usize;
+                    rows.rotate_left(u);
+                    row_digests.rotate_left(u);
+                } else if s < 0 {
+                    let u = (-s) as usize;
+                    rows.rotate_right(u);
+                    row_digests.rotate_right(u);
+                }
+                let exposed = |r: usize| {
+                    (s > 0 && r >= lines - s as usize) || (s < 0 && r < (-s) as usize)
+                };
+                let mut input_tracker = InputRowTracker::default();
+                for r in 0..lines {
+                    if exposed(r) || (s != 0 && !rows[r].prims.is_empty()) || has_overlay_at(r) {
+                        dirty[r] = true;
+                        row_digests[r] = None;
+                        continue;
+                    }
+                    let line = Line(r as i32 - offset as i32);
+                    let stored = grid.read_row(line, read_scratch).cells();
+                    let input = highlight
+                        .is_some()
+                        .then(|| input_tracker.for_row(&term, line, stored, columns, typing))
+                        .flatten();
+                    let (digest, _) = row_digest_of(stored, columns, input, base_can_trim);
+                    if row_digests[r] == Some(digest) {
+                        dirty[r] = false;
+                    } else {
+                        dirty[r] = true;
+                        row_digests[r] = None;
+                    }
+                }
+                all = false;
+                reused_full = true;
+            }
+        }
+
         if all {
             dirty.fill(true);
-        } else {
+            row_digests.clear();
+            row_digests.resize(lines, None);
+        } else if !reused_full {
             // The selection isn't part of the damage: the rows it covered and covers.
             if content.selection != *selection {
                 for range in [*selection, content.selection].into_iter().flatten() {
@@ -1175,6 +1503,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
                 }
             }
         }
+        *prev_offset = offset;
         *selection = content.selection;
         *last_cursor = Some(cursor_state);
         if current_match.as_slice() != look.current_match {
@@ -1184,17 +1513,30 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
             *prediction = look.prediction.cloned();
         }
         rows.resize_with(lines, RowPaint::default);
+        row_digests.resize(lines, None);
         if all || dirty.iter().any(|&d| d) {
             let changed = dirty.iter().enumerate().filter_map(|(row, dirty)| dirty.then_some(row));
-            snapshot.copy_rows(&term, &content, look.palette, highlight.is_some(), changed);
+            snapshot.copy_rows(
+                &term,
+                &content,
+                look.palette,
+                highlight.is_some(),
+                has_bg_rules,
+                cursor,
+                look.current_match,
+                next_predicted,
+                read_scratch,
+                row_digests,
+                changed,
+            );
             if let Some(p) = look.prediction
-                && let Some(row) = predicted_row(p)
+                && let Some(row) = next_predicted
                 && dirty[row as usize]
             {
                 snapshot.predict(row, p, &term.grid().cursor.template, look.palette, content.colors);
             }
         }
-        (cursor, highlight)
+        (cursor, highlight, columns)
     };
     if snapshot.rows.is_empty() {
         return;
@@ -1210,6 +1552,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         baseline: font.metrics.baseline,
         underline_y: font.metrics.underline_y,
         strike_y: font.metrics.strike_y,
+        columns,
         highlighter: highlight.map(Arc::as_ref),
         dark: look.palette.dark,
         default_bg: look.palette.background,
@@ -1240,9 +1583,6 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
             paint,
             scratch,
         );
-        for d in &mut paint.decorations {
-            d.y += if d.kind == DecorationKind::Strike { ctx.strike_y } else { ctx.underline_y };
-        }
     }
 }
 

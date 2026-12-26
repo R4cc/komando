@@ -162,7 +162,9 @@ impl Workspace {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let _ = this.update_entered(cx, |this, window, cx| {
-                let Some(editor) = this.shell_editor.as_ref() else { return };
+                let Some(editor) = this.shell_editor.as_mut() else { return };
+                // A picked program answers the complaint, as typing one does.
+                editor.error = None;
                 let (program, name) = (editor.program.clone(), editor.name.clone());
                 program.update(cx, |f, cx| f.set_value(path.display().to_string(), window, cx));
                 // Suggest a name from the file when there is none yet.

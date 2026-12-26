@@ -100,7 +100,7 @@ pub(super) struct UsageConsent {
     then: TourThen,
 }
 
-/// Lock-after choices offered in the tour: a shorter list than Settings → Vault's.
+/// Lock-after choices offered in the first tour: a shorter list than Settings → Vault's.
 const TOUR_AUTO_LOCK: [(u32, &str); 5] = [(15, "15 min"), (60, "1 h"), (8 * 60, "8 h"), (24 * 60, "1 day"), (0, "Until restart")];
 
 /// Whether this start should show the tour: never seen, and nothing set up yet. `None` means
@@ -115,6 +115,12 @@ pub(super) fn should_offer(settings: &Settings, library: &Library, vault_exists:
     Some(true)
 }
 
+/// The lock-after choices `steps`' tour offers. Replayed, it offers all of Settings → Vault's: the
+/// one in use may be any of them, and must show as picked.
+fn tour_auto_lock(steps: &[Step]) -> &'static [(u32, &'static str)] {
+    if steps == Step::sequence(true) { &super::vault_page::AUTO_LOCK_CHOICES } else { &TOUR_AUTO_LOCK }
+}
+
 impl Workspace {
     /// Open the tour at its first step: on the first start, or from Settings → About.
     pub(super) fn start_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,8 +128,17 @@ impl Workspace {
         let confirm = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Repeat master password"));
         for input in [&password, &confirm] {
             let sub = cx.subscribe_entered(input, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.tour_create_vault(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => this.tour_create_vault(window, cx),
+                    // Typing again answers the complaint.
+                    InputEvent::Change => {
+                        if let Some(tour) = this.tour_mut()
+                            && tour.error.take().is_some()
+                        {
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
                 }
             });
             self._subscriptions.push(sub);
@@ -259,7 +274,7 @@ impl Workspace {
             .gap(px(14.))
             .px(px(28.))
             .pt(px(24.))
-            .pb(px(18.))
+            .pb(px(14.))
             // Room for the dialog's close button.
             .pr(px(52.))
             .child(badge(step.icon(), p.brand, 40.))
@@ -364,7 +379,9 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(header)
-            .child(div().id(("tour-body", tour.step)).flex_1().min_h_0().overflow_y_scroll().px(px(28.)).pb(px(24.)).child(body))
+            // The body clips what it scrolls, so its top padding leaves room for the focus ring
+            // of a field at the top.
+            .child(div().id(("tour-body", tour.step)).flex_1().min_h_0().overflow_y_scroll().px(px(28.)).pt(px(4.)).pb(px(24.)).child(body))
             .child(footer)
             .into_any_element()
     }
@@ -406,6 +423,8 @@ impl Workspace {
             .id("usage-consent-privacy")
             .role(gpui::Role::Link)
             .aria_label("Privacy policy")
+            .tab_index(0)
+            .focus_visible(move |s| crate::ui::widgets::focus_outline(s, p.focus))
             .text_size(px(12.))
             .text_color(p.text_muted)
             .underline()
@@ -578,7 +597,7 @@ impl Workspace {
     }
 
     fn tour_vault(&self, tour: &Tour, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let auto_lock = self.auto_lock_choice("tour-auto-lock", &TOUR_AUTO_LOCK, p, cx);
+        let auto_lock = self.auto_lock_choice("tour-auto-lock", tour_auto_lock(tour.steps), p, cx);
         let auto_lock = group(
             p,
             vec![
@@ -615,9 +634,11 @@ impl Workspace {
                 ))
                 .into_any_element()
         } else {
+            let hint = || field_note("key-round", super::vault::MASTER_PASSWORD_HINT, p.text_muted);
+            // A shorter error keeps the hint's room, so it doesn't move what is below.
             let message = match &tour.error {
-                Some(error) => field_note("circle-alert", error.clone(), p.danger),
-                None => field_note("key-round", super::vault::MASTER_PASSWORD_HINT, p.text_muted),
+                Some(error) => super::forms::in_room_of([hint().into_any_element()], field_note("circle-alert", error.clone(), p.danger)),
+                None => hint(),
             };
             div()
                 .flex()
@@ -1069,6 +1090,14 @@ mod tests {
         assert_eq!(Step::sequence(true), [Welcome, Essentials, Vault, Minimap, RemoteDesktop, Sessions]);
     }
 
+    /// Settings → Vault's "30 min" has a button to show as picked.
+    #[test]
+    fn a_replayed_tour_offers_every_lock_time_the_settings_do() {
+        let times = |replay| tour_auto_lock(Step::sequence(replay)).iter().map(|(minutes, _)| *minutes).collect::<Vec<_>>();
+        assert_eq!(times(true), super::super::vault_page::AUTO_LOCK_CHOICES.map(|(minutes, _)| minutes));
+        assert!(times(false).contains(&Settings::default().auto_lock_minutes));
+    }
+
     #[test]
     fn a_tour_seen_once_is_not_offered_again() {
         let settings = Settings { onboarded: true, ..Settings::default() };
@@ -1136,6 +1165,29 @@ mod usage_consent_tests {
             assert!(Settings::load(dir).0.usage_ping, "the choice is saved");
             assert!(matches!(this.w.page, Page::Settings(SettingsSection::Import)));
         });
+    }
+
+    #[test]
+    fn typing_clears_the_tours_password_error() {
+        // Typing in either field.
+        for second in [false, true] {
+            let checked = std::rc::Rc::new(std::cell::Cell::new(false));
+            let done = checked.clone();
+            on_a_fresh_install(move |this, _, window, cx| {
+                this.start_tour(window, cx);
+                this.tour_create_vault(window, cx);
+                let tour = this.tour_mut().unwrap();
+                assert_eq!(tour.error.as_deref(), Some("The master password needs at least 8 characters."));
+                let input = if second { tour.confirm.clone() } else { tour.password.clone() };
+                input.update(cx, |_, cx| cx.emit(InputEvent::Change));
+                // Runs after the event has been delivered.
+                cx.defer_entered(window, move |this, _, _| {
+                    assert_eq!(this.tour_mut().unwrap().error, None);
+                    done.set(true);
+                });
+            });
+            assert!(checked.get());
+        }
     }
 
     #[test]

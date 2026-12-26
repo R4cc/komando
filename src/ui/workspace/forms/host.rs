@@ -46,6 +46,8 @@ impl Workspace {
             if !protocol.is_desktop() {
                 form.tab = FormTab::Sessions;
             }
+            // Switched on by the menu, not by the user: closing the form as it is loses nothing.
+            form.opened(cx);
         }
         if !protocol.is_desktop() {
             self.focus_form_page(window, cx);
@@ -524,7 +526,7 @@ impl Workspace {
             cx.notify();
         });
         let no_agent = Agent::from_setting(&self.settings.ssh_agent).is_none();
-        let hint = match form.agent {
+        let hint_for = |choice| match choice {
             AgentChoice::Off => "The SSH agent isn't used for this host.",
             _ if no_agent => "There is no SSH agent to use: Settings → Security & privacy says where Komando looks for one.",
             AgentChoice::Any => {
@@ -534,7 +536,7 @@ impl Workspace {
                 "Only this key is offered, so a server that counts each key as a failed try doesn't turn you away first."
             }
         };
-        stacked("SSH agent", hint, p)
+        stacked_steady("SSH agent", hint_for(form.agent), &OPTIONS.map(|(_, choice)| hint_for(choice)), p)
             .child(div().flex().child(choice))
             .when(form.agent == AgentChoice::One && !no_agent, |el| el.child(self.agent_key_list(form, p, cx)))
             .into_any_element()
@@ -621,13 +623,16 @@ impl Workspace {
     fn host_forward_agent_field(&self, form: &HostForm, project: Option<&Project>, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let options = [("From project", Source::Project), ("On", Source::Own), ("Off", Source::Off)];
         let choice = host_choice("hf-forward-agent", &options, form.forward_agent, p, cx, |form, source| form.forward_agent = source);
-        let hint = match (form.forward_agent, project.is_some_and(|pr| pr.forward_agent)) {
+        let hint_for = |source| match (source, project.is_some_and(|pr| pr.forward_agent)) {
             (Source::Project, false) => "The project doesn't forward the SSH agent.".to_string(),
             (Source::Project, true) => format!("The project forwards the SSH agent. {FORWARD_AGENT_WARNING}"),
             (Source::Own, _) => FORWARD_AGENT_WARNING.to_string(),
             (Source::Off, _) => "Not forwarded, even if the project forwards it.".to_string(),
         };
-        stacked("Agent forwarding", &hint, p).child(div().flex().child(choice)).into_any_element()
+        let hints = options.map(|(_, source)| hint_for(source));
+        stacked_steady("Agent forwarding", &hint_for(form.forward_agent), &hints.each_ref().map(String::as_str), p)
+            .child(div().flex().child(choice))
+            .into_any_element()
     }
 
     fn host_user_field(&self, form: &HostForm, project: Option<&Project>, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
@@ -662,7 +667,7 @@ impl Workspace {
         options.push(("Key file", SignIn::KeyFile));
         options.push(("Ask", SignIn::Ask));
         let choice = host_choice("hf-sign-in", &options, form.sign_in, p, cx, |form, sign_in| form.sign_in = sign_in);
-        let hint = match form.sign_in {
+        let hint_for = |sign_in| match sign_in {
             SignIn::Project if project_credential.is_some() => {
                 "Uses the key or password saved for the project, shared by all its hosts."
             }
@@ -674,7 +679,8 @@ impl Workspace {
             }
             SignIn::Ask => "A password is asked each time, even if the project has one saved. Komando offers to save it for this host.",
         };
-        stacked("Key or password", hint, p)
+        let hints: Vec<&str> = options.iter().map(|(_, sign_in)| hint_for(*sign_in)).collect();
+        stacked_steady("Key or password", hint_for(form.sign_in), &hints, p)
             .child(div().flex().child(choice))
             .when(form.sign_in == SignIn::KeyFile, |el| el.child(key_file_row(&form.key_path, "hf", p, cx)))
             .into_any_element()

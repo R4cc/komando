@@ -50,6 +50,8 @@ use crate::ui::widgets::{button, caps_lock_indicator, icon_text_button, password
 mod banners;
 mod events;
 mod grid;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod headless;
 mod input;
 mod mouse;
 mod predict;
@@ -358,6 +360,7 @@ pub struct TerminalView {
     /// `trim_after_output`).
     trimming: Option<Task<()>>,
     trim_cancel: Option<Arc<AtomicBool>>,
+    trim_schedule: TrimSchedule,
     reflow: Rc<Cell<Reflow>>,
     /// Lines of Scrollback the Session keeps.
     scrollback: usize,
@@ -378,6 +381,30 @@ const COMPACT_DELAY: Duration = Duration::from_millis(500);
 /// How long output must pause before the rows that scrolled into the Scrollback are trimmed, so
 /// a flood of output is trimmed once it stops rather than while it is parsed.
 const TRIM_DELAY: Duration = Duration::from_millis(500);
+
+/// How long rows wait to be trimmed at most: a log followed for hours may never pause.
+const TRIM_LATEST: Duration = Duration::from_secs(5);
+
+/// When the rows that scroll into the Scrollback are trimmed.
+#[derive(Default)]
+struct TrimSchedule {
+    /// The first output since the last pass that finished.
+    since: Option<Instant>,
+}
+
+impl TrimSchedule {
+    /// Output arrived: how long until the pass that takes the place of the one waiting or under
+    /// way. `None` once the rows waited long enough, so that one goes on.
+    fn output(&mut self, now: Instant) -> Option<Duration> {
+        let since = *self.since.get_or_insert(now);
+        let left = TRIM_LATEST.saturating_sub(now.saturating_duration_since(since));
+        (!left.is_zero()).then_some(TRIM_DELAY.min(left))
+    }
+
+    fn finished(&mut self) {
+        self.since = None;
+    }
+}
 
 /// Limit repeated Scrollback reflows during a divider/window drag, while still drawing the
 /// terminal at its existing column count between them. After a reflow, leave as long again
@@ -600,6 +627,7 @@ impl TerminalView {
             compaction_cancel: None,
             trimming: None,
             trim_cancel: None,
+            trim_schedule: TrimSchedule::default(),
             reflow: Rc::default(),
             scrollback,
             search: None,
@@ -717,22 +745,30 @@ impl TerminalView {
         }));
     }
 
-    /// Once output has paused for `TRIM_DELAY`, trim the rows that scrolled into the Scrollback
-    /// meanwhile, off the UI thread. More output stops a pass under way; the next pause carries
-    /// on where it stopped.
+    /// Once output has paused for `TRIM_DELAY`, or gone on for `TRIM_LATEST`, trim the rows that
+    /// scrolled into the Scrollback meanwhile, off the UI thread. More output stops a pass that
+    /// started in a pause; the next one carries on where it stopped.
     fn trim_after_output(&mut self, cx: &mut Context<Self>) {
         if self.scrollback < crate::session::TRIM_MIN_SCROLLBACK {
             return;
         }
+        let Some(delay) = self.trim_schedule.output(Instant::now()) else { return };
         if let Some(canceled) = self.trim_cancel.take() {
             canceled.store(true, Ordering::Relaxed);
         }
         let canceled = Arc::new(AtomicBool::new(false));
         self.trim_cancel = Some(canceled.clone());
         let term = self.term.clone();
-        self.trimming = Some(cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(TRIM_DELAY).await;
-            cx.background_spawn(async move { crate::session::trim_scrollback(&term, &canceled) }).await;
+        self.trimming = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let left = cx.background_spawn(async move { crate::session::trim_scrollback(&term, &canceled) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.trim_schedule.finished();
+                // Output that came meanwhile didn't start another pass.
+                if left > 0 {
+                    this.trim_after_output(cx);
+                }
+            });
         }));
     }
 
@@ -1119,7 +1155,7 @@ impl Render for TerminalView {
                     });
                 }
 
-                let mut frame = Frame { font_size, ..Frame::default() };
+                let mut frame = Frame { font_size, line_h, ..Frame::default() };
                 if let Some(row) = flash_row {
                     let y = bounds.origin.y + line_h * row as f32;
                     frame.flash = Some((Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, line_h)), flash_color));
@@ -1224,48 +1260,85 @@ impl Render for TerminalView {
                     // each of thousands of glyphs being placed in the scene on its own.
                     let grid = paint_cache.borrow();
                     let rows = &grid.rows;
+                    let origin_y = bounds.origin.y;
+                    let line_h = frame.line_h;
+                    let shift_bounds = |mut b: Bounds<Pixels>, dy: Pixels| {
+                        b.origin.y += dy;
+                        b
+                    };
                     window.paint_layer(bounds, |window| {
-                        let rects = frame.flash.iter().chain(rows.iter().flat_map(|r| &r.rects)).chain(&frame.matches);
-                        for (bounds, color) in rects {
+                        if let Some((bounds, color)) = &frame.flash {
+                            window.paint_quad(fill(*bounds, *color));
+                        }
+                        for (row_idx, row) in rows.iter().enumerate() {
+                            if row.rects.is_empty() {
+                                continue;
+                            }
+                            let row_y = origin_y + line_h * row_idx as f32;
+                            for (rect, color) in &row.rects {
+                                window.paint_quad(fill(shift_bounds(*rect, row_y), *color));
+                            }
+                        }
+                        for (bounds, color) in &frame.matches {
                             window.paint_quad(fill(*bounds, *color));
                         }
                         for (prim, color) in rows.iter().flat_map(|r| &r.prims) {
                             paint_prim(window, prim, *color);
                         }
-                        for d in rows.iter().flat_map(|r| &r.decorations) {
-                            let origin = point(d.x0, d.y);
-                            let width = d.x1 - d.x0;
-                            let line = UnderlineStyle { thickness: px(1.), color: Some(d.color), wavy: false };
-                            match d.kind {
-                                DecorationKind::Underline => window.paint_underline(origin, width, &line),
-                                DecorationKind::Curly => {
-                                    window.paint_underline(origin, width, &UnderlineStyle { wavy: true, ..line })
+                        for (row_idx, row) in rows.iter().enumerate() {
+                            if row.decorations.is_empty() {
+                                continue;
+                            }
+                            let row_y = origin_y + line_h * row_idx as f32;
+                            for d in &row.decorations {
+                                let dy = row_y + d.y;
+                                let origin = point(d.x0, dy);
+                                let width = d.x1 - d.x0;
+                                let line = UnderlineStyle { thickness: px(1.), color: Some(d.color), wavy: false };
+                                match d.kind {
+                                    DecorationKind::Underline => window.paint_underline(origin, width, &line),
+                                    DecorationKind::Curly => {
+                                        window.paint_underline(origin, width, &UnderlineStyle { wavy: true, ..line })
+                                    }
+                                    DecorationKind::Double => {
+                                        window.paint_underline(point(d.x0, dy - px(1.)), width, &line);
+                                        window.paint_underline(point(d.x0, dy + px(1.)), width, &line);
+                                    }
+                                    DecorationKind::Strike => window.paint_strikethrough(
+                                        origin,
+                                        width,
+                                        &StrikethroughStyle { thickness: px(1.), color: Some(d.color) },
+                                    ),
                                 }
-                                DecorationKind::Double => {
-                                    window.paint_underline(point(d.x0, d.y - px(1.)), width, &line);
-                                    window.paint_underline(point(d.x0, d.y + px(1.)), width, &line);
-                                }
-                                DecorationKind::Strike => window.paint_strikethrough(
-                                    origin,
-                                    width,
-                                    &StrikethroughStyle { thickness: px(1.), color: Some(d.color) },
-                                ),
                             }
                         }
-                        for g in rows.iter().flat_map(|r| &r.glyphs) {
-                            let _ = if g.emoji {
-                                window.paint_emoji(g.origin, g.font_id, g.id, frame.font_size)
-                            } else {
-                                window.paint_glyph(g.origin, g.font_id, g.id, frame.font_size, g.color)
-                            };
+                        for (row_idx, row) in rows.iter().enumerate() {
+                            if row.glyphs.is_empty() {
+                                continue;
+                            }
+                            let row_y = origin_y + line_h * row_idx as f32;
+                            for g in &row.glyphs {
+                                let origin = point(g.origin.x, g.origin.y + row_y);
+                                let _ = if g.emoji {
+                                    window.paint_emoji(origin, g.font_id, g.id, frame.font_size)
+                                } else {
+                                    window.paint_glyph(origin, g.font_id, g.id, frame.font_size, g.color)
+                                };
+                            }
                         }
                     });
                     // The cursor goes on top of the text.
-                    for (bounds, color) in rows.iter().flat_map(|r| &r.cursor_bars) {
-                        window.paint_quad(fill(*bounds, *color));
-                    }
-                    if let Some((bounds, color)) = rows.iter().find_map(|r| r.cursor_outline) {
-                        window.paint_quad(outline(bounds, color, gpui::BorderStyle::Solid));
+                    for (row_idx, row) in rows.iter().enumerate() {
+                        if row.cursor_bars.is_empty() && row.cursor_outline.is_none() {
+                            continue;
+                        }
+                        let row_y = origin_y + line_h * row_idx as f32;
+                        for (rect, color) in &row.cursor_bars {
+                            window.paint_quad(fill(shift_bounds(*rect, row_y), *color));
+                        }
+                        if let Some((rect, color)) = row.cursor_outline {
+                            window.paint_quad(outline(shift_bounds(rect, row_y), color, gpui::BorderStyle::Solid));
+                        }
                     }
                     for (bounds, color) in &frame.outlines {
                         window.paint_quad(outline(*bounds, *color, gpui::BorderStyle::Solid));

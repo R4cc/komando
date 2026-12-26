@@ -5,7 +5,7 @@ use super::*;
 /// One Startup Command in a form's list: what it waits for (optional) and what it types.
 pub(in crate::ui::workspace) struct CommandRow {
     /// Tells rows apart in element ids while rows are added and removed.
-    key: usize,
+    pub(super) key: usize,
     pub(super) wait_for: Entity<InputState>,
     pub(super) command: Entity<InputState>,
 }
@@ -78,14 +78,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Take the row with `key` out. A complaint about it, or one that counts the rows, goes too.
+    pub(super) fn remove_command_row(&mut self, key: usize) {
+        if let Some(form) = self.shared_form() {
+            form.commands.retain(|r| r.key != key);
+            *form.error = None;
+        }
+    }
+
     /// Move the row with `key` one up (or down), if there is room.
     fn move_command_row(&mut self, key: usize, up: bool, cx: &mut Context<Self>) {
-        if let Some(rows) = self.shared_form().map(|f| f.commands)
-            && let Some(i) = rows.iter().position(|r| r.key == key)
+        if let Some(form) = self.shared_form()
+            && let Some(i) = form.commands.iter().position(|r| r.key == key)
         {
-            let j = if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < rows.len()) };
+            let j = if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < form.commands.len()) };
             if let Some(j) = j {
-                rows.swap(i, j);
+                form.commands.swap(i, j);
+                // It names a row by its number, which has changed.
+                *form.error = None;
             }
         }
         cx.notify();
@@ -136,9 +146,7 @@ impl Workspace {
                                 .aria_label(format!("Remove startup command {}", i + 1))
                                 .tooltip(|window, cx| Tooltip::new("Remove startup command").build(window, cx))
                                 .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(rows) = this.shared_form().map(|f| f.commands) {
-                                        rows.retain(|r| r.key != key);
-                                    }
+                                    this.remove_command_row(key);
                                     cx.notify();
                                 })),
                         ),

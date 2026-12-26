@@ -1,5 +1,5 @@
 diff --git a/src/grid/mod.rs b/src/grid/mod.rs
-index 4e394d9..25ff003 100644
+index 4e394d9..5d02e1f 100644
 --- a/src/grid/mod.rs
 +++ b/src/grid/mod.rs
 @@ -1,7 +1,9 @@
@@ -24,7 +24,7 @@ index 4e394d9..25ff003 100644
  mod tests;
  
 -pub use self::row::Row;
-+use self::raw::{Decode, RawLine, Slot};
++use self::raw::{Codec, RawLine, Slot};
 +pub use self::row::{Cells, Row};
  use self::storage::Storage;
  
@@ -95,7 +95,7 @@ index 4e394d9..25ff003 100644
      }
  
      pub fn scroll_display(&mut self, scroll: Scroll) {
-@@ -172,13 +214,136 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -172,11 +214,138 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          };
      }
  
@@ -114,33 +114,38 @@ index 4e394d9..25ff003 100644
 +
 +    /// Komando patch: print raw `lines` on the blank bottom line, scrolling up by one after each,
 +    /// as `scroll_up_one_fast` would. The bottom line is blank again after.
-+    pub(crate) fn push_raw(&mut self, lines: &[RawLine], bytes: &[u8], decode: Decode<T>) {
++    pub(crate) fn push_raw(&mut self, lines: &[RawLine], bytes: &[u8]) {
 +        let count = lines.len();
 +        if self.display_offset != 0 {
 +            self.display_offset = min(self.display_offset + count, self.max_scroll_limit);
 +        }
 +        let grow = min(count, self.max_scroll_limit - self.history_size());
 +        let max_rows = self.max_scroll_limit.saturating_add(self.lines);
-+        self.raw.push_raw(lines, bytes, self.columns, (grow, max_rows), decode);
++        self.raw.push_raw(lines, bytes, self.columns, (grow, max_rows));
 +        if grow != 0 {
 +            self.trim_hidden();
 +        }
 +        self.note_new_history(count);
 +    }
 +
++    /// Komando patch: how rows are kept as bytes. Without it they aren't.
++    pub(crate) fn set_codec(&mut self, codec: Codec<T>) {
++        self.raw.raw_store().set_codec(codec);
++    }
++
 +    /// Komando patch: give back the memory the row at `line` doesn't need: the cells made of a
-+    /// raw line, the blank end of its line with `trim`, or what its allocation has left.
++    /// raw line, all its cells with `trim` if bytes can stand in for them, the blank end of its
++    /// line if not, or what its allocation has left.
 +    pub fn compact_row(&mut self, line: Line, trim: bool) {
-+        if self.is_raw(line) {
-+            self.raw.drop_decoded(line);
++        if (trim || self.is_raw(line)) && self.raw.pack(line, self.columns) {
 +            return;
 +        }
 +        let row = &mut self.raw[line];
 +        if !trim || !row.trim() {
 +            row.shrink_to_fit();
-         }
-     }
- 
++        }
++    }
++
 +    /// Komando patch: count rows that scrolled from the screen into the history, for
 +    /// `trim_history`. Trimming them right away made the parser several times slower: a
 +    /// trimmed row needs an allocation of its own, and allocating and freeing one per line cost
@@ -150,8 +155,9 @@ index 4e394d9..25ff003 100644
 +        self.untrimmed = self.untrimmed.saturating_add(count);
 +    }
 +
-+    /// Komando patch: trim up to `max_rows` of the rows that scrolled into the history since the
-+    /// last call (see `Row::trim`), so the history stores each line only up to its blank end.
++    /// Komando patch: go through up to `max_rows` of the rows that scrolled into the history since
++    /// the last call and keep each as bytes (see `grid::raw`), or, where they can't stand in for
++    /// it, store it only up to its blank end (see `Row::trim`).
 +    /// Returns how many such rows are left. For when output pauses: it costs about as much as
 +    /// parsing the lines did.
 +    pub fn trim_history(&mut self, max_rows: usize) -> usize {
@@ -160,16 +166,14 @@ index 4e394d9..25ff003 100644
 +        // The oldest of them first, so the ones left are still the newest rows.
 +        for line in (pending - count + 1..=pending).rev() {
 +            let line = Line(-(line as i32));
-+            if self.is_raw(line) {
-+                self.raw.drop_decoded(line);
-+            } else {
++            if !self.raw.pack(line, self.columns) {
 +                self.raw[line].trim();
 +            }
 +        }
 +        self.untrimmed = pending - count;
 +        if self.untrimmed == 0 {
 +            self.raw.raw_store().release_spare();
-+        }
+         }
 +        self.untrimmed
 +    }
 +
@@ -228,12 +232,10 @@ index 4e394d9..25ff003 100644
 +        // Komando patch: whatever the hidden rows missed of trimming, `trim_history` makes up.
 +        self.untrimmed = self.history_size();
 +        self.report_rows_left();
-+    }
-+
+     }
+ 
      fn decrease_scroll_limit(&mut self, count: usize) {
-         let count = min(count, self.history_size());
-         if count != 0 {
-@@ -246,6 +411,97 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -246,6 +415,97 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
      }
  
@@ -331,7 +333,7 @@ index 4e394d9..25ff003 100644
      /// Move lines at the bottom toward the top.
      ///
      /// This is the performance-sensitive part of scrolling.
-@@ -254,6 +510,36 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -254,6 +514,36 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          T: ResetDiscriminant<D>,
          D: PartialEq,
      {
@@ -368,7 +370,7 @@ index 4e394d9..25ff003 100644
          // When rotating the entire region with fixed lines at the top, just reset everything.
          if region.end - region.start <= positions && region.start != 0 {
              for i in (region.start.0..region.end.0).map(Line::from) {
-@@ -293,6 +579,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -293,6 +583,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              for i in (region.end.0..screen_lines).rev().map(Line::from) {
                  self.raw.swap(i, i - positions);
              }
@@ -385,7 +387,7 @@ index 4e394d9..25ff003 100644
          } else {
              // Rotate lines without moving anything into history.
              for i in (region.start.0..region.end.0 - positions as i32).map(Line::from) {
-@@ -339,6 +635,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -339,6 +639,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          D: PartialEq,
      {
          self.clear_history();
@@ -395,7 +397,7 @@ index 4e394d9..25ff003 100644
  
          self.saved_cursor = Cursor::default();
          self.cursor = Cursor::default();
-@@ -353,6 +652,38 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -353,6 +656,44 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
  }
  
  impl<T> Grid<T> {
@@ -410,6 +412,12 @@ index 4e394d9..25ff003 100644
 +    #[inline]
 +    pub(crate) fn raw_bytes(&self, line: Line) -> Option<&[u8]> {
 +        self.raw.raw_bytes(line)
++    }
++
++    /// Komando patch: the bytes and wrap flag of the raw line at `line`, if it is one.
++    #[inline]
++    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
++        self.raw.raw_line(line)
 +    }
 +
 +    /// Komando patch: whether the row at `line` is kept as plain text and colors, without
@@ -434,7 +442,7 @@ index 4e394d9..25ff003 100644
      /// Reset a visible region within the grid.
      pub fn reset_region<D, R: RangeBounds<Line>>(&mut self, bounds: R)
      where
-@@ -383,6 +714,7 @@ impl<T> Grid<T> {
+@@ -383,6 +724,7 @@ impl<T> Grid<T> {
      pub fn clear_history(&mut self) {
          // Explicitly purge all lines from history.
          self.raw.shrink_lines(self.history_size());
@@ -442,7 +450,7 @@ index 4e394d9..25ff003 100644
  
          // Reset display offset.
          self.display_offset = 0;
-@@ -405,6 +737,14 @@ impl<T> Grid<T> {
+@@ -405,6 +747,14 @@ impl<T> Grid<T> {
      #[inline]
      pub fn truncate(&mut self) {
          self.raw.truncate();
@@ -457,7 +465,7 @@ index 4e394d9..25ff003 100644
      }
  
      /// Iterate over all cells in the grid starting at a specific point.
-@@ -434,13 +774,16 @@ impl<T> Grid<T> {
+@@ -434,13 +784,16 @@ impl<T> Grid<T> {
      }
  
      #[inline]
@@ -476,7 +484,7 @@ index 4e394d9..25ff003 100644
      fn eq(&self, other: &Self) -> bool {
          // Compare struct fields and check result of grid comparison.
          self.raw.eq(&other.raw)
-@@ -466,7 +809,7 @@ impl<T> IndexMut<Line> for Grid<T> {
+@@ -466,7 +819,7 @@ impl<T> IndexMut<Line> for Grid<T> {
      }
  }
  
@@ -485,7 +493,7 @@ index 4e394d9..25ff003 100644
      type Output = T;
  
      #[inline]
-@@ -475,7 +818,7 @@ impl<T> Index<Point> for Grid<T> {
+@@ -475,7 +828,7 @@ impl<T> Index<Point> for Grid<T> {
      }
  }
  
@@ -494,7 +502,7 @@ index 4e394d9..25ff003 100644
      #[inline]
      fn index_mut(&mut self, point: Point) -> &mut T {
          &mut self[point.line][point.column]
-@@ -577,7 +920,7 @@ pub struct GridIterator<'a, T> {
+@@ -577,7 +930,7 @@ pub struct GridIterator<'a, T> {
      end: Point,
  }
  
@@ -503,7 +511,7 @@ index 4e394d9..25ff003 100644
      /// Current iterator position.
      pub fn point(&self) -> Point {
          self.point
-@@ -589,7 +932,7 @@ impl<'a, T> GridIterator<'a, T> {
+@@ -589,7 +942,7 @@ impl<'a, T> GridIterator<'a, T> {
      }
  }
  
@@ -512,7 +520,7 @@ index 4e394d9..25ff003 100644
      type Item = Indexed<&'a T>;
  
      fn next(&mut self) -> Option<Self::Item> {
-@@ -633,7 +976,7 @@ pub trait BidirectionalIterator: Iterator {
+@@ -633,7 +986,7 @@ pub trait BidirectionalIterator: Iterator {
      fn prev(&mut self) -> Option<Self::Item>;
  }
  
@@ -521,12 +529,12 @@ index 4e394d9..25ff003 100644
      fn prev(&mut self) -> Option<Self::Item> {
          let topmost_line = self.grid.topmost_line();
          let last_column = self.grid.last_column();
-diff --git a/src/grid/raw.rs b/src/grid/raw.rs
+diff --git b/src/grid/raw.rs b/src/grid/raw.rs
 new file mode 100644
-index 0000000..c9fa101
+index 0000000..ab1f980
 --- /dev/null
 +++ b/src/grid/raw.rs
-@@ -0,0 +1,366 @@
+@@ -0,0 +1,442 @@
 +//! Komando patch: lines kept as the bytes that printed them.
 +//!
 +//! A line of output is about 100 bytes but, as cells, 24 bytes for every column it uses: 2 to 4
@@ -599,6 +607,30 @@ index 0000000..c9fa101
 +
 +/// Makes the cells of a line `columns` wide into the row given, whose allocation it reuses.
 +pub(crate) type Decode<T> = fn(&RawLine, &[u8], usize, &mut Row<T>);
++
++/// Appends to the bytes given the ones that `Decode` makes the row's cells from again, if there
++/// are any (and few enough to be worth it). The bytes it appended are to be dropped otherwise.
++pub(crate) type Encode<T> = fn(&Row<T>, &mut Vec<u8>) -> Option<RawLine>;
++
++/// Splits a line that wrapped at one width into the rows it wraps into at another. Given the
++/// line's bytes, its rows (their bytes follow each other), the two widths and where the new rows
++/// go, offsets from the start of the bytes. Returns `false` if only their cells can tell.
++pub(crate) type Rewrap = fn(&[u8], &[RawLine], usize, usize, &mut Vec<RawLine>) -> bool;
++
++/// How raw lines are made and read.
++pub(crate) struct Codec<T> {
++    pub decode: Decode<T>,
++    pub encode: Encode<T>,
++    pub rewrap: Rewrap,
++}
++
++impl<T> Clone for Codec<T> {
++    fn clone(&self) -> Self {
++        *self
++    }
++}
++
++impl<T> Copy for Codec<T> {}
 +
 +/// One place in the grid's ring. Without a raw line, the row is always there.
 +#[derive(Clone, Debug)]
@@ -676,7 +708,9 @@ index 0000000..c9fa101
 +    current: u32,
 +    /// The width of every raw line's row.
 +    columns: usize,
-+    decode: Option<Decode<T>>,
++    codec: Option<Codec<T>>,
++    /// The bytes `encode` makes, before they go to a slab.
++    packed: Vec<u8>,
 +}
 +
 +impl<T> Default for RawStore<T> {
@@ -687,7 +721,8 @@ index 0000000..c9fa101
 +            spare: Vec::new(),
 +            current: NO_SLAB,
 +            columns: 0,
-+            decode: None,
++            codec: None,
++            packed: Vec::new(),
 +        }
 +    }
 +}
@@ -712,11 +747,59 @@ index 0000000..c9fa101
 +        self.columns = columns;
 +    }
 +
-+    /// Get ready to store lines of `columns` cells, which `decode` makes.
-+    #[inline]
-+    pub(crate) fn prepare(&mut self, columns: usize, decode: Decode<T>) {
-+        self.columns = columns;
-+        self.decode = Some(decode);
++    /// Without a codec, no row is kept as bytes.
++    pub(crate) fn set_codec(&mut self, codec: Codec<T>) {
++        self.codec = Some(codec);
++    }
++
++    /// Keep the row in the slot, `columns` wide, as the bytes that would print it, if it can be.
++    /// Returns whether the slot holds a raw line now, without cells.
++    pub(crate) fn pack(&mut self, slot: &mut Slot<T>, columns: usize) -> bool {
++        if slot.is_raw() {
++            slot.row.take();
++            return true;
++        }
++        let (Some(codec), Some(row)) = (self.codec, slot.row.get()) else { return false };
++        let mut packed = std::mem::take(&mut self.packed);
++        packed.clear();
++        let line = (codec.encode)(row, &mut packed);
++        if let Some(line) = line {
++            self.columns = columns;
++            let (slab, offset) = self.store(&packed, 1);
++            self.put(slot, RawLine { offset, ..line }, slab);
++        }
++        self.packed = packed;
++        line.is_some()
++    }
++
++    /// Wrap a line at `columns` instead, without making its cells. `rows` are its rows, the last
++    /// first; the new ones take their place, in the same order. Returns `false` and leaves them as
++    /// they are if they aren't in one piece or only their cells can tell where they wrap.
++    pub(crate) fn rewrap(&mut self, rows: &mut Vec<Slot<T>>, columns: usize, lines: &mut Vec<RawLine>) -> bool {
++        let Some(codec) = self.codec else { return false };
++        lines.clear();
++        lines.extend(rows.iter().rev().map(|slot| slot.raw));
++        let in_one_piece = |pair: &[RawLine]| {
++            pair[0].slab == pair[1].slab && pair[0].offset + pair[0].len as u32 == pair[1].offset
++        };
++        if !lines.windows(2).all(in_one_piece) {
++            return false;
++        }
++        let old = lines.len();
++        let (first, last) = (lines[0], lines[old - 1]);
++        let slab = &mut self.slabs[first.slab as usize];
++        let bytes = &slab.bytes[first.offset as usize..last.offset as usize + last.len as usize];
++        let mut new = Vec::new();
++        if !(codec.rewrap)(bytes, lines, self.columns, columns, &mut new) {
++            return false;
++        }
++        slab.live = slab.live + new.len() as u32 - old as u32;
++        rows.clear();
++        rows.extend(new.iter().rev().map(|line| Slot {
++            row: OnceCell::new(),
++            raw: RawLine { offset: first.offset + line.offset, slab: first.slab, ..*line },
++        }));
++        true
 +    }
 +
 +    /// Store the bytes of `lines` lines in one piece. Returns the slab and where they start in it.
@@ -783,6 +866,7 @@ index 0000000..c9fa101
 +    /// Give back the memory of slabs without lines.
 +    pub(crate) fn release_spare(&mut self) {
 +        self.spare = Vec::new();
++        self.packed = Vec::new();
 +        let current = self.current;
 +        if self.slabs.get(current as usize).is_some_and(|slab| slab.live == 0) {
 +            self.current = NO_SLAB;
@@ -831,8 +915,8 @@ index 0000000..c9fa101
 +
 +    /// Make the cells of the slot's raw line into `row`.
 +    pub(crate) fn decode(&self, slot: &Slot<T>, row: &mut Row<T>) {
-+        let decode = self.decode.expect("raw lines come with a decoder");
-+        decode(&slot.raw, self.bytes(&slot.raw), self.columns, row);
++        let codec = self.codec.expect("raw lines come with a codec");
++        (codec.decode)(&slot.raw, self.bytes(&slot.raw), self.columns, row);
 +    }
 +
 +    /// The slot's row, its cells made now if they weren't yet.
@@ -894,7 +978,7 @@ index 0000000..c9fa101
 +    slot.row.take();
 +}
 diff --git a/src/grid/resize.rs b/src/grid/resize.rs
-index 37f9369..f034056 100644
+index 37f9369..b253484 100644
 --- a/src/grid/resize.rs
 +++ b/src/grid/resize.rs
 @@ -6,6 +6,7 @@ use std::mem;
@@ -950,7 +1034,56 @@ index 37f9369..f034056 100644
      }
  
      /// Add lines to the visible area.
-@@ -107,7 +139,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -97,6 +129,48 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+         self.lines = target;
+     }
+ 
++    /// Komando patch: rewrap the raw lines of the history that wrapped at the old width, for
++    /// `grow_columns` and `shrink_columns` to leave alone: they'd have to make their cells, on a
++    /// Scrollback of long lines ten times the work and memory. `rows` are all rows, the bottom one
++    /// first. The view stays on the lines it is on, as they'd have it.
++    fn rewrap_raw_lines(&mut self, rows: Vec<Slot<T>>, columns: usize) -> Vec<Slot<T>> {
++        let old = self.raw.raw_store().columns();
++        let raw_wraps = |slot: &Slot<T>| slot.raw().is_some_and(|line| line.wraps && line.cols as usize == old);
++        if !rows.iter().any(raw_wraps) {
++            return rows;
++        }
++        let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
++        let display_offset = self.display_offset;
++        let mut new = Vec::with_capacity(rows.len());
++        let (mut line, mut scratch) = (Vec::new(), Vec::new());
++        let mut rows = rows.into_iter().enumerate().peekable();
++        while let Some((i, slot)) = rows.next() {
++            let ends_line = i > cursor_buffer_line && slot.raw().is_some_and(|_| !raw_wraps(&slot));
++            if !ends_line || !rows.peek().is_some_and(|(_, above)| raw_wraps(above)) {
++                new.push(slot);
++                continue;
++            }
++            line.push(slot);
++            while let Some((_, slot)) = rows.next_if(|(_, slot)| raw_wraps(slot)) {
++                line.push(slot);
++            }
++            // The line may have started in a row that isn't raw.
++            let whole = rows.peek().and_then(|(_, above)| above.stored()).is_none_or(|above| {
++                !above[Column(above.len() - 1)].flags().contains(Flags::WRAPLINE)
++            });
++            // Of the line's rows, this many are below the top row of the view, which stays put.
++            let count = line.len();
++            let below = display_offset.saturating_sub(i).min(count);
++            if whole && self.raw.raw_store().rewrap(&mut line, columns, &mut scratch) && below > 0 {
++                let above = (count - below) * old;
++                let above = if columns < old { above / columns } else { above.div_ceil(columns) };
++                self.display_offset = (self.display_offset + line.len() - above).saturating_sub(below);
++            }
++            new.append(&mut line);
++        }
++        new
++    }
++
+     /// Grow number of columns in each row, reflowing if necessary.
+     fn grow_columns(&mut self, reflow: bool, columns: usize) {
+         // Check if a row needs to be wrapped.
+@@ -107,7 +181,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
  
          self.columns = columns;
  
@@ -959,9 +1092,13 @@ index 37f9369..f034056 100644
          let mut cursor_line_delta = 0;
  
          // Remove the linewrap special case, by moving the cursor outside of the grid.
-@@ -118,15 +150,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -117,16 +191,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+         }
  
          let mut rows = self.raw.take_all();
++        if reflow {
++            rows = self.rewrap_raw_lines(rows, columns);
++        }
  
 -        for (i, mut row) in rows.drain(..).enumerate().rev() {
 +        for (i, slot) in rows.drain(..).enumerate().rev() {
@@ -972,34 +1109,35 @@ index 37f9369..f034056 100644
 -                    reversed.push(row);
 -                    continue;
 -                },
-+                // Komando patch: a raw line says whether it wraps without its cells.
-+                Some(last) if last.raw().is_some_and(|line| !line.wraps) => None,
++                // Komando patch: a raw line says whether it wraps without its cells, and one that
++                // was rewrapped already is as wide as it gets.
++                Some(last) if last.raw().is_some_and(|line| !line.wraps || line.cols as usize == columns) => None,
 +                Some(last) if should_reflow(self.raw.raw_store().row(last)) => Some(last),
 +                _ => None,
-             };
++            };
 +            let Some(last_row) = last_row else {
 +                reversed.push(slot);
 +                continue;
-+            };
+             };
 +            let last_row = self.raw.raw_store().row_mut(last_row);
 +            let mut row = self.raw.raw_store().into_row(slot);
  
              // Remove wrap flag before appending additional cells.
              if let Some(cell) = last_row.last_mut() {
-@@ -206,14 +243,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -206,14 +289,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                  cell.flags_mut().insert(Flags::WRAPLINE);
              }
  
 -            reversed.push(row);
 +            reversed.push(row.into());
-         }
- 
++        }
++
 +        // Komando patch: every row is as wide as the grid from here on.
 +        for slot in &mut reversed {
 +            slot.drop_decoded();
-+        }
+         }
 +        self.raw.raw_store().set_columns(columns);
-+
+ 
          // Make sure we have at least the viewport filled.
          if reversed.len() < self.lines {
              let delta = (self.lines - reversed.len()) as i32;
@@ -1009,7 +1147,7 @@ index 37f9369..f034056 100644
          }
  
          // Pull content down to put cursor in correct position, or move cursor up if there's no
-@@ -222,17 +265,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -222,17 +311,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
              let available = min(cursor_buffer_line, reversed.len() - self.lines);
              let overflow = cursor_line_delta.saturating_sub(available);
@@ -1037,7 +1175,7 @@ index 37f9369..f034056 100644
          }
  
          self.raw.replace_inner(new_raw);
-@@ -251,11 +299,23 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -251,11 +345,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              self.cursor.point.column += 1;
          }
  
@@ -1047,13 +1185,16 @@ index 37f9369..f034056 100644
  
          let mut rows = self.raw.take_all();
 -        for (i, mut row) in rows.drain(..).enumerate().rev() {
++        if reflow {
++            rows = self.rewrap_raw_lines(rows, columns);
++        }
 +        for (i, slot) in rows.drain(..).enumerate().rev() {
-+            // Komando patch: a raw line that fits stays as it is. The cursor's own may have to
-+            // wrap blank cells before the cursor.
++            // Komando patch: a raw line that fits stays as it is, and so does one that was
++            // rewrapped already. The cursor's own may have to wrap blank cells before the cursor.
 +            let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
 +            if buffered.is_none()
 +                && i != cursor_buffer_line
-+                && slot.raw().is_some_and(|line| !line.wraps && line.cols as usize <= columns)
++                && slot.raw().is_some_and(|line| line.cols as usize <= columns)
 +            {
 +                new_raw.push(slot);
 +                continue;
@@ -1063,7 +1204,7 @@ index 37f9369..f034056 100644
              // Append lines left over from the previous row.
              if let Some(buffered) = buffered.take() {
                  // Add a column for every cell added before the cursor, if it goes beyond the new
-@@ -280,7 +340,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -280,7 +389,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                              Vec::new()
                          } else {
                              // Since it fits, just push the existing line without any reflow.
@@ -1072,7 +1213,7 @@ index 37f9369..f034056 100644
                              break;
                          }
                      },
-@@ -302,7 +362,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -302,7 +411,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                  if len > 0 && wrapped[len - 1].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                      if len == 1 {
                          row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
@@ -1081,7 +1222,7 @@ index 37f9369..f034056 100644
                          break;
                      } else {
                          // Remove the leading spacer from the end of the wrapped row.
-@@ -311,12 +371,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -311,12 +420,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                      }
                  }
  
@@ -1096,7 +1237,7 @@ index 37f9369..f034056 100644
  
                  if wrapped
                      .last()
-@@ -364,8 +423,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -364,8 +472,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
  
          // Reverse iterator and use it as the new grid storage.
@@ -1714,7 +1855,7 @@ index 040f724..6f8abb8 100644
          &mut self.inner[..=(index.end.0)]
      }
 diff --git a/src/grid/storage.rs b/src/grid/storage.rs
-index 6d7984d..c889885 100644
+index 6d7984d..0e7c18f 100644
 --- a/src/grid/storage.rs
 +++ b/src/grid/storage.rs
 @@ -1,12 +1,13 @@
@@ -1728,7 +1869,7 @@ index 6d7984d..c889885 100644
  use serde::{Deserialize, Serialize};
  
 -use super::Row;
-+use super::raw::{Decode, RawLine, RawStore, Slot};
++use super::raw::{RawLine, RawStore, Slot};
 +use super::{Row, RowSource};
  use crate::index::Line;
  
@@ -1760,9 +1901,8 @@ index 6d7984d..c889885 100644
 +    /// Komando patch: the bytes of the raw lines.
 +    #[cfg_attr(feature = "serde", serde(skip))]
 +    raw: RawStore<T>,
- }
- 
--impl<T: PartialEq> PartialEq for Storage<T> {
++}
++
 +/// Komando patch: see `Storage::recycle`.
 +#[derive(Clone, Debug)]
 +pub(crate) struct Recycled<T> {
@@ -1776,8 +1916,9 @@ index 6d7984d..c889885 100644
 +    fn default() -> Self {
 +        Self { fresh: Vec::new(), used: Vec::new(), backoff: 0 }
 +    }
-+}
-+
+ }
+ 
+-impl<T: PartialEq> PartialEq for Storage<T> {
 +impl<T: super::GridCell + PartialEq> PartialEq for Storage<T> {
      fn eq(&self, other: &Self) -> bool {
          // Both storage buffers need to be truncated and zeroed.
@@ -1988,7 +2129,7 @@ index 6d7984d..c889885 100644
      }
  
      /// Rotate the grid, moving all lines up/down in history.
-@@ -181,7 +302,199 @@ impl<T> Storage<T> {
+@@ -181,7 +302,208 @@ impl<T> Storage<T> {
          debug_assert!(count.unsigned_abs() <= self.inner.len());
  
          let len = self.inner.len();
@@ -2024,12 +2165,11 @@ index 6d7984d..c889885 100644
 +        bytes: &[u8],
 +        columns: usize,
 +        (grow, max_rows): (usize, usize),
-+        decode: Decode<T>,
 +    ) {
 +        if grow != 0 {
 +            self.initialize_unstored(grow, columns, max_rows);
 +        }
-+        self.raw.prepare(columns, decode);
++        self.raw.set_columns(columns);
 +        // The rest would scroll out again right here.
 +        let lines = &lines[lines.len().saturating_sub(self.len - 1)..];
 +        if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
@@ -2073,11 +2213,21 @@ index 6d7984d..c889885 100644
 +        slot.stored().is_none().then(|| self.raw.bytes(slot.raw().expect("no row, so a raw line")))
 +    }
 +
-+    /// Komando patch: forget the cells made of the raw line at `line`.
++    /// Komando patch: the bytes and wrap flag of the raw line at `line`, whether or not its cells
++    /// were already decoded (any mutation releases the raw line first). None for a row that wrapped
++    /// before the alternate screen got wider: whether it still does depends on its last cell.
 +    #[inline]
-+    pub(crate) fn drop_decoded(&mut self, line: Line) {
++    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
++        let raw = self.slot(line).raw()?;
++        let settled = !raw.wraps || raw.cols as usize == self.raw.columns();
++        settled.then(|| (self.raw.bytes(raw), raw.wraps))
++    }
++
++    /// Komando patch: keep the row at `line` as bytes, if it can be (see `RawStore::pack`).
++    #[inline]
++    pub(crate) fn pack(&mut self, line: Line, columns: usize) -> bool {
 +        let index = self.compute_index(line);
-+        self.inner[index].drop_decoded();
++        self.raw.pack(&mut self.inner[index], columns)
 +    }
 +
 +    pub(crate) fn raw_store(&mut self) -> &mut RawStore<T> {
@@ -2189,7 +2339,7 @@ index 6d7984d..c889885 100644
      }
  
      /// Rotate all existing lines down in history.
-@@ -196,7 +509,7 @@ impl<T> Storage<T> {
+@@ -196,7 +518,7 @@ impl<T> Storage<T> {
  
      /// Update the raw storage buffer.
      #[inline]
@@ -2198,7 +2348,7 @@ index 6d7984d..c889885 100644
          self.len = vec.len();
          self.inner = vec;
          self.zero = 0;
-@@ -204,7 +517,7 @@ impl<T> Storage<T> {
+@@ -204,7 +526,7 @@ impl<T> Storage<T> {
  
      /// Remove all rows from storage.
      #[inline]
@@ -2207,7 +2357,7 @@ index 6d7984d..c889885 100644
          self.truncate();
  
          let mut buffer = Vec::new();
-@@ -251,7 +564,7 @@ impl<T> Index<Line> for Storage<T> {
+@@ -251,7 +573,7 @@ impl<T> Index<Line> for Storage<T> {
      #[inline]
      fn index(&self, index: Line) -> &Self::Output {
          let index = self.compute_index(index);
@@ -2216,7 +2366,7 @@ index 6d7984d..c889885 100644
      }
  }
  
-@@ -259,15 +572,16 @@ impl<T> IndexMut<Line> for Storage<T> {
+@@ -259,15 +581,16 @@ impl<T> IndexMut<Line> for Storage<T> {
      #[inline]
      fn index_mut(&mut self, index: Line) -> &mut Self::Output {
          let index = self.compute_index(index);
@@ -2235,7 +2385,7 @@ index 6d7984d..c889885 100644
      use crate::index::{Column, Line};
      use crate::term::cell::Flags;
  
-@@ -276,6 +590,10 @@ mod tests {
+@@ -276,6 +599,10 @@ mod tests {
              *self == ' ' || *self == '\t'
          }
  
@@ -2246,7 +2396,7 @@ index 6d7984d..c889885 100644
          fn reset(&mut self, template: &Self) {
              *self = *template;
          }
-@@ -303,15 +621,15 @@ mod tests {
+@@ -303,15 +630,15 @@ mod tests {
      fn indexing() {
          let mut storage = Storage::<char>::with_capacity(3, 1);
  
@@ -2268,7 +2418,7 @@ index 6d7984d..c889885 100644
      }
  
      #[test]
-@@ -354,6 +672,9 @@ mod tests {
+@@ -354,6 +681,9 @@ mod tests {
              zero: 0,
              visible_lines: 3,
              len: 3,
@@ -2278,7 +2428,7 @@ index 6d7984d..c889885 100644
          };
  
          // Grow buffer.
-@@ -365,11 +686,14 @@ mod tests {
+@@ -365,11 +695,14 @@ mod tests {
              zero: 0,
              visible_lines: 4,
              len: 4,
@@ -2294,7 +2444,7 @@ index 6d7984d..c889885 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -395,6 +719,9 @@ mod tests {
+@@ -395,6 +728,9 @@ mod tests {
              zero: 1,
              visible_lines: 3,
              len: 3,
@@ -2304,7 +2454,7 @@ index 6d7984d..c889885 100644
          };
  
          // Grow buffer.
-@@ -406,11 +733,14 @@ mod tests {
+@@ -406,11 +742,14 @@ mod tests {
              zero: 0,
              visible_lines: 4,
              len: 4,
@@ -2320,7 +2470,7 @@ index 6d7984d..c889885 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -433,6 +763,9 @@ mod tests {
+@@ -433,6 +772,9 @@ mod tests {
              zero: 1,
              visible_lines: 3,
              len: 3,
@@ -2330,7 +2480,7 @@ index 6d7984d..c889885 100644
          };
  
          // Shrink buffer.
-@@ -444,9 +777,12 @@ mod tests {
+@@ -444,9 +786,12 @@ mod tests {
              zero: 1,
              visible_lines: 2,
              len: 2,
@@ -2344,7 +2494,7 @@ index 6d7984d..c889885 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -469,6 +805,9 @@ mod tests {
+@@ -469,6 +814,9 @@ mod tests {
              zero: 0,
              visible_lines: 3,
              len: 3,
@@ -2354,7 +2504,7 @@ index 6d7984d..c889885 100644
          };
  
          // Shrink buffer.
-@@ -480,9 +819,12 @@ mod tests {
+@@ -480,9 +828,12 @@ mod tests {
              zero: 0,
              visible_lines: 2,
              len: 2,
@@ -2368,7 +2518,7 @@ index 6d7984d..c889885 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -518,6 +860,9 @@ mod tests {
+@@ -518,6 +869,9 @@ mod tests {
              zero: 2,
              visible_lines: 6,
              len: 6,
@@ -2378,7 +2528,7 @@ index 6d7984d..c889885 100644
          };
  
          // Shrink buffer.
-@@ -536,9 +881,12 @@ mod tests {
+@@ -536,9 +890,12 @@ mod tests {
              zero: 2,
              visible_lines: 2,
              len: 2,
@@ -2392,7 +2542,7 @@ index 6d7984d..c889885 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -570,6 +918,9 @@ mod tests {
+@@ -570,6 +927,9 @@ mod tests {
              zero: 2,
              visible_lines: 1,
              len: 2,
@@ -2402,7 +2552,7 @@ index 6d7984d..c889885 100644
          };
  
          // Truncate buffer.
-@@ -581,9 +932,12 @@ mod tests {
+@@ -581,9 +941,12 @@ mod tests {
              zero: 0,
              visible_lines: 1,
              len: 2,
@@ -2416,7 +2566,7 @@ index 6d7984d..c889885 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -605,6 +959,9 @@ mod tests {
+@@ -605,6 +968,9 @@ mod tests {
              zero: 2,
              visible_lines: 1,
              len: 2,
@@ -2426,7 +2576,7 @@ index 6d7984d..c889885 100644
          };
  
          // Truncate buffer.
-@@ -616,9 +973,12 @@ mod tests {
+@@ -616,9 +982,12 @@ mod tests {
              zero: 0,
              visible_lines: 1,
              len: 2,
@@ -2440,7 +2590,7 @@ index 6d7984d..c889885 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -662,6 +1022,9 @@ mod tests {
+@@ -662,6 +1031,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 6,
@@ -2450,7 +2600,7 @@ index 6d7984d..c889885 100644
          };
  
          // Shrink buffer.
-@@ -680,8 +1043,11 @@ mod tests {
+@@ -680,8 +1052,11 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 3,
@@ -2463,7 +2613,7 @@ index 6d7984d..c889885 100644
          assert_eq!(storage.zero, shrinking_expected.zero);
          assert_eq!(storage.len, shrinking_expected.len);
  
-@@ -701,9 +1067,12 @@ mod tests {
+@@ -701,9 +1076,12 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 4,
@@ -2477,7 +2627,7 @@ index 6d7984d..c889885 100644
          assert_eq!(storage.zero, growing_expected.zero);
          assert_eq!(storage.len, growing_expected.len);
      }
-@@ -723,6 +1092,9 @@ mod tests {
+@@ -723,6 +1101,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 6,
@@ -2487,7 +2637,7 @@ index 6d7984d..c889885 100644
          };
  
          // Initialize additional lines.
-@@ -740,11 +1112,12 @@ mod tests {
+@@ -740,11 +1121,12 @@ mod tests {
          ];
          let expected_init_size = std::cmp::max(init_size, MAX_CACHE_SIZE);
          expected_inner.append(&mut vec![filled_row('\0'); expected_init_size]);
@@ -2502,7 +2652,7 @@ index 6d7984d..c889885 100644
      }
  
      #[test]
-@@ -754,6 +1127,9 @@ mod tests {
+@@ -754,6 +1136,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 3,
@@ -2512,7 +2662,7 @@ index 6d7984d..c889885 100644
          };
  
          storage.rotate(2);
-@@ -761,9 +1137,13 @@ mod tests {
+@@ -761,9 +1146,13 @@ mod tests {
          assert!(storage.zero < storage.inner.len());
      }
  
@@ -2735,7 +2885,7 @@ index 484eabe..93dd417 100644
                  break;
              }
          }
-diff --git a/src/term/komando_hidden_tests.rs b/src/term/komando_hidden_tests.rs
+diff --git b/src/term/komando_hidden_tests.rs b/src/term/komando_hidden_tests.rs
 new file mode 100644
 index 0000000..e2d9610
 --- /dev/null
@@ -2844,19 +2994,19 @@ index 0000000..e2d9610
 +    feed(&mut term, &mut p, "\x1b[2J\x1bc");
 +    assert_eq!(term.grid().hidden_history(), 0);
 +}
-diff --git a/src/term/komando_tests.rs b/src/term/komando_tests.rs
+diff --git b/src/term/komando_tests.rs b/src/term/komando_tests.rs
 new file mode 100644
-index 0000000..bf656ba
+index 0000000..f56b41d
 --- /dev/null
 +++ b/src/term/komando_tests.rs
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,813 @@
 +//! Komando patch: tests that `Term::input_ascii` leaves the terminal exactly as calling
 +//! `Term::input` for each character does.
 +
 +use crate::event::VoidListener;
 +use crate::grid::{Dimensions, Scroll};
 +use crate::index::{Column, Line, Point};
-+use crate::term::cell::{Cell, Flags};
++use crate::term::cell::{Cell, Flags, LineLength};
 +use crate::term::test::TermSize;
 +use crate::term::{Config, Term, TermDamage};
 +use crate::vte::ansi::cursor_icon::CursorIcon;
@@ -3194,14 +3344,48 @@ index 0000000..bf656ba
 +            assert_eq!(grid.display_offset(), cells.grid.display_offset(), "{context}");
 +            assert_eq!(raw.vi_mode_cursor.point, cells.vi_mode_cursor.point, "{context}");
 +            let mut scratch = Default::default();
++            let mut raw_text = String::new();
 +            for line in (grid.topmost_line().0..=grid.bottommost_line().0).map(Line) {
 +                let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
 +                let first = &cells.grid[line][Column(0)];
 +                let expected = (!first.flags.intersects(spacer)).then_some(first.c);
 +                assert_eq!(raw.first_char(line), expected, "{line:?}: {context}");
++                raw_text.clear();
++                if let Some(wraps) = raw.append_raw_text(line, &mut raw_text) {
++                    let expected_row = &cells.grid[line];
++                    let expected_len = expected_row.line_length().0;
++                    let expected_cells = &expected_row.cells()[..expected_len];
++                    assert!(
++                        !expected_cells.iter().any(|c| c.c == '\t'),
++                        "raw text skipped a tab: {line:?}: {context}",
++                    );
++                    let expected_text: String = expected_cells
++                        .iter()
++                        .filter(|c| !c.flags.intersects(spacer))
++                        .map(|c| c.c)
++                        .collect();
++                    let expected_wraps =
++                        expected_len > 0 && expected_cells[expected_len - 1].flags.contains(Flags::WRAPLINE);
++                    assert_eq!(wraps, expected_wraps, "raw text wraps: {line:?}: {context}");
++                    if wraps {
++                        assert_eq!(raw_text, expected_text, "raw text wrapped: {line:?}: {context}");
++                    } else {
++                        assert_eq!(
++                            raw_text.trim_end_matches(' '),
++                            expected_text.trim_end_matches(' '),
++                            "raw text: {line:?}: {context}",
++                        );
++                    }
++                }
 +                let row = grid.read_row(line, &mut scratch);
 +                assert_eq!(row, &cells.grid[line], "{line:?}: {context}");
 +            }
++            let point = |rng: &mut Rng| {
++                Point::new(grid.topmost_line() + rng.below(grid.total_lines()), Column(rng.below(columns)))
++            };
++            let (a, b) = (point(&mut rng), point(&mut rng));
++            let copied = |term: &Term<VoidListener>| term.bounds_to_string(a.min(b), a.max(b));
++            assert_eq!(copied(&raw), copied(&cells), "{a:?} to {b:?}: {context}");
 +            if rng.below(2) == 0 {
 +                assert_same(&raw, &cells, &context);
 +            }
@@ -3246,6 +3430,44 @@ index 0000000..bf656ba
 +        }
 +    }
 +    assert!(kept > 50_000, "only {kept} lines kept as bytes");
++}
++
++/// Komando patch: when `process_ground` hands a line off to `vte`'s fallback loop (e.g., a
++/// wrapped line while filling the screen or a chunk starting with `input_needs_wrap`), `vte`
++/// returns after `\n` so `process_ground` and raw-line storage re-engage on the next line
++/// within the same chunk instead of staying in the cell-by-cell fallback for the entire chunk.
++#[test]
++fn wrapped_line_reenters_raw_lines_in_same_chunk() {
++    let size = TermSize::new(40, 4);
++    let config = Config { scrolling_history: 500, ..Config::default() };
++    let mut term = Term::new(config, &size, VoidListener);
++    let mut parser: Processor = Processor::new();
++
++    // Case 1: starts on row 0, wraps before reaching the bottom row, then emits 100 log lines.
++    let mut chunk = Vec::new();
++    chunk.extend_from_slice(b"short\r\n");
++    chunk.extend_from_slice(&[b'x'; 70]);
++    chunk.extend_from_slice(b"\r\n");
++    for i in 0..100 {
++        chunk.extend_from_slice(format!("\x1b[32mINFO\x1b[0m line {i:03} ok\r\n").as_bytes());
++    }
++    parser.advance(&mut term, &chunk);
++
++    // Case 2: chunk 1 ends with `input_needs_wrap = true`; chunk 2 finishes the wrapped line
++    // and emits 100 more log lines.
++    parser.advance(&mut term, &[b'y'; 40]);
++    assert!(term.grid.cursor.input_needs_wrap);
++    let mut chunk2 = Vec::new();
++    chunk2.extend_from_slice(b"wrapped tail\r\n");
++    for i in 0..100 {
++        chunk2.extend_from_slice(format!("\x1b[33mWARN\x1b[0m line {i:03} ok\r\n").as_bytes());
++    }
++    parser.advance(&mut term, &chunk2);
++
++    let grid = term.grid();
++    let hist = grid.history_size() as i32;
++    let raw = (1..=hist).filter(|&l| grid.is_raw(Line(-l))).count();
++    assert!(raw > 140, "expected most lines in both chunks to stay raw, got {raw}/{hist}");
 +}
 +
 +#[test]
@@ -3477,8 +3699,122 @@ index 0000000..bf656ba
 +    assert_eq!(row[Column(0)].zerowidth().map(<[char]>::len), Some(32));
 +    assert_eq!((row[Column(0)].c, row[Column(1)].c), ('e', 'x'));
 +}
++
++/// Rows written as cells that `trim_history` keeps as bytes read the same after it, and nearly
++/// all rows of ordinary output can be kept so. Rows that hold more than a raw line does stay.
++#[test]
++fn trimmed_rows_kept_as_bytes_read_the_same() {
++    let mut rng = Rng(0x0bad_cafe_1234_5678);
++    let (mut packed, mut rows) = (0, 0);
++    for case in 0..1500 {
++        let (columns, lines) = ([2, 5, 9, 16, 40, 80][rng.below(6)], [1, 3, 8][rng.below(3)]);
++        let mut term = Term::new(Config::default(), &TermSize::new(columns, lines), VoidListener);
++        term.raw.min_bytes = usize::MAX;
++        let mut parser: Processor = Processor::new();
++        let mut bytes = Vec::new();
++        for _ in 0..rng.below(80) {
++            line(&mut rng, columns, lines, &mut bytes);
++        }
++        parser.advance(&mut term, &bytes);
++        if term.mode.contains(crate::term::TermMode::ALT_SCREEN) {
++            continue;
++        }
++        let before = term.grid.clone();
++        while term.grid.trim_history(1 + rng.below(50)) > 0 {}
++        term.grid.assert_raw_counts();
++        for l in (term.grid.topmost_line().0..0).map(Line) {
++            rows += 1;
++            packed += term.grid.is_raw(l) as usize;
++            assert_eq!(term.grid[l], before[l], "{l:?}, case {case}");
++        }
++    }
++    assert!(packed * 10 > rows * 8, "only {packed} of {rows} rows kept as bytes");
++}
++
++/// Wrapped lines kept as bytes wrap at another width into the rows their cells do, and stay bytes.
++#[test]
++fn wrapped_raw_lines_rewrap_like_cells() {
++    let mut rng = Rng(0x7777_1234_5678_9abc);
++    let (mut kept, mut wrapped) = (0, 0);
++    for case in 0..4000 {
++        let columns = 2 + rng.below(12);
++        let size = TermSize::new(columns, 3);
++        let mut raw = Term::new(Config::default(), &size, VoidListener);
++        raw.raw.min_bytes = 1;
++        let mut cells = Term::new(Config::default(), &size, VoidListener);
++        let mut bytes = Vec::new();
++        for _ in 0..1 + rng.below(3) {
++            for _ in 0..rng.below(6) {
++                match rng.below(8) {
++                    0 | 1 => bytes.resize(bytes.len() + rng.below(columns), b' '),
++                    2 => bytes.extend(format!("\x1b[{}m", rng.pick(&["", "31", "7", "2", "4;48;5;3", "49"])).bytes()),
++                    3 => bytes.extend(rng.pick(&["é", "→", "中", "\t"]).bytes()),
++                    _ => bytes.extend((0..rng.below(2 * columns)).map(|i| b'a' + i as u8 % 26)),
++                }
++            }
++            bytes.extend_from_slice(b"\x1b[m\r\n");
++        }
++        bytes.extend_from_slice(b"\r\n\r\n\r\n");
++        let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
++        parsers[0].advance(&mut raw, b"\r\n\r\n\r\n");
++        parsers[0].advance(&mut raw, &bytes);
++        parsers[1].advance(&mut Scalar(&mut cells), b"\r\n\r\n\r\n");
++        parsers[1].advance(&mut Scalar(&mut cells), &bytes);
++        let mut context = format!("case {case}: {:?} at {columns}", String::from_utf8_lossy(&bytes));
++        for _ in 0..3 {
++            let scroll = Scroll::Delta(rng.below(12) as i32 - 4);
++            raw.scroll_display(scroll);
++            cells.scroll_display(scroll);
++            let columns = 2 + rng.below(20);
++            context += &format!(", then {columns} (view {})", raw.grid.display_offset());
++            raw.resize(TermSize::new(columns, 3));
++            cells.resize(TermSize::new(columns, 3));
++            assert_same(&raw, &cells, &context);
++            for l in (raw.grid.topmost_line().0..0).map(Line) {
++                if raw.grid[l][raw.grid.last_column()].flags.contains(Flags::WRAPLINE) {
++                    wrapped += 1;
++                    kept += raw.grid.is_raw(l) as usize;
++                }
++            }
++        }
++    }
++    assert!(kept * 2 > wrapped, "only {kept} of {wrapped} wrapped rows are still bytes");
++}
++
++/// A cursor saved while it waited to wrap comes back in the middle of a line once the terminal is
++/// wider. With line wrapping off, all the text after it is written, not only its last character.
++#[test]
++fn text_after_a_cursor_restored_in_a_wider_terminal_is_kept() {
++    let mut terms = [(), ()].map(|()| Term::new(Config::default(), &TermSize::new(5, 2), VoidListener));
++    let [batched, scalar] = &mut terms;
++    let mut parsers: [Processor; 2] = [Processor::new(), Processor::new()];
++    for (bytes, columns) in [(&b"abcde\x1b7"[..], 12), (b"\x1b[?7l\x1b8fghij", 12), (b"klmnopqr", 12)] {
++        parsers[0].advance(batched, bytes);
++        parsers[1].advance(&mut Scalar(scalar), bytes);
++        assert_same(batched, scalar, &format!("{:?}", String::from_utf8_lossy(bytes)));
++        batched.resize(TermSize::new(columns, 2));
++        scalar.resize(TermSize::new(columns, 2));
++    }
++    assert_eq!(batched.grid[Line(0)].iter().map(|c| c.c).collect::<String>(), "abcdfghijklr");
++}
++
++/// The alternate screen isn't rewrapped, so a line that wrapped ends short of a wider one's edge
++/// until the program draws it again. Whether it goes on in the next row is up to its cells then.
++#[test]
++fn a_raw_line_that_wrapped_in_a_narrower_alternate_screen_reads_as_cells() {
++    let mut term = Term::new(Config::default(), &TermSize::new(5, 3), VoidListener);
++    term.raw.min_bytes = 1;
++    let mut parser: Processor = Processor::new();
++    parser.advance(&mut term, b"\x1b[?1049h\r\n\r\n");
++    parser.advance(&mut term, b"abcdefg\r\n");
++    let mut text = String::new();
++    assert_eq!(term.append_raw_text(Line(0), &mut text), Some(true));
++    term.resize(TermSize::new(9, 3));
++    assert_eq!(term.append_raw_text(Line(0), &mut text), None);
++    assert_eq!(text, "abcde");
++}
 diff --git a/src/term/mod.rs b/src/term/mod.rs
-index 8eb6797..cd24f06 100644
+index 8eb6797..45b84ba 100644
 --- a/src/term/mod.rs
 +++ b/src/term/mod.rs
 @@ -14,11 +14,13 @@ use log::{debug, trace};
@@ -3558,7 +3894,21 @@ index 8eb6797..cd24f06 100644
  }
  
  /// Configuration options for the [`Term`].
-@@ -428,6 +463,8 @@ impl<T> Term<T> {
+@@ -412,8 +447,11 @@ impl<T> Term<T> {
+         let num_lines = dimensions.screen_lines();
+ 
+         let history_size = config.scrolling_history;
+-        let grid = Grid::new(num_lines, num_cols, history_size);
+-        let inactive_grid = Grid::new(num_lines, num_cols, 0);
++        let mut grid = Grid::new(num_lines, num_cols, history_size);
++        let mut inactive_grid = Grid::new(num_lines, num_cols, 0);
++        // Komando patch: rows are kept as bytes where they can be.
++        grid.set_codec(raw_lines::CODEC);
++        inactive_grid.set_codec(raw_lines::CODEC);
+ 
+         let tabs = TabStops::new(grid.columns());
+ 
+@@ -428,6 +466,8 @@ impl<T> Term<T> {
              event_proxy,
              damage,
              config,
@@ -3567,7 +3917,26 @@ index 8eb6797..cd24f06 100644
              grid,
              tabs,
              inactive_keyboard_mode_stack: Default::default(),
-@@ -568,6 +605,18 @@ impl<T> Term<T> {
+@@ -562,12 +602,47 @@ impl<T> Term<T> {
+             let start_col = if line == start.line { start.column } else { Column(0) };
+             let end_col = if line == end.line { end.column } else { self.last_column() };
+ 
++            // Komando patch: a whole line kept as bytes gives its text without its cells. Blanks at
++            // the end of a line aren't copied.
++            if line != start.line && line != end.line {
++                let line_start = res.len();
++                if let Some(wraps) = self.append_raw_text(line, &mut res) {
++                    if !wraps {
++                        res.truncate(line_start + res[line_start..].trim_end_matches(' ').len());
++                        res.push('\n');
++                    }
++                    continue;
++                }
++            }
++
+             res += &self.line_to_string(line, start_col..end_col, line == end.line);
+         }
+ 
          res.strip_suffix('\n').map(str::to_owned).unwrap_or(res)
      }
  
@@ -3583,10 +3952,20 @@ index 8eb6797..cd24f06 100644
 +        (!cell.flags.intersects(spacer)).then_some(cell.c)
 +    }
 +
++    /// Komando patch: if `line` is kept as raw bytes and holds no tabs, append its plain text
++    /// (escape sequences stripped) to `out` without decoding into cells and return `Some(wraps)`.
++    /// Blanks at the end of the line may be among it.
++    /// Returns `None` (leaving `out` unchanged) if the row is stored as cells or holds a tab.
++    #[inline]
++    pub fn append_raw_text(&self, line: Line, out: &mut String) -> Option<bool> {
++        let (bytes, wraps) = self.grid.raw_line(line)?;
++        raw_lines::append_text(bytes, out).then_some(wraps)
++    }
++
      /// Convert a single line in the grid to a String.
      fn line_to_string(
          &self,
-@@ -577,7 +626,9 @@ impl<T> Term<T> {
+@@ -577,7 +652,9 @@ impl<T> Term<T> {
      ) -> String {
          let mut text = String::new();
  
@@ -3597,7 +3976,7 @@ index 8eb6797..cd24f06 100644
          let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
  
          // Include wide char when trailing spacer is selected.
-@@ -615,18 +666,21 @@ impl<T> Term<T> {
+@@ -615,18 +692,21 @@ impl<T> Term<T> {
  
          if cols.end >= self.columns() - 1
              && (line_length.0 == 0
@@ -3622,7 +4001,7 @@ index 8eb6797..cd24f06 100644
          }
  
          text
-@@ -979,6 +1033,52 @@ impl<T> Term<T> {
+@@ -979,6 +1059,52 @@ impl<T> Term<T> {
          self.damage_cursor();
      }
  
@@ -3664,7 +4043,7 @@ index 8eb6797..cd24f06 100644
 +            }
 +        }
 +
-+        self.grid.push_raw(&rows, &bytes[..taken], raw_lines::decode);
++        self.grid.push_raw(&rows, &bytes[..taken]);
 +        self.damage.full = true;
 +        let last = raw_lines::last_char(&rows, bytes);
 +        rows.clear();
@@ -3675,7 +4054,7 @@ index 8eb6797..cd24f06 100644
      /// Write `c` to the cell at the cursor position.
      #[inline(always)]
      fn write_at_cursor(&mut self, c: char) {
-@@ -1025,6 +1125,106 @@ impl<T> Term<T> {
+@@ -1025,6 +1151,107 @@ impl<T> Term<T> {
          self.damage.damage_point(point);
      }
  
@@ -3705,8 +4084,9 @@ index 8eb6797..cd24f06 100644
 +                self.wrapline();
 +
 +                // Line wrapping is off: every character left lands on the last column, so
-+                // only the last of them is still there afterwards.
-+                if self.grid.cursor.input_needs_wrap {
++                // only the last of them is still there afterwards. Unless the cursor isn't there:
++                // `ESC 8` brings one back that waited at the end of a narrower terminal's line.
++                if self.grid.cursor.input_needs_wrap && self.grid.cursor.point.column + 1 == columns {
 +                    self.write_at_cursor(last as char);
 +                    return;
 +                }
@@ -3782,7 +4162,7 @@ index 8eb6797..cd24f06 100644
      #[inline]
      fn set_keyboard_mode(&mut self, mode: TermMode, apply: KeyboardModesApplyBehavior) {
          let active_mode = self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL;
-@@ -1081,6 +1281,7 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1081,6 +1308,7 @@ impl<T: EventListener> Handler for Term<T> {
              }
  
              self.grid[line][column].push_zerowidth(c);
@@ -3790,7 +4170,7 @@ index 8eb6797..cd24f06 100644
              return;
          }
  
-@@ -1137,6 +1338,425 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1137,6 +1365,425 @@ impl<T: EventListener> Handler for Term<T> {
          }
      }
  
@@ -4216,7 +4596,7 @@ index 8eb6797..cd24f06 100644
      #[inline]
      fn decaln(&mut self) {
          trace!("Decalnning");
-@@ -1798,12 +2418,18 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1798,12 +2445,18 @@ impl<T: EventListener> Handler for Term<T> {
  
                      self.vi_mode_cursor.point.line =
                          (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
@@ -4236,7 +4616,7 @@ index 8eb6797..cd24f06 100644
  
                  self.vi_mode_cursor.point.line =
                      self.vi_mode_cursor.point.line.grid_clamp(self, Boundary::Cursor);
-@@ -1873,6 +2499,9 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1873,6 +2526,9 @@ impl<T: EventListener> Handler for Term<T> {
      #[inline]
      fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
          trace!("Setting hyperlink: {hyperlink:?}");
@@ -4246,7 +4626,7 @@ index 8eb6797..cd24f06 100644
          self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
      }
  
-@@ -1884,12 +2513,19 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1884,12 +2540,19 @@ impl<T: EventListener> Handler for Term<T> {
          match attr {
              Attr::Foreground(color) => cursor.template.fg = color,
              Attr::Background(color) => cursor.template.bg = color,
@@ -4268,7 +4648,7 @@ index 8eb6797..cd24f06 100644
              },
              Attr::Reverse => cursor.template.flags.insert(Flags::INVERSE),
              Attr::CancelReverse => cursor.template.flags.remove(Flags::INVERSE),
-@@ -2218,9 +2854,14 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -2218,9 +2881,14 @@ impl<T: EventListener> Handler for Term<T> {
      }
  
      #[inline]
@@ -4284,7 +4664,7 @@ index 8eb6797..cd24f06 100644
          self.title.clone_from(&title);
  
          let title_event = match title {
-@@ -2318,17 +2959,22 @@ pub enum ClipboardType {
+@@ -2318,17 +2986,22 @@ pub enum ClipboardType {
  
  struct TabStops {
      tabs: Vec<bool>,
@@ -4308,7 +4688,7 @@ index 8eb6797..cd24f06 100644
          unsafe {
              ptr::write_bytes(self.tabs.as_mut_ptr(), 0, self.tabs.len());
          }
-@@ -2356,6 +3002,7 @@ impl Index<Column> for TabStops {
+@@ -2356,6 +3029,7 @@ impl Index<Column> for TabStops {
  
  impl IndexMut<Column> for TabStops {
      fn index_mut(&mut self, index: Column) -> &mut bool {
@@ -4316,7 +4696,7 @@ index 8eb6797..cd24f06 100644
          self.tabs.index_mut(index.0)
      }
  }
-@@ -2504,6 +3151,12 @@ pub mod test {
+@@ -2504,6 +3178,12 @@ pub mod test {
      }
  }
  
@@ -4329,7 +4709,7 @@ index 8eb6797..cd24f06 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -2775,7 +3428,9 @@ mod tests {
+@@ -2775,7 +3455,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4340,7 +4720,7 @@ index 8eb6797..cd24f06 100644
      }
  
      #[test]
-@@ -2800,8 +3455,9 @@ mod tests {
+@@ -2800,8 +3482,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4352,7 +4732,7 @@ index 8eb6797..cd24f06 100644
      }
  
      #[test]
-@@ -3300,3 +3956,151 @@ mod tests {
+@@ -3300,3 +3983,151 @@ mod tests {
          assert_eq!(version_number("999.99.99"), 9_99_99_99);
      }
  }
@@ -4504,12 +4884,12 @@ index 8eb6797..cd24f06 100644
 +        }
 +    }
 +}
-diff --git a/src/term/raw_lines.rs b/src/term/raw_lines.rs
+diff --git b/src/term/raw_lines.rs b/src/term/raw_lines.rs
 new file mode 100644
-index 0000000..e777b03
+index 0000000..b3fcbd8
 --- /dev/null
 +++ b/src/term/raw_lines.rs
-@@ -0,0 +1,883 @@
+@@ -0,0 +1,1195 @@
 +//! Komando patch: which lines of output are kept as bytes (see `grid::raw`), and their cells.
 +//!
 +//! [`scan`] takes whole lines, up to and including their CR LF, that only hold text, color and
@@ -4528,9 +4908,11 @@ index 0000000..e777b03
 +
 +use super::{INITIAL_TABSTOPS, apply_sgr_param};
 +use crate::grid::Row;
-+use crate::grid::raw::RawLine;
++use crate::grid::raw::{Codec, RawLine};
 +use crate::term::cell::{Cell, Flags};
 +use crate::vte::ansi::{Color, NamedColor, Rgb};
++
++pub(super) const CODEC: Codec<Cell> = Codec { decode, encode, rewrap };
 +
 +/// The most bytes and rows of one batch: both fit in the first level caches.
 +pub(super) const BATCH_BYTES: usize = 64 * 1024;
@@ -5229,6 +5611,53 @@ index 0000000..e777b03
 +    }
 +}
 +
++/// Append the plain text of a raw line's `bytes` (which `scan` took) to `out`, stripping its
++/// escape sequences without decoding into cells. Returns `false` (leaving `out` unchanged) if
++/// the line contains a tab, which only the terminal's tab stops can lay out.
++#[inline]
++pub(super) fn append_text(bytes: &[u8], out: &mut String) -> bool {
++    let saved = out.len();
++    let len = bytes.len();
++    // SAFETY: we only commit complete valid UTF-8 spans from `scan`-validated bytes (`>= 0x20`
++    // outside `ESC [ ... m/K` and `\t`), and leave `buf`'s length at `saved` on bailout.
++    let buf = unsafe { out.as_mut_vec() };
++    buf.reserve(len);
++    let mut dst = unsafe { buf.as_mut_ptr().add(saved) };
++    let mut at = 0;
++    while at < len {
++        // SAFETY: `at < len` and `dst < buf.as_mut_ptr().add(saved + len)` since we write at
++        // most one byte per input byte.
++        let b = unsafe { *bytes.get_unchecked(at) };
++        if b >= 0x20 {
++            unsafe {
++                *dst = b;
++                dst = dst.add(1);
++            }
++            at += 1;
++        } else if b == ESC {
++            at += 2;
++            while at < len {
++                let p = unsafe { *bytes.get_unchecked(at) };
++                if !(p.is_ascii_digit() || p == b';') {
++                    break;
++                }
++                at += 1;
++            }
++            if at >= len {
++                return false;
++            }
++            at += 1;
++        } else {
++            return false;
++        }
++    }
++    // SAFETY: `written <= len`, so `saved + written <= buf.capacity()`, and all written bytes
++    // are valid UTF-8.
++    let written = unsafe { dst.offset_from(buf.as_ptr().add(saved)) as usize };
++    unsafe { buf.set_len(saved + written) };
++    true
++}
++
 +enum Piece<'a> {
 +    Ascii(&'a [u8]),
 +    Char(char),
@@ -5269,7 +5698,7 @@ index 0000000..e777b03
 +
 +/// Make the cells of `line`, which `scan` took: what printing its `bytes` leaves in a blank row
 +/// of `columns` cells.
-+pub(super) fn decode(line: &RawLine, bytes: &[u8], columns: usize, row: &mut Row<Cell>) {
++fn decode(line: &RawLine, bytes: &[u8], columns: usize, row: &mut Row<Cell>) {
 +    row.refill(columns, |cells| {
 +        cells.reserve_exact(line.cols as usize);
 +        let mut style = Style { fg: line.fg, flags: line.flags, ..Style::DEFAULT };
@@ -5313,6 +5742,269 @@ index 0000000..e777b03
 +            last.flags.insert(Flags::WRAPLINE);
 +        }
 +    });
++}
++
++/// How many of its cells a row's bytes may take the memory of: more isn't worth making them
++/// again, as for a picture drawn in 24-bit colors.
++const PACKED_MAX: usize = 2;
++
++/// The attributes `CSI m` can set on a raw line, and the parameters that do.
++const SGR_FLAGS: [(Flags, u8); 7] = [
++    (Flags::BOLD, b'1'),
++    (Flags::DIM, b'2'),
++    (Flags::ITALIC, b'3'),
++    (Flags::UNDERLINE, b'4'),
++    (Flags::INVERSE, b'7'),
++    (Flags::HIDDEN, b'8'),
++    (Flags::STRIKEOUT, b'9'),
++];
++
++/// The opposite of [`decode`]: append to `out` bytes that it makes the cells of `row` from, and
++/// return the line they are. `None` if the row holds something no raw line does (hyperlinks,
++/// combining characters, colored or curly underlines, half a wide character), or if the bytes
++/// wouldn't be much smaller.
++fn encode(row: &Row<Cell>, out: &mut Vec<u8>) -> Option<RawLine> {
++    let columns = row.len();
++    let cells = row.cells();
++    let blank = Cell::default();
++    // Every cell past `occ` equals the last one, so most rows' blank ends aren't looked at.
++    let end = match cells.last() {
++        Some(last) if *last == blank => row.occ.min(cells.len()),
++        _ => cells.len(),
++    };
++    let cells = &cells[..cells[..end].iter().rposition(|cell| *cell != blank).map_or(0, |i| i + 1)];
++    let most = cells.len() * size_of::<Cell>() / PACKED_MAX;
++
++    let style_of = |cell: &Cell| Style {
++        fg: cell.fg,
++        bg: cell.bg,
++        flags: cell.flags - (Flags::WRAPLINE | Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER),
++    };
++    // The line starts in its first cell's style, but for the background.
++    let first = cells.first().map_or(Style::DEFAULT, style_of);
++    let start = Style { bg: Style::DEFAULT.bg, ..first };
++    if !start.flags.difference(sgr_flags()).is_empty() {
++        return None;
++    }
++    let mut style = start;
++    let mut col = 0;
++    while let Some(cell) = cells.get(col) {
++        // Only the last column's cell says that the line goes on, and `decode` sets it there.
++        let misplaced = |col: usize, cell: &Cell| cell.flags.contains(Flags::WRAPLINE) && col + 1 != columns;
++        if cell.extra.is_some() || misplaced(col, cell) || out.len() > most {
++            return None;
++        }
++        if cell.c == '\t' {
++            // As `decode` has it: a cell without a style, then blank ones to the next tab stop.
++            let next = next_tab(col).min(cells.len());
++            let plain = style_of(cell) == Style::DEFAULT && cell.flags.is_empty();
++            if !plain || cells[col + 1..next].iter().any(|cell| *cell != blank) {
++                return None;
++            }
++            out.push(b'\t');
++            col = next;
++            continue;
++        }
++        let next = style_of(cell);
++        if next != style {
++            push_sgr(&style, &next, out)?;
++            style = next;
++        }
++        let wide = cell.flags.contains(Flags::WIDE_CHAR);
++        let width = if cell.c.is_ascii() {
++            (0x20..0x7f).contains(&(cell.c as u32)).then_some(1)
++        } else {
++            cells_of(cell.c)
++        };
++        if width != Some(1 + wide as usize) || cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
++            return None;
++        }
++        if wide {
++            let spacer = cells.get(col + 1)?;
++            let flags = spacer.flags - Flags::WRAPLINE;
++            if spacer.c != ' '
++                || spacer.extra.is_some()
++                || misplaced(col + 1, spacer)
++                || style_of(spacer) != style
++                || flags != style.flags | Flags::WIDE_CHAR_SPACER
++            {
++                return None;
++            }
++        }
++        out.extend_from_slice(cell.c.encode_utf8(&mut [0; 4]).as_bytes());
++        col += 1 + wide as usize;
++    }
++    let wraps = cells.len() == columns && cells[columns - 1].flags.contains(Flags::WRAPLINE);
++    let short = out.len() <= most.min(u16::MAX as usize) && cells.len() <= u16::MAX as usize;
++    short.then(|| RawLine { wraps, ..RawLine::new(0, out.len(), cells.len(), start.fg, start.flags) })
++}
++
++/// See [`crate::grid::raw::Rewrap`]. The rows are those `Grid::resize` makes of the cells, which
++/// it leaves for lines with tabs or wide characters, and for those that would start a row with a
++/// background or whose rows don't go on in the style the one before ended in.
++fn rewrap(bytes: &[u8], lines: &[RawLine], old: usize, columns: usize, rows: &mut Vec<RawLine>) -> bool {
++    let style_at = |line: &RawLine| Style { fg: line.fg, flags: line.flags, ..Style::DEFAULT };
++    let mut style = style_at(&lines[0]);
++    let mut row_style = style;
++    let (mut row_start, mut col) = (0, 0);
++    // Cells of the last row up to its last one that isn't blank.
++    let mut content = 0;
++    let mut styled_end = false;
++    let row = |bytes: Range<usize>, cells: usize, style: Style, wraps: bool| {
++        let short = bytes.len() <= u16::MAX as usize;
++        short.then(|| RawLine {
++            wraps,
++            ..RawLine::new(bytes.start, bytes.len(), cells, style.fg, style.flags)
++        })
++    };
++    let mut at = 0;
++    for (i, line) in lines.iter().enumerate() {
++        if style != style_at(line) {
++            return false;
++        }
++        let last = i + 1 == lines.len();
++        let end = at + line.len as usize;
++        let mut cells = 0;
++        while at < end {
++            let len = match bytes[at] {
++                0x20..=0x7e if col < columns => ascii_run(&bytes[at..end.min(at + columns - col)]),
++                0x20..=0x7e => 0,
++                ESC => {
++                    let Some(params) = params_end(bytes, at + 2) else { return false };
++                    if bytes[params] == b'm' {
++                        apply_sgr(&bytes[at + 2..params], &mut style);
++                    }
++                    at = params + 1;
++                    continue;
++                },
++                0x80.. => match next_char(&bytes[at..end]) {
++                    Some((c, _)) if cells_of(c) != Some(1) => return false,
++                    Some(_) if col == columns => 0,
++                    Some((_, len)) => len,
++                    None => return false,
++                },
++                _ => return false,
++            };
++            // The next character goes on in a new row.
++            if len == 0 {
++                if !style.has_default_bg() {
++                    return false;
++                }
++                let Some(row) = row(row_start..at, columns, row_style, true) else { return false };
++                rows.push(row);
++                (row_start, row_style, col) = (at, style, 0);
++                continue;
++            }
++            let text = &bytes[at..at + len];
++            let run = if text[0] < 0x80 { len } else { 1 };
++            if last && let Some(kept) = text.iter().rposition(|&b| b != b' ') {
++                content = cells + kept.min(run - 1) + 1;
++            }
++            // Blanks at the end of the line in another style may or may not wrap.
++            let blank = Cell { fg: style.fg, bg: style.bg, flags: style.flags, ..Cell::default() };
++            styled_end = if last && text[len - 1] == b' ' { blank != Cell::default() } else { false };
++            cells += run;
++            col += run;
++            at += len;
++        }
++    }
++    if styled_end {
++        return false;
++    }
++    let Some(line_end) = row(row_start..at, col, row_style, false) else { return false };
++    rows.push(line_end);
++
++    // Empty cells at the end of the line don't wrap, but its last row stays one of its own if the
++    // others fill theirs.
++    let full = (lines.len() - 1) * old;
++    let count = full / columns + (full % columns + content).div_ceil(columns).max(1);
++    let rows_so_far = rows.len();
++    rows.truncate(count);
++    if let Some(last) = rows.last_mut() {
++        last.wraps = rows_so_far < count;
++    }
++    if rows_so_far < count {
++        rows.push(RawLine::new(at, 0, 0, Style::DEFAULT.fg, Style::DEFAULT.flags));
++    }
++    true
++}
++
++const fn sgr_flags() -> Flags {
++    Flags::BOLD
++        .union(Flags::DIM)
++        .union(Flags::ITALIC)
++        .union(Flags::UNDERLINE)
++        .union(Flags::INVERSE)
++        .union(Flags::HIDDEN)
++        .union(Flags::STRIKEOUT)
++}
++
++/// Append the SGR sequence that changes the style `from` to `to`, or return `None` if none does.
++fn push_sgr(from: &Style, to: &Style, out: &mut Vec<u8>) -> Option<()> {
++    out.extend_from_slice(b"\x1b[");
++    // Going back to the default is shortest with a reset, and so is taking attributes away.
++    let gone = |from: Color, to: Color, default: Color| from != default && to == default;
++    let mut base = *from;
++    if gone(from.fg, to.fg, Style::DEFAULT.fg)
++        || gone(from.bg, to.bg, Style::DEFAULT.bg)
++        || !to.flags.contains(from.flags)
++    {
++        // Nothing after it is a reset too.
++        base = Style::DEFAULT;
++        if *to != base {
++            out.extend_from_slice(b"0;");
++        }
++    }
++    let added = to.flags - base.flags;
++    if !added.difference(sgr_flags()).is_empty() {
++        return None;
++    }
++    for (flag, param) in SGR_FLAGS {
++        if added.contains(flag) {
++            out.extend_from_slice(&[param, b';']);
++        }
++    }
++    if to.fg != base.fg {
++        push_color(to.fg, 30, out)?;
++    }
++    if to.bg != base.bg {
++        push_color(to.bg, 40, out)?;
++    }
++    // In place of the last semicolon.
++    match out.last_mut() {
++        Some(last) if *last == b';' => *last = b'm',
++        _ => out.push(b'm'),
++    }
++    Some(())
++}
++
++/// Append the SGR parameters for `color`, each with a semicolon after it. `base` is 30 for text
++/// and 40 for the background.
++fn push_color(color: Color, base: u8, out: &mut Vec<u8>) -> Option<()> {
++    match color {
++        Color::Named(name) => match name as usize {
++            n @ 0..=7 => push_param(base + n as u8, out),
++            n @ 8..=15 => push_param(base + 60 + n as u8 - 8, out),
++            _ => return None,
++        },
++        Color::Indexed(index) => {
++            [base + 8, 5, index].iter().for_each(|&param| push_param(param, out));
++        },
++        Color::Spec(Rgb { r, g, b }) => {
++            [base + 8, 2, r, g, b].iter().for_each(|&param| push_param(param, out));
++        },
++    }
++    Some(())
++}
++
++fn push_param(param: u8, out: &mut Vec<u8>) {
++    if param >= 100 {
++        out.push(b'0' + param / 100);
++    }
++    if param >= 10 {
++        out.push(b'0' + param / 10 % 10);
++    }
++    out.extend_from_slice(&[b'0' + param % 10, b';']);
 +}
 +
 +#[cfg(test)]

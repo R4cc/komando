@@ -129,6 +129,48 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.lines = target;
     }
 
+    /// Komando patch: rewrap the raw lines of the history that wrapped at the old width, for
+    /// `grow_columns` and `shrink_columns` to leave alone: they'd have to make their cells, on a
+    /// Scrollback of long lines ten times the work and memory. `rows` are all rows, the bottom one
+    /// first. The view stays on the lines it is on, as they'd have it.
+    fn rewrap_raw_lines(&mut self, rows: Vec<Slot<T>>, columns: usize) -> Vec<Slot<T>> {
+        let old = self.raw.raw_store().columns();
+        let raw_wraps = |slot: &Slot<T>| slot.raw().is_some_and(|line| line.wraps && line.cols as usize == old);
+        if !rows.iter().any(raw_wraps) {
+            return rows;
+        }
+        let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
+        let display_offset = self.display_offset;
+        let mut new = Vec::with_capacity(rows.len());
+        let (mut line, mut scratch) = (Vec::new(), Vec::new());
+        let mut rows = rows.into_iter().enumerate().peekable();
+        while let Some((i, slot)) = rows.next() {
+            let ends_line = i > cursor_buffer_line && slot.raw().is_some_and(|_| !raw_wraps(&slot));
+            if !ends_line || !rows.peek().is_some_and(|(_, above)| raw_wraps(above)) {
+                new.push(slot);
+                continue;
+            }
+            line.push(slot);
+            while let Some((_, slot)) = rows.next_if(|(_, slot)| raw_wraps(slot)) {
+                line.push(slot);
+            }
+            // The line may have started in a row that isn't raw.
+            let whole = rows.peek().and_then(|(_, above)| above.stored()).is_none_or(|above| {
+                !above[Column(above.len() - 1)].flags().contains(Flags::WRAPLINE)
+            });
+            // Of the line's rows, this many are below the top row of the view, which stays put.
+            let count = line.len();
+            let below = display_offset.saturating_sub(i).min(count);
+            if whole && self.raw.raw_store().rewrap(&mut line, columns, &mut scratch) && below > 0 {
+                let above = (count - below) * old;
+                let above = if columns < old { above / columns } else { above.div_ceil(columns) };
+                self.display_offset = (self.display_offset + line.len() - above).saturating_sub(below);
+            }
+            new.append(&mut line);
+        }
+        new
+    }
+
     /// Grow number of columns in each row, reflowing if necessary.
     fn grow_columns(&mut self, reflow: bool, columns: usize) {
         // Check if a row needs to be wrapped.
@@ -149,12 +191,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
 
         let mut rows = self.raw.take_all();
+        if reflow {
+            rows = self.rewrap_raw_lines(rows, columns);
+        }
 
         for (i, slot) in rows.drain(..).enumerate().rev() {
             // Check if reflowing should be performed.
             let last_row = match reversed.last_mut() {
-                // Komando patch: a raw line says whether it wraps without its cells.
-                Some(last) if last.raw().is_some_and(|line| !line.wraps) => None,
+                // Komando patch: a raw line says whether it wraps without its cells, and one that
+                // was rewrapped already is as wide as it gets.
+                Some(last) if last.raw().is_some_and(|line| !line.wraps || line.cols as usize == columns) => None,
                 Some(last) if should_reflow(self.raw.raw_store().row(last)) => Some(last),
                 _ => None,
             };
@@ -303,13 +349,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         let mut buffered: Option<Vec<T>> = None;
 
         let mut rows = self.raw.take_all();
+        if reflow {
+            rows = self.rewrap_raw_lines(rows, columns);
+        }
         for (i, slot) in rows.drain(..).enumerate().rev() {
-            // Komando patch: a raw line that fits stays as it is. The cursor's own may have to
-            // wrap blank cells before the cursor.
+            // Komando patch: a raw line that fits stays as it is, and so does one that was
+            // rewrapped already. The cursor's own may have to wrap blank cells before the cursor.
             let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
             if buffered.is_none()
                 && i != cursor_buffer_line
-                && slot.raw().is_some_and(|line| !line.wraps && line.cols as usize <= columns)
+                && slot.raw().is_some_and(|line| line.cols as usize <= columns)
             {
                 new_raw.push(slot);
                 continue;

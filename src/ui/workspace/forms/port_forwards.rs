@@ -5,7 +5,7 @@ use super::*;
 /// One Port Forward in a form's list: which way, the port it listens on, where it goes.
 pub(in crate::ui::workspace) struct ForwardRow {
     /// Tells rows apart in element ids while rows are added and removed.
-    key: usize,
+    pub(super) key: usize,
     pub(super) kind: ForwardKind,
     pub(super) port: Entity<InputState>,
     /// Kept while the row is SOCKS, which has no address, for switching back.
@@ -218,6 +218,14 @@ impl Workspace {
         *form.error = None;
     }
 
+    /// Take the row with `key` out. A complaint about it, or one that counts the rows, goes too.
+    pub(super) fn remove_forward_row(&mut self, key: usize) {
+        if let Some(form) = self.shared_form() {
+            form.forwards.retain(|r| r.key != key);
+            *form.error = None;
+        }
+    }
+
     /// The Port Forwards of a form, one row each: which way, the port it listens on, where it
     /// goes, and whether other computers may connect. A SOCKS row has no address: the program
     /// using it says where to go.
@@ -347,9 +355,7 @@ impl Workspace {
                                 .aria_label(format!("Remove port forward {n}"))
                                 .tooltip(|window, cx| Tooltip::new("Remove port forward").build(window, cx))
                                 .on_click(cx.listener_in(move |this, _: &ClickEvent, _, cx| {
-                                    if let Some(rows) = this.shared_form().map(|f| f.forwards) {
-                                        rows.retain(|r| r.key != key);
-                                    }
+                                    this.remove_forward_row(key);
                                     cx.notify();
                                 })),
                         ),

@@ -768,6 +768,93 @@ fn compat_sftp_uses_one_channel_when_the_server_refuses_another() {
     r.sink.close();
 }
 
+/// An account forced into an SFTP server of its own runs that instead of `id`, and it waits for
+/// input. Files must not wait along with it.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_sftp_opens_for_an_account_forced_into_sftp() {
+    let Some(program) = ["/usr/lib/openssh/sftp-server", "/usr/libexec/openssh/sftp-server", "/usr/libexec/sftp-server"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+    else {
+        eprintln!("skipped: no sftp-server program");
+        return;
+    };
+    let sshd = LocalSshd::start_with("sftp-forced", 10, "ed25519", &format!("ForceCommand {program}\n")).expect("sshd and ssh-keygen");
+    let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+    let mut r = sshd.connect_target(vec![sshd.hop("local", "127.0.0.1")], size, true);
+    r.wait("sign-in", |r| r.hops.iter().any(|(_, step)| *step == HopStep::Done));
+    let start = Instant::now();
+    let remote = futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap();
+    let opened = start.elapsed();
+    eprintln!("forced into SFTP: ready in {opened:?}");
+    assert!(opened < Duration::from_secs(5), "waited {opened:?} for a command that never ends");
+    assert!(remote.identity.uid.is_none());
+    r.sink.close();
+}
+
+/// Time what a distant server's round trips cost: signing in with a key, opening Files, and
+/// uploading small files. `KOMANDO_LATENCY_MS` is the latency one way, `KOMANDO_LATENCY_ROUNDS`
+/// how many times to connect.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_round_trips_to_a_distant_server() {
+    use komando::sftp::{self, Progress};
+    use std::os::unix::fs::PermissionsExt;
+
+    let sshd = LocalSshd::start("round-trips", 11).expect("sshd and ssh-keygen");
+    let env = |name, default| std::env::var(name).map_or(default, |value| value.parse::<u64>().unwrap());
+    let (ms, rounds) = (env("KOMANDO_LATENCY_MS", 10), env("KOMANDO_LATENCY_ROUNDS", 5));
+    let proxy = DelayProxy::start(sshd.port, Duration::from_millis(ms), None);
+    let size = GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 };
+    for (name, mode, count) in [("usual", 0o644, 1000), ("scripts", 0o755, 300)] {
+        let dir = sshd.dir.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        for i in 0..count {
+            let file = dir.join(format!("file{i:04}"));
+            std::fs::write(&file, noise(i * 37 % 8192, i as u64 + 1)).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+    let up = sshd.dir.join("up");
+    std::fs::create_dir(&up).unwrap();
+    for round in 0..rounds {
+        let mut hop = sshd.hop("local", "127.0.0.1");
+        hop.port = proxy.port;
+        let start = Instant::now();
+        let mut r = sshd.connect_target(vec![hop], size, true);
+        while !r.hops.iter().any(|(_, step)| *step == HopStep::Done) {
+            assert!(!r.ended && start.elapsed() < Duration::from_secs(20), "sign-in");
+            while let Ok(event) = r.events.try_recv() {
+                r.handle(event);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let signed_in = start.elapsed();
+        let start = Instant::now();
+        let remote = futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap();
+        assert!(remote.identity.uid.is_some(), "who is signed in");
+        eprintln!("[{ms}ms one-way] sign-in {:.1} files {:.1}", signed_in.as_secs_f64() * 1e3, start.elapsed().as_secs_f64() * 1e3);
+        if round + 1 == rounds {
+            let (dir, up) = (sshd.dir.clone(), up.clone());
+            futures::executor::block_on(sftp::spawn(async move {
+                for (name, mode) in [("usual", 0o644), ("scripts", 0o755)] {
+                    let start = Instant::now();
+                    remote.upload(&dir.join(name), up.to_str().unwrap(), name, false, &Progress::default()).await.unwrap();
+                    eprintln!("[{ms}ms one-way] upload-{name} {:.1}", start.elapsed().as_secs_f64() * 1e3);
+                    assert_same_tree(&dir.join(name), &up.join(name));
+                    if mode != 0o644 {
+                        for file in std::fs::read_dir(up.join(name)).unwrap() {
+                            assert_eq!(file.unwrap().metadata().unwrap().permissions().mode() & 0o777, mode);
+                        }
+                    }
+                }
+            })).unwrap();
+        }
+        r.sink.close();
+    }
+}
+
 /// Deterministic bytes that don't compress, so SSH compression can't flatter the numbers.
 /// Keep TCP open without forwarding, then lose the whole connection on a new download.
 #[test]

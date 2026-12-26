@@ -387,7 +387,19 @@ impl Workspace {
     fn form_input(&mut self, placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         let (placeholder, value) = (placeholder.to_string(), value.to_string());
         let field = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value));
-        let sub = cx.subscribe_entered(&field, window, |this, _, event: &InputEvent, window, cx| match event {
+        self.watch_form_input(&field, window, cx);
+        field
+    }
+
+    /// A form's field for a new password, saved to the Vault with the form.
+    fn password_field(&mut self, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let field = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(placeholder));
+        self.watch_form_input(&field, window, cx);
+        field
+    }
+
+    fn watch_form_input(&mut self, field: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        let sub = cx.subscribe_entered(field, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => this.submit_form(window, cx),
             // Typing answers the complaint: it goes until the next Save says otherwise.
             // The form shows what is typed elsewhere too (the jump host route, the rail's counts).
@@ -399,7 +411,6 @@ impl Workspace {
             _ => {}
         });
         self._subscriptions.push(sub);
-        field
     }
 
     pub(super) fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -674,10 +685,185 @@ fn hint_text(text: String, p: AppPalette) -> AnyElement {
     div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(text).into_any_element()
 }
 
+/// `shown`, in the room of the tallest of `others` too: text that switches between them doesn't
+/// move what is below it. The others are laid out unseen in the same place.
+pub(super) fn in_room_of(others: impl IntoIterator<Item = AnyElement>, shown: impl IntoElement) -> gpui::Div {
+    let place = || div().col_start(1).row_start(1).min_w_0();
+    div()
+        .grid()
+        .grid_cols(1)
+        .children(others.into_iter().map(|other| place().invisible().child(other)))
+        .child(place().child(shown))
+}
+
+/// [`stacked`], for a hint that goes with the choice made below it: it keeps the room of the
+/// longest of `hints`, so the choices stay under the pointer as they are clicked.
+fn stacked_steady(label: &str, hint: &str, hints: &[&str], p: AppPalette) -> gpui::Div {
+    let hints = hints.iter().map(|hint| hint_text(hint.to_string(), p));
+    div().flex().flex_col().gap(px(12.)).child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .child(div().text_size(px(13.5)).font_weight(crate::theme::MEDIUM).text_color(p.text).child(label.to_string()))
+            .child(in_room_of(hints, hint_text(hint.to_string(), p))),
+    )
+}
+
+/// [`setting_row`] for a switch whose hint says what it does as it is set, `(on, off)`: it keeps
+/// the room of the longer one.
+fn switch_row_steady(label: &str, on: bool, hints: (&str, &str), control: AnyElement, p: AppPalette) -> AnyElement {
+    let hint = if on { hints.0 } else { hints.1 };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(24.))
+        .child(stacked_steady(label, hint, &[hints.0, hints.1], p).flex_1().min_w_0())
+        .child(div().flex_shrink_0().child(control))
+        .into_any_element()
+}
+
 /// A port field: empty is 22.
 fn parse_port(text: &str) -> Option<u16> {
     match text {
         "" => Some(22),
         port => port.parse::<u16>().ok().filter(|p| *p > 0),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::super::keyboard_tests::Probe;
+    use super::*;
+
+    fn error(probe: &Probe, cx: &mut App) -> Option<String> {
+        probe.with(cx, |this, _, _| this.shared_form().unwrap().error.clone())
+    }
+
+    /// "…unlock it, or leave them out": emptying the password leaves it out.
+    #[test]
+    fn typing_in_a_password_field_answers_the_forms_complaint() {
+        Probe::run(|probe, cx| {
+            for which in 0..4 {
+                let field = probe.with(cx, |this, window, cx| {
+                    this.open_edit_host("lab".into(), "web01".into(), window, cx);
+                    let jump = this.jump_row(None, window, cx);
+                    let form = this.host_form().unwrap();
+                    let field = match which {
+                        0 => jump.password.clone(),
+                        1 => form.ftp.password.clone(),
+                        n => form.desktops[n - 2].password.clone(),
+                    };
+                    form.jumps.push(jump);
+                    this.pending.push((this.w.id, super::super::Pending::Form));
+                    this.skip_unlock(window, cx);
+                    field
+                });
+                assert!(error(probe, cx).is_some());
+                probe.with(cx, |_, _, cx| field.update(cx, |_, cx| cx.emit(InputEvent::Change)));
+                assert_eq!(error(probe, cx), None, "field {which}");
+                probe.with(cx, |this, window, cx| this.close_overlay(window, cx));
+            }
+        });
+    }
+
+    #[test]
+    fn removing_the_row_at_fault_answers_the_forms_complaint() {
+        Probe::run(|probe, cx| {
+            probe.with(cx, |this, window, cx| {
+                this.open_edit_host("lab".into(), "web01".into(), window, cx);
+                let jump = this.jump_row(Some(&JumpHost::new("")), window, cx);
+                jump.user.update(cx, |field, cx| field.set_value("ops", window, cx));
+                this.host_form().unwrap().jumps.push(jump);
+                this.submit_form(window, cx);
+                let form = this.host_form().unwrap();
+                assert_eq!(form.error.as_deref(), Some("Type the host name or IP of jump host 1, or remove it."));
+                let key = form.jumps[0].key;
+                this.remove_jump_row(key);
+                assert_eq!(this.host_form().unwrap().error, None);
+
+                let waits = StartupCommand { wait_for: Some("$".into()), command: String::new() };
+                let command = this.command_row(Some(&waits), window, cx);
+                this.host_form().unwrap().commands.push(command);
+                this.submit_form(window, cx);
+                let form = this.host_form().unwrap();
+                assert_eq!(form.error.as_deref(), Some("Type the command to run in startup command 1, or remove it."));
+                let key = form.commands[0].key;
+                this.remove_command_row(key);
+                assert_eq!(this.host_form().unwrap().error, None);
+
+                for _ in 0..2 {
+                    let forward = this.forward_row(Some(&PortForward::socks(1080)), window, cx);
+                    this.host_form().unwrap().forwards.push(forward);
+                }
+                this.submit_form(window, cx);
+                let form = this.host_form().unwrap();
+                assert!(form.error.as_deref().is_some_and(|error| error.starts_with("Port forwards 1 and 2 both listen")));
+                let key = form.forwards[1].key;
+                this.remove_forward_row(key);
+                assert_eq!(this.host_form().unwrap().error, None);
+            });
+        });
+    }
+
+    #[test]
+    fn a_hint_keeps_the_room_of_the_longest_one() {
+        use std::{cell::RefCell, rc::Rc};
+        const LONG: &str = "A hint that is long enough to need several lines in a column as narrow as the one it is drawn in here.";
+
+        /// Heights of a short hint in the long one's room, the long one there, and each alone.
+        struct Hints(Rc<RefCell<Vec<f32>>>);
+        impl gpui::Render for Hints {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let p = AppPalette::dark();
+                let heights = self.0.clone();
+                div()
+                    .w(px(200.))
+                    .flex()
+                    .flex_col()
+                    .child(stacked_steady("Label", "Short.", &["Short.", LONG], p))
+                    .child(stacked_steady("Label", LONG, &["Short.", LONG], p))
+                    .child(stacked_steady("Label", "Short.", &[], p))
+                    .child(stacked_steady("Label", LONG, &[], p))
+                    .child(switch_row_steady("Label", true, ("Short.", LONG), div().into_any_element(), p))
+                    .child(switch_row_steady("Label", false, ("Short.", LONG), div().into_any_element(), p))
+                    .on_children_prepainted(move |children, _, _| {
+                        *heights.borrow_mut() = children.iter().map(|bounds| f32::from(bounds.size.height)).collect();
+                    })
+            }
+        }
+
+        let heights = Rc::new(RefCell::new(vec![]));
+        let seen = heights.clone();
+        Probe::run(move |_, cx| {
+            let window = cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Hints(seen))).unwrap();
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        });
+        let heights = heights.borrow();
+        let [short, long, short_alone, long_alone, on, off] = heights[..] else { panic!("{heights:?}") };
+        assert!(short_alone + 17. <= long_alone, "{heights:?}");
+        assert_eq!((short, long), (long_alone, long_alone), "{heights:?}");
+        assert_eq!(on, off, "{heights:?}");
+    }
+
+    /// A kind of Session picked in the + menu is switched on for the user, who changed nothing yet.
+    #[test]
+    fn a_setup_closed_untouched_doesnt_ask_to_discard() {
+        Probe::run(|probe, cx| {
+            for protocol in [Protocol::Rdp, Protocol::Telnet, Protocol::Ftp] {
+                probe.with(cx, |this, window, cx| this.set_up_session("lab".into(), "web01".into(), protocol, window, cx));
+                assert!(probe.with(cx, |this, _, _| this.w.overlay.is_some()));
+                probe.press("escape", cx);
+                assert!(probe.with(cx, |this, _, _| this.w.overlay.is_none()), "{protocol:?}");
+            }
+            // A change still asks.
+            probe.with(cx, |this, window, cx| {
+                this.set_up_session("lab".into(), "web01".into(), Protocol::Telnet, window, cx);
+                let port = this.host_form().unwrap().telnet_port.clone();
+                port.update(cx, |field, cx| field.set_value("2323", window, cx));
+            });
+            probe.press("escape", cx);
+            assert!(probe.with(cx, |this, _, _| this.asking_discard().is_some_and(|asking| *asking)));
+        });
     }
 }

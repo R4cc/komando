@@ -283,12 +283,25 @@ enum SidebarRow {
     Serial { index: usize },
 }
 
-/// A row in the sidebar. Shared, as a row's handlers each keep a copy and a Project lists
-/// all its Hosts.
+/// What a sidebar row or tab needs of its Project. Not the Project itself, which lists all its
+/// Hosts: rows are made on every frame, and copying that list for each of them adds up.
+struct ProjectTag {
+    id: String,
+    name: String,
+    color: String,
+}
+
+impl ProjectTag {
+    fn of(project: &Project) -> Arc<Self> {
+        Arc::new(Self { id: project.id.clone(), name: project.name.clone(), color: project.color.clone() })
+    }
+}
+
+/// A row in the sidebar. Shared, as a row's handlers each keep a copy.
 #[derive(Clone)]
 enum SidebarItem {
-    Host { project: Arc<Project>, host: Arc<Host> },
-    Shell { project: Option<Arc<Project>>, shell: LocalShell },
+    Host { project: Arc<ProjectTag>, host: Arc<Host> },
+    Shell { project: Option<Arc<ProjectTag>>, shell: LocalShell },
     Serial(Arc<serial_ports::SerialItem>),
 }
 
@@ -1247,6 +1260,8 @@ impl Render for Workspace {
                         None => {}
                     }
                     cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.close_font_suggestions(cx) {
+                    cx.stop_propagation();
                 } else if event.keystroke.key == "escape" && matches!(this.w.page, Page::Settings(_)) {
                     // A search is emptied first, as in a browser's settings.
                     if this.settings_search.has_text() {
@@ -1412,7 +1427,7 @@ impl Render for Workspace {
                 .pb(px(ISLAND_GAP))
                 .relative()
                 .when(self.w.sidebar_visible, |el| {
-                    el.child(self.render_sidebar(p, window, cx)).child(self.render_sidebar_divider(p, cx))
+                    el.child(self.sidebar_beside(p, window, cx)).child(self.render_sidebar_divider(p, cx))
                 })
                 .child(self.render_main(p, window, cx))
                 .children(self.render_sidebar_peek(p, window, cx))

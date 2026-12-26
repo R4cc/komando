@@ -384,7 +384,9 @@ mod tests {
                     n => out.push(b'a' + (n as u8 % 26)),
                 }
             }
-            out.extend_from_slice(b"\x1b[0m\r\n");
+            // Reset between CR and LF so these lines are stored as cells and exercise the row pool
+            // rather than bypassing it through raw-line storage.
+            out.extend_from_slice(b"\r\x1b[0m\n");
         }
         out
     }

@@ -883,6 +883,87 @@ fn deleting_never_reaches_through_a_link() {
     }
 }
 
+/// Deleting a folder spreads over the connection pool, yet each folder is empty by the time it
+/// is removed, and links are deleted, not followed, on every connection.
+#[test]
+fn deleting_a_deep_folder_leaves_nothing_of_it_and_nothing_else() {
+    use fake::Node::{Dir, File, Link};
+    for mlsd in [true, false] {
+        let mut fs = fake::Fs::with(&[
+            ("/keep", Dir),
+            ("/keep/precious", File(b"keep".to_vec())),
+            ("/trash", Dir),
+        ]);
+        for a in 0..12 {
+            fs.nodes.insert(format!("/trash/{a}"), Dir);
+            fs.nodes.insert(format!("/trash/{a}/up"), Link("/keep".into()));
+            for b in 0..3 {
+                let dir = format!("/trash/{a}/{b}/deep");
+                fs.nodes.insert(format!("/trash/{a}/{b}"), Dir);
+                fs.nodes.insert(dir.clone(), Dir);
+                for f in 0..40 {
+                    fs.nodes.insert(format!("{dir}/file{f}"), File(vec![1]));
+                }
+            }
+        }
+        let fs = std::sync::Arc::new(std::sync::Mutex::new(fs));
+        let (runtime, ftp) = fake_ftp(&fs, mlsd);
+        runtime.block_on(ftp.remove("/trash")).unwrap();
+        let fs = fs.lock().unwrap();
+        let left: Vec<&str> = fs.nodes.keys().map(String::as_str).collect();
+        assert_eq!(left, ["/keep", "/keep/precious"], "mlsd {mlsd}");
+    }
+}
+
+/// A file that can't be deleted ends the delete with the server's reason for it, and every
+/// folder leading to it stays.
+#[test]
+fn a_file_that_cannot_be_deleted_ends_a_folder_delete() {
+    use fake::Node::{Dir, File};
+    let mut fs = fake::Fs::with(&[("/trash", Dir), ("/trash/a", Dir), ("/trash/ro", Dir), ("/trash/ro/stuck", File(vec![1]))]);
+    for f in 0..40 {
+        fs.nodes.insert(format!("/trash/a/file{f}"), File(vec![1]));
+    }
+    fs.read_only.push("/trash/ro".into());
+    let fs = std::sync::Arc::new(std::sync::Mutex::new(fs));
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    let refused = runtime.block_on(ftp.remove("/trash")).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::PermissionDenied, "{}", refused.message);
+    assert!(refused.message.contains("/trash/ro/stuck"), "{}", refused.message);
+    let nodes = &fs.lock().unwrap().nodes;
+    assert!(["/trash", "/trash/ro", "/trash/ro/stuck"].iter().all(|path| nodes.contains_key(*path)));
+}
+
+/// Time deleting folders with latency on the control connection. `KOMANDO_FTP_DELETE_MS` sets
+/// it, one way.
+#[test]
+#[ignore = "folder delete benchmark"]
+fn ftp_folder_delete() {
+    use fake::Node::{Dir, File};
+    let ms = std::env::var("KOMANDO_FTP_DELETE_MS").map_or(10, |value| value.parse::<u64>().unwrap());
+    let mut fs = fake::Fs::default();
+    for (tree, dirs, files) in [("few", 1, 5), ("many", 20, 15), ("flat", 1, 300)] {
+        fs.nodes.insert(format!("/{tree}"), Dir);
+        for d in 0..dirs {
+            fs.nodes.insert(format!("/{tree}/dir{d}"), Dir);
+            for f in 0..files {
+                fs.nodes.insert(format!("/{tree}/dir{d}/file{f}"), File(vec![1; 100]));
+            }
+        }
+    }
+    let fs = std::sync::Arc::new(std::sync::Mutex::new(fs));
+    let port = fake::serve(fs.clone());
+    let proxy = delay_proxy::DelayProxy::start(port, Duration::from_millis(ms), None);
+    for tree in ["few", "many", "flat"] {
+        // A connection of its own each, so none finds the pool already filled.
+        let (runtime, ftp) = fake_ftp_at(proxy.port, true);
+        let start = Instant::now();
+        runtime.block_on(ftp.remove(&format!("/{tree}"))).unwrap();
+        eprintln!("[FTP delete {ms}ms one-way] {tree}: {:?}", start.elapsed());
+    }
+    assert!(fs.lock().unwrap().nodes.is_empty());
+}
+
 /// A link whose name holds " -> " is still a link: LIST cuts its name short there, so it
 /// can't be found by name alone, and MLSD calls it a folder.
 #[test]
@@ -1105,4 +1186,51 @@ fn deleting_never_enters_a_hidden_symlink_omitted_from_list() {
 fn reply_text_handles_multibyte_utf8_continuations_without_panicking() {
     let reply = suppaftp::types::Response::new(suppaftp::Status::Ready, b"220-Welcome\r\n1\xe2\x82\xac\r\n220 Ready\r\n".to_vec());
     assert_eq!(reply_text(&reply), "Welcome 1€ Ready");
+}
+
+#[test]
+fn mark_links_handles_normal_arrow_names_and_unparseable_link_lines() {
+    let lines = vec![
+        "-rw-r--r-- 1 1000 1000 42 Jan 02 03:04 regular.txt".to_string(),
+        "drwxr-xr-x 2 1000 1000 4096 Jan 02 03:04 sub".to_string(),
+        "lrwxrwxrwx 1 1000 1000 6 Jan 02 03:04 plain_link -> target".to_string(),
+        "lrwxrwxrwx 1 1000 1000 14 Jan 02 03:04 a -> b -> target".to_string(),
+        "l? nonstandard weird_link -> /somewhere".to_string(),
+    ];
+    let mut raws = vec![
+        Raw::unknown("regular.txt", Seen::File),
+        Raw::unknown("sub", Seen::Dir),
+        Raw::unknown("plain_link", Seen::Dir),
+        Raw::unknown("a -> b", Seen::Dir),
+        Raw::unknown("weird_link", Seen::Dir),
+    ];
+    let dirs = mark_links(&mut raws, &lines);
+    assert!(dirs.contains("sub"));
+    assert_eq!(dirs.len(), 1);
+    assert_eq!(raws[0].seen, Seen::File);
+    assert_eq!(raws[1].seen, Seen::Dir);
+    assert_eq!(raws[2].seen, Seen::Link);
+    assert_eq!(raws[3].seen, Seen::Link);
+    assert_eq!(raws[4].seen, Seen::Link);
+}
+
+/// The parser drops the spaces a name starts with and cuts one ending in " ->" short: such a
+/// link must still be found, or downloading its folder follows it, for ever when it points up.
+#[test]
+fn mark_links_finds_links_whose_name_the_parser_changes() {
+    let lines = [
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04  spaced -> ..".to_string(),
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04 \u{3000}wide -> ..".to_string(),
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04 arrow -> -> ..".to_string(),
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04 trailing  -> ..".to_string(),
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04 plain -> ..".to_string(),
+    ];
+    for name in [" spaced", "\u{3000}wide", "arrow ->", "trailing ", "plain"] {
+        let mut raws = [Raw::unknown(name, Seen::Dir)];
+        mark_links(&mut raws, &lines);
+        assert_eq!(raws[0].seen, Seen::Link, "{name:?}");
+    }
+    let mut raws = [Raw::unknown("other", Seen::Dir)];
+    mark_links(&mut raws, &lines);
+    assert_eq!(raws[0].seen, Seen::Dir);
 }

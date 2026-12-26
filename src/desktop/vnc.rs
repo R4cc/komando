@@ -18,7 +18,7 @@ use vnc::{ClientKeyEvent, ClientMouseEvent, PixelFormat, VncClient, VncConnector
 use zeroize::Zeroizing;
 
 use super::keys::{self, Key};
-use super::{Attempt, Button, DesktopEvent, HANDSHAKE_TIMEOUT, Input, Link, Quality, Target, handshake_timed_out, sign_in};
+use super::{Attempt, Button, DesktopEvent, HANDSHAKE_TIMEOUT, Input, Link, Picture, Quality, Target, handshake_timed_out, sign_in};
 use crate::session::CLOSED_BY_USER;
 use crate::session::ssh::ConnectClock;
 
@@ -29,6 +29,8 @@ const REFRESH: Duration = Duration::from_millis(33);
 const IDLE_REFRESH: Duration = Duration::from_secs(5);
 /// Maximum queued UI input events drained and coalesced per batch.
 const INPUT_BATCH_MAX: usize = 64;
+/// Maximum queued VNC server events drained and applied under one `Picture` lock.
+const EVENT_BATCH_MAX: usize = 64;
 
 /// The most text sent to the clipboard at once. vnc-rs drops the connection on more coming
 /// back, and servers may do the same.
@@ -171,22 +173,12 @@ fn pixel_format(quality: Quality) -> PixelFormat {
 }
 
 /// Precomputed pixel-format converter from VNC's negotiated format into opaque BGRA.
-/// Built once per connection so 8-bit and 16-bit updates convert with table lookups instead of
-/// three integer divisions per pixel.
+/// Built once per connection so 8-bit and 16-bit updates convert with a single bounds-free
+/// table lookup per pixel instead of per-channel shifts, masks and divisions.
 enum Converter {
     Bgra32,
     Lut8(Box<[[u8; 4]; 256]>),
-    Lut16 {
-        r_shift: u8,
-        g_shift: u8,
-        b_shift: u8,
-        r_mask: u16,
-        g_mask: u16,
-        b_mask: u16,
-        r_lut: Vec<u8>,
-        g_lut: Vec<u8>,
-        b_lut: Vec<u8>,
-    },
+    Lut16(Box<[[u8; 4]; 65_536]>),
 }
 
 impl Converter {
@@ -196,17 +188,20 @@ impl Converter {
             4 => Self::Bgra32,
             2 => {
                 let table = |max: u16| (0..=u32::from(max)).map(|v| scale(v, max)).collect::<Vec<u8>>();
-                Self::Lut16 {
-                    r_shift: format.red_shift,
-                    g_shift: format.green_shift,
-                    b_shift: format.blue_shift,
-                    r_mask: format.red_max,
-                    g_mask: format.green_max,
-                    b_mask: format.blue_max,
-                    r_lut: table(format.red_max),
-                    g_lut: table(format.green_max),
-                    b_lut: table(format.blue_max),
+                let (r_lut, g_lut, b_lut) = (table(format.red_max), table(format.green_max), table(format.blue_max));
+                let (r_shift, g_shift, b_shift) = (format.red_shift, format.green_shift, format.blue_shift);
+                let (r_mask, g_mask, b_mask) = (format.red_max, format.green_max, format.blue_max);
+                // Built on the heap directly so a 256 KiB table never sits on the stack.
+                let mut lut = Vec::with_capacity(65_536);
+                for v in 0..=u16::MAX {
+                    lut.push([
+                        b_lut[((v >> b_shift) & b_mask) as usize],
+                        g_lut[((v >> g_shift) & g_mask) as usize],
+                        r_lut[((v >> r_shift) & r_mask) as usize],
+                        0xff,
+                    ]);
                 }
+                Self::Lut16(lut.into_boxed_slice().try_into().expect("65536 entries"))
             }
             _ => {
                 let mut lut = Box::new([[0u8; 4]; 256]);
@@ -225,84 +220,88 @@ impl Converter {
         }
     }
 
-    /// Convert `data` into BGRA. Returns `(pixels, opaque)`: `opaque` is true when alpha bytes
-    /// are guaranteed to be 0xff already.
-    fn convert<'a>(&self, data: &'a [u8], scratch: &'a mut Vec<u8>) -> (&'a [u8], bool) {
+    /// Write `data` for `rect` straight into `picture` without an intermediate conversion buffer.
+    fn put_into(&self, picture: &mut Picture, rect: &vnc::Rect, data: &[u8]) {
+        let (x, y, w, h) = (rect.x.into(), rect.y.into(), rect.width.into(), rect.height.into());
         match self {
-            Self::Bgra32 => (data, false),
-            Self::Lut8(lut) => {
-                scratch.resize(data.len() * 4, 0);
-                for (dst, &px) in scratch.as_chunks_mut::<4>().0.iter_mut().zip(data) {
-                    *dst = lut[px as usize];
-                }
-                (scratch.as_slice(), true)
-            }
-            Self::Lut16 { r_shift, g_shift, b_shift, r_mask, g_mask, b_mask, r_lut, g_lut, b_lut } => {
-                let pixels = data.len() / 2;
-                scratch.resize(pixels * 4, 0);
-                for (dst, px) in scratch.as_chunks_mut::<4>().0.iter_mut().zip(data.as_chunks::<2>().0) {
-                    let v = u16::from_le_bytes([px[0], px[1]]);
-                    *dst = [
-                        b_lut[((v >> *b_shift) & *b_mask) as usize],
-                        g_lut[((v >> *g_shift) & *g_mask) as usize],
-                        r_lut[((v >> *r_shift) & *r_mask) as usize],
-                        0xff,
-                    ];
-                }
-                (scratch.as_slice(), true)
-            }
+            Self::Bgra32 => picture.put(x, y, w, h, data, usize::from(rect.width) * 4),
+            Self::Lut8(lut) => picture.put_lut8(x, y, w, h, data, usize::from(rect.width), lut),
+            Self::Lut16(lut) => picture.put_lut16(x, y, w, h, data, usize::from(rect.width) * 2, lut),
         }
     }
 }
 
-/// Pixels in `format` (little endian, true color) as the picture's BGRA. Fewer bits per pixel
-/// are widened into `scratch`, kept from one rectangle to the next so a busy screen doesn't
-/// allocate for each, and converted before the picture is locked.
+/// Pixels in `format` (little endian, true color) as the picture's BGRA, written through a
+/// single-row `Picture` so tests exercise the exact direct-LUT path.
 #[cfg(test)]
-fn to_bgra<'a>(data: &'a [u8], format: &PixelFormat, scratch: &'a mut Vec<u8>) -> &'a [u8] {
-    Converter::new(format).convert(data, scratch).0
+fn to_bgra(data: &[u8], format: &PixelFormat) -> Vec<u8> {
+    let bpp = usize::from(format.bits_per_pixel / 8).max(1);
+    let count = (data.len() / bpp) as u32;
+    let mut picture = Picture::default();
+    picture.resize(count.max(1), 1).unwrap();
+    let rect = vnc::Rect { x: 0, y: 0, width: count as u16, height: 1 };
+    Converter::new(format).put_into(&mut picture, &rect, data);
+    picture.bgra
 }
 
-/// Scratch capacity kept after a burst of full-screen pixel conversion (512 KiB). Larger
-/// buffers (up to 33 MiB on a 4K Low/Medium frame) are released once updates settle.
-const SCRATCH_RETAIN: usize = 512 * 1024;
-/// Idle refresh ticks (~3 s at 33 ms) before releasing an oversized conversion buffer.
-const SCRATCH_IDLE_TICKS: u32 = 90;
-
-fn compact_scratch(scratch: &mut Vec<u8>) -> bool {
-    if scratch.capacity() > SCRATCH_RETAIN {
-        *scratch = Vec::new();
-        true
-    } else {
-        false
-    }
-}
+/// Refresh ticks (~1/3 s) the view may leave a changed picture undrawn before the server is no
+/// longer asked for each next one: the desktop is in a tab not shown, or the window is
+/// minimized. The [`IDLE_REFRESH`] goes on, and drawing it again resumes at the next tick.
+const UNDRAWN_TICKS: u32 = 10;
 
 async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sharing: bool) -> Result<String> {
     let mut refresh = tokio::time::interval(REFRESH);
     let mut pointer = Pointer::default();
     let converter = Converter::new(&format);
-    let mut scratch = Vec::new();
-    let mut large_idle: u32 = 0;
     // vnc-rs already asked for the initial whole screen at the end of the handshake. Ask for
     // the next incremental update after a frame arrives, or gently while idle.
     let mut pending_refresh = false;
+    let mut undrawn_ticks: u32 = 0;
     let mut last_refresh = std::time::Instant::now();
     let reason = loop {
         tokio::select! {
             event = client.recv_event() => match event {
-                Ok(event) => {
-                    if matches!(
-                        event,
-                        VncEvent::RawImage(..) | VncEvent::Copy(..) | VncEvent::SetResolution(_) | VncEvent::DesktopUpdate(_)
-                    ) {
-                        pending_refresh = true;
+                Ok(first) => {
+                    let mut events = Vec::with_capacity(8);
+                    let mut stop = matches!(first, VncEvent::Error(_));
+                    events.push(first);
+                    if !stop {
+                        while events.len() < EVENT_BATCH_MAX {
+                            match client.poll_event().await {
+                                Ok(Some(next)) => {
+                                    stop = matches!(next, VncEvent::Error(_));
+                                    events.push(next);
+                                    if stop {
+                                        break;
+                                    }
+                                }
+                                Ok(None) => break,
+                                Err(err) => {
+                                    events.push(VncEvent::Error(err.to_string()));
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    if let Some(reason) = show(event, link, &converter, &mut scratch, sharing)? {
+                    // Check before `link.draw` marks `pending = true` for the new frame.
+                    let was_drawn = !link.undrawn();
+                    let (saw_frame, stop_reason) = show_batch(events, link, &converter, sharing)?;
+                    if let Some(reason) = stop_reason {
                         break reason;
                     }
-                    if scratch.len() > SCRATCH_RETAIN {
-                        large_idle = 0;
+                    if saw_frame {
+                        // When the view already drew the previous frame and the refresh interval
+                        // has elapsed (after idle or on a WAN link slower than REFRESH), ask for
+                        // the next update right away instead of waiting up to 33 ms for the tick.
+                        if was_drawn && last_refresh.elapsed() >= REFRESH {
+                            pending_refresh = false;
+                            last_refresh = std::time::Instant::now();
+                            if client.input(X11Event::Refresh).await.is_err() {
+                                break "The connection ended.".into();
+                            }
+                        } else {
+                            pending_refresh = true;
+                        }
                     }
                 }
                 Err(err) => break format!("The connection ended: {err}"),
@@ -363,14 +362,11 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
                 }
             }
             _ = refresh.tick() => {
-                if scratch.capacity() > SCRATCH_RETAIN {
-                    large_idle = large_idle.saturating_add(1);
-                    if large_idle >= SCRATCH_IDLE_TICKS {
-                        compact_scratch(&mut scratch);
-                        large_idle = 0;
-                    }
-                }
-                if pending_refresh || last_refresh.elapsed() >= IDLE_REFRESH {
+                // A VNC server sends only what it is asked for, so nobody pays for frames of a
+                // desktop that isn't on screen: not the server, the link, nor this PC.
+                undrawn_ticks = if link.undrawn() { undrawn_ticks.saturating_add(1) } else { 0 };
+                let shown = undrawn_ticks < UNDRAWN_TICKS;
+                if (pending_refresh && shown) || last_refresh.elapsed() >= IDLE_REFRESH {
                     pending_refresh = false;
                     last_refresh = std::time::Instant::now();
                     if client.input(X11Event::Refresh).await.is_err() {
@@ -403,34 +399,80 @@ fn coalesce_inputs(events: &mut Vec<Input>) {
     *events = out;
 }
 
-/// Draw what the server sent. `Some` ends the session, with why.
-fn show(event: VncEvent, link: &Link, converter: &Converter, scratch: &mut Vec<u8>, sharing: bool) -> Result<Option<String>> {
-    match event {
-        VncEvent::SetResolution(screen) => link.draw(|p| p.resize(screen.width.into(), screen.height.into()))?,
-        // A server that changes its layout on its own (wayvnc): the picture follows.
-        VncEvent::DesktopUpdate(vnc::DesktopUpdate { layout: Some(layout), .. }) => {
-            link.draw(|p| p.resize(layout.width.into(), layout.height.into()))?
+/// Apply a batch of queued VNC events under one `Picture` lock so multi-rectangle updates land
+/// atomically and wake the UI at most once. Returns `(saw_frame, stop_reason)`.
+fn show_batch(
+    events: Vec<VncEvent>, link: &Link, converter: &Converter, sharing: bool,
+) -> Result<(bool, Option<String>)> {
+    let mut saw_frame = false;
+    let mut clipboards = Vec::new();
+    let mut stop_reason = None;
+    let mut has_visual = false;
+    for event in &events {
+        if matches!(
+            event,
+            VncEvent::SetResolution(_)
+                | VncEvent::DesktopUpdate(vnc::DesktopUpdate { layout: Some(_), .. })
+                | VncEvent::RawImage(..)
+                | VncEvent::Copy(..)
+        ) {
+            has_visual = true;
+            break;
         }
-        VncEvent::RawImage(rect, data) => {
-            let (data, opaque) = converter.convert(&data, scratch);
-            let stride = usize::from(rect.width) * 4;
-            if opaque {
-                link.draw(|p| p.put_opaque(rect.x.into(), rect.y.into(), rect.width.into(), rect.height.into(), data, stride));
-            } else {
-                link.draw(|p| p.put(rect.x.into(), rect.y.into(), rect.width.into(), rect.height.into(), data, stride));
+    }
+    if has_visual {
+        link.draw(|picture| -> Result<()> {
+            for event in events {
+                match event {
+                    VncEvent::SetResolution(screen) => {
+                        saw_frame = true;
+                        picture.resize(screen.width.into(), screen.height.into())?;
+                    }
+                    // A server that changes its layout on its own (wayvnc): the picture follows.
+                    VncEvent::DesktopUpdate(vnc::DesktopUpdate { layout: Some(layout), .. }) => {
+                        saw_frame = true;
+                        picture.resize(layout.width.into(), layout.height.into())?;
+                    }
+                    VncEvent::RawImage(rect, data) => {
+                        saw_frame = true;
+                        converter.put_into(picture, &rect, &data);
+                    }
+                    VncEvent::Copy(to, from) => {
+                        saw_frame = true;
+                        picture.copy(
+                            (to.x.into(), to.y.into()),
+                            (from.x.into(), from.y.into()),
+                            to.width.into(),
+                            to.height.into(),
+                        );
+                    }
+                    VncEvent::Text(text) if sharing && text.len() <= MAX_CLIPBOARD => clipboards.push(text),
+                    VncEvent::Error(reason) => {
+                        stop_reason = Some(format!("The connection ended: {reason}"));
+                        break;
+                    }
+                    // Not asked for (Tight, cursor shapes), or not shared (the server's clipboard).
+                    _ => {}
+                }
+            }
+            Ok(())
+        })?;
+    } else {
+        for event in events {
+            match event {
+                VncEvent::Text(text) if sharing && text.len() <= MAX_CLIPBOARD => clipboards.push(text),
+                VncEvent::Error(reason) => {
+                    stop_reason = Some(format!("The connection ended: {reason}"));
+                    break;
+                }
+                _ => {}
             }
         }
-        VncEvent::Copy(to, from) => {
-            link.draw(|p| p.copy((to.x.into(), to.y.into()), (from.x.into(), from.y.into()), to.width.into(), to.height.into()))
-        }
-        VncEvent::Text(text) if sharing && text.len() <= MAX_CLIPBOARD => {
-            link.send(DesktopEvent::Clipboard(super::for_this_pc(&text)))
-        }
-        VncEvent::Error(reason) => return Ok(Some(format!("The connection ended: {reason}"))),
-        // Not asked for (Tight, cursor shapes), or not shared (the server's clipboard).
-        _ => {}
     }
-    Ok(None)
+    for text in clipboards {
+        link.send(DesktopEvent::Clipboard(super::for_this_pc(&text)));
+    }
+    Ok((saw_frame, stop_reason))
 }
 
 /// The VNC pointer: one message carries the position and every button held.
@@ -581,16 +623,13 @@ mod tests {
         // RGB565 white, pure red, and black.
         let medium = pixel_format(Quality::Medium);
         let pixels = [0xffff_u16, 0xf800, 0x0000].iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>();
-        let mut scratch = Vec::new();
-        assert_eq!(to_bgra(&pixels, &medium, &mut scratch), &[255, 255, 255, 255, 0, 0, 255, 255, 0, 0, 0, 255]);
+        assert_eq!(to_bgra(&pixels, &medium), &[255, 255, 255, 255, 0, 0, 255, 255, 0, 0, 0, 255]);
         // BGR233: blue in the top two bits, green in the middle three, red in the low three.
         let low = pixel_format(Quality::Low);
-        // The buffer is reused: nothing of the longer rectangle before is left over.
-        assert_eq!(to_bgra(&[0b1100_0000, 0b0000_0111], &low, &mut scratch), &[255, 0, 0, 255, 0, 0, 255, 255]);
-        // Full color is passed through untouched.
+        assert_eq!(to_bgra(&[0b1100_0000, 0b0000_0111], &low), &[255, 0, 0, 255, 0, 0, 255, 255]);
+        // Full color forces alpha to 0xff.
         let high = pixel_format(Quality::High);
-        let data = [1, 2, 3, 4];
-        assert_eq!(to_bgra(&data, &high, &mut scratch).as_ptr(), data.as_ptr());
+        assert_eq!(to_bgra(&[1, 2, 3, 0], &high), &[1, 2, 3, 255]);
     }
 
     #[test]
@@ -608,83 +647,69 @@ mod tests {
 
         let low = pixel_format(Quality::Low);
         let all_8: Vec<u8> = (0..=255u8).collect();
-        let mut scratch = Vec::new();
-        let (out_8, opaque_8) = Converter::new(&low).convert(&all_8, &mut scratch);
-        assert!(opaque_8);
-        for (i, px) in out_8.as_chunks::<4>().0.iter().enumerate() {
+        let mut p8 = Picture::default();
+        p8.resize(256, 1).unwrap();
+        let rect8 = vnc::Rect { x: 0, y: 0, width: 256, height: 1 };
+        let conv8 = Converter::new(&low);
+        conv8.put_into(&mut p8, &rect8, &all_8);
+        for (i, px) in p8.bgra.as_chunks::<4>().0.iter().enumerate() {
             assert_eq!(*px, reference(i as u32, &low), "8-bit pixel {i}");
         }
+        // Take tiles, then re-apply identical 8-bit frame: no tiles marked dirty.
+        p8.take_tiles(None);
+        let v8 = p8.version;
+        conv8.put_into(&mut p8, &rect8, &all_8);
+        assert_eq!(p8.version, v8);
+        assert!(p8.take_tiles(Some(p8.grid())).tiles.is_empty());
 
         let medium = pixel_format(Quality::Medium);
         let all_16: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
-        let (out_16, opaque_16) = Converter::new(&medium).convert(&all_16, &mut scratch);
-        assert!(opaque_16);
-        for (i, px) in out_16.as_chunks::<4>().0.iter().enumerate() {
+        let mut p16 = Picture::default();
+        p16.resize(256, 256).unwrap();
+        let rect16 = vnc::Rect { x: 0, y: 0, width: 256, height: 256 };
+        let conv16 = Converter::new(&medium);
+        conv16.put_into(&mut p16, &rect16, &all_16);
+        for (i, px) in p16.bgra.as_chunks::<4>().0.iter().enumerate() {
             assert_eq!(*px, reference(i as u32, &medium), "16-bit pixel {i}");
         }
+        // Take tiles, then re-apply identical 16-bit frame: no tiles marked dirty.
+        p16.take_tiles(None);
+        let v16 = p16.version;
+        conv16.put_into(&mut p16, &rect16, &all_16);
+        assert_eq!(p16.version, v16);
+        assert!(p16.take_tiles(Some(p16.grid())).tiles.is_empty());
     }
 
     #[test]
     #[ignore = "VNC pixel conversion micro-benchmark"]
     fn bench_pixel_conversion_1080p() {
-        let pixels = 1920 * 1080;
+        let (w, h) = (1920u32, 1080u32);
+        let pixels = (w * h) as usize;
         let frames = 20;
         let src_16: Vec<u8> = (0..pixels * 2).map(|i| (i * 31) as u8).collect();
         let src_8: Vec<u8> = (0..pixels).map(|i| (i * 17) as u8).collect();
         let medium = pixel_format(Quality::Medium);
         let low = pixel_format(Quality::Low);
-        let mut scratch = Vec::new();
-
-        let ref_convert = |data: &[u8], format: &PixelFormat, scratch: &mut Vec<u8>| {
-            let bytes = usize::from(format.bits_per_pixel / 8);
-            let scale = |value: u32, max: u16| (value * 255 / u32::from(max.max(1))) as u8;
-            scratch.clear();
-            scratch.reserve(data.len() / bytes * 4);
-            for pixel in data.chunks_exact(bytes) {
-                let value = if bytes == 2 { u32::from(u16::from_le_bytes([pixel[0], pixel[1]])) } else { u32::from(pixel[0]) };
-                let ch = |shift: u8, max: u16| scale((value >> shift) & u32::from(max), max);
-                scratch.extend_from_slice(&[
-                    ch(format.blue_shift, format.blue_max),
-                    ch(format.green_shift, format.green_max),
-                    ch(format.red_shift, format.red_max),
-                    0xff,
-                ]);
-            }
-        };
+        let rect = vnc::Rect { x: 0, y: 0, width: w as u16, height: h as u16 };
+        let mut p = Picture::default();
+        p.resize(w, h).unwrap();
 
         let conv_16 = Converter::new(&medium);
         let t0 = std::time::Instant::now();
         for _ in 0..frames {
-            std::hint::black_box(conv_16.convert(&src_16, &mut scratch));
+            conv_16.put_into(&mut p, &rect, &src_16);
         }
-        let lut_16 = t0.elapsed();
-
-        let t0 = std::time::Instant::now();
-        for _ in 0..frames {
-            ref_convert(&src_16, &medium, &mut scratch);
-            std::hint::black_box(scratch.as_slice());
-        }
-        let div_16 = t0.elapsed();
+        let direct_16 = t0.elapsed();
 
         let conv_8 = Converter::new(&low);
         let t0 = std::time::Instant::now();
         for _ in 0..frames {
-            std::hint::black_box(conv_8.convert(&src_8, &mut scratch));
+            conv_8.put_into(&mut p, &rect, &src_8);
         }
-        let lut_8 = t0.elapsed();
+        let direct_8 = t0.elapsed();
+        std::hint::black_box(&p.bgra);
 
-        let t0 = std::time::Instant::now();
-        for _ in 0..frames {
-            ref_convert(&src_8, &low, &mut scratch);
-            std::hint::black_box(scratch.as_slice());
-        }
-        let div_8 = t0.elapsed();
-
-        eprintln!(
-            "1080p x {frames}: RGB565 LUT={lut_16:?} vs div={div_16:?} ({:.2}x); BGR233 LUT={lut_8:?} vs div={div_8:?} ({:.2}x)",
-            div_16.as_secs_f64() / lut_16.as_secs_f64(),
-            div_8.as_secs_f64() / lut_8.as_secs_f64(),
-        );
+        eprintln!("1080p x {frames}: RGB565 direct={direct_16:?}; BGR233 direct={direct_8:?}");
     }
 
     #[test]
@@ -723,15 +748,83 @@ mod tests {
     }
 
     #[test]
-    fn compact_scratch_releases_oversized_buffers_only() {
-        let mut small = Vec::with_capacity(64 * 1024);
-        assert!(!compact_scratch(&mut small));
-        assert_eq!(small.capacity(), 64 * 1024);
+    fn show_batch_applies_multiple_rects_under_one_picture_notification() {
+        let (link, mut events) = link();
+        let format = pixel_format(Quality::High);
+        let converter = Converter::new(&format);
+        let batch = vec![
+            VncEvent::SetResolution(vnc::Screen { width: 4, height: 2 }),
+            VncEvent::RawImage(vnc::Rect { x: 0, y: 0, width: 2, height: 1 }, vec![1, 2, 3, 0, 4, 5, 6, 0]),
+            VncEvent::RawImage(vnc::Rect { x: 2, y: 1, width: 2, height: 1 }, vec![7, 8, 9, 0, 10, 11, 12, 0]),
+        ];
+        let (saw_frame, stop) = show_batch(batch, &link, &converter, true).unwrap();
+        assert!(saw_frame && stop.is_none());
+        assert!(matches!(events.try_recv(), Ok(DesktopEvent::Picture)));
+        assert!(events.try_recv().is_err(), "one notification for the whole batch");
+        let p = link.picture.lock().unwrap();
+        assert_eq!(&p.bgra[0..8], &[1, 2, 3, 255, 4, 5, 6, 255]);
+        assert_eq!(&p.bgra[(4 + 2) * 4..(4 + 4) * 4], &[7, 8, 9, 255, 10, 11, 12, 255]);
+    }
 
-        let mut large = Vec::with_capacity(SCRATCH_RETAIN + 4096);
-        large.resize(SCRATCH_RETAIN + 4096, 1);
-        assert!(compact_scratch(&mut large));
-        assert_eq!(large.capacity(), 0);
+    #[tokio::test]
+    async fn vnc_asks_for_the_next_update_immediately_after_idle() {
+        use futures::StreamExt as _;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut target = target(Protocol::Vnc, listener.local_addr().unwrap().port());
+        target.password = None;
+        let (gap_tx, gap_rx) = futures::channel::oneshot::channel();
+        let _server = tokio::spawn(async move {
+            let mut socket = rfb_accept(&listener, false).await;
+            let mut requests = 0usize;
+            let mut sent_at = None;
+            while let Ok(message) = socket.read_u8().await {
+                match message {
+                    0 => drop(socket.read_exact(&mut [0; 19]).await.unwrap()),
+                    2 => {
+                        socket.read_u8().await.unwrap();
+                        let count = socket.read_u16().await.unwrap();
+                        socket.read_exact(&mut vec![0; usize::from(count) * 4]).await.unwrap();
+                    }
+                    3 => {
+                        socket.read_exact(&mut [0; 9]).await.unwrap();
+                        requests += 1;
+                        if requests == 1 {
+                            // Answer the initial whole-screen request right away.
+                            socket.write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0, 4, 5, 6, 0]).await.unwrap();
+                        } else if requests == 2 {
+                            // Hold the incremental request past REFRESH so the desktop is idle.
+                            tokio::time::sleep(Duration::from_millis(80)).await;
+                            sent_at = Some(std::time::Instant::now());
+                            socket.write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 9, 8, 7, 0, 6, 5, 4, 0]).await.unwrap();
+                        } else if requests == 3 {
+                            let _ = gap_tx.send(sent_at.unwrap().elapsed());
+                            return;
+                        }
+                    }
+                    other => panic!("unexpected RFB message {other}"),
+                }
+            }
+        });
+        let mut connection = super::super::spawn(target);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut got_second = false;
+            while !got_second {
+                match connection.events.next().await.expect("desktop event") {
+                    DesktopEvent::Picture => {
+                        connection.drawn();
+                        got_second = connection.picture.lock().unwrap().bgra[0] == 9;
+                    }
+                    DesktopEvent::Status(super::super::Status::Disconnected(r)) => panic!("ended: {r}"),
+                    _ => {}
+                }
+            }
+            let gap = gap_rx.await.expect("third refresh request");
+            assert!(gap < Duration::from_millis(20), "post-idle refresh waited {gap:?} instead of sending immediately");
+        })
+        .await
+        .expect("immediate post-idle refresh");
     }
 
     #[test]

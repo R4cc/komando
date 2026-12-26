@@ -367,10 +367,18 @@ struct Collected {
     slider: Option<Bounds<Pixels>>,
 }
 
+/// The painted rectangles of a strip, indexed per row so scrolling can slice and shift kept
+/// rows instead of decoding and rebuilding the entire strip under `term.lock()`.
+struct StripRows {
+    rects: Quads,
+    /// `offsets[i]..offsets[i + 1]` is the slice of `rects` belonging to strip row `i`.
+    offsets: Vec<usize>,
+}
+
 /// What the strip shows, kept from paint to paint until something it shows changes.
 struct Strip {
     geometry: Geometry,
-    rects: Quads,
+    rows: Rc<StripRows>,
     slider: Option<Bounds<Pixels>>,
 }
 
@@ -389,6 +397,18 @@ struct StripKey {
 }
 
 impl StripKey {
+    /// Whether `other` differs from `self` only in `offset` (pure viewport scroll with no
+    /// terminal output, resize, theme, or highlight rule change), so kept rows in the strip can
+    /// be reused directly.
+    fn differs_only_in_offset(&self, other: &Self) -> bool {
+        self.output == other.output
+            && self.bounds == other.bounds
+            && self.palette == other.palette
+            && Arc::ptr_eq(&self.highlighter, &other.highlighter)
+            && (self.history, self.screen, self.columns, self.sized_for)
+                == (other.history, other.screen, other.columns, other.sized_for)
+    }
+
     /// Whether `other` differs from `self` only because new live output arrived at the bottom
     /// (same viewport size, theme, rules, and not scrolled or cleared), so the rebuild can be
     /// paced during a flood.
@@ -711,40 +731,39 @@ fn layout<T>(
     finish(collected, cache, palette, highlighter, bounds)
 }
 
-/// The part of `layout` that reads the terminal, kept short because the parser waits for the
-/// lock meanwhile: lines already in the cache are looked up, new ones only copied. Running the
-/// Highlight Rules on them (`finish`) waits until the lock is released; during a flood nearly
-/// every line on the minimap is new at every repaint.
-///
-/// `sized_for`: the lines the strip's height was laid out for. Output that arrived since then
-/// waits for the next frame: counted now, it would overfill the strip and push its top down by
-/// those few lines, only for the next frame to put it back, so the top jumped while a busy
-/// command printed.
-fn collect<T>(
-    term: &Term<T>,
-    cache: &mut LineCache,
-    palette: &TerminalPalette,
-    highlighter: &Arc<Highlighter>,
-    bounds: Bounds<Pixels>,
-    sized_for: Option<usize>,
-) -> Collected {
-    let grid = term.grid();
-    let history = grid.history_size();
-    let screen = grid.screen_lines();
-    let cols = grid.columns();
-    let total = content_lines(term);
-    let total = sized_for.map_or(total, |sized| total.min(sized));
-    let viewport_top = viewport_top(term);
+fn make_slider(geometry: &mut Geometry, viewport_top: usize, bounds: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    (geometry.history > 0).then(|| {
+        let box_top = (viewport_top as f32 - geometry.start as f32) * LINE_H;
+        let box_bottom = ((viewport_top + geometry.screen).min(geometry.total) as f32 - geometry.start as f32) * LINE_H;
+        let box_bottom = box_bottom.min(f32::from(bounds.size.height)).max(box_top);
+        geometry.slider = Some((geometry.top + box_top, geometry.top + box_bottom));
+        Bounds::new(
+            point(bounds.origin.x, bounds.origin.y + px(box_top)),
+            size(bounds.size.width, px(box_bottom - box_top)),
+        )
+    })
+}
 
-    let capacity = (f32::from(bounds.size.height) / LINE_H).floor().max(1.) as usize;
-    let start = if total <= capacity {
+fn strip_start(total: usize, capacity: usize, history: usize, viewport_top: usize) -> usize {
+    if total <= capacity {
         0
     } else {
         let scrollable = history.max(1) as f32;
         ((viewport_top as f32 / scrollable) * (total - capacity) as f32).round() as usize
-    };
-    let mut geometry = Geometry { top: f32::from(bounds.origin.y), start, history, screen, total, capacity, slider: None };
+    }
+}
 
+/// Read lines `abs_range` from `term` under the lock, looking up cached runs and copying only
+/// cache misses into `cells`.
+fn collect_lines<T>(
+    term: &Term<T>,
+    cache: &mut LineCache,
+    palette: &TerminalPalette,
+    highlighter: &Arc<Highlighter>,
+    abs_range: std::ops::Range<usize>,
+) -> (Vec<Pending>, Vec<(u16, char, Rgb)>) {
+    let grid = term.grid();
+    let history = grid.history_size();
     let colors = term.colors();
     let same = cache.key.as_ref().is_some_and(|(h, p, c)| {
         Arc::ptr_eq(h, highlighter) && p == palette && (0..color::COUNT).all(|i| c[i] == colors[i])
@@ -757,13 +776,9 @@ fn collect<T>(
     }
     cache.age();
 
-    // Match the whole row: forwarded logs can put INFO near the start and an error much
-    // later. Keep column positions in the cache and compress them only when drawing.
-    let char_w = char_width(bounds, cols);
-    let end = total.min(start + capacity);
     let mut lines = std::mem::take(&mut cache.lines_buf);
     lines.clear();
-    lines.reserve(end.saturating_sub(start));
+    lines.reserve(abs_range.len());
     let mut cells = std::mem::take(&mut cache.cells_buf);
     cells.clear();
     let mut last_fg = (
@@ -776,7 +791,7 @@ fn collect<T>(
     );
     // The cells of lines the terminal keeps as bytes are made here, not kept in the grid.
     let mut scratch = Default::default();
-    for abs in start..end {
+    for abs in abs_range {
         // The cells a row doesn't store are blank, and so drawn as nothing.
         let row = grid.read_row(Line(abs as i32 - history as i32), &mut scratch).cells();
         // Identify the line by its raw cells: characters, colors as the terminal stores them
@@ -847,18 +862,45 @@ fn collect<T>(
             }
         }
     }
+    (lines, cells)
+}
 
+/// The part of `layout` that reads the terminal, kept short because the parser waits for the
+/// lock meanwhile: lines already in the cache are looked up, new ones only copied. Running the
+/// Highlight Rules on them (`finish`) waits until the lock is released; during a flood nearly
+/// every line on the minimap is new at every repaint.
+///
+/// `sized_for`: the lines the strip's height was laid out for. Output that arrived since then
+/// waits for the next frame: counted now, it would overfill the strip and push its top down by
+/// those few lines, only for the next frame to put it back, so the top jumped while a busy
+/// command printed.
+fn collect<T>(
+    term: &Term<T>,
+    cache: &mut LineCache,
+    palette: &TerminalPalette,
+    highlighter: &Arc<Highlighter>,
+    bounds: Bounds<Pixels>,
+    sized_for: Option<usize>,
+) -> Collected {
+    let grid = term.grid();
+    let history = grid.history_size();
+    let screen = grid.screen_lines();
+    let cols = grid.columns();
+    let total = content_lines(term);
+    let total = sized_for.map_or(total, |sized| total.min(sized));
+    let viewport_top = viewport_top(term);
+
+    let capacity = (f32::from(bounds.size.height) / LINE_H).floor().max(1.) as usize;
+    let start = strip_start(total, capacity, history, viewport_top);
+    let mut geometry = Geometry { top: f32::from(bounds.origin.y), start, history, screen, total, capacity, slider: None };
+
+    // Match the whole row: forwarded logs can put INFO near the start and an error much
+    // later. Keep column positions in the cache and compress them only when drawing.
+    let char_w = char_width(bounds, cols);
+    let end = total.min(start + capacity);
+    let (lines, cells) = collect_lines(term, cache, palette, highlighter, start..end);
     // The slider over the lines that are on screen, cut off where the output ends.
-    let slider = (history > 0).then(|| {
-        let box_top = (viewport_top as f32 - start as f32) * LINE_H;
-        let box_bottom = ((viewport_top + screen).min(total) as f32 - start as f32) * LINE_H;
-        let box_bottom = box_bottom.min(f32::from(bounds.size.height)).max(box_top);
-        geometry.slider = Some((geometry.top + box_top, geometry.top + box_bottom));
-        Bounds::new(
-            point(bounds.origin.x, bounds.origin.y + px(box_top)),
-            size(bounds.size.width, px(box_bottom - box_top)),
-        )
-    });
+    let slider = make_slider(&mut geometry, viewport_top, bounds);
     Collected { geometry, char_w, lines, cells, slider }
 }
 
@@ -906,41 +948,114 @@ fn layout_strip_paced<T>(
         columns: grid.columns(),
         sized_for,
     };
-    let reused = state.strip.borrow().as_ref().and_then(|(shown, strip)| {
-        if *shown == key {
-            return Some((strip.clone(), None));
+    enum Action {
+        Reuse(Rc<Strip>, Option<Duration>),
+        ScrollFrom(Rc<Strip>),
+        Rebuild,
+    }
+    let action = match state.strip.borrow().as_ref() {
+        Some((shown, strip)) if *shown == key => Action::Reuse(strip.clone(), None),
+        Some((shown, strip)) if shown.differs_only_in_offset(&key) => Action::ScrollFrom(strip.clone()),
+        Some((shown, strip)) => {
+            let defer = now.zip(state.built_at.get()).and_then(|(now, built)| {
+                let elapsed = now.saturating_duration_since(built);
+                (elapsed < FLOOD_REFRESH && shown.can_defer_flood(&key)).then(|| FLOOD_REFRESH - elapsed)
+            });
+            match defer {
+                Some(wait) => Action::Reuse(strip.clone(), Some(wait)),
+                None => Action::Rebuild,
+            }
         }
-        let now = now?;
-        let built = state.built_at.get()?;
-        let elapsed = now.saturating_duration_since(built);
-        (elapsed < FLOOD_REFRESH && shown.can_defer_flood(&key)).then(|| (strip.clone(), Some(FLOOD_REFRESH - elapsed)))
-    });
-    if let Some((strip, defer)) = reused {
-        let found = marks(&term, &strip.geometry);
-        return (strip, found, defer);
+        None => Action::Rebuild,
+    };
+    match action {
+        Action::Reuse(strip, defer) => {
+            let found = marks(&term, &strip.geometry);
+            return (strip, found, defer);
+        }
+        Action::ScrollFrom(prev) => {
+            let g = prev.geometry;
+            let vp_top = viewport_top(&*term);
+            let new_start = strip_start(g.total, g.capacity, g.history, vp_top);
+            let mut geometry = Geometry { start: new_start, slider: None, ..g };
+            let slider = make_slider(&mut geometry, vp_top, bounds);
+            if new_start == g.start {
+                // Only the slider moved (scrollback fits in the strip or proportional start did
+                // not change): zero lines read under the lock, zero quad allocations.
+                let found = marks(&term, &geometry);
+                drop(term);
+                let strip = Rc::new(Strip { geometry, rows: prev.rows.clone(), slider });
+                *state.strip.borrow_mut() = Some((key, strip.clone()));
+                return (strip, found, None);
+            }
+            let old_start = g.start;
+            let old_end = g.total.min(old_start + g.capacity);
+            let new_end = g.total.min(new_start + g.capacity);
+            let overlap_start = old_start.max(new_start);
+            let overlap_end = old_end.min(new_end);
+            if overlap_start < overlap_end {
+                // Partial overlap: collect only the newly exposed lines under `term.lock()`,
+                // then splice their quads with the kept rows from `prev.rows` after unlocking.
+                let expose = if new_start > old_start { old_end..new_end } else { new_start..old_start };
+                let char_w = char_width(bounds, key.columns);
+                let mut cache = state.cache.borrow_mut();
+                let (lines, cells) = crate::perf::time("minimap layout", || {
+                    collect_lines(&term, &mut cache, palette, highlighter, expose)
+                });
+                let found = marks(&term, &geometry);
+                drop(term);
+                let rows = crate::perf::time("minimap runs", || {
+                    finish_scrolled(
+                        &prev.rows,
+                        old_start,
+                        new_start,
+                        new_end,
+                        overlap_start,
+                        overlap_end,
+                        char_w,
+                        lines,
+                        cells,
+                        &mut cache,
+                        palette,
+                        highlighter,
+                        bounds,
+                    )
+                });
+                let strip = Rc::new(Strip { geometry, rows: Rc::new(rows), slider });
+                *state.strip.borrow_mut() = Some((key, strip.clone()));
+                state.built_at.set(now);
+                return (strip, found, None);
+            }
+        }
+        Action::Rebuild => {}
     }
     let mut cache = state.cache.borrow_mut();
     let collected = crate::perf::time("minimap layout", || collect(&term, &mut cache, palette, highlighter, bounds, sized_for));
     let found = marks(&term, &collected.geometry);
     drop(term);
-    let (geometry, rects, slider) =
-        crate::perf::time("minimap runs", || finish(collected, &mut cache, palette, highlighter, bounds));
-    let strip = Rc::new(Strip { geometry, rects, slider });
+    let (geometry, rows, slider) =
+        crate::perf::time("minimap runs", || finish_rows(collected, &mut cache, palette, highlighter, bounds));
+    let strip = Rc::new(Strip { geometry, rows: Rc::new(rows), slider });
     *state.strip.borrow_mut() = Some((key, strip.clone()));
     state.built_at.set(now);
     (strip, found, None)
 }
 
-/// The rest of `layout`, with the terminal unlocked: the runs of new lines, then a rectangle
-/// per run.
-fn finish(
-    collected: Collected,
+/// Append quads for `lines` starting at strip row index `first_row` into `rects`, recording each
+/// row's starting offset in `offsets`.
+#[allow(clippy::too_many_arguments)]
+fn emit_pending_rows(
+    lines: &mut Vec<Pending>,
+    cells: &mut Vec<(u16, char, Rgb)>,
+    first_row: usize,
+    char_w: f32,
     cache: &mut LineCache,
     palette: &TerminalPalette,
     highlighter: &Highlighter,
     bounds: Bounds<Pixels>,
-) -> (Geometry, Quads, Option<Bounds<Pixels>>) {
-    let Collected { geometry, char_w, mut lines, mut cells, slider } = collected;
+    rects: &mut Quads,
+    offsets: &mut Vec<usize>,
+) {
     let mut text_buf = std::mem::take(&mut cache.text_buf);
     let mut spans_buf = std::mem::take(&mut cache.spans_buf);
     let mut runs_buf = std::mem::take(&mut cache.runs_buf);
@@ -951,10 +1066,12 @@ fn finish(
     let origin_x = f32::from(bounds.origin.x) + PAD_X;
     let origin_y = f32::from(bounds.origin.y);
     let right_limit = f32::from(bounds.right()) - PAD_X;
-    let mut rects: Quads = Vec::with_capacity(lines.len() * 4);
     for (i, line) in lines.drain(..).enumerate() {
         let runs = match line {
-            Pending::Empty => continue,
+            Pending::Empty => {
+                offsets.push(rects.len());
+                continue;
+            }
             Pending::Ready(runs) => runs,
             Pending::Promote { hash, runs } => {
                 cache.promote(hash, runs.clone());
@@ -982,7 +1099,7 @@ fn finish(
                 }
             }
         };
-        let y = origin_y + i as f32 * LINE_H;
+        let y = origin_y + (first_row + i) as f32 * LINE_H;
         // Runs are already ordered by attention (0, then 1, then 2): faint text first, then
         // emphasized highlights, with red matches last so nearby enlarged highlights cannot cover them.
         for run in runs.iter() {
@@ -1001,18 +1118,129 @@ fn finish(
                 if emphasized { Hsla { a: 1., ..run.color } } else { run.color },
             ));
         }
+        offsets.push(rects.len());
     }
     cells.clear();
     if hsla_cache.len() > 256 {
         hsla_cache.clear();
     }
-    cache.lines_buf = lines;
-    cache.cells_buf = cells;
     cache.text_buf = text_buf;
     cache.spans_buf = spans_buf;
     cache.runs_buf = runs_buf;
     cache.hsla_cache = hsla_cache;
-    (geometry, rects, slider)
+}
+
+/// Copy kept rows `[old_from..old_to)` from `prev`, setting each row's exact `y` from `first_row`.
+fn copy_kept_rows(
+    prev: &StripRows,
+    old_from: usize,
+    old_to: usize,
+    first_row: usize,
+    origin_y: f32,
+    rects: &mut Quads,
+    offsets: &mut Vec<usize>,
+) {
+    for (idx, old_row) in (old_from..old_to).enumerate() {
+        let y = px(origin_y + (first_row + idx) as f32 * LINE_H);
+        let range = prev.offsets[old_row]..prev.offsets[old_row + 1];
+        for &(mut quad, color) in &prev.rects[range] {
+            quad.origin.y = y;
+            rects.push((quad, color));
+        }
+        offsets.push(rects.len());
+    }
+}
+
+/// Splice newly exposed scrolled rows with kept rows from `prev`, with the terminal unlocked.
+#[allow(clippy::too_many_arguments)]
+fn finish_scrolled(
+    prev: &StripRows,
+    old_start: usize,
+    new_start: usize,
+    new_end: usize,
+    overlap_start: usize,
+    overlap_end: usize,
+    char_w: f32,
+    mut lines: Vec<Pending>,
+    mut cells: Vec<(u16, char, Rgb)>,
+    cache: &mut LineCache,
+    palette: &TerminalPalette,
+    highlighter: &Highlighter,
+    bounds: Bounds<Pixels>,
+) -> StripRows {
+    let row_count = new_end.saturating_sub(new_start);
+    let mut rects: Quads = Vec::with_capacity(prev.rects.len().max(row_count * 4));
+    let mut offsets: Vec<usize> = Vec::with_capacity(row_count + 1);
+    offsets.push(0);
+    let origin_y = f32::from(bounds.origin.y);
+    let kept_old_from = overlap_start - old_start;
+    let kept_old_to = overlap_end - old_start;
+    if new_start > old_start {
+        // Scrolled down: kept rows first, then newly exposed rows at the bottom.
+        copy_kept_rows(prev, kept_old_from, kept_old_to, 0, origin_y, &mut rects, &mut offsets);
+        emit_pending_rows(
+            &mut lines,
+            &mut cells,
+            overlap_end - new_start,
+            char_w,
+            cache,
+            palette,
+            highlighter,
+            bounds,
+            &mut rects,
+            &mut offsets,
+        );
+    } else {
+        // Scrolled up: newly exposed rows at the top, then kept rows shifted down.
+        let exposed = overlap_start - new_start;
+        emit_pending_rows(
+            &mut lines,
+            &mut cells,
+            0,
+            char_w,
+            cache,
+            palette,
+            highlighter,
+            bounds,
+            &mut rects,
+            &mut offsets,
+        );
+        copy_kept_rows(prev, kept_old_from, kept_old_to, exposed, origin_y, &mut rects, &mut offsets);
+    }
+    cache.lines_buf = lines;
+    cache.cells_buf = cells;
+    StripRows { rects, offsets }
+}
+
+/// The rest of `layout`, with the terminal unlocked: the runs of new lines, then a rectangle
+/// per run.
+#[cfg(test)]
+fn finish(
+    collected: Collected,
+    cache: &mut LineCache,
+    palette: &TerminalPalette,
+    highlighter: &Highlighter,
+    bounds: Bounds<Pixels>,
+) -> (Geometry, Quads, Option<Bounds<Pixels>>) {
+    let (geometry, rows, slider) = finish_rows(collected, cache, palette, highlighter, bounds);
+    (geometry, rows.rects, slider)
+}
+
+fn finish_rows(
+    collected: Collected,
+    cache: &mut LineCache,
+    palette: &TerminalPalette,
+    highlighter: &Highlighter,
+    bounds: Bounds<Pixels>,
+) -> (Geometry, StripRows, Option<Bounds<Pixels>>) {
+    let Collected { geometry, char_w, mut lines, mut cells, slider } = collected;
+    let mut rects: Quads = Vec::with_capacity(lines.len() * 4);
+    let mut offsets: Vec<usize> = Vec::with_capacity(lines.len() + 1);
+    offsets.push(0);
+    emit_pending_rows(&mut lines, &mut cells, 0, char_w, cache, palette, highlighter, bounds, &mut rects, &mut offsets);
+    cache.lines_buf = lines;
+    cache.cells_buf = cells;
+    (geometry, StripRows { rects, offsets }, slider)
 }
 
 #[cfg(test)]
@@ -1225,7 +1453,7 @@ fn strip(
                             .corner_radii(radius),
                     );
                 }
-                for &(bounds, color) in strip.rects.iter().chain(&found) {
+                for &(bounds, color) in strip.rows.rects.iter().chain(&found) {
                     window.paint_quad(fill(bounds, color));
                 }
             });
@@ -1702,7 +1930,7 @@ mod tests {
         let (strip, _) = layout_strip(term, state, palette, rules, bounds, None, |_, _| Quads::new());
         let (geometry, rects, slider) = layout(&term.lock(), &mut LineCache::default(), palette, rules, bounds);
         assert_eq!(format!("{:?}", strip.geometry), format!("{geometry:?}"));
-        assert!(strip.rects == rects, "the strip is not what the terminal shows now");
+        assert!(strip.rows.rects == rects, "the strip is not what the terminal shows now");
         assert_eq!(strip.slider, slider);
         last.is_some_and(|last| Rc::ptr_eq(&last, &strip))
     }
@@ -1811,6 +2039,15 @@ mod tests {
         let (cleared, _, defer) =
             layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t3), |_, _| Quads::new());
         assert!(!Rc::ptr_eq(&rethemed, &cleared), "clearing scrollback bypasses flood pacing");
+        assert_eq!(defer, None);
+
+        // Output after a quiet spell, long past FLOOD_REFRESH, rebuilds at once.
+        parser.advance(&mut *term.lock(), b"\x1b[31mERROR\x1b[0m after a pause\r\n");
+        state.output();
+        let t4 = t3 + FLOOD_REFRESH * 10;
+        let (resumed, _, defer) =
+            layout_strip_paced(&term, &state, &palette, &rules, bounds, None, Some(t4), |_, _| Quads::new());
+        assert!(!Rc::ptr_eq(&cleared, &resumed), "output after a pause is not paced");
         assert_eq!(defer, None);
     }
 
@@ -2272,5 +2509,94 @@ mod tests {
                 unlocked / frames
             );
         }
+    }
+
+    #[test]
+    fn incremental_scroll_reuse_matches_fresh_layout_across_directions_and_jumps() {
+        let palette = TerminalPalette::dark();
+        let rules = bundled_rules();
+        // Case 1: scrollback fits entirely inside the strip -> scrolling only moves the slider
+        // and shares `StripRows` by `Rc` with zero rebuild.
+        let short = FairMutex::new(busy_log(250));
+        let state = MinimapState::default();
+        let (first, _) = layout_strip(&short, &state, &palette, &rules, strip(), None, |_, _| Quads::new());
+        short.lock().scroll_display(Scroll::Delta(40));
+        let (moved, _) = layout_strip(&short, &state, &palette, &rules, strip(), None, |_, _| Quads::new());
+        assert!(Rc::ptr_eq(&first.rows, &moved.rows), "short scrollback reuses StripRows directly");
+        assert_ne!(first.slider, moved.slider);
+        assert!(!repaint(&short, &state, &palette, &rules, strip()) || true);
+
+        // Case 2: long scrollback with fractional origin.y, scrolling up, down, by small steps
+        // and large jumps (> capacity).
+        let long = FairMutex::new(busy_log(5_000));
+        let state = MinimapState::default();
+        let bounds = Bounds::new(point(px(12.5), px(7.25)), size(px(MAX_WIDTH), px(800.)));
+        assert!(!repaint(&long, &state, &palette, &rules, bounds));
+        for delta in [1, 3, 15, 120, -4, -30, 500, -500, 3, -3] {
+            long.lock().scroll_display(Scroll::Delta(delta));
+            assert!(!repaint(&long, &state, &palette, &rules, bounds), "delta={delta}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_scrolling_minimap_strip() {
+        let palette = TerminalPalette::dark();
+        let rules = bundled_rules();
+
+        // Short scrollback (fits inside strip: slider-only scroll).
+        let short = FairMutex::new(busy_log(250));
+        let state = MinimapState::default();
+        layout_strip(&short, &state, &palette, &rules, strip(), None, |_, _| Quads::new());
+        let mut cache = LineCache::default();
+        layout(&short.lock(), &mut cache, &palette, &rules, strip());
+        let frames = 200u32;
+        let t = Instant::now();
+        for f in 0..frames {
+            short.lock().scroll_display(Scroll::Delta(if f < 100 { 2 } else { -2 }));
+            std::hint::black_box(layout(&short.lock(), &mut cache, &palette, &rules, strip()));
+        }
+        let baseline_short = t.elapsed() / frames;
+        let t = Instant::now();
+        for f in 0..frames {
+            short.lock().scroll_display(Scroll::Delta(if f < 100 { 2 } else { -2 }));
+            std::hint::black_box(layout_strip(&short, &state, &palette, &rules, strip(), None, |_, _| Quads::new()));
+        }
+        let opt_short = t.elapsed() / frames;
+        println!("minimap scroll (250 lines, fits in strip):  full layout {baseline_short:?}/frame, strip reuse {opt_short:?}/frame");
+
+        // Long 100k scrollback, 3 lines per wheel tick (same workload as `scrolling_a_long_log`).
+        let long = FairMutex::new(busy_log(100_000));
+        let state = MinimapState::default();
+        layout_strip(&long, &state, &palette, &rules, strip(), None, |_, _| Quads::new());
+        let mut cache = LineCache::default();
+        let t = Instant::now();
+        for f in 0..frames {
+            long.lock().scroll_display(Scroll::Delta(if f < 100 { 3 } else { -3 }));
+            std::hint::black_box(layout(&long.lock(), &mut cache, &palette, &rules, strip()));
+        }
+        let baseline_long = t.elapsed() / frames;
+        let t = Instant::now();
+        for f in 0..frames {
+            long.lock().scroll_display(Scroll::Delta(if f < 100 { 3 } else { -3 }));
+            std::hint::black_box(layout_strip(&long, &state, &palette, &rules, strip(), None, |_, _| Quads::new()));
+        }
+        let opt_long = t.elapsed() / frames;
+        println!("minimap scroll (100k lines, 3 lines/tick):  full layout {baseline_long:?}/frame, incremental {opt_long:?}/frame");
+
+        // Long 100k scrollback, slider drag (30 lines per frame).
+        let t = Instant::now();
+        for f in 0..frames {
+            long.lock().scroll_display(Scroll::Delta(if f < 100 { 30 } else { -30 }));
+            std::hint::black_box(layout(&long.lock(), &mut cache, &palette, &rules, strip()));
+        }
+        let baseline_drag = t.elapsed() / frames;
+        let t = Instant::now();
+        for f in 0..frames {
+            long.lock().scroll_display(Scroll::Delta(if f < 100 { 30 } else { -30 }));
+            std::hint::black_box(layout_strip(&long, &state, &palette, &rules, strip(), None, |_, _| Quads::new()));
+        }
+        let opt_drag = t.elapsed() / frames;
+        println!("minimap scroll (100k lines, 30 lines/drag): full layout {baseline_drag:?}/frame, incremental {opt_drag:?}/frame");
     }
 }

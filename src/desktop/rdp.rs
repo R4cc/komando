@@ -402,6 +402,18 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
         };
 
         let mut pending_frame: Option<Vec<u8>> = None;
+        let mut pending_rects: smallvec::SmallVec<[InclusiveRectangle; 4]> = smallvec::SmallVec::new();
+        let flush_rects = |rects: &mut smallvec::SmallVec<[InclusiveRectangle; 4]>, image: &DecodedImage, link: &Link| -> Result<()> {
+            if !rects.is_empty() {
+                link.draw(|p| -> Result<()> {
+                    for rect in rects.drain(..) {
+                        copy_rect(p, image, &rect)?;
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        };
         for output in outputs {
             if let ActiveStageOutput::ResponseFrame(frame) = output {
                 match &mut pending_frame {
@@ -410,14 +422,18 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
                 }
                 continue;
             }
+            if let ActiveStageOutput::GraphicsUpdate(rect) = output {
+                pending_rects.push(rect);
+                continue;
+            }
+            flush_rects(&mut pending_rects, &image, link)?;
             if let Some(frame) = pending_frame.take()
                 && let Err(err) = writer.write_all(&frame).await
             {
                 return Ok(if closing { CLOSED_BY_USER.into() } else { format!("The connection ended: {err}") });
             }
             match output {
-                ActiveStageOutput::ResponseFrame(_) => unreachable!(),
-                ActiveStageOutput::GraphicsUpdate(rect) => link.draw(|p| copy_rect(p, &image, &rect))?,
+                ActiveStageOutput::ResponseFrame(_) | ActiveStageOutput::GraphicsUpdate(_) => unreachable!(),
                 ActiveStageOutput::DeactivateAll => {
                     // The server changes the desktop (a new size): run the activation again.
                     let mut sequence = activation.create();
@@ -473,6 +489,7 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
                 _ => {}
             }
         }
+        flush_rects(&mut pending_rects, &image, link)?;
         if let Some(frame) = pending_frame
             && let Err(err) = writer.write_all(&frame).await
         {

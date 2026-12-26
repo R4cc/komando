@@ -247,6 +247,9 @@ pub struct FileBrowser {
     load_error: Option<OpError>,
     notice: Option<Notice>,
     notice_seq: u64,
+    /// The notice (its `seq`) saying that a folder couldn't be opened: opening one that can
+    /// takes it away.
+    open_failed: Option<u64>,
     /// A running operation, shown in the footer.
     busy: Option<SharedString>,
     /// Starting SFTP, loading a folder or running an operation: the footer's spinner, then
@@ -255,6 +258,7 @@ pub struct FileBrowser {
     /// What the footer says while `indicator` works.
     indicator_label: SharedString,
     selected: HashSet<String>,
+    selection_cache: SelectionCache,
     anchor: Option<String>,
     /// The row Shift+arrows last moved to, when it isn't `anchor`: the selection runs from the
     /// anchor to it, so moving back shrinks it.
@@ -299,6 +303,60 @@ pub struct FileBrowser {
     _subscriptions: Vec<Subscription>,
     /// What is bound to the window it is shown in (see `bind`).
     _window_subscriptions: Vec<Subscription>,
+}
+
+/// Cached summary and drag payload for the current selection, invalidated whenever `selected`
+/// or `rows` changes. Keeps per-frame rendering and scrolling `O(1)` even with tens of thousands
+/// of selected rows.
+#[derive(Default)]
+struct SelectionCache {
+    summary: Option<SelectionSummary>,
+    dragged: Option<Arc<[String]>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SelectionSummary {
+    bytes: u64,
+    can_download: bool,
+}
+
+impl SelectionCache {
+    fn invalidate(&mut self) {
+        self.summary = None;
+        self.dragged = None;
+    }
+
+    fn summary(&mut self, entries: &[Entry], rows: &[usize], selected: &HashSet<String>) -> SelectionSummary {
+        *self.summary.get_or_insert_with(|| {
+            if selected.is_empty() {
+                return SelectionSummary { bytes: 0, can_download: false };
+            }
+            let (mut bytes, mut can_download) = (0u64, false);
+            for &i in rows {
+                let entry = &entries[i];
+                if selected.contains(&entry.path) {
+                    if !entry.is_dir() && let Some(size) = entry.size {
+                        bytes = bytes.saturating_add(size);
+                    }
+                    if !entry.locked() && entry.kind != Kind::Other {
+                        can_download = true;
+                    }
+                }
+            }
+            SelectionSummary { bytes, can_download }
+        })
+    }
+
+    fn dragged(&mut self, entries: &[Entry], rows: &[usize], selected: &HashSet<String>) -> Arc<[String]> {
+        Arc::clone(self.dragged.get_or_insert_with(|| {
+            rows.iter()
+                .map(|&i| &entries[i])
+                .filter(|e| selected.contains(&e.path))
+                .map(|e| e.path.clone())
+                .collect::<Vec<_>>()
+                .into()
+        }))
+    }
 }
 
 /// Listing the subfolders of the folder shown ahead of the user opening them.
@@ -357,10 +415,12 @@ impl FileBrowser {
             load_error: None,
             notice: None,
             notice_seq: 0,
+            open_failed: None,
             busy: None,
             indicator: Busy::default(),
             indicator_label: SharedString::default(),
             selected: HashSet::new(),
+            selection_cache: SelectionCache::default(),
             anchor: None,
             cursor: None,
             sort: (SortKey::Name, true),
@@ -590,6 +650,7 @@ impl FileBrowser {
         self.listing = None;
         self.rows.clear();
         self.selected.clear();
+        self.selection_cache.invalidate();
         self.anchor = None;
         self.cursor = None;
         self.select_after_load = None;
@@ -747,6 +808,12 @@ impl FileBrowser {
         let ok = result.is_ok();
         match result {
             Ok(listing) => {
+                if !matches!(history, History::Stay)
+                    && let Some(seq) = self.open_failed.take()
+                    && self.notice.as_ref().is_some_and(|n| n.seq == seq)
+                {
+                    self.notice = None;
+                }
                 let same_folder = self.cwd.as_deref() == Some(listing.path.as_str());
                 match history {
                     History::Push if !same_folder => {
@@ -763,6 +830,7 @@ impl FileBrowser {
                 }
                 if !same_folder {
                     self.selected.clear();
+                    self.selection_cache.invalidate();
                     self.anchor = None;
                     self.cursor = None;
                     self.edit = None;
@@ -783,6 +851,7 @@ impl FileBrowser {
                     // A cached listing may predate the file. Give the fresh listing a chance.
                     self.select_after_load = None;
                 }
+                self.selection_cache.invalidate();
                 self.scroll_to_selection();
                 if !kept {
                     if std::mem::take(&mut self.refresh_after_load) {
@@ -801,6 +870,7 @@ impl FileBrowser {
                         self.load_error = Some(err);
                         self.listing = None;
                         self.selected.clear();
+                        self.selection_cache.invalidate();
                         self.anchor = None;
                         self.cursor = None;
                         self.update_rows();
@@ -813,6 +883,7 @@ impl FileBrowser {
                             _ => format!("Couldn't open that folder: {}", err.message),
                         };
                         self.notify_error(message, cx);
+                        self.open_failed = Some(self.notice_seq);
                     }
                 }
             }
@@ -892,30 +963,9 @@ impl FileBrowser {
     // ---- rows and selection ---------------------------------------------------------
 
     fn update_rows(&mut self) {
-        let (key, asc) = self.sort;
         let entries = self.entries();
-        let mut rows: Vec<usize> =
-            (0..entries.len()).filter(|&i| self.show_hidden || !entries[i].is_hidden()).collect();
-        // Permissions sort by their text; worked out once per entry, not on every comparison.
-        let modes: Vec<String> =
-            if key == SortKey::Perms { entries.iter().map(|e| e.mode_string()).collect() } else { Vec::new() };
-        rows.sort_by(|&ia, &ib| {
-            let (a, b) = (&entries[ia], &entries[ib]);
-            // Folders first, whichever way the list is sorted.
-            let dirs = b.is_dir().cmp(&a.is_dir());
-            if !dirs.is_eq() {
-                return dirs;
-            }
-            let by_name = || natural_cmp(&a.name, &b.name);
-            let order = match key {
-                SortKey::Name => by_name(),
-                SortKey::Size => a.size.cmp(&b.size).then_with(by_name),
-                SortKey::Modified => a.mtime.cmp(&b.mtime).then_with(by_name),
-                SortKey::Perms => modes[ia].cmp(&modes[ib]).then_with(by_name),
-            };
-            if asc { order } else { order.reverse() }
-        });
-        self.rows = rows;
+        self.rows = sort_rows(entries, self.show_hidden, self.sort);
+        self.selection_cache.invalidate();
     }
 
     fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {
@@ -930,9 +980,20 @@ impl FileBrowser {
         if !show && !self.selected.is_empty() {
             let entries = self.listing.as_deref().map_or(&[][..], |l| l.entries.as_slice());
             restore_selection(entries, &self.rows, &mut self.selected, None);
+            self.selection_cache.invalidate();
         }
         cx.emit(BrowserEvent::ShowHidden(show));
         cx.notify();
+    }
+
+    fn selection_summary(&mut self) -> SelectionSummary {
+        let entries = self.listing.as_deref().map_or(&[][..], |l| l.entries.as_slice());
+        self.selection_cache.summary(entries, &self.rows, &self.selected)
+    }
+
+    fn selection_dragged(&mut self) -> Arc<[String]> {
+        let entries = self.listing.as_deref().map_or(&[][..], |l| l.entries.as_slice());
+        self.selection_cache.dragged(entries, &self.rows, &self.selected)
     }
 
     fn has_parent(&self) -> bool {
@@ -999,6 +1060,7 @@ impl FileBrowser {
             self.anchor = Some(path);
             self.cursor = None;
         }
+        self.selection_cache.invalidate();
         cx.notify();
     }
 
@@ -1007,6 +1069,7 @@ impl FileBrowser {
         window.focus(&self.focus, cx);
         if !self.selected.contains(&path) {
             self.selected = HashSet::from([path.clone()]);
+            self.selection_cache.invalidate();
             self.anchor = Some(path);
             self.cursor = None;
             cx.notify();
@@ -1034,6 +1097,7 @@ impl FileBrowser {
             self.anchor = Some(path);
             self.cursor = None;
         }
+        self.selection_cache.invalidate();
         self.scroll_to_selection();
         cx.notify();
     }
@@ -1041,6 +1105,7 @@ impl FileBrowser {
     fn select_all(&mut self, cx: &mut Context<Self>) {
         let entries = self.entries();
         self.selected = self.rows.iter().map(|&i| entries[i].path.clone()).collect();
+        self.selection_cache.invalidate();
         cx.notify();
     }
 
@@ -1141,7 +1206,11 @@ impl FileBrowser {
         let locked: Vec<&str> = entries.iter().filter(|e| e.locked()).map(|e| e.name.as_str()).collect();
         if !locked.is_empty() {
             self.notify_error(
-                format!("You don't have permission to read {}. Nothing was downloaded for it.", list_names(&locked)),
+                format!(
+                    "You don't have permission to read {}. Nothing was downloaded for {}.",
+                    list_names(&locked),
+                    if locked.len() == 1 { "it" } else { "them" },
+                ),
                 cx,
             );
         }
@@ -1151,7 +1220,7 @@ impl FileBrowser {
         // Sockets, pipes, devices and broken links have nothing to download.
         let special: Vec<&str> = entries.iter().filter(|e| !e.locked() && e.kind == Kind::Other).map(|e| e.name.as_str()).collect();
         if !special.is_empty() && locked.is_empty() {
-            self.notify_error(format!("{} isn't a file or folder, so it can't be downloaded.", list_names(&special)), cx);
+            self.notify_error(not_transferable(&special, "downloaded"), cx);
         }
         let wanted: Vec<Entry> = entries.into_iter().filter(|e| !e.locked() && e.kind != Kind::Other).collect();
         if wanted.is_empty() {
@@ -1194,7 +1263,7 @@ impl FileBrowser {
         if !special.is_empty() {
             let names: Vec<String> = special.iter().map(|p| upload_name(p)).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            self.notify_error(format!("{} isn't a file or folder, so it can't be uploaded.", list_names(&names)), cx);
+            self.notify_error(not_transferable(&names, "uploaded"), cx);
         }
         if paths.is_empty() {
             return;
@@ -1297,6 +1366,7 @@ impl FileBrowser {
         }
         let name = entry.name.clone();
         self.selected = HashSet::from([path.clone()]);
+        self.selection_cache.invalidate();
         self.anchor = Some(path.clone());
         self.cursor = None;
         self.begin_edit(EditKind::Rename { path }, &name, window, cx);
@@ -1688,13 +1758,9 @@ impl FileBrowser {
 
     fn start_favorite_rename(&mut self, id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-        let fav_id = id.clone();
-        let subscription = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, window, cx| match event {
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                let name = input.read(cx).value().to_string();
-                let id = fav_id.clone();
-                this.favorite_rename = None;
-                this.change_favorites(cx, |favs| favs.rename(&id, &name));
+                this.commit_favorite_rename(cx);
                 // Renamed with Enter: the keyboard stays in the favorites list.
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     window.focus(&this.favorites_focus, cx);
@@ -1709,6 +1775,13 @@ impl FileBrowser {
         });
         self.favorite_rename = Some((id, input, subscription));
         cx.notify();
+    }
+
+    /// Keep the name typed for the favorite being renamed, if one is.
+    fn commit_favorite_rename(&mut self, cx: &mut Context<Self>) {
+        let Some((id, input, _)) = self.favorite_rename.take() else { return };
+        let name = input.read(cx).value().to_string();
+        self.change_favorites(cx, |favs| favs.rename(&id, &name));
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1733,6 +1806,7 @@ impl FileBrowser {
                 window.focus(&self.focus, cx);
             } else {
                 self.selected.clear();
+                self.selection_cache.invalidate();
             }
             cx.stop_propagation();
             cx.notify();
@@ -1923,6 +1997,16 @@ fn list_names(names: &[&str]) -> String {
     }
 }
 
+/// Why `names` (pipes, sockets, devices) can't be "downloaded" or "uploaded".
+fn not_transferable(names: &[&str], done: &str) -> String {
+    let named = list_names(names);
+    if names.len() == 1 {
+        format!("{named} isn't a file or folder, so it can't be {done}.")
+    } else {
+        format!("{named} aren't files or folders, so they can't be {done}.")
+    }
+}
+
 /// The name a local file or folder gets on the server.
 fn upload_name(path: &std::path::Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "upload".into())
@@ -2050,42 +2134,178 @@ fn restore_selection(entries: &[Entry], rows: &[usize], selected: &mut HashSet<S
     false
 }
 
-/// Case-insensitive, with numbers compared by value ("file2" before "file10"). Walks both names
-/// in place: sorting a large folder calls this some n·log n times, and building a `String` per
-/// digit run made it the bulk of the work.
-fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let digits_end = |s: &[u8], from: usize| from + s[from..].iter().take_while(|c| c.is_ascii_digit()).count();
-    let without_zeros = |s: &[u8]| s.iter().take_while(|&&c| c == b'0').count();
-    let (ab, bb) = (a.as_bytes(), b.as_bytes());
-    let (mut i, mut j) = (0, 0);
-    loop {
-        let order = match (ab.get(i), bb.get(j)) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let (end_a, end_b) = (digits_end(ab, i), digits_end(bb, j));
-                let (na, nb) = (&ab[i..end_a], &bb[j..end_b]);
-                let (na, nb) = (&na[without_zeros(na)..], &nb[without_zeros(nb)..]);
-                (i, j) = (end_a, end_b);
-                na.len().cmp(&nb.len()).then_with(|| na.cmp(nb))
-            }
-            (Some(&x), Some(&y)) if x.is_ascii() && y.is_ascii() => {
-                (i, j) = (i + 1, j + 1);
-                x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase())
-            }
-            _ => {
-                // `i` and `j` only ever move by whole characters.
-                let (x, y) = (a[i..].chars().next().unwrap_or_default(), b[j..].chars().next().unwrap_or_default());
-                (i, j) = (i + x.len_utf8(), j + y.len_utf8());
-                x.to_lowercase().cmp(y.to_lowercase())
-            }
+/// Stack-allocated permission key with the exact lexicographical order of `Entry::mode_string`.
+fn mode_bytes(mode: Option<u32>) -> [u8; 10] {
+    let Some(mode) = mode else {
+        // '?' (63) never matches a valid file-type byte ('-'=45, 'b'=98, 'c'=99, 'd'=100, 'l'=108,
+        // 'p'=112, 's'=115), so byte 0 always decides any comparison involving an unknown mode.
+        return [b'?', 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    };
+    let kind = match mode & 0o170000 {
+        0o040000 => b'd',
+        0o120000 => b'l',
+        0o020000 => b'c',
+        0o060000 => b'b',
+        0o010000 => b'p',
+        0o140000 => b's',
+        _ => b'-',
+    };
+    let mut out = [kind, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut pos = 1;
+    for (shift, special, special_char) in [(6, 0o4000, b's'), (3, 0o2000, b's'), (0, 0o1000, b't')] {
+        let bits = (mode >> shift) & 0o7;
+        out[pos] = if bits & 0o4 != 0 { b'r' } else { b'-' };
+        out[pos + 1] = if bits & 0o2 != 0 { b'w' } else { b'-' };
+        let x = bits & 0o1 != 0;
+        out[pos + 2] = match (mode & special != 0, x) {
+            (true, true) => special_char,
+            (true, false) => special_char.to_ascii_uppercase(),
+            (false, true) => b'x',
+            (false, false) => b'-',
         };
-        if order != Ordering::Equal {
-            return order;
+        pos += 3;
+    }
+    out
+}
+
+/// Build the visible row order for `entries`: folders first, then files, sorted by `key`/`asc`.
+/// Partitions folders and files once up front and packs sort keys into compact contiguous slices
+/// so the `O(N log N)` sort avoids random-access jumps across large `Entry` structs and heap
+/// allocations for permission strings.
+fn sort_rows(entries: &[Entry], show_hidden: bool, (key, asc): (SortKey, bool)) -> Vec<usize> {
+    let mut dir_count = 0usize;
+    let mut file_count = 0usize;
+    for entry in entries {
+        if show_hidden || !entry.is_hidden() {
+            if entry.is_dir() { dir_count += 1 } else { file_count += 1 }
         }
     }
+    let mut rows = Vec::with_capacity(dir_count + file_count);
+    let orient = |order: std::cmp::Ordering, ia: usize, ib: usize| {
+        let order = if asc { order } else { order.reverse() };
+        order.then_with(|| ia.cmp(&ib))
+    };
+    match key {
+        SortKey::Name => {
+            let mut dirs: Vec<(&str, usize)> = Vec::with_capacity(dir_count);
+            let mut files: Vec<(&str, usize)> = Vec::with_capacity(file_count);
+            for (i, entry) in entries.iter().enumerate() {
+                if show_hidden || !entry.is_hidden() {
+                    if entry.is_dir() { dirs.push((&entry.name, i)) } else { files.push((&entry.name, i)) }
+                }
+            }
+            dirs.sort_unstable_by(|&(na, ia), &(nb, ib)| orient(natural_cmp(na, nb), ia, ib));
+            files.sort_unstable_by(|&(na, ia), &(nb, ib)| orient(natural_cmp(na, nb), ia, ib));
+            rows.extend(dirs.into_iter().map(|(_, i)| i));
+            rows.extend(files.into_iter().map(|(_, i)| i));
+        }
+        SortKey::Size => {
+            let mut dirs: Vec<(Option<u64>, &str, usize)> = Vec::with_capacity(dir_count);
+            let mut files: Vec<(Option<u64>, &str, usize)> = Vec::with_capacity(file_count);
+            for (i, entry) in entries.iter().enumerate() {
+                if show_hidden || !entry.is_hidden() {
+                    let item = (entry.size, entry.name.as_str(), i);
+                    if entry.is_dir() { dirs.push(item) } else { files.push(item) }
+                }
+            }
+            let cmp = |&(sa, na, ia): &(Option<u64>, &str, usize), &(sb, nb, ib): &(Option<u64>, &str, usize)| {
+                orient(sa.cmp(&sb).then_with(|| natural_cmp(na, nb)), ia, ib)
+            };
+            dirs.sort_unstable_by(cmp);
+            files.sort_unstable_by(cmp);
+            rows.extend(dirs.into_iter().map(|(_, _, i)| i));
+            rows.extend(files.into_iter().map(|(_, _, i)| i));
+        }
+        SortKey::Modified => {
+            let mut dirs: Vec<(Option<u32>, &str, usize)> = Vec::with_capacity(dir_count);
+            let mut files: Vec<(Option<u32>, &str, usize)> = Vec::with_capacity(file_count);
+            for (i, entry) in entries.iter().enumerate() {
+                if show_hidden || !entry.is_hidden() {
+                    let item = (entry.mtime, entry.name.as_str(), i);
+                    if entry.is_dir() { dirs.push(item) } else { files.push(item) }
+                }
+            }
+            let cmp = |&(ma, na, ia): &(Option<u32>, &str, usize), &(mb, nb, ib): &(Option<u32>, &str, usize)| {
+                orient(ma.cmp(&mb).then_with(|| natural_cmp(na, nb)), ia, ib)
+            };
+            dirs.sort_unstable_by(cmp);
+            files.sort_unstable_by(cmp);
+            rows.extend(dirs.into_iter().map(|(_, _, i)| i));
+            rows.extend(files.into_iter().map(|(_, _, i)| i));
+        }
+        SortKey::Perms => {
+            let mut dirs: Vec<([u8; 10], &str, usize)> = Vec::with_capacity(dir_count);
+            let mut files: Vec<([u8; 10], &str, usize)> = Vec::with_capacity(file_count);
+            for (i, entry) in entries.iter().enumerate() {
+                if show_hidden || !entry.is_hidden() {
+                    let item = (mode_bytes(entry.mode), entry.name.as_str(), i);
+                    if entry.is_dir() { dirs.push(item) } else { files.push(item) }
+                }
+            }
+            let cmp = |&(pa, na, ia): &([u8; 10], &str, usize), &(pb, nb, ib): &([u8; 10], &str, usize)| {
+                orient(pa.cmp(&pb).then_with(|| natural_cmp(na, nb)), ia, ib)
+            };
+            dirs.sort_unstable_by(cmp);
+            files.sort_unstable_by(cmp);
+            rows.extend(dirs.into_iter().map(|(_, _, i)| i));
+            rows.extend(files.into_iter().map(|(_, _, i)| i));
+        }
+    }
+    rows
+}
+
+/// Case-insensitive, with numbers compared by value ("file2" before "file10"). Walks both names
+/// in place with a tight ASCII fast path so sorting large folders avoids per-byte `Option`
+/// matching and iterator setup.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0, 0);
+    while i < ab.len() && j < bb.len() {
+        let (x, y) = (ab[i], bb[j]);
+        if (x | y) < 0x80 {
+            if x.is_ascii_digit() && y.is_ascii_digit() {
+                let mut za = i;
+                while za < ab.len() && ab[za] == b'0' {
+                    za += 1;
+                }
+                let mut end_a = za;
+                while end_a < ab.len() && ab[end_a].is_ascii_digit() {
+                    end_a += 1;
+                }
+                let mut zb = j;
+                while zb < bb.len() && bb[zb] == b'0' {
+                    zb += 1;
+                }
+                let mut end_b = zb;
+                while end_b < bb.len() && bb[end_b].is_ascii_digit() {
+                    end_b += 1;
+                }
+                let order = (end_a - za).cmp(&(end_b - zb)).then_with(|| ab[za..end_a].cmp(&bb[zb..end_b]));
+                if order != Ordering::Equal {
+                    return order;
+                }
+                (i, j) = (end_a, end_b);
+                continue;
+            }
+            let (lx, ly) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
+            if lx != ly {
+                return lx.cmp(&ly);
+            }
+            i += 1;
+            j += 1;
+        } else {
+            // `i` and `j` only ever move by whole characters.
+            let (cx, cy) = (a[i..].chars().next().unwrap_or_default(), b[j..].chars().next().unwrap_or_default());
+            let order = cx.to_lowercase().cmp(cy.to_lowercase());
+            if order != Ordering::Equal {
+                return order;
+            }
+            i += cx.len_utf8();
+            j += cy.len_utf8();
+        }
+    }
+    (ab.len() - i).cmp(&(bb.len() - j))
 }
 
 fn format_time(mtime: Option<u32>) -> String {
@@ -2309,14 +2529,14 @@ impl FileBrowser {
             .into_any_element()
     }
 
-    fn render_toolbar(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_toolbar(&self, p: AppPalette, selection: SelectionSummary, cx: &mut Context<Self>) -> AnyElement {
         let connected = self.remote().is_some();
         let can_back = self.history_ix > 0;
         let can_forward = self.history_ix + 1 < self.history.len();
         let can_up = self.has_parent();
         let wide = self.width >= 560.;
         let is_favorite = self.cwd.as_deref().is_some_and(|c| self.favorites.read(cx).data.contains(&self.host_id, c));
-        let can_download = !self.selected.is_empty() && self.selected_entries().any(|e| !e.locked() && e.kind != Kind::Other);
+        let can_download = selection.can_download;
         let can_upload = connected && self.cwd.is_some() && self.dir_access.write != Allowed::No;
         let view = cx.entity().downgrade();
 
@@ -2546,9 +2766,21 @@ impl FileBrowser {
         let has_parent = self.has_parent();
         let identity = self.identity();
         let view = cx.entity().downgrade();
-        // What a drag from a selected row carries; shared across selected rows via Arc so
-        // selecting thousands of items doesn't clone the full path list for every visible row.
-        let mut selection: Option<Arc<[String]>> = None;
+        // What a drag from a selected row carries; cached across frames on `SelectionCache` so
+        // scrolling with thousands of selected items doesn't scan rows or clone paths every frame.
+        if !self.selected.is_empty()
+            && self.selection_cache.dragged.is_none()
+            && range.clone().any(|ix| {
+                !(has_parent && ix == 0)
+                    && self
+                        .rows
+                        .get(ix - has_parent as usize)
+                        .is_some_and(|&ei| self.selected.contains(&self.entries()[ei].path))
+            })
+        {
+            self.selection_dragged();
+        }
+        let selection = self.selection_cache.dragged.clone();
         // The row the keyboard is on, which a screen reader reads out as the arrows move.
         let keyboard_row = self.cursor.clone().or_else(|| self.anchor.clone());
         let ringed = self.keyboard_in_list(window);
@@ -2608,7 +2840,7 @@ impl FileBrowser {
             };
 
             let dragged: Arc<[String]> = if selected {
-                Arc::clone(selection.get_or_insert_with(|| self.selected_entries().map(|e| e.path.clone()).collect::<Vec<_>>().into()))
+                Arc::clone(selection.as_ref().expect("selection drag payload cached for visible selected rows"))
             } else {
                 Arc::from([path.clone()])
             };
@@ -2809,6 +3041,7 @@ impl FileBrowser {
                     this.go_up(cx);
                 } else {
                     this.selected.clear();
+                    this.selection_cache.invalidate();
                     cx.notify();
                 }
             }))
@@ -2906,7 +3139,8 @@ impl FileBrowser {
                         .into_any_element()
                 } else if self.cwd.is_none() {
                     after_delay("sftp-state-wait", message("loader-circle", p.text_faint, "Loading…".into(), None))
-                } else if self.rows.is_empty() && self.edit.is_none() && !self.loading {
+                } else if self.rows.is_empty() && self.edit.is_none() {
+                    // Also while it is listed again, so a refresh doesn't blank the panel.
                     if self.entries().is_empty() {
                         let hint = (self.dir_access.write != Allowed::No).then(|| "Drop files here to upload them.".into());
                         message("folder-open", p.text_faint, "This folder is empty".into(), hint).into_any_element()
@@ -2927,7 +3161,7 @@ impl FileBrowser {
         Some(div().flex_1().min_h_0().flex().items_center().justify_center().pb(px(40.)).child(body).into_any_element())
     }
 
-    fn render_footer(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_footer(&self, p: AppPalette, selection: SelectionSummary, cx: &mut Context<Self>) -> AnyElement {
         let total = self.rows.len();
         let hidden = self.entries().len() - total;
         let selected = self.selected.len();
@@ -2936,7 +3170,7 @@ impl FileBrowser {
             text.push_str(&format!(" ({hidden} hidden)"));
         }
         if selected > 0 {
-            let bytes: u64 = self.selected_entries().filter_map(|e| if e.is_dir() { None } else { e.size }).sum();
+            let bytes = selection.bytes;
             text.push_str(&format!(" · {selected} selected"));
             if bytes > 0 {
                 text.push_str(&format!(", {}", format_size(bytes)));
@@ -3169,7 +3403,8 @@ impl FileBrowser {
                         .rounded(p.corner(6.))
                         .bg(p.surface)
                         .invisible()
-                        .group_hover("fav-row", |s| s.visible())
+                        // Not while renaming: they would cover the end of the field.
+                        .when(!editing, |el| el.group_hover("fav-row", |s| s.visible()))
                         // The first and last row keep theirs, faded, so the buttons sit in the same
                         // place on every row.
                         .children([("fav-up", "arrow-up", "Move up", true, !first), ("fav-down", "arrow-down", "Move down", false, !last)].map(
@@ -3281,7 +3516,8 @@ impl FileBrowser {
                 .border_color(p.border)
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.favorites_open = false;
-                    this.favorite_rename = None;
+                    // As clicking elsewhere in the list does; the field is gone before its blur.
+                    this.commit_favorite_rename(cx);
                     this.favorites_closed_at = Some(std::time::Instant::now());
                     // The click lands where it was aimed; when that takes no focus, the
                     // keyboard goes back to the files rather than staying in the closed list.
@@ -3695,6 +3931,7 @@ impl Render for FileBrowser {
         let ring_list = list.is_some()
             && self.keyboard_in_list(window)
             && self.cursor.as_ref().or(self.anchor.as_ref()).and_then(|path| self.visible_index(path)).is_none();
+        let selection = self.selection_summary();
         let cwd = self.cwd.clone();
         let show_hidden = self.show_hidden;
         let connected = self.remote().is_some();
@@ -3732,7 +3969,7 @@ impl Render for FileBrowser {
                 }))
             })
             .child(self.render_header(p, cx))
-            .child(self.render_toolbar(p, cx))
+            .child(self.render_toolbar(p, selection, cx))
             // Once a folder is open, also over an empty one or its error, so the header doesn't
             // come and go between folders.
             .when(state.is_none() || (self.remote().is_some() && self.cwd.is_some()), |el| el.child(self.render_columns(p, cx)))
@@ -3758,7 +3995,7 @@ impl Render for FileBrowser {
                     .children(list)
                     .context_menu(move |menu, _, _| folder_menu(menu, &body_view, cwd.clone(), show_hidden, connected)),
             )
-            .child(self.render_footer(p, cx))
+            .child(self.render_footer(p, selection, cx))
             // Over the list, just above the footer: a note coming and going doesn't move the
             // files under the pointer.
             .children(self.render_notice(p, cx).map(|notice| {
@@ -3770,9 +4007,84 @@ impl Render for FileBrowser {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod window_tests {
+    use super::*;
+    use crate::ui::terminal_view::headless;
+    use gpui::{AnyWindowHandle, App};
+
+    /// Run `test` on a File Browser in a headless window, then quit.
+    fn on_a_browser(test: impl FnOnce(AnyWindowHandle, &Entity<FileBrowser>, &mut App) + 'static) {
+        let dir = std::env::temp_dir().join(format!("komando-browser-{}", crate::model::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let data_dir = dir.clone();
+        let build = move |window: &mut Window, cx: &mut Context<FileBrowser>| {
+            let favorites = cx.new(|_| FavoriteStore::new(data_dir, Favorites::default(), None));
+            let transfers = cx.new(Transfers::new);
+            FileBrowser::new("web01".into(), "web01".into(), "ops@web01:22".into(), favorites, transfers, false, window, cx)
+        };
+        headless::in_window(900., build, test);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn listing(path: &str) -> Result<Arc<Listing>, OpError> {
+        Ok(Arc::new(Listing { path: path.into(), entries: vec![], access: Access::UNKNOWN }))
+    }
+
+    #[test]
+    fn opening_a_folder_takes_away_why_the_last_one_couldnt_be() {
+        on_a_browser(|_, browser, cx| {
+            browser.update(cx, |this, cx| {
+                let missing = || Err(OpError::new(ErrorKind::NotFound, "No such file"));
+                this.loaded(listing("/srv"), History::Push, false, cx);
+                this.loaded(missing(), History::Push, false, cx);
+                assert!(this.notice.is_some());
+                // The folder on screen listed again: nothing was opened.
+                this.loaded(listing("/srv"), History::Stay, false, cx);
+                assert!(this.notice.is_some());
+                this.loaded(listing("/srv/app"), History::Push, false, cx);
+                assert!(this.notice.is_none());
+
+                // Any other notice stays for its time.
+                this.loaded(missing(), History::Push, false, cx);
+                this.notify_error("Couldn't rename a.", cx);
+                this.loaded(listing("/srv"), History::Push, false, cx);
+                assert_eq!(this.notice.as_ref().unwrap().text, "Couldn't rename a.");
+            });
+        });
+    }
+
+    #[test]
+    fn a_click_outside_the_favorites_keeps_the_name_being_typed() {
+        on_a_browser(|window, browser, cx| {
+            cx.update_window(window, |_, window, cx| {
+                browser.update(cx, |this, cx| {
+                    let id = this.favorites.update(cx, |store, _| store.data.add("/var/log", None));
+                    this.favorites_open = true;
+                    this.start_favorite_rename(id, "log".into(), window, cx);
+                    let input = this.favorite_rename.as_ref().unwrap().1.clone();
+                    input.update(cx, |state, cx| state.set_value("Logs", window, cx));
+                })
+            })
+            .unwrap();
+            headless::draw(window, cx);
+            headless::press_mouse(window, gpui::point(px(850.), px(700.)), cx);
+            let this = browser.read(cx);
+            assert!(!this.favorites_open && this.favorite_rename.is_none());
+            assert_eq!(this.favorites.read(cx).data.items[0].name, "Logs");
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_cant_be_transferred_is_named_in_one_or_many() {
+        assert_eq!(not_transferable(&["pipe"], "uploaded"), "\"pipe\" isn't a file or folder, so it can't be uploaded.");
+        assert_eq!(not_transferable(&["a", "b"], "downloaded"), "\"a\" and 1 more aren't files or folders, so they can't be downloaded.");
+    }
 
     #[test]
     fn keys_move_through_the_rows_and_stop_at_the_ends() {
@@ -3972,5 +4284,166 @@ mod tests {
         assert_eq!(file_icon(&file("notes.very_long_extension")), "file-text");
         assert_eq!(file_icon(&file("file.üb")), "file-text");
         assert_eq!(file_icon(&file("README")), "file-text");
+    }
+
+    #[test]
+    fn sort_rows_matches_reference_across_all_keys_and_directions() {
+        let make = |name: &str, is_dir: bool, size: Option<u64>, mtime: Option<u32>, mode: Option<u32>| Entry {
+            name: name.into(),
+            path: format!("/{name}"),
+            kind: if is_dir { Kind::Dir } else { Kind::File },
+            link: false,
+            broken_link: false,
+            size: if is_dir { None } else { size },
+            mtime,
+            mode,
+            uid: Some(1000),
+            gid: Some(1000),
+            access: Access { read: Allowed::Yes, write: Allowed::Yes, exec: Allowed::Yes },
+        };
+        let entries = vec![
+            make("file10.txt", false, Some(200), Some(100), Some(0o100644)),
+            make("File2.txt", false, Some(200), Some(100), Some(0o100755)),
+            make(".hidden", false, Some(50), Some(200), None),
+            make("beta", true, None, Some(300), Some(0o040755)),
+            make("Alpha", true, None, Some(150), Some(0o041777)),
+            make("alpha", false, Some(50), Some(100), Some(0o104755)),
+            make("Alpha", false, Some(50), Some(100), Some(0o104755)),
+            make("v010b", false, None, None, None),
+            make("v10a", false, Some(10), Some(50), Some(0o100600)),
+        ];
+        for show_hidden in [false, true] {
+            for key in [SortKey::Name, SortKey::Size, SortKey::Modified, SortKey::Perms] {
+                for asc in [true, false] {
+                    let mut expected: Vec<usize> =
+                        (0..entries.len()).filter(|&i| show_hidden || !entries[i].is_hidden()).collect();
+                    let modes: Vec<String> =
+                        if key == SortKey::Perms { entries.iter().map(|e| e.mode_string()).collect() } else { Vec::new() };
+                    expected.sort_by(|&ia, &ib| {
+                        let (a, b) = (&entries[ia], &entries[ib]);
+                        let dirs = b.is_dir().cmp(&a.is_dir());
+                        if !dirs.is_eq() {
+                            return dirs;
+                        }
+                        let by_name = || natural_cmp(&a.name, &b.name);
+                        let order = match key {
+                            SortKey::Name => by_name(),
+                            SortKey::Size => a.size.cmp(&b.size).then_with(by_name),
+                            SortKey::Modified => a.mtime.cmp(&b.mtime).then_with(by_name),
+                            SortKey::Perms => modes[ia].cmp(&modes[ib]).then_with(by_name),
+                        };
+                        if asc { order } else { order.reverse() }
+                    });
+                    assert_eq!(sort_rows(&entries, show_hidden, (key, asc)), expected, "show_hidden={show_hidden} asc={asc}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selection_cache_tracks_summary_drag_payload_and_invalidation() {
+        let entries = vec![
+            Entry {
+                name: "a.bin".into(),
+                path: "/a.bin".into(),
+                kind: Kind::File,
+                link: false,
+                broken_link: false,
+                size: Some(120),
+                mtime: None,
+                mode: None,
+                uid: None,
+                gid: None,
+                access: Access { read: Allowed::Yes, write: Allowed::Yes, exec: Allowed::No },
+            },
+            Entry {
+                name: "locked.bin".into(),
+                path: "/locked.bin".into(),
+                kind: Kind::File,
+                link: false,
+                broken_link: false,
+                size: Some(80),
+                mtime: None,
+                mode: None,
+                uid: None,
+                gid: None,
+                access: Access { read: Allowed::No, write: Allowed::No, exec: Allowed::No },
+            },
+        ];
+        let rows = vec![0, 1];
+        let mut cache = SelectionCache::default();
+        let mut selected = HashSet::from(["/locked.bin".to_string()]);
+        assert_eq!(cache.summary(&entries, &rows, &selected), SelectionSummary { bytes: 80, can_download: false });
+        let first_drag = cache.dragged(&entries, &rows, &selected);
+        assert_eq!(first_drag.as_ref(), ["/locked.bin"]);
+        // Repeated calls reuse the exact same Arc allocation.
+        assert!(Arc::ptr_eq(&first_drag, &cache.dragged(&entries, &rows, &selected)));
+        selected.insert("/a.bin".into());
+        cache.invalidate();
+        assert_eq!(cache.summary(&entries, &rows, &selected), SelectionSummary { bytes: 200, can_download: true });
+        assert_eq!(cache.dragged(&entries, &rows, &selected).as_ref(), ["/a.bin", "/locked.bin"]);
+    }
+
+    #[test]
+    #[ignore = "File browser large-folder sorting and selection micro-benchmark"]
+    fn bench_file_browser_large_folder() {
+        let n = 50_000usize;
+        let entries: Vec<Entry> = (0..n)
+            .map(|i| {
+                let is_dir = i % 10 == 0;
+                let name = if is_dir {
+                    format!("project_{:02}_dir_{}", i % 37, (i * 7919) % n)
+                } else {
+                    format!("service_{:02}_log_{}.txt", i % 53, (i * 6271) % n)
+                };
+                Entry {
+                    path: format!("/var/log/{name}"),
+                    name,
+                    kind: if is_dir { Kind::Dir } else { Kind::File },
+                    link: false,
+                    broken_link: false,
+                    size: if is_dir { None } else { Some(((i * 4099) % 10_000_000) as u64) },
+                    mtime: Some(1_700_000_000 + ((i * 997) % 10_000_000) as u32),
+                    mode: Some(if is_dir { 0o040755 } else if i % 7 == 0 { 0o100755 } else { 0o100644 }),
+                    uid: Some(1000),
+                    gid: Some(1000),
+                    access: Access { read: Allowed::Yes, write: Allowed::Yes, exec: Allowed::Yes },
+                }
+            })
+            .collect();
+
+        for (label, key) in [
+            ("Name", SortKey::Name),
+            ("Size", SortKey::Size),
+            ("Modified", SortKey::Modified),
+            ("Perms", SortKey::Perms),
+        ] {
+            let t0 = std::time::Instant::now();
+            let rows = sort_rows(&entries, true, (key, true));
+            let elapsed = t0.elapsed();
+            std::hint::black_box(&rows);
+            eprintln!("sort 50k by {label:<8} = {elapsed:?}");
+        }
+
+        // Simulate 100 render frames with 10,000 items selected (e.g. scrolling after Ctrl+A).
+        let rows: Vec<usize> = (0..entries.len()).collect();
+        let selected: HashSet<String> = rows.iter().take(10_000).map(|&i| entries[i].path.clone()).collect();
+        let mut cache = SelectionCache::default();
+        let t0 = std::time::Instant::now();
+        let mut total_bytes = 0u64;
+        let mut dragged_count = 0usize;
+        for _ in 0..100 {
+            let summary = cache.summary(&entries, &rows, &selected);
+            let dragged = cache.dragged(&entries, &rows, &selected);
+            if summary.can_download {
+                total_bytes = total_bytes.wrapping_add(summary.bytes);
+                dragged_count += dragged.len();
+            }
+        }
+        let render_100 = t0.elapsed();
+        eprintln!(
+            "100 render frames (50k rows, 10k selected) = {render_100:?} ({:.4} ms/frame, bytes={total_bytes}, dragged={dragged_count})",
+            render_100.as_secs_f64() * 1e3 / 100.0
+        );
     }
 }
