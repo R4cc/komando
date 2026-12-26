@@ -64,6 +64,8 @@ struct RowContext<'a> {
     baseline: Pixels,
     underline_y: Pixels,
     strike_y: Pixels,
+    /// Cells in a row; the snapshot leaves out the blank ones at its end.
+    columns: usize,
     highlighter: Option<&'a highlight::Highlighter>,
     dark: bool,
     default_bg: Rgb,
@@ -286,13 +288,17 @@ fn layout_row(
         .filter(|_| !cells.is_empty() && input != Some(InputRow::All))
         .and_then(|h| {
             text.clear();
-            text.reserve(cells.len());
+            text.reserve(ctx.columns);
             for cell in cells {
                 text.push(cell.c);
                 if !cell.extra.is_empty() {
                     text.extend(extra(cell).iter());
                 }
             }
+            // Rules see the whole row, however much of its blank end was copied: that changes
+            // with the cursor and the selection, and `$` or `\s` would match differently.
+            let copied = cells.last().map_or(0, |cell| cell.col as usize + cell_width(cell));
+            text.extend(std::iter::repeat_n(' ', ctx.columns.saturating_sub(copied)));
             // On a command line, rules see only the prompt, so the command can't color it.
             let end = match input {
                 Some(InputRow::AfterPrompt) => crate::marks::prompt_end(text).unwrap_or(text.len()),
@@ -954,13 +960,12 @@ pub(super) fn highlighted_at<T>(term: &Term<T>, highlighter: &highlight::Highlig
         }
     }
     let byte = byte?;
-    let trimmed = if highlighter.has_background_rules() { text.as_str() } else { text.trim_end_matches(' ') };
     let end = match input_row(term, at.line, typing_start(term)) {
         Some(InputRow::All) => return None,
-        Some(InputRow::AfterPrompt) => crate::marks::prompt_end(trimmed).unwrap_or(trimmed.len()),
-        None => trimmed.len(),
+        Some(InputRow::AfterPrompt) => crate::marks::prompt_end(&text).unwrap_or(text.len()),
+        None => text.len(),
     };
-    (byte < end).then(|| highlighter.rule_at(&trimmed[..end], byte)).flatten()
+    (byte < end).then(|| highlighter.rule_at(&text[..end], byte)).flatten()
 }
 
 /// `text` cut to `max` characters, with an ellipsis when it was longer.
@@ -1289,7 +1294,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
     } = cache;
     let font = look.font;
     snapshot.clear();
-    let (cursor, highlight) = {
+    let (cursor, highlight, columns) = {
         let mut term = term.lock();
         let lines = term.screen_lines();
         dirty.clear();
@@ -1531,7 +1536,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
                 snapshot.predict(row, p, &term.grid().cursor.template, look.palette, content.colors);
             }
         }
-        (cursor, highlight)
+        (cursor, highlight, columns)
     };
     if snapshot.rows.is_empty() {
         return;
@@ -1547,6 +1552,7 @@ pub(super) fn layout_grid(term: &SharedTerm, shaper: &dyn Shaper, look: &GridLoo
         baseline: font.metrics.baseline,
         underline_y: font.metrics.underline_y,
         strike_y: font.metrics.strike_y,
+        columns,
         highlighter: highlight.map(Arc::as_ref),
         dark: look.palette.dark,
         default_bg: look.palette.background,

@@ -32,7 +32,7 @@ fn a_paste_counts_every_line_break_the_shell_will_see() {
     assert_eq!(pasted_lines("ls\rrm -rf build"), 2);
     assert_eq!(pasted_lines(""), 1);
 }
-use crate::highlight::Highlighter;
+use crate::highlight::{HighlightSet, Highlighter};
 use crate::session::ssh::Output;
 use crate::session::{EventProxy, GridSize, SharedTerm, new_term};
 use crate::theme::TerminalPalette;
@@ -975,4 +975,43 @@ fn bench_grid_frames_while_user_scrolls() {
         took += start.elapsed();
     }
     eprintln!("user scroll (3 lines/frame, 160x45, default rules): {:?}/frame", took / frames);
+}
+
+/// Rules read a row as wide as the terminal, blanks to its end, whatever the grid copies of it.
+#[test]
+fn highlight_rules_see_the_same_row_with_the_cursor_or_a_selection_on_it() {
+    let rule = |text: &str| crate::highlight::Keyword {
+        text: text.into(),
+        enabled: true,
+        is_reg_exp: Some(true),
+        is_case_sensitive: Some(true),
+        foreground: Some(true),
+        foreground_color: Some("#12ab34".into()),
+        background: None,
+        background_color: None,
+        bold: None,
+        is_match_group: None,
+        match_group: None,
+        extra: Default::default(),
+    };
+    // `$` is past the blanks of a short row, and a blank follows its last word.
+    for (pattern, colored) in [("done$", false), (r"done\s", true), (r"done {12}$", true)] {
+        let mut g = Grid::new(20, 4);
+        let set = HighlightSet { id: "set".into(), name: "Set".into(), keywords: vec![rule(pattern)], extra: Default::default() };
+        g.highlighter = Arc::new(Highlighter::from_sets(&[set], &[]));
+        let color = |g: &mut Grid, what: &str| {
+            g.frame(what);
+            g.cache.rows[0].glyphs[4].color
+        };
+        g.feed("all done\r\n");
+        let plain = rgb_to_hsla(g.palette.foreground);
+        assert_eq!(color(&mut g, "output") != plain, colored, "{pattern}: output");
+        let hit = super::highlighted_at(&*g.term.lock(), &g.highlighter, GridPoint::new(Line(0), Column(5)));
+        assert_eq!(hit.is_some(), colored, "{pattern}: under the pointer");
+        g.feed("\x1b[1;15H");
+        assert_eq!(color(&mut g, "cursor") != plain, colored, "{pattern}: cursor past the text");
+        g.feed("\x1b[3;1H");
+        g.select(SelectionType::Block, (0, 15), (0, 17));
+        assert_eq!(color(&mut g, "selection") != plain, colored, "{pattern}: selection past the text");
+    }
 }
