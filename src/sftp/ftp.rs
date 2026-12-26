@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use futures::{StreamExt as _, TryStreamExt as _};
 use suppaftp::list::{ListParser, PosixPexQuery};
 use suppaftp::tokio::AsyncRustlsConnector;
 use suppaftp::types::FileType;
@@ -658,26 +659,51 @@ impl Ftp {
         if !is_dir {
             return Err(reply_error(&refused).at(path));
         }
-        // Folders are emptied from the top down, then removed from the bottom up.
-        let mut queue = vec![path.to_string()];
-        let mut folders = vec![];
+        // Every file costs a round trip: they share the connection pool, as downloads do, which
+        // this connection goes back to first.
+        drop(c);
+        // A level of folders at a time: list them, delete their files as they are found. Then
+        // the folders themselves, deepest level first.
+        let mut levels = vec![vec![path.to_string()]];
         let mut plan = crate::sftp::PlanSize::default();
-        while let Some(dir) = queue.pop() {
-            for raw in self.list_unfollowed_on(&mut c, &dir).await? {
-                let child = join(&dir, &raw.name);
-                if raw.seen == Seen::Dir {
-                    plan.add(std::iter::once(child.as_str()))?;
-                    queue.push(child);
-                } else {
-                    let result = timed(c.rm(child.as_str())).await;
-                    c.settle(result).map_err(|err| ftp_error(err).at(&child))?;
-                }
+        loop {
+            let level = levels.last().expect("starts with one");
+            let below: Vec<Vec<String>> = futures::stream::iter(level.clone())
+                .map(|dir| async move {
+                    let mut c = self.conn().await?;
+                    let raws = self.list_unfollowed_on(&mut c, &dir).await?;
+                    drop(c);
+                    let (folders, files): (Vec<Raw>, Vec<Raw>) = raws.into_iter().partition(|raw| raw.seen == Seen::Dir);
+                    let at_once = deletes_at_once(files.len());
+                    let jobs = files.into_iter().map(|raw| {
+                        let file = join(&dir, &raw.name);
+                        async move {
+                            let mut c = self.conn().await?;
+                            let result = timed(c.rm(file.as_str())).await;
+                            c.settle(result).map_err(|err| ftp_error(err).at(&file))
+                        }
+                    });
+                    all(jobs, at_once).await?;
+                    Ok::<_, OpError>(folders.into_iter().map(|raw| join(&dir, &raw.name)).collect())
+                })
+                .buffer_unordered(MAX_CONNECTIONS)
+                .try_collect()
+                .await?;
+            let below: Vec<String> = below.into_iter().flatten().collect();
+            plan.add(below.iter().map(String::as_str))?;
+            if below.is_empty() {
+                break;
             }
-            folders.push(dir);
+            levels.push(below);
         }
-        for dir in folders.into_iter().rev() {
-            let result = timed(c.rmdir(dir.as_str())).await;
-            c.settle(result).map_err(|err| ftp_error(err).at(&dir))?;
+        for level in levels.into_iter().rev() {
+            let at_once = deletes_at_once(level.len());
+            let jobs = level.into_iter().map(|dir| async move {
+                let mut c = self.conn().await?;
+                let result = timed(c.rmdir(dir.as_str())).await;
+                c.settle(result).map_err(|err| ftp_error(err).at(&dir))
+            });
+            all(jobs, at_once).await?;
         }
         Ok(())
     }
@@ -1076,6 +1102,12 @@ impl Ftp {
         }
         result
     }
+}
+
+/// How many connections deleting `count` things uses. Opening one costs several round trips, as
+/// many as deleting that many files, so a few are deleted on the connection already open.
+fn deletes_at_once(count: usize) -> usize {
+    (count / 8).clamp(1, MAX_CONNECTIONS)
 }
 
 fn revision_fact<T>(c: &mut Conn<'_>, result: FtpResult<T>, path: &str) -> Result<Option<T>, OpError> {
