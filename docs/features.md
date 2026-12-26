@@ -42,8 +42,9 @@ Everything Komando does, in more detail than the [README](../README.md).
   has its own tabs.
 - **Several windows.** Ctrl+Shift+N opens another window with the same sidebar. Drag a tab out, or
   choose **Move to new window** in its right-click menu, to move a session there.
-- **Restore tabs on start.** Komando can reopen your windows and tabs where they were. Switch it on
-  in **Settings → General**.
+- **On launch.** Choose what Komando opens when it starts — nothing, your last windows and tabs,
+  a local shell, or any saved host session (SSH, Files, Telnet, FTP, RDP, or VNC) — in
+  **Settings → General**.
 - **Presentation mode.** Ctrl+Shift+P makes the terminal text larger for a meeting or a screen
   share. **Settings → Appearance** sets the size, and whether it hides the sidebar and fills the screen.
 - **Command history.** Komando can keep the commands you type in SSH sessions, per host, in plain

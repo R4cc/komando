@@ -28,15 +28,29 @@ impl Workspace {
     // ---- overlays: picker and forms ----------------------------------------------------
 
     pub(super) fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker_for(PickerPurpose::Connect, window, cx);
+    }
+
+    /// Settings → General → On launch: pick any local shell, project shell or host to open at
+    /// start, using the same searchable dialog as quick connect.
+    pub(super) fn open_launch_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picker_for(PickerPurpose::OnLaunch, window, cx);
+    }
+
+    fn open_picker_for(&mut self, purpose: PickerPurpose, window: &mut Window, cx: &mut Context<Self>) {
         // Replacing an open form would lose what was typed into it.
         if self.modal_open(cx) {
             return;
         }
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search hosts, shells and serial ports…"));
-        let sub = cx.subscribe_entered(&query, window, |this, query, event: &InputEvent, window, cx| match event {
+        let placeholder = match purpose {
+            PickerPurpose::Connect => "Search hosts, shells and serial ports…",
+            PickerPurpose::OnLaunch => "Search hosts and local shells…",
+        };
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let sub = cx.subscribe_entered(&query, window, move |this, query, event: &InputEvent, window, cx| match event {
             // A new query starts again at its best match.
             InputEvent::Change => {
-                let found = this.picker_results(&query.read(cx).value());
+                let found = this.picker_results(&query.read(cx).value(), purpose);
                 if let Some(Overlay::Picker { results, selected, scroll, .. }) = &mut this.w.overlay {
                     *results = found;
                     *selected = 0;
@@ -60,8 +74,8 @@ impl Workspace {
         });
         self._subscriptions.push(sub);
         query.update(cx, |q, cx| q.focus(window, cx));
-        let results = self.picker_results("");
-        self.w.overlay = Some(Overlay::Picker { query, results, selected: 0, scroll: ScrollHandle::new() });
+        let results = self.picker_results("", purpose);
+        self.w.overlay = Some(Overlay::Picker { query, results, selected: 0, scroll: ScrollHandle::new(), purpose });
         cx.notify();
     }
 
@@ -81,14 +95,18 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Quick connect: every sidebar item, filtered by name, address (with its port), user or
-    /// Project. Only matching Hosts are cloned into `Arc`s.
-    fn picker_results(&self, query: &str) -> Vec<PickerResult> {
+    /// Quick connect (or startup session picker): every sidebar item, filtered by name, address
+    /// (with its port), user or Project. Only matching Hosts are cloned into `Arc`s.
+    fn picker_results(&self, query: &str, purpose: PickerPurpose) -> Vec<PickerResult> {
         use std::fmt::Write as _;
 
         let needle = query.trim().to_lowercase();
         let mut hay = String::with_capacity(128);
-        let open_items: HashSet<&ItemKey> = self.sessions.iter().map(|session| session.item()).collect();
+        let open_items: HashSet<&ItemKey> = if purpose == PickerPurpose::Connect {
+            self.sessions.iter().map(|session| session.item()).collect()
+        } else {
+            HashSet::new()
+        };
         let is_open = |item: &SidebarItem| !open_items.is_empty() && open_items.contains(&item.key());
         let mut results: Vec<PickerResult> = Vec::new();
 
@@ -107,23 +125,25 @@ impl Workspace {
             results.push(PickerResult { item, icon, color: None, name: name.into(), detail: "Local shell".into(), open });
         }
 
-        for port in self.serial_items() {
-            if !needle.is_empty() {
-                hay.clear();
-                let product = port.product.as_deref().unwrap_or("");
-                let _ = write!(&mut hay, "{} {} {product} serial console", port.name, port.port);
-                if !contains_ignore_case(&hay, &needle) {
-                    continue;
+        if purpose == PickerPurpose::Connect {
+            for port in self.serial_items() {
+                if !needle.is_empty() {
+                    hay.clear();
+                    let product = port.product.as_deref().unwrap_or("");
+                    let _ = write!(&mut hay, "{} {} {product} serial console", port.name, port.port);
+                    if !contains_ignore_case(&hay, &needle) {
+                        continue;
+                    }
                 }
+                let detail = match port.detail() {
+                    Some(detail) if detail != port.name => format!("Serial port · {detail}"),
+                    _ => "Serial port".to_string(),
+                };
+                let name = port.name.clone();
+                let item = SidebarItem::Serial(Arc::new(port));
+                let open = is_open(&item);
+                results.push(PickerResult { item, icon: "usb".into(), color: None, name: name.into(), detail: detail.into(), open });
             }
-            let detail = match port.detail() {
-                Some(detail) if detail != port.name => format!("Serial port · {detail}"),
-                _ => "Serial port".to_string(),
-            };
-            let name = port.name.clone();
-            let item = SidebarItem::Serial(Arc::new(port));
-            let open = is_open(&item);
-            results.push(PickerResult { item, icon: "usb".into(), color: None, name: name.into(), detail: detail.into(), open });
         }
 
         let host_map = self.library.host_indices();
@@ -163,8 +183,10 @@ impl Workspace {
             }
         }
 
-        let extras = self.serial_picker_extras(query, &results);
-        results.extend(extras);
+        if purpose == PickerPurpose::Connect {
+            let extras = self.serial_picker_extras(query, &results);
+            results.extend(extras);
+        }
         // What runs on this PC first, as cards over the Hosts: shells, then serial ports.
         results.sort_by_key(|r| match r.item {
             SidebarItem::Shell { .. } => 0,
@@ -174,10 +196,32 @@ impl Workspace {
         results
     }
 
-    /// Open what quick connect found, and show where it is in the sidebar: its Project
-    /// unfolds and its row scrolls into view.
+    /// Open what quick connect found (and reveal it in the sidebar), or save the chosen startup
+    /// session when opened from Settings → General → On launch.
     pub(super) fn pick(&mut self, item: SidebarItem, another: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.w.overlay = None;
+        let purpose = match self.w.overlay.take() {
+            Some(Overlay::Picker { purpose, .. }) => purpose,
+            _ => PickerPurpose::Connect,
+        };
+        if purpose == PickerPurpose::OnLaunch {
+            match item {
+                SidebarItem::Shell { project, shell } => {
+                    self.set_on_launch(
+                        crate::model::OnLaunch::Shell { project: project.map(|p| p.id.clone()), shell: shell.name },
+                        cx,
+                    );
+                }
+                SidebarItem::Host { project, host } => {
+                    let protocol = host.opens_with();
+                    self.set_on_launch(
+                        crate::model::OnLaunch::Host { project: project.id.clone(), host: host.id.clone(), protocol },
+                        cx,
+                    );
+                }
+                SidebarItem::Serial(_) => {}
+            }
+            return;
+        }
         let key = item.key();
         if let ItemKey::Host { project, .. } | ItemKey::Shell { project: Some(project), .. } = &key {
             self.set_project_collapsed(project, false, cx);
@@ -474,12 +518,19 @@ impl Workspace {
         let overlay = self.w.overlay.as_ref()?;
         let asking_discard = overlay.unsaved_form().is_some_and(|form| form.unsaved().asking_discard);
         let body = match overlay {
-            Overlay::Picker { query, results, selected, scroll } => {
+            Overlay::Picker { query, results, selected, scroll, purpose } => {
                 let count = results.len();
                 let selected = (*selected).min(count.saturating_sub(1));
                 let local = local_results(results);
-                let title = "Quick connect".to_string();
-                let enter_label = if results.get(selected).is_some_and(|r| r.open) { "Switch to tab" } else { "Open" };
+                let title = match purpose {
+                    PickerPurpose::Connect => "Quick connect",
+                    PickerPurpose::OnLaunch => "Choose startup session",
+                };
+                let enter_label = match purpose {
+                    PickerPurpose::OnLaunch => "Choose",
+                    PickerPurpose::Connect if results.get(selected).is_some_and(|r| r.open) => "Switch to tab",
+                    PickerPurpose::Connect => "Open",
+                };
                 let width = picker_width(f32::from(window_size.width));
                 // The Hosts' list takes about half the window's height.
                 let list_height = (f32::from(window_size.height) * 0.5).clamp(280., 620.);
@@ -663,10 +714,12 @@ impl Workspace {
                                 // as the selection moves between open and closed hosts.
                                 .child(
                                     div().flex().items_center().gap(px(6.)).child(kbd("Enter", p)).child(
-                                        crate::ui::widgets::stable_label(enter_label, &["Switch to tab", "Open"]),
+                                        crate::ui::widgets::stable_label(enter_label, &["Switch to tab", "Open", "Choose"]),
                                     ),
                                 )
-                                .child(div().flex().items_center().gap(px(6.)).child(kbd("Ctrl Enter", p)).child("New session")),
+                                .when(*purpose == PickerPurpose::Connect, |el| {
+                                    el.child(div().flex().items_center().gap(px(6.)).child(kbd("Ctrl Enter", p)).child("New session"))
+                                }),
                     )
                     .into_any_element()
             }

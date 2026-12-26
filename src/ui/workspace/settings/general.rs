@@ -5,17 +5,24 @@ use super::*;
 
 impl Workspace {
     pub(super) fn settings_general(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let startup = group(
+        let mut startup_rows = vec![setting_row(
             p,
-            vec![setting_row(
+            "On launch",
+            "What Komando opens when it starts: nothing, your last open tabs, a local shell, or a saved host.",
+            self.on_launch_dropdown(p, cx),
+        )];
+        if let crate::model::OnLaunch::Host { project, host, protocol } = &self.settings.on_launch
+            && self.library.project(project).is_some_and(|proj| proj.hosts.contains(host))
+            && let Some(saved) = self.library.host(host)
+        {
+            startup_rows.push(setting_row(
                 p,
-                "Restore tabs on start",
-                "Reopens the tabs that were open when Komando last closed.",
-                switch("restore-tabs".into(), "Restore tabs on start", self.settings.restore_tabs, p)
-                    .on_click(cx.listener_in(|this, _: &ClickEvent, _, cx| this.set_restore_tabs(!this.settings.restore_tabs, cx)))
-                    .into_any_element(),
-            )],
-        );
+                "Open as",
+                "Which session to open for that host on launch. Only sessions enabled on the host are listed.",
+                self.on_launch_protocol_dropdown(project.clone(), host.clone(), *protocol, saved.sessions(), p, cx),
+            ));
+        }
+        let startup = group(p, startup_rows);
         let sidebar = group(
             p,
             vec![
@@ -155,6 +162,143 @@ impl Workspace {
         self.save_settings_and_notify(cx);
     }
 
+    /// Settings → General → On launch: hybrid dropdown for the common choices (nothing, restore
+    /// tabs, standalone local shells) plus a searchable picker for hosts and project shells.
+    fn on_launch_dropdown(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
+        use crate::model::OnLaunch;
+        use gpui_component::button::Button;
+        use gpui_component::menu::DropdownMenu as _;
+
+        let current = self.settings.on_launch.clone();
+        let shells: Vec<String> = self
+            .library
+            .standalone_shells()
+            .into_iter()
+            .chain(self.orphan_shells())
+            .map(|s| s.name)
+            .collect();
+        let label = match &current {
+            OnLaunch::Nothing => "Do nothing".to_string(),
+            OnLaunch::RestoreTabs => "Restore last tabs".to_string(),
+            OnLaunch::Shell { project: None, shell } => {
+                if shells.iter().any(|s| s == shell) { shell.clone() } else { format!("{shell} (not found)") }
+            }
+            OnLaunch::Shell { project: Some(project_id), shell } => match self.library.project(project_id) {
+                Some(project) if project.shells.iter().any(|s| s.name == *shell) => format!("{} · {shell}", project.name),
+                _ => format!("{shell} (not found)"),
+            },
+            OnLaunch::Host { project, host, .. } => {
+                match (self.library.project(project), self.library.host(host)) {
+                    (Some(proj), Some(h)) if proj.hosts.contains(host) => format!("{} · {}", proj.name, h.name),
+                    _ => "Host (not found)".to_string(),
+                }
+            }
+        };
+        let display = truncate_button_label(&label, 36);
+        let picked_from_modal = matches!(current, OnLaunch::Shell { project: Some(_), .. } | OnLaunch::Host { .. });
+        let ws = cx.entity().downgrade();
+        Button::new("on-launch")
+            .accessibility_label(format!("On launch: {label}"))
+            .bg(p.popover)
+            .text_color(p.popover_text)
+            .border_color(p.input)
+            .label(display)
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                let ws_nothing = ws.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("Do nothing")
+                        .checked(current == OnLaunch::Nothing)
+                        .on_click(move |_, _, cx| {
+                            let _ = ws_nothing.update(cx, |this, cx| this.set_on_launch(OnLaunch::Nothing, cx));
+                        }),
+                );
+                let ws_restore = ws.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("Restore last tabs")
+                        .checked(current == OnLaunch::RestoreTabs)
+                        .on_click(move |_, _, cx| {
+                            let _ = ws_restore.update(cx, |this, cx| this.set_on_launch(OnLaunch::RestoreTabs, cx));
+                        }),
+                );
+                if !shells.is_empty() {
+                    menu = menu.separator();
+                    for name in &shells {
+                        let choice = OnLaunch::Shell { project: None, shell: name.clone() };
+                        let checked = current == choice;
+                        let ws_shell = ws.clone();
+                        menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(move |_, _, cx| {
+                            let _ = ws_shell.update(cx, |this, cx| this.set_on_launch(choice.clone(), cx));
+                        }));
+                    }
+                }
+                let ws_pick = ws.clone();
+                menu.separator().item(
+                    PopupMenuItem::new("Choose host or project session…")
+                        .checked(picked_from_modal)
+                        .on_click(move |_, window, cx| {
+                            let _ = ws_pick.update(cx, |this, cx| this.open_launch_picker(window, cx));
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Settings → General → Open as: which protocol (Terminal, Files, Telnet, FTP, RDP, VNC)
+    /// to open for the Host chosen in On launch.
+    fn on_launch_protocol_dropdown(
+        &self,
+        project: String,
+        host: String,
+        current: Protocol,
+        available: Vec<Protocol>,
+        p: AppPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use gpui_component::button::Button;
+        use gpui_component::menu::DropdownMenu as _;
+
+        let offered = available.contains(&current);
+        let label = if offered {
+            current.session_label().to_string()
+        } else {
+            format!("{} (off)", current.session_label())
+        };
+        let ws = cx.entity().downgrade();
+        Button::new("on-launch-protocol")
+            .accessibility_label(format!("Open as: {label}"))
+            .bg(p.popover)
+            .text_color(p.popover_text)
+            .border_color(p.input)
+            .label(label)
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                if available.is_empty() {
+                    return menu.item(PopupMenuItem::new("No sessions enabled on this host").disabled(true));
+                }
+                for protocol in &available {
+                    let protocol = *protocol;
+                    let project = project.clone();
+                    let host = host.clone();
+                    let ws = ws.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(protocol.session_label())
+                            .checked(protocol == current)
+                            .on_click(move |_, _, cx| {
+                                let _ = ws.update(cx, |this, cx| {
+                                    this.set_on_launch(
+                                        crate::model::OnLaunch::Host { project: project.clone(), host: host.clone(), protocol },
+                                        cx,
+                                    );
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
     /// Settings → General → Close from the sidebar: how a sidebar row closes its Session.
     fn quick_close_dropdown(&self, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         use gpui_component::button::Button;
@@ -182,4 +326,12 @@ impl Workspace {
             })
             .into_any_element()
     }
+}
+
+/// Cap a dropdown button's visible label so a very long project and host name cannot squeeze
+/// the setting row beside it; the full name stays in the accessibility label.
+fn truncate_button_label(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() { format!("{head}…") } else { text.to_string() }
 }

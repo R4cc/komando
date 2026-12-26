@@ -59,12 +59,13 @@ impl Workspace {
         tabs
     }
 
-    /// The Settings switch: on starts remembering from the tabs open now; off forgets them.
-    pub(super) fn set_restore_tabs(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.settings.restore_tabs = on;
+    /// Settings → General → On launch: save what opens at start, and turn tab memory on or off.
+    pub(super) fn set_on_launch(&mut self, on_launch: crate::model::OnLaunch, cx: &mut Context<Self>) {
+        let on = on_launch == crate::model::OnLaunch::RestoreTabs;
+        self.settings.on_launch = on_launch;
         self.save_settings(cx);
-        // Not looked at at start when the switch was off then.
-        if !self.tabs_held && OpenTabs::written_by_newer(&self.data_dir) {
+        // Not looked at at start when Restore last tabs was off then.
+        if on && !self.tabs_held && OpenTabs::written_by_newer(&self.data_dir) {
             self.tabs_held = true;
             self.show_toast(
                 "A newer version of Komando saved your open tabs, so they won't be remembered here. Update Komando to remember them again.".to_string(),
@@ -84,6 +85,51 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// Open the single Session picked in Settings → General → On launch.
+    pub(super) fn open_on_launch(&mut self, target: crate::model::OnLaunch, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            crate::model::OnLaunch::Shell { project, shell } => {
+                let key = ItemKey::Shell { project: project.clone(), name: shell };
+                let found = self.sidebar_items().into_iter().find(|item| item.key() == key);
+                match found {
+                    Some(SidebarItem::Shell { project, shell }) => {
+                        if let Some(proj) = &project {
+                            self.set_project_collapsed(&proj.id, false, cx);
+                        }
+                        self.open_local(project.map(|p| p.id.clone()), shell, window, cx);
+                    }
+                    _ => self.show_toast("Your startup session couldn't be opened: the shell is no longer saved.".to_string(), cx),
+                }
+            }
+            crate::model::OnLaunch::Host { project, host, protocol } => {
+                let exists = self.library.project(&project).is_some_and(|p| p.hosts.contains(&host));
+                let Some(saved) = exists.then(|| self.library.host(&host)).flatten().cloned() else {
+                    self.show_toast("Your startup session couldn't be opened: the host is no longer saved.".to_string(), cx);
+                    return;
+                };
+                self.set_project_collapsed(&project, false, cx);
+                match protocol {
+                    Protocol::Ssh => self.open_host(&project, &host, window, cx),
+                    Protocol::Sftp => self.open_files(&project, &host, window, cx),
+                    Protocol::Telnet => self.open_telnet(&project, &host, window, cx),
+                    Protocol::Ftp => self.open_ftp(&project, &host, window, cx),
+                    Protocol::Rdp | Protocol::Vnc => {
+                        if saved.offers(protocol) {
+                            self.open_desktop(&project, &host, protocol, window, cx);
+                        } else {
+                            let what = protocol.session_label();
+                            self.show_toast(
+                                format!("{} doesn't offer {what} any more. Switch it on in Edit host… → Sessions.", saved.name),
+                                cx,
+                            );
+                        }
+                    }
+                }
+            }
+            crate::model::OnLaunch::Nothing | crate::model::OnLaunch::RestoreTabs => {}
+        }
     }
 
     /// Reopen the tabs saved when Komando last closed (`saved`, read at start), and the

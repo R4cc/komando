@@ -6,6 +6,12 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Startup:** Choose what opens when Komando launches in **Settings → General → On launch** — do
+  nothing, restore your last open tabs, open a local shell, or pick any project shell or host
+  session (SSH, Files, Telnet, FTP, RDP, or VNC) via a searchable picker.
+
 ### Changed
 
 - **Appearance:** New Windows installs now default to the Blur (Mica) window background at 100%

@@ -1685,7 +1685,9 @@ pub struct Settings {
     pub vnc_shared: bool,
     /// The welcome tour was shown (or skipped) and isn't offered again on start.
     pub onboarded: bool,
-    /// Reopen the terminal tabs that were open when Komando last closed (see `OpenTabs`).
+    /// The old "Restore tabs on start" switch, now `on_launch = RestoreTabs`. Read once by
+    /// `load` and never written.
+    #[serde(skip_serializing)]
     pub restore_tabs: bool,
     /// Presentation mode: the terminal's font size while presenting.
     pub presentation_font_size: f32,
@@ -1696,6 +1698,32 @@ pub struct Settings {
     /// Whether programs on a Host may copy to the clipboard, for Hosts without a choice of
     /// their own.
     pub remote_clipboard: RemoteClipboard,
+    /// What Komando opens when it starts (kept last: serialized as a TOML table).
+    pub on_launch: OnLaunch,
+}
+
+/// What Komando opens when it starts (Settings → General → Startup).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum OnLaunch {
+    /// Open an empty window.
+    #[default]
+    Nothing,
+    /// Reopen the tabs and windows that were open when Komando last closed.
+    RestoreTabs,
+    /// Open one Local Shell, by name (`project` is `None` for a standalone one).
+    Shell {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
+        shell: String,
+    },
+    /// Open one Host session in a Project, with an explicit protocol.
+    Host {
+        project: ProjectId,
+        host: String,
+        #[serde(default)]
+        protocol: Protocol,
+    },
 }
 
 /// How a sidebar row closes the Session it stands for, as × does (Settings → General).
@@ -1906,11 +1934,16 @@ impl Default for Settings {
             presentation_full_screen: true,
             presentation_hide_sidebar: true,
             remote_clipboard: RemoteClipboard::Ask,
+            on_launch: OnLaunch::Nothing,
         }
     }
 }
 
 impl Settings {
+    /// Whether Komando remembers and reopens the last open tabs on start.
+    pub fn restores_tabs(&self) -> bool {
+        self.on_launch == OnLaunch::RestoreTabs
+    }
     pub const FILE: &'static str = "settings.toml";
     /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
     pub const VERSION: DataVersion = 1;
@@ -1945,6 +1978,9 @@ impl Settings {
         }
         if std::mem::take(&mut self.background_blur) && self.window_background == WindowBackground::Opaque {
             self.window_background = WindowBackground::Mica;
+        }
+        if std::mem::take(&mut self.restore_tabs) && self.on_launch == OnLaunch::Nothing {
+            self.on_launch = OnLaunch::RestoreTabs;
         }
         self
     }
@@ -2877,6 +2913,35 @@ mod tests {
         let fresh = Settings::default();
         assert_eq!(fresh.window_background, if crate::platform::SUPPORTS_BACKDROP { WindowBackground::Mica } else { WindowBackground::Opaque });
         assert_eq!(fresh.background_blur_intensity, 100);
+    }
+
+    #[test]
+    fn on_launch_round_trips_and_migrates_restore_tabs() {
+        let old: Settings = toml::from_str("restore_tabs = true").unwrap();
+        let old = old.migrated();
+        assert_eq!(old.on_launch, OnLaunch::RestoreTabs);
+        assert!(old.restores_tabs());
+        let text = toml::to_string_pretty(&old).unwrap();
+        assert!(!text.contains("restore_tabs ="), "{text}");
+
+        // Explicit on_launch wins over a leftover restore_tabs switch.
+        let explicit: Settings = toml::from_str("restore_tabs = true\n[on_launch]\nmode = \"shell\"\nshell = \"PowerShell\"\n").unwrap();
+        assert_eq!(explicit.migrated().on_launch, OnLaunch::Shell { project: None, shell: "PowerShell".into() });
+
+        for choice in [
+            OnLaunch::Nothing,
+            OnLaunch::RestoreTabs,
+            OnLaunch::Shell { project: None, shell: "PowerShell 7".into() },
+            OnLaunch::Shell { project: Some("prod".into()), shell: "bash".into() },
+            OnLaunch::Host { project: "prod".into(), host: "web01".into(), protocol: Protocol::Vnc },
+            OnLaunch::Host { project: "prod".into(), host: "web01".into(), protocol: Protocol::Rdp },
+            OnLaunch::Host { project: "prod".into(), host: "web01".into(), protocol: Protocol::Sftp },
+        ] {
+            let settings = Settings { on_launch: choice.clone(), ..Settings::default() };
+            let encoded = toml::to_string_pretty(&settings).unwrap();
+            let decoded: Settings = toml::from_str(&encoded).unwrap();
+            assert_eq!(decoded.on_launch, choice, "{encoded}");
+        }
     }
 
     #[test]
