@@ -1451,7 +1451,7 @@ fn ftp_time(value: &str) -> Option<chrono::NaiveDateTime> {
 fn mark_links(raws: &mut [Raw], lines: &[String]) -> std::collections::HashSet<String> {
     let mut confirmed_dirs = std::collections::HashSet::new();
     let mut link_names = std::collections::HashSet::new();
-    // Only symlinks whose line has multiple " -> " separators (a name containing " -> ") or
+    // Only links whose parsed name may not be the whole name (see `cut_link_name`) and
     // non-standard `l...` lines that failed to parse need the fallback substring scan.
     let mut ambiguous_link_lines: Vec<&String> = Vec::new();
     for line in lines {
@@ -1464,10 +1464,10 @@ fn mark_links(raws: &mut [Raw], lines: &[String]) -> std::collections::HashSet<S
         if let Some(parsed) = parse_list_line(trimmed) {
             match parsed.seen {
                 Seen::Link => {
-                    link_names.insert(parsed.name);
-                    if trimmed.split_once(" -> ").is_some_and(|(_, after)| after.contains(" -> ")) {
+                    if cut_link_name(trimmed, &parsed.name) {
                         ambiguous_link_lines.push(line);
                     }
+                    link_names.insert(parsed.name);
                 }
                 Seen::Dir => {
                     confirmed_dirs.insert(parsed.name);
@@ -1497,6 +1497,15 @@ fn mark_links(raws: &mut [Raw], lines: &[String]) -> std::collections::HashSet<S
         }
     }
     confirmed_dirs
+}
+
+/// Whether `name`, as parsed from a link's LIST `line`, may be only part of the link's name: the
+/// parser takes what is before the first " -> ", and drops the white space the name starts with.
+fn cut_link_name(line: &str, name: &str) -> bool {
+    let Some((before, after)) = line.split_once(" -> ") else { return false };
+    // The arrows of "a -> -> b" share a space.
+    let another_arrow = after.starts_with("-> ") || after.contains(" -> ");
+    another_arrow || before.strip_suffix(name).is_none_or(|rest| rest.trim_end().len() + 1 != rest.len())
 }
 
 /// One line of a LIST, in the Unix `ls -l` style or the Windows `dir` style. `None` for lines

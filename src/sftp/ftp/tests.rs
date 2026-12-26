@@ -1132,3 +1132,24 @@ fn mark_links_handles_normal_arrow_names_and_unparseable_link_lines() {
     assert_eq!(raws[3].seen, Seen::Link);
     assert_eq!(raws[4].seen, Seen::Link);
 }
+
+/// The parser drops the spaces a name starts with and cuts one ending in " ->" short: such a
+/// link must still be found, or downloading its folder follows it, for ever when it points up.
+#[test]
+fn mark_links_finds_links_whose_name_the_parser_changes() {
+    let lines = [
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04  spaced -> ..".to_string(),
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04 \u{3000}wide -> ..".to_string(),
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04 arrow -> -> ..".to_string(),
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04 trailing  -> ..".to_string(),
+        "lrwxrwxrwx 1 1000 1000 2 Jan 02 03:04 plain -> ..".to_string(),
+    ];
+    for name in [" spaced", "\u{3000}wide", "arrow ->", "trailing ", "plain"] {
+        let mut raws = [Raw::unknown(name, Seen::Dir)];
+        mark_links(&mut raws, &lines);
+        assert_eq!(raws[0].seen, Seen::Link, "{name:?}");
+    }
+    let mut raws = [Raw::unknown("other", Seen::Dir)];
+    mark_links(&mut raws, &lines);
+    assert_eq!(raws[0].seen, Seen::Dir);
+}
