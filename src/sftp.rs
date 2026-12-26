@@ -21,6 +21,8 @@ pub mod ftp;
 pub mod listings;
 #[cfg(test)]
 mod download_tests;
+#[cfg(test)]
+mod upload_tests;
 
 pub use download::DownloadRetry;
 use download::{DownloadState, Revision};
@@ -1099,6 +1101,13 @@ async fn timed_request<T>(request: impl Future<Output = Result<T, SftpError>>) -
     tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), request).await.unwrap_or(Err(SftpError::Timeout))
 }
 
+/// The attributes that set only the permission bits, with the file type left out.
+fn mode_attrs(mode: u32) -> FileAttributes {
+    let mut attrs = FileAttributes::empty();
+    attrs.permissions = Some(mode & 0o7777);
+    attrs
+}
+
 /// A file open on the [`PacedChannel`], closed when dropped if not before.
 struct RemoteHandle {
     raw: Arc<RawSftpSession>,
@@ -1107,10 +1116,19 @@ struct RemoteHandle {
 }
 
 impl RemoteHandle {
-    /// Close the file and wait for the server to confirm: an upload is complete only then.
-    async fn close(mut self) -> Result<(), SftpError> {
+    /// Give the file the permission bits `mode`, if any, close it, and wait for the server to
+    /// confirm: an upload is complete only then. Returns whether it has the mode.
+    async fn close(mut self, mode: Option<u32>) -> Result<bool, SftpError> {
+        // Taken as the close goes out, with nothing awaited in between: a handle closed twice
+        // could be another file's by then.
         let name = std::mem::take(&mut self.name);
-        timed_request(self.raw.close(name)).await.map(drop)
+        let set_mode = async {
+            let Some(mode) = mode else { return false };
+            timed_request(self.raw.fsetstat(name.clone(), mode_attrs(mode))).await.is_ok()
+        };
+        // Both sent at once, in this order: `join` polls its first future first.
+        let (has_mode, closed) = futures::future::join(set_mode, timed_request(self.raw.close(name.clone()))).await;
+        closed.map(|_| has_mode)
     }
 }
 
@@ -1331,16 +1349,24 @@ enum Upload<'a> {
 }
 
 impl Upload<'_> {
-    /// Write all of `input` to the file and close it, waiting for the server to confirm both.
-    async fn copy_from(self, input: &mut tokio::fs::File, local: &Path, remote: &str, progress: &Progress) -> Result<(), OpError> {
+    /// Write all of `input`, `size` bytes when last looked at, to the file, give it the
+    /// permission bits `mode`, if any, and close it, waiting for the server to confirm it all.
+    /// Returns whether the file has the mode.
+    async fn copy_from(
+        self, input: &mut tokio::fs::File, size: u64, mode: Option<u32>, local: &Path, remote: &str, progress: &Progress,
+    ) -> Result<bool, OpError> {
         match self {
             Upload::Plain(mut output) => {
                 copy_chunks(input, &mut *output, progress, |e| OpError::local(&e, local), |e| OpError::remote_io(&e)).await?;
-                output.shutdown().await.map_err(|e| OpError::remote_io(&e))
+                output.shutdown().await.map_err(|e| OpError::remote_io(&e))?;
+                Ok(false)
             }
             Upload::Paced(file) => {
+                if let Some(data) = file.read_whole(input, size, local, progress).await? {
+                    return file.write_whole(data, mode, remote, progress).await;
+                }
                 file.copy_from(input, local, remote, progress).await?;
-                file.handle.close().await.map_err(|e| OpError::from(e).at(remote))
+                file.handle.close(mode).await.map_err(|e| OpError::from(e).at(remote))
             }
         }
     }
@@ -1351,15 +1377,79 @@ struct PacedUpload<'a> {
     handle: RemoteHandle,
 }
 
-struct WriteReply(tokio::task::JoinHandle<Result<(), SftpError>>);
+struct WriteReply<T = ()>(tokio::task::JoinHandle<Result<T, SftpError>>);
 
-impl Drop for WriteReply {
+impl<T> Drop for WriteReply<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
 }
 
 impl PacedUpload<'_> {
+    /// All of `input` if it fits one write, with room for it reserved. `None`: it doesn't, and
+    /// nothing was read.
+    async fn read_whole(
+        &self, input: &mut tokio::fs::File, size: u64, local: &Path, progress: &Progress,
+    ) -> Result<Option<(Vec<u8>, Reserved<Arc<flow::Flow>>)>, OpError> {
+        if size >= self.channel.max_write as u64 {
+            return Ok(None);
+        }
+        let flow = self.channel.up.clone();
+        // One byte more, to see the end of the file.
+        let len = tokio::select! {
+            biased;
+            () = progress.cancelled() => return Err(OpError::canceled()),
+            len = flow.reserve(size as u32 + 1) => len,
+        };
+        let mut room = Reserved { flow, len };
+        if len as u64 <= size {
+            return Ok(None);
+        }
+        let data = read_up_to(input, len as usize).await.map_err(|e| OpError::local(&e, local))?;
+        if data.len() == len as usize {
+            // It has grown.
+            input.rewind().await.map_err(|e| OpError::local(&e, local))?;
+            return Ok(None);
+        }
+        room.give_back(len - data.len() as u32);
+        Ok(Some((data, room)))
+    }
+
+    /// Write `data`, all of the file, along with what comes after it: its permission bits and
+    /// closing it. A server carries out requests on one file in the order they come (SFTP draft
+    /// 02, section 6.1), and the answer to each is still checked. So a small file takes one
+    /// round trip once it is open, where waiting for each answer in turn took up to three.
+    async fn write_whole(
+        self, (data, room): (Vec<u8>, Reserved<Arc<flow::Flow>>), mode: Option<u32>, remote: &str, progress: &Progress,
+    ) -> Result<bool, OpError> {
+        let len = data.len() as u64;
+        let (raw, handle) = (self.channel.raw.clone(), self.handle);
+        // On a task of its own, as in `write`.
+        let mut reply = WriteReply(tokio::spawn(async move {
+            let name = handle.name.clone();
+            let write = async {
+                if data.is_empty() {
+                    return Ok(());
+                }
+                let sent = Instant::now();
+                let reply = timed_request(raw.write(name, 0, data)).await;
+                room.finish(reply.is_ok().then(|| sent.elapsed()));
+                reply.map(drop)
+            };
+            // Sent in this order: `join` polls its first future first.
+            let (written, closed) = futures::future::join(write, handle.close(mode)).await;
+            written.and(closed)
+        }));
+        let reply = tokio::select! {
+            biased;
+            () = progress.cancelled() => return Err(OpError::canceled()),
+            reply = &mut reply.0 => reply,
+        };
+        let has_mode = reply.map_err(|_| OpError::connection())?.map_err(|e| OpError::from(e).at(remote))?;
+        progress.add(len);
+        Ok(has_mode)
+    }
+
     /// Write `data` at `offset`, on a task of its own so its round trip is timed as it
     /// happens, not when the upload loop gets to it.
     fn write(&self, offset: u64, data: Vec<u8>) -> WriteReply {
@@ -1435,6 +1525,12 @@ struct Reserved<F: std::borrow::Borrow<flow::Flow>> {
 impl<F: std::borrow::Borrow<flow::Flow>> Reserved<F> {
     fn finish(mut self, rtt: Option<Duration>) {
         self.flow.borrow().done(std::mem::take(&mut self.len), rtt);
+    }
+
+    /// Give back `unused` of it now.
+    fn give_back(&mut self, unused: u32) {
+        self.len -= unused;
+        self.flow.borrow().done(unused, None);
     }
 }
 
@@ -1941,29 +2037,8 @@ impl Sftp {
     }
 
     async fn set_mode(&self, path: &str, mode: u32) -> Result<(), OpError> {
-        let mut attrs = FileAttributes::empty();
-        attrs.permissions = Some(mode & 0o7777);
-        self.sftp.set_metadata(path, attrs).await.map_err(OpError::from)
+        self.sftp.set_metadata(path, mode_attrs(mode)).await.map_err(OpError::from)
     }
-
-    /// Give a new remote file the local file's permission bits when they aren't the usual
-    /// 0644, so an uploaded script stays executable and a private file stays private. The
-    /// server gives new files its own default mode. Windows has no such bits.
-    #[cfg(unix)]
-    async fn match_local_mode(&self, input: &tokio::fs::File, remote: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let Ok(meta) = input.metadata().await else { return };
-        // No setuid, setgid or sticky bits: those are the server admin's to give.
-        let mode = meta.permissions().mode() & 0o777;
-        if mode != 0o644
-            && let Err(err) = self.set_mode(remote, mode).await
-        {
-            log::warn!("Could not set the permissions of {remote}: {err}");
-        }
-    }
-
-    #[cfg(not(unix))]
-    async fn match_local_mode(&self, _input: &tokio::fs::File, _remote: &str) {}
 
     // ---- downloads ----------------------------------------------------------------
 
@@ -2245,9 +2320,12 @@ impl Sftp {
                         let local_path = join_rel(local, rel);
                         let mut input = tokio::fs::File::open(&local_path).await.map_err(|e| OpError::local(&e, &local_path))?;
                         let output = self.create_upload(&remote).await.map_err(|e| e.at(remote_dir))?;
-                        output.copy_from(&mut input, &local_path, &remote, progress).await?;
-                        if replace_mode.is_none() {
-                            self.match_local_mode(&input, &remote).await;
+                        let mode = if replace_mode.is_none() { unusual_mode(&input).await } else { None };
+                        let has_mode = output.copy_from(&mut input, size, mode, &local_path, &remote, progress).await?;
+                        if let Some(mode) = mode.filter(|_| !has_mode)
+                            && let Err(err) = self.set_mode(&remote, mode).await
+                        {
+                            log::warn!("Could not set the permissions of {remote}: {err}");
                         }
                         Ok(())
                     }
@@ -2272,6 +2350,22 @@ impl Sftp {
         }
         result
     }
+}
+
+/// The permission bits to give the uploaded copy of `input` when they aren't the usual 0644, so
+/// an uploaded script stays executable and a private file stays private. The server gives new
+/// files its own default mode. Windows has no such bits.
+#[cfg(unix)]
+async fn unusual_mode(input: &tokio::fs::File) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    // No setuid, setgid or sticky bits: those are the server admin's to give.
+    let mode = input.metadata().await.ok()?.permissions().mode() & 0o777;
+    (mode != 0o644).then_some(mode)
+}
+
+#[cfg(not(unix))]
+async fn unusual_mode(_input: &tokio::fs::File) -> Option<u32> {
+    None
 }
 
 /// Whether `path` is already a normalized absolute path (no `.`, `..`, or repeated `/`), so

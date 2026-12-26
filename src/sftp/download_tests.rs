@@ -7,23 +7,23 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 const FILE_LEN: u64 = 32 * 1024 * 1024;
 const MAX_AHEAD: u64 = 16 * 1024 * 1024 + 255 * 1024;
-const SSH_FXP_VERSION: u8 = 2;
-const SSH_FXP_STATUS: u8 = 101;
-const SSH_FXP_HANDLE: u8 = 102;
+pub(super) const SSH_FXP_VERSION: u8 = 2;
+pub(super) const SSH_FXP_STATUS: u8 = 101;
+pub(super) const SSH_FXP_HANDLE: u8 = 102;
 const SSH_FXP_DATA: u8 = 103;
 
 fn file_byte(offset: u64) -> u8 {
     (offset as u32).wrapping_mul(0x9e3779b9).rotate_left(13) as u8
 }
 
-async fn request(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Packet {
+pub(super) async fn request(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Packet {
     let len = stream.read_u32().await.unwrap();
     let mut payload = vec![0; len as usize];
     stream.read_exact(&mut payload).await.unwrap();
     Packet::try_from(&mut payload.into()).unwrap()
 }
 
-async fn reply(stream: &mut (impl tokio::io::AsyncWrite + Unpin), kind: u8, value: &impl Serialize) {
+pub(super) async fn reply(stream: &mut (impl tokio::io::AsyncWrite + Unpin), kind: u8, value: &impl Serialize) {
     let payload = russh_sftp::ser::to_bytes(value).unwrap();
     stream.write_u32(payload.len() as u32 + 1).await.unwrap();
     stream.write_u8(kind).await.unwrap();
@@ -105,7 +105,7 @@ async fn paced_download_bounds_read_ahead_while_the_first_reply_is_delayed() {
         .unwrap();
     output.flush().await.unwrap();
     drop(output);
-    file.handle.close().await.unwrap();
+    file.handle.close(None).await.unwrap();
     let ahead = server.await.unwrap();
 
     let written = std::fs::read(&path).unwrap();
