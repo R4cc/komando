@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
 ### Changed
 
 - **Sidebar:** Terminal output and idle session updates no longer rebuild the sidebar or redraw the whole
@@ -3418,7 +3420,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0-rc6...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/R4cc/komando/compare/v1.0.0-rc6...v1.0.0
 [1.0.0-rc6]: https://github.com/R4cc/komando/compare/v1.0.0-rc5...v1.0.0-rc6
 [1.0.0-rc5]: https://github.com/R4cc/komando/compare/v1.0.0-rc4...v1.0.0-rc5
 [1.0.0-rc4]: https://github.com/R4cc/komando/compare/v1.0.0-rc3...v1.0.0-rc4
