@@ -17,11 +17,26 @@ All notable changes to Komando are listed here. The format follows
 - **Appearance:** New Windows installs now default to the Blur (Mica) window background at 100%
   transparency, and the Background setting notes that Windows disables Mica while battery or energy
   saver is on or transparency effects are off.
+- **Files:** On distant servers, folders with thousands of items open up to 10 times faster, and
+  deleting large folders over SFTP is more than 5 times faster.
+- **Files:** Copying, moving or deleting many selected files over SFTP now works on several files at once.
+  If one fails, a retry takes only the items that weren't finished.
+- **Files:** Copying folders with many small files is much faster on servers that only allow SFTP.
+- **Transfers:** Starting thousands of uploads at once no longer freezes the window for several seconds.
+- **Import:** Reading a large SSH config no longer freezes the window, and choosing and reviewing
+  thousands of hosts scrolls smoothly.
+- **Projects:** Deleting or sharing a project with many hosts is much faster.
+- **Vault:** The vault page stays responsive with hundreds of saved passwords and keys.
+- **Terminal:** The right-click menu opens without delay after you select the whole scrollback, and programs
+  that clear the screen for every update use less CPU.
+- **Terminal:** On Windows, copying a large selection with colors and styles is about 6 times faster and
+  needs far less memory.
 
 ### Fixed
 
 - **Microsoft Store:** Package unplated and high-DPI icon assets indexed in `resources.pri` so the
   taskbar and Start icons render cleanly without an accent-colored square behind them.
+- **Terminal:** Selecting a bracket that has no match no longer makes a terminal with a long scrollback stutter.
 
 ## [1.0.0] - 2026-12-26
 
