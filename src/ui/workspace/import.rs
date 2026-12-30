@@ -11,15 +11,19 @@ use std::path::{Path, PathBuf};
 
 use gpui::Toggled;
 
-use super::settings::{group, settings_block};
+use super::settings::{group, long_group, settings_block};
 use super::*;
 use crate::import::{self, Applied, Duplicate, Found, FoundGroup, FoundHost, Plan, Target, mobaxterm, openssh, tabby};
 use crate::model::{JumpHost, PortForward, StartupCommand};
 use crate::share;
+use crate::ui::rows_in_view::rows_in_view;
 use crate::ui::widgets::{plural, tag};
 
 /// Groups start folded when the import has more hosts than this, so the list stays short.
 const UNFOLD_UP_TO: usize = 40;
+
+/// The height of a host in the pick list.
+const HOST_ROW_HEIGHT: f32 = 36.;
 
 /// Where the import is.
 #[derive(Default)]
@@ -303,7 +307,7 @@ impl Workspace {
             ImportFlow::Failed { from, path, error } => self.import_start(Some(self.import_failed(*from, path, error, p, cx)), p, cx),
             ImportFlow::Encrypted { path } => self.import_start(Some(self.import_encrypted(path, p, cx)), p, cx),
             ImportFlow::Pick(selection) => self.import_pick(selection, p, cx),
-            ImportFlow::Review(selection) => self.import_review(selection, p),
+            ImportFlow::Review(selection) => self.import_review(selection, p, cx),
             ImportFlow::Done(applied) => self.import_done(applied, p, cx),
         }
     }
@@ -625,10 +629,12 @@ impl Workspace {
             let mut section = div().flex().flex_col().p(px(4.)).when(g > 0, |el| el.border_t_1().border_color(p.border)).child(header);
             if open {
                 // Hosts start under the group's badge, so their tick boxes line up with it.
-                let mut hosts = div().flex().flex_col().pl(px(26.));
-                for (h, (host, duplicate)) in found.hosts.iter().zip(&planned.hosts).enumerate() {
-                    hosts = hosts.child(self.import_host_row(selection.from, g, h, host, duplicate, selection.picked[g][h], p, cx));
-                }
+                let row = cx.processor(move |this, h: usize, _, cx| {
+                    let ImportFlow::Pick(selection) = &this.import else { return div().into_any_element() };
+                    let (host, duplicate) = (&selection.found.groups[g].hosts[h], &selection.plan.groups[g].hosts[h]);
+                    this.import_host_row(selection.from, g, h, host, duplicate, selection.picked[g][h], p, cx)
+                });
+                let hosts = div().pl(px(26.)).child(rows_in_view(("import-hosts", g), total, (), row).row_height(px(HOST_ROW_HEIGHT)));
                 section = section.child(hosts);
             }
             list = list.child(section);
@@ -678,7 +684,7 @@ impl Workspace {
         }
         div()
             .id(SharedString::from(format!("import-host-{g}-{h}")))
-            .h(px(36.))
+            .h(px(HOST_ROW_HEIGHT))
             .px(px(10.))
             .flex()
             .items_center()
@@ -706,15 +712,14 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn import_review(&self, selection: &Selection, p: AppPalette) -> AnyElement {
+    fn import_review(&self, selection: &Selection, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let picked = selection.picked_count();
         let (projects, new_projects) = selection.projects();
         let mut any_left_out = false;
         let mut sections = div().flex().flex_col().gap(px(20.));
         let mut seen_new: Vec<String> = vec![];
         for (g, (found, planned)) in selection.found.groups.iter().zip(&selection.plan.groups).enumerate() {
-            let hosts: Vec<&FoundHost> =
-                found.hosts.iter().enumerate().filter(|(h, _)| selection.picked[g][*h]).map(|(_, host)| host).collect();
+            let hosts: Vec<usize> = (0..found.hosts.len()).filter(|&h| selection.picked[g][h]).collect();
             if hosts.is_empty() {
                 continue;
             }
@@ -731,42 +736,20 @@ impl Workspace {
                     }
                 }
             };
-            let mut rows: Vec<AnyElement> = vec![];
+            any_left_out |= hosts.iter().any(|&h| !found.hosts[h].left_out.is_empty());
             // A new project's own Jump Hosts and Startup Commands: every host added to it later
             // uses them, even when none of the imported hosts does.
             let defaults = if creates { project_defaults(found) } else { vec![] };
-            if !defaults.is_empty() {
-                let mut row = div().flex().flex_col().gap(px(4.)).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(icon_el("folder", 15., p.text_muted))
-                        .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(p.text).child("Project defaults")),
-                );
-                for (setting, detail) in defaults {
-                    row = row.child(setting_row(None, setting, detail, p));
+            let first_host = usize::from(!defaults.is_empty());
+            let (count, look) = (first_host + hosts.len(), hosts.clone());
+            let row = cx.processor(move |this, i: usize, _, _| {
+                let ImportFlow::Review(selection) = &this.import else { return div().into_any_element() };
+                match i.checked_sub(first_host) {
+                    Some(i) => review_host(&selection.found.groups[g].hosts[hosts[i]], p),
+                    None => review_defaults(&defaults, p),
                 }
-                rows.push(row.into_any_element());
-            }
-            for host in hosts {
-                let mut row = div().flex().flex_col().gap(px(4.)).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(icon_el(host.icon.as_deref().unwrap_or("server"), 15., p.text_muted))
-                        .child(host_line(host, p.text, crate::theme::MEDIUM, p)),
-                );
-                for (setting, detail) in comes_over(host) {
-                    row = row.child(setting_row(None, setting, detail, p));
-                }
-                for left in &host.left_out {
-                    any_left_out = true;
-                    row = row.child(setting_row(Some(("x", p.danger)), left.setting.clone(), left.detail.clone(), p));
-                }
-                rows.push(row.into_any_element());
-            }
+            });
+            let rows = long_group(("import-review", g), count, look, p, row, |rows| rows.without_tab_stops());
             sections = sections.child(
                 div()
                     .flex()
@@ -781,7 +764,7 @@ impl Workspace {
                             .child(div().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(found.name.clone()))
                             .child(div().flex_shrink_0().text_size(px(12.)).text_color(p.text_faint).child(target)),
                     )
-                    .child(group(p, rows)),
+                    .child(rows),
             );
         }
 
@@ -896,6 +879,31 @@ impl Workspace {
             .into_any_element();
         group(p, vec![row])
     }
+}
+
+/// A new project's own settings in the review.
+fn review_defaults(defaults: &[(String, String)], p: AppPalette) -> AnyElement {
+    let title = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(icon_el("folder", 15., p.text_muted))
+        .child(div().text_size(px(13.)).font_weight(crate::theme::MEDIUM).text_color(p.text).child("Project defaults"));
+    let settings = defaults.iter().map(|(setting, detail)| setting_row(None, setting.clone(), detail.clone(), p));
+    div().flex().flex_col().gap(px(4.)).child(title).children(settings).into_any_element()
+}
+
+/// A picked host in the review: what of it comes over, and what doesn't.
+fn review_host(host: &FoundHost, p: AppPalette) -> AnyElement {
+    let title = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(icon_el(host.icon.as_deref().unwrap_or("server"), 15., p.text_muted))
+        .child(host_line(host, p.text, crate::theme::MEDIUM, p));
+    let over = comes_over(host).into_iter().map(|(setting, detail)| setting_row(None, setting, detail, p));
+    let left = host.left_out.iter().map(|left| setting_row(Some(("x", p.danger)), left.setting.clone(), left.detail.clone(), p));
+    div().flex().flex_col().gap(px(4.)).child(title).children(over).children(left).into_any_element()
 }
 
 /// What a host brings over besides its address and user, for the review: its Jump Hosts,

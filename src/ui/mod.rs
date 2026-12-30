@@ -6,6 +6,7 @@ pub mod desktop_view;
 pub mod file_browser;
 pub mod minimap;
 pub mod popup;
+mod rows_in_view;
 pub mod terminal_view;
 pub mod transfers;
 pub mod widgets;

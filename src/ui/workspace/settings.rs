@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use super::*;
 use crate::model::MinimapPlacement;
+use crate::ui::rows_in_view::{RowsInView, rows_in_view};
 
 mod about;
 mod appearance;
@@ -623,21 +624,29 @@ impl Workspace {
 /// A bordered group of setting rows separated by hairlines.
 pub(super) fn group(p: AppPalette, rows: Vec<AnyElement>) -> AnyElement {
     let count = rows.len();
-    div()
-        .rounded(p.corner(12.))
-        .border_1()
-        .border_color(p.border)
-        .bg(p.surface)
-        .flex()
-        .flex_col()
-        .children(rows.into_iter().enumerate().map(move |(i, row)| {
-            div()
-                .px(px(18.))
-                .py(px(14.))
-                .when(i + 1 < count, |el| el.border_b_1().border_color(p.border))
-                .child(row)
-        }))
-        .into_any_element()
+    group_card(p).children(rows.into_iter().enumerate().map(move |(i, row)| group_row(i + 1 == count, row, p))).into_any_element()
+}
+
+/// A [`group`] for lists that can be long: only the rows in view are built, by `row` (see
+/// [`rows_in_view`]). `adjust` sets what else it needs to know.
+pub(super) fn long_group(
+    id: impl Into<ElementId>,
+    count: usize,
+    look: impl std::hash::Hash,
+    p: AppPalette,
+    row: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    adjust: impl FnOnce(RowsInView) -> RowsInView,
+) -> AnyElement {
+    let rows = rows_in_view(id, count, look, move |i, window, cx| group_row(i + 1 == count, row(i, window, cx), p).into_any_element());
+    group_card(p).child(adjust(rows)).into_any_element()
+}
+
+fn group_card(p: AppPalette) -> gpui::Div {
+    div().rounded(p.corner(12.)).border_1().border_color(p.border).bg(p.surface).flex().flex_col()
+}
+
+fn group_row(last: bool, row: AnyElement, p: AppPalette) -> gpui::Div {
+    div().px(px(18.)).py(px(14.)).when(!last, |el| el.border_b_1().border_color(p.border)).child(row)
 }
 
 /// A titled part of a settings page: a small heading over its group.
