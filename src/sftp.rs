@@ -2026,29 +2026,62 @@ impl Sftp {
         }
     }
 
+    /// Copy through this connection: the folders a level at a time, then the files side by side.
     async fn copy_tree(&self, from: &str, to: &str) -> Result<(), OpError> {
-        let mut stack = vec![(from.to_string(), to.to_string())];
-        while let Some((src, dst)) = stack.pop() {
-            let attrs = self.sftp.metadata(src.as_str()).await.map_err(|e| OpError::from(e).at(&src))?;
-            if is_dir_mode(attrs.permissions) {
-                self.sftp.create_dir(dst.as_str()).await.map_err(|e| OpError::from(e).at(&dst))?;
-                let read = self.read_dir(&src).await?;
-                for (name, attrs) in read {
-                    let child = join(&src, &name);
-                    // Links to folders are skipped (they can loop), as are links to nothing,
-                    // as in `walk_dir`.
-                    if is_link_mode(attrs.permissions)
-                        && !self.sftp.metadata(child.as_str()).await.is_ok_and(|t| !is_dir_mode(t.permissions))
-                    {
-                        continue;
-                    }
-                    stack.push((child, join(&dst, &name)));
+        let attrs = self.sftp.metadata(from).await.map_err(|e| OpError::from(e).at(from))?;
+        if !is_dir_mode(attrs.permissions) {
+            return self.copy_file(from, to, &attrs, &Progress::default()).await;
+        }
+        let mut level = vec![(from.to_string(), to.to_string())];
+        let mut files = vec![];
+        let mut plan = PlanSize::default();
+        while !level.is_empty() {
+            let listed: Vec<Vec<(String, String, FileAttributes)>> = futures::stream::iter(level)
+                .map(|(src, dst)| async move {
+                    self.sftp.create_dir(&dst).await.map_err(|e| OpError::from(e).at(&dst))?;
+                    let read = self.read_dir_in_turn(&src).await?;
+                    let children = futures::stream::iter(read)
+                        .map(|(name, attrs)| {
+                            let (child, copy) = (join(&src, &name), join(&dst, &name));
+                            async move { Ok::<_, OpError>(self.copied_attrs(&child, attrs).await?.map(|attrs| (child, copy, attrs))) }
+                        })
+                        .buffered(PARALLEL)
+                        .try_filter_map(|child| futures::future::ready(Ok(child)));
+                    children.try_collect().await
+                })
+                .buffer_unordered(PARALLEL)
+                .try_collect()
+                .await?;
+            level = vec![];
+            for (src, dst, attrs) in listed.into_iter().flatten() {
+                plan.add([src.as_str(), dst.as_str()].into_iter())?;
+                if is_dir_mode(attrs.permissions) {
+                    level.push((src, dst));
+                } else {
+                    files.push((src, dst, attrs));
                 }
-            } else {
-                self.copy_file(&src, &dst, &attrs, &Progress::default()).await?;
             }
         }
-        Ok(())
+        // The first file that fails cancels the others, and those end before this does: what they
+        // asked for mustn't reach the server after the copy is removed again.
+        let progress = &Progress::default();
+        let jobs = files.into_iter().map(|(src, dst, attrs)| async move {
+            self.copy_file(&src, &dst, &attrs, progress).await.inspect_err(|_| progress.cancel())
+        });
+        all_started(jobs, PARALLEL).await
+    }
+
+    /// The attributes to copy an item of a folder by, following a link to a file. `None`: a link
+    /// to a folder (they can loop) or to nothing, left out as in downloads.
+    async fn copied_attrs(&self, path: &str, attrs: FileAttributes) -> Result<Option<FileAttributes>, OpError> {
+        if is_link_mode(attrs.permissions) {
+            return Ok(self.sftp.metadata(path).await.ok().filter(|target| !is_dir_mode(target.permissions)));
+        }
+        if attrs.permissions.is_some() {
+            return Ok(Some(attrs));
+        }
+        // The listing didn't say what it is.
+        self.sftp.metadata(path).await.map(Some).map_err(|e| OpError::from(e).at(path))
     }
 
     /// Copy one file through this connection to `to`, where nothing is.
@@ -2605,6 +2638,23 @@ async fn reserve_local(dir: &Path, name: &str, folder: bool) -> Result<(PathBuf,
 /// Run `jobs`, up to `at_once` at a time; the first error stops the rest.
 async fn all<F: Future<Output = Result<(), OpError>>>(jobs: impl IntoIterator<Item = F>, at_once: usize) -> Result<(), OpError> {
     futures::stream::iter(jobs).buffer_unordered(at_once).try_collect::<Vec<()>>().await.map(drop)
+}
+
+/// Run `jobs`, up to `at_once` at a time. The first error starts no more of them, and is returned
+/// once those running have ended.
+async fn all_started<F: Future<Output = Result<(), OpError>>>(
+    jobs: impl IntoIterator<Item = F>, at_once: usize,
+) -> Result<(), OpError> {
+    let mut jobs = jobs.into_iter();
+    let mut running: futures::stream::FuturesUnordered<F> = jobs.by_ref().take(at_once).collect();
+    let mut result = Ok(());
+    while let Some(ended) = running.next().await {
+        result = result.and(ended);
+        if result.is_ok() {
+            running.extend(jobs.next());
+        }
+    }
+    result
 }
 
 /// What a list of a folder's contents takes in memory, roughly. A server can make up folders
