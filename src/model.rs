@@ -3,7 +3,7 @@
 //! Secrets never live here: a Host or Project only names a Credential by id, and the
 //! Credential itself lives in the Vault (see `vault.rs`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1231,8 +1231,14 @@ impl Library {
         self.hosts.iter().find(|h| h.id == id)
     }
 
+    /// A Project's Hosts, in its order. More than a few are looked up through an index: `host`
+    /// goes through the Library for each.
     pub fn hosts_of<'a>(&'a self, project: &'a Project) -> impl Iterator<Item = &'a Host> + 'a {
-        project.hosts.iter().filter_map(|id| self.host(id))
+        let index = (project.hosts.len() > 32).then(|| self.host_indices());
+        project.hosts.iter().filter_map(move |id| match &index {
+            Some(index) => index.get(id.as_str()).map(|&i| &self.hosts[i]),
+            None => self.host(id),
+        })
     }
 
     /// Build once for a batch of Project lookups. Indices stay valid while the Library is
@@ -1426,11 +1432,15 @@ impl Library {
     pub fn remove_project(&mut self, id: &str) {
         let Some(index) = self.projects.iter().position(|p| p.id == id) else { return };
         let project = self.projects.remove(index);
-        for host in project.hosts {
-            if !self.projects.iter().any(|p| p.hosts.contains(&host)) {
-                self.remove_host(&host);
-            }
-        }
+        let elsewhere = host_ids(&self.projects);
+        let gone: HashSet<&str> = project.hosts.iter().map(String::as_str).filter(|h| !elsewhere.contains(h)).collect();
+        self.hosts.retain(|h| !gone.contains(h.id.as_str()));
+    }
+
+    /// How many of a Project's Hosts are in no other Project, and go when it is deleted.
+    pub fn hosts_only_in(&self, project: &Project) -> usize {
+        let elsewhere = host_ids(self.projects.iter().filter(|p| p.id != project.id));
+        project.hosts.iter().filter(|h| !elsewhere.contains(h.as_str())).count()
     }
 
     /// Number of Hosts, Projects and Jump Hosts that reference a Credential, for "used by N"
@@ -1502,6 +1512,11 @@ impl Library {
         }
         changed
     }
+}
+
+/// The ids of the Hosts in `projects`.
+fn host_ids<'a>(projects: impl IntoIterator<Item = &'a Project>) -> HashSet<&'a str> {
+    projects.into_iter().flat_map(|p| &p.hosts).map(String::as_str).collect()
 }
 
 /// Move `items[from]` to insertion slot `index` among the items as they are now (0 is the
@@ -3736,6 +3751,51 @@ startup_commands = [\"uptime\"]
         assert_eq!(lib.host(&again).unwrap().name, "web (copy 2)");
         assert!(lib.duplicate_host("p1", "missing").is_none());
         assert!(lib.duplicate_host("nope", "web").is_none());
+    }
+
+    /// Hosts in one Project, in both, in none or twice in one, and Projects naming Hosts that are
+    /// gone, as a hand-edited file can: each lookup gives what going through the Library does.
+    #[test]
+    fn indexed_library_lookups_match_a_scan() {
+        let mut lib = Library::default();
+        for i in 0..60 {
+            let mut host = named(&format!("h{i}"));
+            host.name = format!("host {}", i % 40);
+            if i % 3 > 0 {
+                host.credential = Inherited::Own(format!("c{}", i % 7));
+            }
+            if i % 5 == 0 {
+                host.jump_hosts = vec![JumpHost { credential: Some(format!("c{}", i % 4)), ..jump("edge") }; 2];
+            }
+            lib.hosts.push(host);
+        }
+        // A second Host with an id taken already: the first one counts.
+        lib.hosts.push(Host { name: "second h3".into(), ..named("h3") });
+        // The first has enough Hosts for `hosts_of` to look them up through an index.
+        let projects = [(0..45).chain([3, 99]).collect::<Vec<_>>(), (20..50).rev().collect(), vec![3, 3, 99, 41], vec![]];
+        for (p, ids) in projects.into_iter().enumerate() {
+            let mut project = project(Some("c1"), None);
+            (project.id, project.name) = (format!("p{p}"), format!("Project {p}"));
+            project.hosts = ids.iter().map(|i| format!("h{i}")).collect();
+            lib.projects.push(project);
+        }
+        for project in &lib.projects {
+            let scanned: Vec<&Host> = project.hosts.iter().filter_map(|id| lib.host(id)).collect();
+            assert_eq!(lib.hosts_of(project).collect::<Vec<_>>(), scanned);
+            let mut expected = lib.clone();
+            expected.projects.retain(|p| p.id != project.id);
+            let mut only_here = 0;
+            for id in &project.hosts {
+                if !expected.projects.iter().any(|p| p.hosts.contains(id)) {
+                    only_here += 1;
+                    expected.remove_host(id);
+                }
+            }
+            assert_eq!(lib.hosts_only_in(project), only_here);
+            let mut removed = lib.clone();
+            removed.remove_project(&project.id);
+            assert_eq!(removed, expected);
+        }
     }
 
     #[test]

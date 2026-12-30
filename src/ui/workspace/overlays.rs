@@ -293,11 +293,7 @@ impl Workspace {
             return;
         }
         let Some(project) = self.library.project(&project_id) else { return };
-        let only_here = project
-            .hosts
-            .iter()
-            .filter(|h| !self.library.projects.iter().any(|p| p.id != project_id && p.hosts.contains(h)))
-            .count();
+        let only_here = self.library.hosts_only_in(project);
         let total = project.hosts.len();
         let body = match only_here {
             0 if project.hosts.is_empty() => "It has no hosts. Open sessions in this project are closed.".to_string(),
@@ -384,7 +380,8 @@ impl Workspace {
             return;
         }
         // A deleted Host's Command History goes with it.
-        for gone in self.library.hosts.iter().filter(|h| library.host(&h.id).is_none()) {
+        let kept = library.host_indices();
+        for gone in self.library.hosts.iter().filter(|h| !kept.contains_key(h.id.as_str())) {
             if let Err(err) = crate::history::forget(&self.data_dir, &gone.id) {
                 log::warn!("deleting the history of {}: {err:#}", gone.id);
             }
