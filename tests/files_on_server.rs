@@ -585,3 +585,55 @@ fn a_failed_job_says_what_it_finished() {
     let err = rig.run(rig.remote.run_on_server(ServerOp::Delete, &rest, false, &progress, &Mutex::default())).unwrap_err();
     assert_eq!((err.kind, names(&dir)), (ErrorKind::Canceled, left));
 }
+
+/// Folders take long, so of those not begun yet, none is touched after a cancel or an error.
+#[test]
+fn a_cancel_or_an_error_leaves_the_folders_not_begun_alone() {
+    const FOLDERS: usize = 30;
+    const FILES: usize = 100;
+    for (op, commands, cancel) in
+        [(ServerOp::Delete, 0, true), (ServerOp::Delete, 0, false), (ServerOp::Copy, 0, true), (ServerOp::Copy, 10, true)]
+    {
+        let rig = Rig::new(&format!("stop-{op:?}-{commands}-{cancel}"), Rules { batch: 100, read: 1 << 20, commands });
+        std::fs::create_dir(rig.dir.join("to")).unwrap();
+        let pairs: Vec<_> =
+            (0..FOLDERS).map(|i| (format!("folder{i}"), (op == ServerOp::Copy).then(|| format!("to/folder{i}")))).collect();
+        for (name, _) in &pairs {
+            std::fs::create_dir(rig.dir.join(name)).unwrap();
+            for j in 0..FILES {
+                std::fs::write(rig.dir.join(name).join(format!("file{j}")), "x").unwrap();
+            }
+        }
+        if !cancel {
+            std::fs::write(rig.dir.join("folder3/refused"), "x").unwrap();
+        }
+        let all = items(&rig, &pairs);
+        let (progress, finished) = (Progress::default(), Mutex::default());
+        let result = rig.run(async {
+            let cancel_after_one = async {
+                while cancel && progress.done.load(Ordering::Relaxed) == 0 {
+                    tokio::time::sleep(Duration::from_micros(200)).await;
+                }
+                if cancel {
+                    progress.cancel();
+                }
+            };
+            tokio::join!(rig.remote.run_on_server(op, &all, false, &progress, &finished), cancel_after_one).0
+        });
+        let expected = if cancel { ErrorKind::Canceled } else { ErrorKind::PermissionDenied };
+        assert_eq!(result.unwrap_err().kind, expected, "{op:?} with {commands} commands");
+        let finished = finished.into_inner().unwrap();
+        assert!(finished.len() < FOLDERS / 2, "{op:?} with {commands} commands: {} finished", finished.len());
+        for (i, (from, to)) in all.iter().enumerate().filter(|(i, _)| cancel || *i != 3) {
+            let done = finished.contains(&i);
+            let files = |path: &str| std::fs::read_dir(path).map_or(0, |entries| entries.count());
+            assert_eq!(files(from), if done && op == ServerOp::Delete { 0 } else { FILES }, "{op:?}, folder {i}");
+            if let Some(to) = to {
+                assert_eq!(files(to), if done { FILES } else { 0 }, "copy of folder {i}");
+            }
+        }
+        // Nothing half done is left next to the copies.
+        assert_eq!(names(&rig.dir.join("to")).len(), if op == ServerOp::Copy { finished.len() } else { 0 });
+        rig.assert_all_closed();
+    }
+}

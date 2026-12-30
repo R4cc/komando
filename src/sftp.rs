@@ -820,7 +820,7 @@ impl Remote {
     /// Rename or move. Fails rather than replace an existing file.
     pub async fn rename(&self, from: &str, to: &str) -> Result<(), OpError> {
         match &self.backend {
-            Backend::Sftp(sftp) => sftp.rename(from, to, &ShellTurns::default()).await,
+            Backend::Sftp(sftp) => sftp.rename(from, to, &Turns::default()).await,
             Backend::Ftp(ftp) => ftp.rename(from, to).await,
         }
     }
@@ -836,7 +836,7 @@ impl Remote {
     /// Move `from` to `to`, replacing what is at `to` once the move succeeded.
     pub async fn rename_replacing(&self, from: &str, to: &str) -> Result<(), OpError> {
         match &self.backend {
-            Backend::Sftp(sftp) => sftp.rename_replacing(from, to, &ShellTurns::default()).await,
+            Backend::Sftp(sftp) => sftp.rename_replacing(from, to, &Turns::default()).await,
             Backend::Ftp(ftp) => ftp.rename_replacing(from, to).await,
         }
     }
@@ -844,7 +844,7 @@ impl Remote {
     /// Copy a file or folder to `to` on the server, replacing what is there with `replace`.
     pub async fn copy(&self, from: &str, to: &str, replace: bool) -> Result<(), OpError> {
         match &self.backend {
-            Backend::Sftp(sftp) => sftp.copy(from, to, replace, &ShellTurns::default()).await,
+            Backend::Sftp(sftp) => sftp.copy(from, to, replace, &Turns::default()).await,
             Backend::Ftp(ftp) => ftp.copy(from, to, replace).await,
         }
     }
@@ -853,17 +853,18 @@ impl Remote {
     /// goes. With `replace`, what is there already is replaced. Counts finished items in
     /// `progress` and puts their places in the list in `finished`.
     ///
-    /// SFTP answers many requests in one round trip, so it works on several items at once. One that
-    /// fails, or a cancel, starts no more of them; those under way still finish.
+    /// SFTP answers many requests in one round trip, so it works on several items at once (see
+    /// [`Turns`]). One that fails, or a cancel, starts no more of them; those under way still finish:
+    /// small files and at most one folder or large file.
     pub async fn run_on_server(
         &self, op: ServerOp, items: &[(String, Option<String>)], replace: bool, progress: &Progress, finished: &Mutex<HashSet<usize>>,
     ) -> Result<(), OpError> {
         progress.total.store(items.len() as u64, Ordering::Relaxed);
         let at_once = if matches!(self.backend, Backend::Sftp(_)) && independent(items) { PARALLEL } else { 1 };
-        let turns = &ShellTurns::default();
+        let turns = &Turns { progress: Some(progress), ..Default::default() };
         let jobs = (0..items.len()).map(|i| async move {
-            progress.check()?;
-            self.run_item(op, &items[i], replace, turns).await?;
+            turns.check()?;
+            self.run_item(op, &items[i], replace, turns).await.inspect_err(|_| turns.failed.store(true, Ordering::Release))?;
             finished.lock().unwrap_or_else(|e| e.into_inner()).insert(i);
             progress.add(1);
             Ok(())
@@ -872,10 +873,11 @@ impl Remote {
     }
 
     async fn run_item(
-        &self, op: ServerOp, (from, to): &(String, Option<String>), replace: bool, turns: &ShellTurns,
+        &self, op: ServerOp, (from, to): &(String, Option<String>), replace: bool, turns: &Turns<'_>,
     ) -> Result<(), OpError> {
         match (op, to, &self.backend) {
-            (ServerOp::Delete, ..) => self.remove(from).await,
+            (ServerOp::Delete, _, Backend::Sftp(sftp)) => sftp.remove_in_turn(from, turns).await,
+            (ServerOp::Delete, _, Backend::Ftp(_)) => self.remove(from).await,
             (ServerOp::Copy, Some(to), Backend::Sftp(sftp)) => sftp.copy(from, to, replace, turns).await,
             (ServerOp::Copy, Some(to), Backend::Ftp(ftp)) => ftp.copy(from, to, replace).await,
             (ServerOp::Move, Some(to), Backend::Sftp(sftp)) if replace => sftp.rename_replacing(from, to, turns).await,
@@ -1709,19 +1711,48 @@ struct Room<'a> {
     _budget: tokio::sync::SemaphorePermit<'a>,
 }
 
-/// Whose turn it is among the commands one job (a copy or move of some items) has the server's
-/// shell run: up to [`SHELL_COPIES`] small files together, anything else on its own.
-struct ShellTurns(tokio::sync::Semaphore);
+/// Whose turn it is among the items of one job (a copy, move or delete of some items). Small files
+/// go side by side. A folder or large file takes long, so those go one at a time: a cancel or an
+/// error then stops the job before the next one, as [`Turns::check`] is asked again once it is due.
+struct Turns<'a> {
+    large: tokio::sync::Semaphore,
+    /// Commands the server's shell runs: up to [`SHELL_COPIES`] small files, anything else alone.
+    shell: tokio::sync::Semaphore,
+    /// The job's, whose cancel ends it.
+    progress: Option<&'a Progress>,
+    /// An item failed.
+    failed: AtomicBool,
+}
 
-impl Default for ShellTurns {
+impl Default for Turns<'_> {
     fn default() -> Self {
-        Self(tokio::sync::Semaphore::new(SHELL_COPIES as usize))
+        Self {
+            large: tokio::sync::Semaphore::new(1),
+            shell: tokio::sync::Semaphore::new(SHELL_COPIES as usize),
+            progress: None,
+            failed: AtomicBool::new(false),
+        }
     }
 }
 
-impl ShellTurns {
-    async fn alone(&self) -> tokio::sync::SemaphorePermit<'_> {
-        self.0.acquire_many(SHELL_COPIES).await.expect("never closed")
+impl Turns<'_> {
+    /// Whether the job still goes on.
+    fn check(&self) -> Result<(), OpError> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err(OpError::canceled());
+        }
+        self.progress.map_or(Ok(()), Progress::check)
+    }
+
+    async fn large(&self) -> Result<tokio::sync::SemaphorePermit<'_>, OpError> {
+        let turn = self.large.acquire().await.expect("never closed");
+        self.check().map(|()| turn)
+    }
+
+    /// The shell's turn, next to up to [`SHELL_COPIES`] others or `alone`.
+    async fn shell(&self, alone: bool) -> Result<tokio::sync::SemaphorePermit<'_>, OpError> {
+        let turn = self.shell.acquire_many(if alone { SHELL_COPIES } else { 1 }).await.expect("never closed");
+        self.check().map(|()| turn)
     }
 }
 
@@ -1922,7 +1953,7 @@ impl Sftp {
     }
 
     /// Rename or move. Fails rather than replace an existing file.
-    async fn rename(&self, from: &str, to: &str, turns: &ShellTurns) -> Result<(), OpError> {
+    async fn rename(&self, from: &str, to: &str, turns: &Turns<'_>) -> Result<(), OpError> {
         if from == to {
             return Ok(());
         }
@@ -1935,7 +1966,7 @@ impl Sftp {
                 let err = OpError::from(err);
                 // Across file systems the server can't rename; `mv` copies instead.
                 if err.kind == ErrorKind::Other {
-                    let _alone = turns.alone().await;
+                    let _alone = turns.shell(true).await?;
                     let out = match self.exec_posix(&[from, to], &format!("mv -- {} {}", shell_quote(from), shell_quote(to))).await {
                         Ok(out) => out,
                         // No POSIX shell here: the rename's own error says more.
@@ -1954,10 +1985,15 @@ impl Sftp {
 
     /// Delete a file, or a folder with everything in it. Symlinks are removed, never followed.
     pub async fn remove(&self, path: &str) -> Result<(), OpError> {
+        self.remove_in_turn(path, &Turns::default()).await
+    }
+
+    async fn remove_in_turn(&self, path: &str, turns: &Turns<'_>) -> Result<(), OpError> {
         let attrs = self.sftp.symlink_metadata(path).await.map_err(|e| OpError::from(e).at(path))?;
         if !is_dir_mode(attrs.permissions) {
             return self.sftp.remove_file(path).await.map_err(|e| OpError::from(e).at(path));
         }
+        let _turn = turns.large().await?;
         // A level of folders at a time: list them, delete their files as they are found. Then
         // the folders themselves, deepest level first.
         let mut levels = vec![vec![path.to_string()]];
@@ -1983,7 +2019,7 @@ impl Sftp {
                     Ok::<_, OpError>(folders)
                 })
                 // Listed only [`PARALLEL`] at a time; the next ones don't wait for the deletes.
-                .buffer_unordered(DELETES)
+                .buffer_unordered(2 * PARALLEL)
                 .try_collect()
                 .await?;
             let below: Vec<String> = below.into_iter().flatten().collect();
@@ -2008,7 +2044,7 @@ impl Sftp {
 
     /// Move `from` to `to`, replacing what is at `to`. The old one is moved aside, not deleted,
     /// until the new one is in its place: if that fails, it goes back and nothing is lost.
-    async fn rename_replacing(&self, from: &str, to: &str, turns: &ShellTurns) -> Result<(), OpError> {
+    async fn rename_replacing(&self, from: &str, to: &str, turns: &Turns<'_>) -> Result<(), OpError> {
         if from == to {
             return Ok(());
         }
@@ -2050,7 +2086,7 @@ impl Sftp {
     /// into place once complete; on any failure the partial is removed. So a `cp` that stops
     /// halfway (a folder it can't read, a full disk) or a dropped connection never leaves a
     /// truncated copy that looks finished, and a retry isn't refused as already existing.
-    async fn copy(&self, from: &str, to: &str, replace: bool, turns: &ShellTurns) -> Result<(), OpError> {
+    async fn copy(&self, from: &str, to: &str, replace: bool, turns: &Turns<'_>) -> Result<(), OpError> {
         // Into itself: without `cp` (which refuses), each copied level would be copied again.
         if is_within(to, from) {
             return Err(OpError::new(ErrorKind::Other, format!("\"{}\" can't be copied into itself.", file_name(from))));
@@ -2066,6 +2102,7 @@ impl Sftp {
         let small = source.is_ok_and(|attrs| {
             attrs.permissions.is_some_and(|m| m & S_IFMT == S_IFREG) && attrs.size.is_some_and(|size| size <= SMALL_COPY)
         });
+        let _turn = if small { None } else { Some(turns.large().await?) };
         let partial = copy_partial_path(to, &crate::model::new_id());
         let result = async {
             self.copy_new(from, &partial, small, turns).await?;
@@ -2102,11 +2139,11 @@ impl Sftp {
 
     /// Copy to `to`, where nothing is: with `cp` on the server, or through this connection.
     /// `small`: a small file, which may be copied next to the job's others.
-    async fn copy_new(&self, from: &str, to: &str, small: bool, turns: &ShellTurns) -> Result<(), OpError> {
+    async fn copy_new(&self, from: &str, to: &str, small: bool, turns: &Turns<'_>) -> Result<(), OpError> {
         let copy = || async { self.exec_posix(&[from, to], &format!("cp -Rp -- {} {}", shell_quote(from), shell_quote(to))).await };
         let mut copied = None;
         if small {
-            let _turn = turns.0.acquire().await.expect("never closed");
+            let _turn = turns.shell(false).await?;
             let _small = self.small_copies.acquire().await.expect("never closed");
             copied = Some(copy().await).filter(|copied| !matches!(copied, Err(err) if err.kind == ErrorKind::Unsupported));
         }
@@ -2115,7 +2152,7 @@ impl Sftp {
         let copied = match copied {
             Some(copied) => copied,
             None => {
-                let _alone = turns.alone().await;
+                let _alone = turns.shell(true).await?;
                 copy().await
             }
         };
