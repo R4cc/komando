@@ -1582,8 +1582,7 @@ impl FileBrowser {
         let Some(browser) = dragged.browser.upgrade() else { return };
         let (from_remote, host, items) = {
             let from = browser.read(cx);
-            let is_dir = |path: &String| from.entries().iter().any(|e| &e.path == path && e.is_dir());
-            let items: Vec<(String, bool)> = dragged.paths.iter().map(|path| (path.clone(), is_dir(path))).collect();
+            let items = with_kinds(&dragged.paths, from.entries());
             (from.remote().filter(|r| r.is_connected()), from.host_label.clone(), items)
         };
         let Some(from_remote) = from_remote else {
@@ -2069,6 +2068,12 @@ fn taken_names(remote: Arc<Remote>, paths: Vec<String>) -> impl Future<Output = 
         Ok::<_, OpError>(taken.into_iter().flatten().collect::<Vec<_>>())
     });
     async move { task.await.and_then(|r| r) }
+}
+
+/// Each of `paths` and whether it is a folder among `entries`.
+fn with_kinds(paths: &[String], entries: &[Entry]) -> Vec<(String, bool)> {
+    let folders: HashSet<&str> = entries.iter().filter(|e| e.is_dir()).map(|e| e.path.as_str()).collect();
+    paths.iter().map(|path| (path.clone(), folders.contains(path.as_str()))).collect()
 }
 
 /// The title and text of a dialog asking whether to replace the items named `existing` in
@@ -4225,6 +4230,22 @@ mod tests {
         assert_eq!(upload_names(&[PathBuf::from("logs")], Some(taken)), ["logs (1)"]);
         // Replace or no conflict: names stay as they are.
         assert_eq!(upload_names(&uploads, None), ["app.log", "other.log"]);
+    }
+
+    #[test]
+    fn dragged_items_are_folders_if_listed_as_one() {
+        let entry = |name: &str, mode: u32| {
+            let attrs = russh_sftp::protocol::FileAttributes { permissions: Some(mode), ..Default::default() };
+            sftp_entry(name, &attrs, &Identity::default())
+        };
+        let entries: Vec<_> = (0..40).map(|i| entry(&format!("item{i}"), if i % 3 == 0 { 0o040755 } else { 0o100644 })).collect();
+        // Some of them, not in their order, and one that is gone from the listing.
+        let mut paths: Vec<String> = entries.iter().rev().step_by(2).map(|e| e.path.clone()).collect();
+        paths.push("/gone".into());
+        let one_by_one: Vec<(String, bool)> =
+            paths.iter().map(|path| (path.clone(), entries.iter().any(|e| &e.path == path && e.is_dir()))).collect();
+        assert!(one_by_one.iter().any(|(_, is_dir)| *is_dir));
+        assert_eq!(super::with_kinds(&paths, &entries), one_by_one);
     }
 
     #[test]

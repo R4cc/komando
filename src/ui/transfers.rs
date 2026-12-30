@@ -1,7 +1,7 @@
 //! Downloads and uploads across all Hosts, and the panel that lists them (opened from the
 //! sidebar's Transfers entry).
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -339,7 +339,7 @@ fn combined_progress(parts: impl Iterator<Item = (u64, u64)>) -> Option<f32> {
 pub struct TransfersChanged;
 
 pub struct Transfers {
-    items: Vec<Transfer>,
+    items: VecDeque<Transfer>,
     next_id: usize,
     open: bool,
     /// When the panel last closed from a click outside it, so the click that closed it doesn't
@@ -415,7 +415,7 @@ impl Transfers {
         })
         .detach();
         Self {
-            items: vec![],
+            items: VecDeque::new(),
             next_id: 1,
             open: false,
             closed_at: None,
@@ -640,29 +640,26 @@ impl Transfers {
         let id = self.next_id;
         self.next_id += 1;
         // Newest first.
-        self.items.insert(
-            0,
-            Transfer {
-                id,
-                job,
-                name,
-                host,
-                is_dir,
-                source,
-                copied_from,
-                destination: remote.endpoint.clone(),
-                download_retry: Arc::default(),
-                progress: Arc::default(),
-                finished: Arc::default(),
-                state: State::Active,
-                attempt: 1,
-                retry: None,
-                seen: false,
-                in_burst: false,
-                rate: Rate::default(),
-                local_exists: None,
-            },
-        );
+        self.items.push_front(Transfer {
+            id,
+            job,
+            name,
+            host,
+            is_dir,
+            source,
+            copied_from,
+            destination: remote.endpoint.clone(),
+            download_retry: Arc::default(),
+            progress: Arc::default(),
+            finished: Arc::default(),
+            state: State::Active,
+            attempt: 1,
+            retry: None,
+            seen: false,
+            in_burst: false,
+            rate: Rate::default(),
+            local_exists: None,
+        });
         self.run(id, remote, cx);
     }
 
@@ -716,7 +713,7 @@ impl Transfers {
             });
         }
         let ids = first..self.next_id;
-        self.items.splice(..0, started.into_iter().rev());
+        started.into_iter().for_each(|t| self.items.push_front(t));
         let (mut send, receive) = futures::channel::mpsc::channel(128);
         let task = sftp::spawn(async move {
             let outcomes = remote.download_many(&dir, requests);
@@ -1549,7 +1546,7 @@ mod keyboard_tests {
     fn on_an_open_panel(test: impl FnOnce(AnyWindowHandle, &Entity<Transfers>, &mut App) + 'static) {
         let build = |window: &mut Window, cx: &mut Context<Transfers>| {
             let mut panel = Transfers::new(cx);
-            panel.items = vec![failed(2), failed(1)];
+            panel.items = [failed(2), failed(1)].into();
             panel.toggle(window, cx);
             panel
         };
