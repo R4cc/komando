@@ -2996,15 +2996,15 @@ index 0000000..e2d9610
 +}
 diff --git b/src/term/komando_tests.rs b/src/term/komando_tests.rs
 new file mode 100644
-index 0000000..f56b41d
+index 0000000..8445fe9
 --- /dev/null
 +++ b/src/term/komando_tests.rs
-@@ -0,0 +1,813 @@
+@@ -0,0 +1,891 @@
 +//! Komando patch: tests that `Term::input_ascii` leaves the terminal exactly as calling
 +//! `Term::input` for each character does.
 +
 +use crate::event::VoidListener;
-+use crate::grid::{Dimensions, Scroll};
++use crate::grid::{BidirectionalIterator, Dimensions, Scroll};
 +use crate::index::{Column, Line, Point};
 +use crate::term::cell::{Cell, Flags, LineLength};
 +use crate::term::test::TermSize;
@@ -3812,6 +3812,84 @@ index 0000000..f56b41d
 +    term.resize(TermSize::new(9, 3));
 +    assert_eq!(term.append_raw_text(Line(0), &mut text), None);
 +    assert_eq!(text, "abcde");
++}
++
++/// Finds the bracket belonging to the one at `point` a cell at a time, as upstream does.
++fn bracket_by_cells(term: &Term<VoidListener>, point: Point) -> Option<Point> {
++    let start = term.grid[point].c;
++    let (forward, end) = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')].iter().find_map(|&(open, close)| {
++        if open == start {
++            Some((true, close))
++        } else {
++            (close == start).then_some((false, open))
++        }
++    })?;
++    let mut iter = term.grid.iter_from(point);
++    let mut nested = 0;
++    while let Some(cell) = if forward { iter.next() } else { iter.prev() } {
++        if cell.c == end && nested == 0 {
++            return Some(cell.point);
++        } else if cell.c == start {
++            nested += 1;
++        } else if cell.c == end {
++            nested -= 1;
++        }
++    }
++    None
++}
++
++/// Brackets are matched in lines kept as bytes as they are in cells, past the `[` of escape
++/// sequences, and searching the history keeps no cells for it.
++#[test]
++fn brackets_match_in_raw_lines_as_in_cells() {
++    let mut rng = Rng(0x7a11_0c1d_55aa_0f0f);
++    let (mut found, mut missing, mut raw_rows) = (0, 0, 0);
++    for case in 0..300 {
++        let columns = [2, 7, 20, 60][rng.below(4)];
++        let lines = 1 + rng.below(6);
++        let mut term = Term::new(Config::default(), &TermSize::new(columns, lines), VoidListener);
++        term.raw.min_bytes = 1;
++        let mut parser: Processor = Processor::new();
++        // Few brackets of a kind in some cases, so that the search goes far.
++        let sparse = 1 + rng.below(40);
++        for _ in 0..1 + rng.below(4) {
++            let mut bytes = Vec::new();
++            for _ in 0..rng.below(40) {
++                for _ in 0..rng.below(12) {
++                    if rng.below(sparse) == 0 {
++                        let bracket = rng.pick(&["(", ")", "[", "]", "{", "}", "<", ">"]);
++                        bytes.extend_from_slice(bracket.as_bytes());
++                    }
++                    let other = ["ab ", "\t", "\x1b[31m", "\x1b[1;38;5;9m", "中", "é", "\x1b[0m", "x\u{301}"];
++                    bytes.extend_from_slice(rng.pick(&other).as_bytes());
++                }
++                bytes.extend_from_slice(b"\x1b[0m\r\n");
++            }
++            parser.advance(&mut term, &bytes);
++        }
++        let grid = &term.grid;
++        let mut points = Vec::new();
++        for line in (grid.topmost_line().0..=grid.bottommost_line().0).map(Line) {
++            raw_rows += grid.is_raw(line) as usize;
++            for column in (0..columns).map(Column) {
++                if "()[]{}<>".contains(grid.read_row(line, &mut Default::default())[column].c) {
++                    points.push(Point::new(line, column));
++                }
++            }
++        }
++        // First every search on the bytes, then the reference, which makes the cells.
++        let matches: Vec<_> = points.iter().map(|&point| term.bracket_search(point)).collect();
++        for line in (grid.topmost_line().0..=grid.bottommost_line().0).map(Line) {
++            if grid.is_raw(line) && !points.iter().any(|point| point.line == line) {
++                assert!(grid.raw_bytes(line).is_some(), "cells kept for {line:?} in case {case}");
++            }
++        }
++        for (&point, matched) in points.iter().zip(matches) {
++            assert_eq!(matched, bracket_by_cells(&term, point), "{point:?} in case {case}");
++            if matched.is_some() { found += 1 } else { missing += 1 }
++        }
++    }
++    assert!(found > 500 && missing > 500 && raw_rows > 1000, "{found} {missing} {raw_rows}");
 +}
 diff --git a/src/term/mod.rs b/src/term/mod.rs
 index 8eb6797..45b84ba 100644
@@ -6085,6 +6163,127 @@ index 0000000..b3fcbd8
 +        }
 +    }
 +}
+diff --git a/src/term/search.rs b/src/term/search.rs
+index 1bdc659..ac7ae82 100644
+--- a/src/term/search.rs
++++ b/src/term/search.rs
+@@ -20,6 +20,51 @@ const BRACKET_PAIRS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('
+ 
+ pub type Match = RangeInclusive<Point>;
+ 
++/// Komando patch: the search for the bracket that closes `start` (in the direction searched).
++#[derive(Clone, Copy)]
++struct Brackets {
++    start: char,
++    end: char,
++    /// Brackets like `start` found since, each of which one `end` belongs to.
++    nested: usize,
++}
++
++impl Brackets {
++    /// Take in the next character: whether it is the bracket looked for.
++    #[inline(always)]
++    fn closes(&mut self, c: char) -> bool {
++        if c == self.end {
++            if self.nested == 0 {
++                return true;
++            }
++            self.nested -= 1;
++        } else if c == self.start {
++            self.nested += 1;
++        }
++        false
++    }
++
++    /// Take in the text of a raw line (see `term::raw_lines`): whether the bracket is in it. All
++    /// brackets are ASCII, which no byte of a longer character is, and the only one in an escape
++    /// sequence is the `[` after its ESC.
++    fn close_in_raw(&mut self, bytes: &[u8], forward: bool) -> bool {
++        let (start, end) = (self.start as u8, self.end as u8);
++        let is_bracket = |before: u8, b: u8| ((b == start) | (b == end)) & (before != 0x1b);
++        // Most lines hold neither. Without a branch per byte, this looks at many at once.
++        let Some(&first) = bytes.first() else { return false };
++        let pairs = bytes.iter().zip(&bytes[1..]);
++        let any = pairs.fold(is_bracket(0, first) as u8, |any, (&before, &b)| any | is_bracket(before, b) as u8);
++        if any == 0 {
++            return false;
++        }
++        let mut closes = |at: usize| {
++            let before = if at > 0 { bytes[at - 1] } else { 0 };
++            is_bracket(before, bytes[at]) && self.closes(bytes[at] as char)
++        };
++        if forward { (0..bytes.len()).any(&mut closes) } else { (0..bytes.len()).rev().any(&mut closes) }
++    }
++}
++
+ /// Terminal regex search state.
+ #[derive(Clone, Debug)]
+ pub struct RegexSearch {
+@@ -483,33 +528,42 @@ impl<T> Term<T> {
+             }
+         })?;
+ 
+-        let mut iter = self.grid.iter_from(point);
+-
+-        // For every character match that equals the starting bracket, we
+-        // ignore one bracket of the opposite type.
+-        let mut skip_pairs = 0;
+-
++        // Komando patch: an unmatched bracket is looked for through the whole history, for every
++        // frame drawn while it is selected. So lines kept as bytes are searched as bytes, and no
++        // cells are kept for them.
++        let mut brackets = Brackets { start: start_char, end: end_char, nested: 0 };
++        let mut scratch = Default::default();
++        let mut line = point.line;
+         loop {
+-            // Check the next cell
+-            let cell = if forward { iter.next() } else { iter.prev() };
+-
+-            // Break if there are no more cells
+-            let cell = match cell {
+-                Some(cell) => cell,
+-                None => break,
++            // Only the cells past the starting bracket count in its own row.
++            let own_row = line == point.line;
++            let mut row = brackets;
++            let matched = match self.grid.raw_line(line) {
++                Some((bytes, _)) if !own_row => row.close_in_raw(bytes, forward),
++                _ => true,
+             };
++            if matched {
++                row = brackets;
++                let cells = self.grid.read_row(line, &mut scratch).cells();
++                // Cells that aren't stored are blank.
++                let column = if forward {
++                    let from = if own_row { point.column.0 + 1 } else { 0 };
++                    (from..cells.len()).find(|&column| row.closes(cells[column].c))
++                } else {
++                    let to = if own_row { point.column.0.min(cells.len()) } else { cells.len() };
++                    (0..to).rev().find(|&column| row.closes(cells[column].c))
++                };
++                if let Some(column) = column {
++                    return Some(Point::new(line, Column(column)));
++                }
++            }
++            brackets = row;
+ 
+-            // Check if the bracket matches
+-            if cell.c == end_char && skip_pairs == 0 {
+-                return Some(cell.point);
+-            } else if cell.c == start_char {
+-                skip_pairs += 1;
+-            } else if cell.c == end_char {
+-                skip_pairs -= 1;
++            if line == if forward { self.bottommost_line() } else { self.topmost_line() } {
++                return None;
+             }
++            line += if forward { 1 } else { -1 };
+         }
+-
+-        None
+     }
+ 
+     /// Find left end of semantic block.
 diff --git a/src/tty/windows/child.rs b/src/tty/windows/child.rs
 index 9d1a49a..b63273d 100644
 --- a/src/tty/windows/child.rs

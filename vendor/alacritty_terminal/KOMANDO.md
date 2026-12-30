@@ -409,6 +409,17 @@ Combining characters don't move the cursor, so output made only of them grew one
 end. `Cell::push_zerowidth` keeps the first 32 (`MAX_ZEROWIDTH`), well above what written
 languages and emoji use. `a_cell_keeps_a_bounded_number_of_combining_characters` covers it.
 
+## Matching brackets in raw lines
+
+Double-clicking a bracket selects up to the one that belongs to it. `Selection::to_range` looks for
+it again for every frame drawn, and without a match `Term::bracket_search` went through the whole
+Scrollback a cell at a time, which also made and kept the cells of every raw line. It now
+looks for the two brackets in the bytes of raw lines (`Brackets::close_in_raw` in
+`src/term/search.rs`), passing over the `[` of escape sequences, and only reads the cells of the row
+that has the match, and of rows kept as cells. With 100,000 colored log lines and no match, a
+frame's search takes 2.8 ms instead of 140 ms (about 440 ms the first time, when it made the cells) (dev build at opt-level
+3). `brackets_match_in_raw_lines_as_in_cells` compares it with upstream's loop on random output.
+
 ## Updating alacritty_terminal
 
 Copy the new release's crate source over this folder (leaving out `Cargo.lock`, `.cargo-ok`,

@@ -20,6 +20,51 @@ const BRACKET_PAIRS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('
 
 pub type Match = RangeInclusive<Point>;
 
+/// Komando patch: the search for the bracket that closes `start` (in the direction searched).
+#[derive(Clone, Copy)]
+struct Brackets {
+    start: char,
+    end: char,
+    /// Brackets like `start` found since, each of which one `end` belongs to.
+    nested: usize,
+}
+
+impl Brackets {
+    /// Take in the next character: whether it is the bracket looked for.
+    #[inline(always)]
+    fn closes(&mut self, c: char) -> bool {
+        if c == self.end {
+            if self.nested == 0 {
+                return true;
+            }
+            self.nested -= 1;
+        } else if c == self.start {
+            self.nested += 1;
+        }
+        false
+    }
+
+    /// Take in the text of a raw line (see `term::raw_lines`): whether the bracket is in it. All
+    /// brackets are ASCII, which no byte of a longer character is, and the only one in an escape
+    /// sequence is the `[` after its ESC.
+    fn close_in_raw(&mut self, bytes: &[u8], forward: bool) -> bool {
+        let (start, end) = (self.start as u8, self.end as u8);
+        let is_bracket = |before: u8, b: u8| ((b == start) | (b == end)) & (before != 0x1b);
+        // Most lines hold neither. Without a branch per byte, this looks at many at once.
+        let Some(&first) = bytes.first() else { return false };
+        let pairs = bytes.iter().zip(&bytes[1..]);
+        let any = pairs.fold(is_bracket(0, first) as u8, |any, (&before, &b)| any | is_bracket(before, b) as u8);
+        if any == 0 {
+            return false;
+        }
+        let mut closes = |at: usize| {
+            let before = if at > 0 { bytes[at - 1] } else { 0 };
+            is_bracket(before, bytes[at]) && self.closes(bytes[at] as char)
+        };
+        if forward { (0..bytes.len()).any(&mut closes) } else { (0..bytes.len()).rev().any(&mut closes) }
+    }
+}
+
 /// Terminal regex search state.
 #[derive(Clone, Debug)]
 pub struct RegexSearch {
@@ -483,33 +528,42 @@ impl<T> Term<T> {
             }
         })?;
 
-        let mut iter = self.grid.iter_from(point);
-
-        // For every character match that equals the starting bracket, we
-        // ignore one bracket of the opposite type.
-        let mut skip_pairs = 0;
-
+        // Komando patch: an unmatched bracket is looked for through the whole history, for every
+        // frame drawn while it is selected. So lines kept as bytes are searched as bytes, and no
+        // cells are kept for them.
+        let mut brackets = Brackets { start: start_char, end: end_char, nested: 0 };
+        let mut scratch = Default::default();
+        let mut line = point.line;
         loop {
-            // Check the next cell
-            let cell = if forward { iter.next() } else { iter.prev() };
-
-            // Break if there are no more cells
-            let cell = match cell {
-                Some(cell) => cell,
-                None => break,
+            // Only the cells past the starting bracket count in its own row.
+            let own_row = line == point.line;
+            let mut row = brackets;
+            let matched = match self.grid.raw_line(line) {
+                Some((bytes, _)) if !own_row => row.close_in_raw(bytes, forward),
+                _ => true,
             };
-
-            // Check if the bracket matches
-            if cell.c == end_char && skip_pairs == 0 {
-                return Some(cell.point);
-            } else if cell.c == start_char {
-                skip_pairs += 1;
-            } else if cell.c == end_char {
-                skip_pairs -= 1;
+            if matched {
+                row = brackets;
+                let cells = self.grid.read_row(line, &mut scratch).cells();
+                // Cells that aren't stored are blank.
+                let column = if forward {
+                    let from = if own_row { point.column.0 + 1 } else { 0 };
+                    (from..cells.len()).find(|&column| row.closes(cells[column].c))
+                } else {
+                    let to = if own_row { point.column.0.min(cells.len()) } else { cells.len() };
+                    (0..to).rev().find(|&column| row.closes(cells[column].c))
+                };
+                if let Some(column) = column {
+                    return Some(Point::new(line, Column(column)));
+                }
             }
-        }
+            brackets = row;
 
-        None
+            if line == if forward { self.bottommost_line() } else { self.topmost_line() } {
+                return None;
+            }
+            line += if forward { 1 } else { -1 };
+        }
     }
 
     /// Find left end of semantic block.
