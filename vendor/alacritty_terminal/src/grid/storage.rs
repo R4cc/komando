@@ -179,10 +179,16 @@ impl<T> Storage<T> {
         }
     }
 
-    /// Komando patch: take every history row out of the buffer, oldest first.
+    /// Komando patch: take every history row out of the buffer, oldest first. The spare rows for
+    /// new history stay, as in `shrink_lines`: a program that clears the screen to redraw it
+    /// would have them all built again for every frame.
     pub(crate) fn take_history(&mut self) -> Vec<Slot<T>> {
-        self.truncate();
-        let mut rows = self.inner.split_off(self.visible_lines);
+        if self.inner.len() > self.len + MAX_CACHE_SIZE {
+            self.truncate();
+        } else {
+            self.rezero();
+        }
+        let mut rows: Vec<_> = self.inner.drain(self.visible_lines..self.len).collect();
         self.len = self.visible_lines;
         rows.reverse();
         rows

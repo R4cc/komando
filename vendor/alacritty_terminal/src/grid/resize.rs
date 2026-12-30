@@ -62,6 +62,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         } else {
             grid.shrink_columns(reflow, columns);
         }
+        // Its spare rows go with it, and their bytes are in the store it gives back.
+        grid.raw.truncate();
         self.hidden = grid.raw.take_history().into();
         mem::swap(self.raw.raw_store(), grid.raw.raw_store());
         self.trim_hidden();

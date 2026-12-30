@@ -417,14 +417,29 @@ Scrollback a cell at a time, which also made and kept the cells of every raw lin
 looks for the two brackets in the bytes of raw lines (`Brackets::close_in_raw` in
 `src/term/search.rs`), passing over the `[` of escape sequences, and only reads the cells of the row
 that has the match, and of rows kept as cells. With 100,000 colored log lines and no match, a
-frame's search takes 2.8 ms instead of 140 ms (about 440 ms the first time, when it made the cells) (dev build at opt-level
-3). `brackets_match_in_raw_lines_as_in_cells` compares it with upstream's loop on random output.
+frame's search takes 2.9 ms instead of 141 ms (dev build at opt-level 3); the first one took about
+440 ms, when it made the cells. `brackets_match_in_raw_lines_as_in_cells` compares it with
+upstream's loop on random output.
 
 ## Raw lines in runs of one style
 
 `Term::raw_runs` hands over a raw line's text in pieces of one style, without its cells, for Komando's
 copy with colors. Like `append_raw_text` it refuses lines with tabs. `raw_lines_read_like_cells`
 compares the pieces with the cells.
+
+## Spare rows kept when the screen is cleared
+
+`ESC [2J` moves the screen into the history and hides it (`Grid::hide_history`).
+`Storage::take_history` dropped the spare rows past the history's end while at it, so a program
+that clears the normal screen before each frame had `Storage::initialize` build 1,000 new rows (4 MB
+at 177 columns) for each of them. It now keeps up to `MAX_CACHE_SIZE` spare rows, as
+`Storage::shrink_lines` always did, and only the rows that went into the hidden history have to be
+replaced. Every path that brings a spare row into use already cleared it. A 21-row frame after
+`ESC [2J ESC [H` takes 0.18 ms instead of 1.3 ms, and with `ESC [3J` too 0.07 ms instead of 1.1 ms
+(177 columns, no row source, dev build at opt-level 3).
+`clearing_for_every_frame_keeps_the_spare_rows` counts the rows asked for, and
+`spare_rows_kept_by_a_clear_come_back_blank` compares a terminal with one whose spare rows are
+dropped after every step.
 
 ## Updating alacritty_terminal
 

@@ -978,7 +978,7 @@ index 0000000..ab1f980
 +    slot.row.take();
 +}
 diff --git a/src/grid/resize.rs b/src/grid/resize.rs
-index 37f9369..b253484 100644
+index 37f9369..b5e1c59 100644
 --- a/src/grid/resize.rs
 +++ b/src/grid/resize.rs
 @@ -6,6 +6,7 @@ use std::mem;
@@ -1005,7 +1005,7 @@ index 37f9369..b253484 100644
          match self.columns.cmp(&columns) {
              Ordering::Less => self.grow_columns(reflow, columns),
              Ordering::Greater => self.shrink_columns(reflow, columns),
-@@ -33,6 +43,28 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -33,6 +43,30 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
  
          // Restore template cell.
          self.cursor.template = template;
@@ -1028,13 +1028,15 @@ index 37f9369..b253484 100644
 +        } else {
 +            grid.shrink_columns(reflow, columns);
 +        }
++        // Its spare rows go with it, and their bytes are in the store it gives back.
++        grid.raw.truncate();
 +        self.hidden = grid.raw.take_history().into();
 +        mem::swap(self.raw.raw_store(), grid.raw.raw_store());
 +        self.trim_hidden();
      }
  
      /// Add lines to the visible area.
-@@ -97,6 +129,48 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -97,6 +131,48 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          self.lines = target;
      }
  
@@ -1083,7 +1085,7 @@ index 37f9369..b253484 100644
      /// Grow number of columns in each row, reflowing if necessary.
      fn grow_columns(&mut self, reflow: bool, columns: usize) {
          // Check if a row needs to be wrapped.
-@@ -107,7 +181,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -107,7 +183,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
  
          self.columns = columns;
  
@@ -1092,7 +1094,7 @@ index 37f9369..b253484 100644
          let mut cursor_line_delta = 0;
  
          // Remove the linewrap special case, by moving the cursor outside of the grid.
-@@ -117,16 +191,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -117,16 +193,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
  
          let mut rows = self.raw.take_all();
@@ -1124,7 +1126,7 @@ index 37f9369..b253484 100644
  
              // Remove wrap flag before appending additional cells.
              if let Some(cell) = last_row.last_mut() {
-@@ -206,14 +289,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -206,14 +291,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                  cell.flags_mut().insert(Flags::WRAPLINE);
              }
  
@@ -1147,7 +1149,7 @@ index 37f9369..b253484 100644
          }
  
          // Pull content down to put cursor in correct position, or move cursor up if there's no
-@@ -222,17 +311,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -222,17 +313,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
              let available = min(cursor_buffer_line, reversed.len() - self.lines);
              let overflow = cursor_line_delta.saturating_sub(available);
@@ -1175,7 +1177,7 @@ index 37f9369..b253484 100644
          }
  
          self.raw.replace_inner(new_raw);
-@@ -251,11 +345,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -251,11 +347,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              self.cursor.point.column += 1;
          }
  
@@ -1204,7 +1206,7 @@ index 37f9369..b253484 100644
              // Append lines left over from the previous row.
              if let Some(buffered) = buffered.take() {
                  // Add a column for every cell added before the cursor, if it goes beyond the new
-@@ -280,7 +389,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -280,7 +391,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                              Vec::new()
                          } else {
                              // Since it fits, just push the existing line without any reflow.
@@ -1213,7 +1215,7 @@ index 37f9369..b253484 100644
                              break;
                          }
                      },
-@@ -302,7 +411,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -302,7 +413,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                  if len > 0 && wrapped[len - 1].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                      if len == 1 {
                          row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
@@ -1222,7 +1224,7 @@ index 37f9369..b253484 100644
                          break;
                      } else {
                          // Remove the leading spacer from the end of the wrapped row.
-@@ -311,12 +420,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -311,12 +422,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                      }
                  }
  
@@ -1237,7 +1239,7 @@ index 37f9369..b253484 100644
  
                  if wrapped
                      .last()
-@@ -364,8 +472,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -364,8 +474,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
  
          // Reverse iterator and use it as the new grid storage.
@@ -1855,7 +1857,7 @@ index 040f724..6f8abb8 100644
          &mut self.inner[..=(index.end.0)]
      }
 diff --git a/src/grid/storage.rs b/src/grid/storage.rs
-index 6d7984d..849d7f1 100644
+index 6d7984d..b4d8ba5 100644
 --- a/src/grid/storage.rs
 +++ b/src/grid/storage.rs
 @@ -1,12 +1,13 @@
@@ -1963,7 +1965,7 @@ index 6d7984d..849d7f1 100644
      }
  
      /// Increase the number of lines in the buffer.
-@@ -118,9 +166,36 @@ impl<T> Storage<T> {
+@@ -118,9 +166,42 @@ impl<T> Storage<T> {
      pub fn truncate(&mut self) {
          self.rezero();
  
@@ -1980,10 +1982,16 @@ index 6d7984d..849d7f1 100644
 +        }
 +    }
 +
-+    /// Komando patch: take every history row out of the buffer, oldest first.
++    /// Komando patch: take every history row out of the buffer, oldest first. The spare rows for
++    /// new history stay, as in `shrink_lines`: a program that clears the screen to redraw it
++    /// would have them all built again for every frame.
 +    pub(crate) fn take_history(&mut self) -> Vec<Slot<T>> {
-+        self.truncate();
-+        let mut rows = self.inner.split_off(self.visible_lines);
++        if self.inner.len() > self.len + MAX_CACHE_SIZE {
++            self.truncate();
++        } else {
++            self.rezero();
++        }
++        let mut rows: Vec<_> = self.inner.drain(self.visible_lines..self.len).collect();
 +        self.len = self.visible_lines;
 +        rows.reverse();
 +        rows
@@ -2000,7 +2008,7 @@ index 6d7984d..849d7f1 100644
      /// Dynamically grow the storage buffer at runtime.
      #[inline]
      pub fn initialize(&mut self, additional_rows: usize, columns: usize)
-@@ -128,51 +203,97 @@ impl<T> Storage<T> {
+@@ -128,51 +209,97 @@ impl<T> Storage<T> {
          T: Default,
      {
          if self.len + additional_rows > self.inner.len() {
@@ -2014,12 +2022,12 @@ index 6d7984d..849d7f1 100644
 +                storage.inner.resize_with(realloc_size, || Row::new(columns).into());
 +            });
 +        }
-+
-+        self.len += additional_rows;
-+    }
  
 -            let realloc_size = self.inner.len() + max(additional_rows, MAX_CACHE_SIZE);
 -            self.inner.resize_with(realloc_size, || Row::new(columns));
++        self.len += additional_rows;
++    }
++
 +    /// Komando patch: `initialize` for rows that raw lines replace at once: the new ones store no
 +    /// cells. `max_rows` is the most rows the buffer will ever hold.
 +    fn initialize_unstored(&mut self, additional_rows: usize, columns: usize, max_rows: usize) {
@@ -2129,7 +2137,7 @@ index 6d7984d..849d7f1 100644
      }
  
      /// Rotate the grid, moving all lines up/down in history.
-@@ -181,7 +302,208 @@ impl<T> Storage<T> {
+@@ -181,7 +308,208 @@ impl<T> Storage<T> {
          debug_assert!(count.unsigned_abs() <= self.inner.len());
  
          let len = self.inner.len();
@@ -2339,7 +2347,7 @@ index 6d7984d..849d7f1 100644
      }
  
      /// Rotate all existing lines down in history.
-@@ -196,7 +518,7 @@ impl<T> Storage<T> {
+@@ -196,7 +524,7 @@ impl<T> Storage<T> {
  
      /// Update the raw storage buffer.
      #[inline]
@@ -2348,7 +2356,7 @@ index 6d7984d..849d7f1 100644
          self.len = vec.len();
          self.inner = vec;
          self.zero = 0;
-@@ -204,7 +526,7 @@ impl<T> Storage<T> {
+@@ -204,7 +532,7 @@ impl<T> Storage<T> {
  
      /// Remove all rows from storage.
      #[inline]
@@ -2357,7 +2365,7 @@ index 6d7984d..849d7f1 100644
          self.truncate();
  
          let mut buffer = Vec::new();
-@@ -251,7 +573,7 @@ impl<T> Index<Line> for Storage<T> {
+@@ -251,7 +579,7 @@ impl<T> Index<Line> for Storage<T> {
      #[inline]
      fn index(&self, index: Line) -> &Self::Output {
          let index = self.compute_index(index);
@@ -2366,7 +2374,7 @@ index 6d7984d..849d7f1 100644
      }
  }
  
-@@ -259,15 +581,16 @@ impl<T> IndexMut<Line> for Storage<T> {
+@@ -259,15 +587,16 @@ impl<T> IndexMut<Line> for Storage<T> {
      #[inline]
      fn index_mut(&mut self, index: Line) -> &mut Self::Output {
          let index = self.compute_index(index);
@@ -2385,7 +2393,7 @@ index 6d7984d..849d7f1 100644
      use crate::index::{Column, Line};
      use crate::term::cell::Flags;
  
-@@ -276,6 +599,10 @@ mod tests {
+@@ -276,6 +605,10 @@ mod tests {
              *self == ' ' || *self == '\t'
          }
  
@@ -2396,7 +2404,7 @@ index 6d7984d..849d7f1 100644
          fn reset(&mut self, template: &Self) {
              *self = *template;
          }
-@@ -303,15 +630,15 @@ mod tests {
+@@ -303,15 +636,15 @@ mod tests {
      fn indexing() {
          let mut storage = Storage::<char>::with_capacity(3, 1);
  
@@ -2418,7 +2426,7 @@ index 6d7984d..849d7f1 100644
      }
  
      #[test]
-@@ -354,6 +681,9 @@ mod tests {
+@@ -354,6 +687,9 @@ mod tests {
              zero: 0,
              visible_lines: 3,
              len: 3,
@@ -2428,7 +2436,7 @@ index 6d7984d..849d7f1 100644
          };
  
          // Grow buffer.
-@@ -365,11 +695,14 @@ mod tests {
+@@ -365,11 +701,14 @@ mod tests {
              zero: 0,
              visible_lines: 4,
              len: 4,
@@ -2444,7 +2452,7 @@ index 6d7984d..849d7f1 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -395,6 +728,9 @@ mod tests {
+@@ -395,6 +734,9 @@ mod tests {
              zero: 1,
              visible_lines: 3,
              len: 3,
@@ -2454,7 +2462,7 @@ index 6d7984d..849d7f1 100644
          };
  
          // Grow buffer.
-@@ -406,11 +742,14 @@ mod tests {
+@@ -406,11 +748,14 @@ mod tests {
              zero: 0,
              visible_lines: 4,
              len: 4,
@@ -2470,7 +2478,7 @@ index 6d7984d..849d7f1 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -433,6 +772,9 @@ mod tests {
+@@ -433,6 +778,9 @@ mod tests {
              zero: 1,
              visible_lines: 3,
              len: 3,
@@ -2480,7 +2488,7 @@ index 6d7984d..849d7f1 100644
          };
  
          // Shrink buffer.
-@@ -444,9 +786,12 @@ mod tests {
+@@ -444,9 +792,12 @@ mod tests {
              zero: 1,
              visible_lines: 2,
              len: 2,
@@ -2494,7 +2502,7 @@ index 6d7984d..849d7f1 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -469,6 +814,9 @@ mod tests {
+@@ -469,6 +820,9 @@ mod tests {
              zero: 0,
              visible_lines: 3,
              len: 3,
@@ -2504,7 +2512,7 @@ index 6d7984d..849d7f1 100644
          };
  
          // Shrink buffer.
-@@ -480,9 +828,12 @@ mod tests {
+@@ -480,9 +834,12 @@ mod tests {
              zero: 0,
              visible_lines: 2,
              len: 2,
@@ -2518,7 +2526,7 @@ index 6d7984d..849d7f1 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -518,6 +869,9 @@ mod tests {
+@@ -518,6 +875,9 @@ mod tests {
              zero: 2,
              visible_lines: 6,
              len: 6,
@@ -2528,7 +2536,7 @@ index 6d7984d..849d7f1 100644
          };
  
          // Shrink buffer.
-@@ -536,9 +890,12 @@ mod tests {
+@@ -536,9 +896,12 @@ mod tests {
              zero: 2,
              visible_lines: 2,
              len: 2,
@@ -2542,7 +2550,7 @@ index 6d7984d..849d7f1 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -570,6 +927,9 @@ mod tests {
+@@ -570,6 +933,9 @@ mod tests {
              zero: 2,
              visible_lines: 1,
              len: 2,
@@ -2552,7 +2560,7 @@ index 6d7984d..849d7f1 100644
          };
  
          // Truncate buffer.
-@@ -581,9 +941,12 @@ mod tests {
+@@ -581,9 +947,12 @@ mod tests {
              zero: 0,
              visible_lines: 1,
              len: 2,
@@ -2566,7 +2574,7 @@ index 6d7984d..849d7f1 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -605,6 +968,9 @@ mod tests {
+@@ -605,6 +974,9 @@ mod tests {
              zero: 2,
              visible_lines: 1,
              len: 2,
@@ -2576,7 +2584,7 @@ index 6d7984d..849d7f1 100644
          };
  
          // Truncate buffer.
-@@ -616,9 +982,12 @@ mod tests {
+@@ -616,9 +988,12 @@ mod tests {
              zero: 0,
              visible_lines: 1,
              len: 2,
@@ -2590,7 +2598,7 @@ index 6d7984d..849d7f1 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -662,6 +1031,9 @@ mod tests {
+@@ -662,6 +1037,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 6,
@@ -2600,7 +2608,7 @@ index 6d7984d..849d7f1 100644
          };
  
          // Shrink buffer.
-@@ -680,8 +1052,11 @@ mod tests {
+@@ -680,8 +1058,11 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 3,
@@ -2613,7 +2621,7 @@ index 6d7984d..849d7f1 100644
          assert_eq!(storage.zero, shrinking_expected.zero);
          assert_eq!(storage.len, shrinking_expected.len);
  
-@@ -701,9 +1076,12 @@ mod tests {
+@@ -701,9 +1082,12 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 4,
@@ -2627,7 +2635,7 @@ index 6d7984d..849d7f1 100644
          assert_eq!(storage.zero, growing_expected.zero);
          assert_eq!(storage.len, growing_expected.len);
      }
-@@ -723,6 +1101,9 @@ mod tests {
+@@ -723,6 +1107,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 6,
@@ -2637,7 +2645,7 @@ index 6d7984d..849d7f1 100644
          };
  
          // Initialize additional lines.
-@@ -740,11 +1121,12 @@ mod tests {
+@@ -740,11 +1127,12 @@ mod tests {
          ];
          let expected_init_size = std::cmp::max(init_size, MAX_CACHE_SIZE);
          expected_inner.append(&mut vec![filled_row('\0'); expected_init_size]);
@@ -2652,7 +2660,7 @@ index 6d7984d..849d7f1 100644
      }
  
      #[test]
-@@ -754,6 +1136,9 @@ mod tests {
+@@ -754,6 +1142,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 3,
@@ -2662,7 +2670,7 @@ index 6d7984d..849d7f1 100644
          };
  
          storage.rotate(2);
-@@ -761,9 +1146,13 @@ mod tests {
+@@ -761,9 +1152,13 @@ mod tests {
          assert!(storage.zero < storage.inner.len());
      }
  
@@ -2887,15 +2895,19 @@ index 484eabe..93dd417 100644
          }
 diff --git b/src/term/komando_hidden_tests.rs b/src/term/komando_hidden_tests.rs
 new file mode 100644
-index 0000000..e2d9610
+index 0000000..00c20a8
 --- /dev/null
 +++ b/src/term/komando_hidden_tests.rs
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,187 @@
 +//! Komando patch: a clear hides the Scrollback instead of erasing it, and it can come back.
 +
++use std::sync::Arc;
++use std::sync::atomic::{AtomicUsize, Ordering};
++
 +use crate::event::VoidListener;
-+use crate::grid::Dimensions;
++use crate::grid::{Dimensions, Row, RowSource};
 +use crate::index::{Column, Line};
++use crate::term::cell::Cell;
 +use crate::term::test::TermSize;
 +use crate::term::{Config, Term};
 +use crate::vte::ansi::Processor;
@@ -2993,6 +3005,86 @@ index 0000000..e2d9610
 +    print_rows(&mut term, &mut p, 0..10);
 +    feed(&mut term, &mut p, "\x1b[2J\x1bc");
 +    assert_eq!(term.grid().hidden_history(), 0);
++}
++
++/// Counts the rows a grid asks for, and leaves building them to it.
++#[derive(Debug, Default)]
++struct Asked(AtomicUsize);
++
++impl RowSource<Cell> for Asked {
++    fn take_rows(&self, _: usize, count: usize, _: usize, _: &mut Vec<Row<Cell>>) {
++        self.0.fetch_add(count, Ordering::Relaxed);
++    }
++}
++
++/// A program that clears the screen before it draws each frame has new rows built only for those
++/// that went into the hidden history, not a whole batch every time.
++#[test]
++fn clearing_for_every_frame_keeps_the_spare_rows() {
++    let (mut term, mut p) = term(20, 24, 10_000);
++    let asked = Arc::new(Asked::default());
++    term.grid_mut().set_row_source(Some(asked.clone()));
++    for _ in 0..100 {
++        feed(&mut term, &mut p, "\x1b[2J\x1b[H");
++        print_rows(&mut term, &mut p, 0..20);
++    }
++    let hidden = term.grid().hidden_history();
++    assert!(hidden >= 99 * 20, "{hidden}");
++    let asked = asked.0.load(Ordering::Relaxed);
++    assert!(asked < hidden + 2 * 1000, "{asked} rows for {hidden}");
++}
++
++/// The spare rows a clear keeps hold old text, colors and bytes: none of it shows again.
++#[test]
++fn spare_rows_kept_by_a_clear_come_back_blank() {
++    let mut state = 0x1f2e_3d4c_5b6a_7988_u64;
++    let mut next = |below: usize| {
++        state ^= state << 13;
++        state ^= state >> 7;
++        state ^= state << 17;
++        (state % below as u64) as usize
++    };
++    for case in 0..200 {
++        let (mut columns, mut lines, history) = (2 + next(30), 1 + next(8), [5, 60, 3000][next(3)]);
++        let (mut kept, mut p) = term(columns, lines, history);
++        let (mut dropped, mut q) = term(columns, lines, history);
++        for step in 0..12 {
++            let mut text = String::new();
++            for i in 0..[3, 30, 1200][next(3)] {
++                match next(12) {
++                    0 => text.push_str("\x1b[44m"),
++                    1 => text.push_str("\x1b[2;5H"),
++                    2 if next(8) == 0 => text.push_str("\x1b[2J"),
++                    3 if next(8) == 0 => text.push_str("\x1b[H\x1b[2J\x1b[3J"),
++                    _ => text.push_str(&format!("\x1b[3{}mline {i} of a step\x1b[0m\r\n", i % 8)),
++                }
++            }
++            text.push_str(["", "\x1b[2J", "\x1b[H\x1b[2J\x1b[3J"][next(3)]);
++            feed(&mut kept, &mut p, &text);
++            feed(&mut dropped, &mut q, &text);
++            match next(6) {
++                0 => {
++                    (columns, lines) = (2 + next(30), 1 + next(8));
++                    kept.resize(TermSize::new(columns, lines));
++                    dropped.resize(TermSize::new(columns, lines));
++                },
++                1 => {
++                    kept.grid_mut().restore_history();
++                    dropped.grid_mut().restore_history();
++                },
++                _ => (),
++            }
++            dropped.grid_mut().truncate();
++            let (a, b) = (kept.grid(), dropped.grid());
++            assert_eq!(a.hidden_history(), b.hidden_history(), "case {case}, step {step}");
++            assert_eq!(a.total_lines(), b.total_lines(), "case {case}, step {step}");
++            for line in (a.topmost_line().0..=a.bottommost_line().0).map(Line) {
++                assert_eq!(a[line], b[line], "{line:?}: case {case}, step {step}");
++            }
++            a.assert_raw_counts();
++            b.assert_raw_counts();
++        }
++    }
 +}
 diff --git b/src/term/komando_tests.rs b/src/term/komando_tests.rs
 new file mode 100644
