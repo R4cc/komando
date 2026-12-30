@@ -1457,33 +1457,43 @@ impl Library {
     /// What signs in with a Credential, for the Vault page: "web01", "web01 (RDP)",
     /// "bastion (jump host for web01)", "Production (project)". Each once, in library order.
     pub fn credential_uses(&self, credential: &str) -> Vec<String> {
-        let mut uses = Vec::new();
+        self.uses_where(|c| c == credential).remove(credential).unwrap_or_default()
+    }
+
+    /// [`Library::credential_uses`] of every Credential that has any, in one pass over the
+    /// Library.
+    pub fn all_credential_uses(&self) -> HashMap<&str, Vec<String>> {
+        self.uses_where(|_| true)
+    }
+
+    fn uses_where(&self, wanted: impl Fn(&str) -> bool) -> HashMap<&str, Vec<String>> {
+        let mut uses: HashMap<&str, Vec<String>> = HashMap::new();
+        let mut seen = HashSet::new();
         let refs = self.projects.iter().flat_map(Project::credential_refs).chain(self.hosts.iter().flat_map(Host::credential_refs));
-        for (_, at) in refs.filter(|(c, _)| *c == credential) {
+        for (credential, at) in refs.filter(|(c, _)| wanted(c)) {
             let text = match at {
                 CredentialRef::Project(name) => format!("{name} (project)"),
                 CredentialRef::Host(name) => name.to_string(),
                 CredentialRef::Desktop(name, protocol) => format!("{name} ({protocol})"),
                 CredentialRef::Jump(jump, name) => format!("{} (jump host for {name})", jump.label()),
             };
-            if !uses.contains(&text) {
-                uses.push(text);
+            if seen.insert((credential.as_str(), text.clone())) {
+                uses.entry(credential).or_default().push(text);
             }
         }
         uses
     }
 
-    /// A Project's Credentials in sidebar order: its defaults, then each Host's SSH,
+    /// Each Project's Credentials in sidebar order: its defaults, then each Host's SSH,
     /// Remote Desktop and Jump Host Credentials. Shared Credentials appear once per Project.
-    pub fn project_credentials<'a>(&'a self, project: &'a Project) -> Vec<&'a CredentialId> {
-        let mut credentials = Vec::new();
-        let refs = project.credential_refs().chain(self.hosts_of(project).flat_map(Host::credential_refs));
-        for (id, _) in refs {
-            if !credentials.contains(&id) {
-                credentials.push(id);
-            }
-        }
-        credentials
+    pub fn credentials_by_project(&self) -> impl Iterator<Item = (&Project, Vec<&CredentialId>)> {
+        let index = self.host_indices();
+        self.projects.iter().map(move |project| {
+            let hosts = project.hosts.iter().filter_map(|id| index.get(id.as_str())).map(|&i| &self.hosts[i]);
+            let refs = project.credential_refs().chain(hosts.flat_map(Host::credential_refs));
+            let mut seen = HashSet::new();
+            (project, refs.map(|(id, _)| id).filter(|id| seen.insert(*id)).collect())
+        })
     }
 
     /// Drop every reference to a deleted Credential. A Host that had it as its own asks
@@ -3779,9 +3789,35 @@ startup_commands = [\"uptime\"]
             project.hosts = ids.iter().map(|i| format!("h{i}")).collect();
             lib.projects.push(project);
         }
-        for project in &lib.projects {
+        let all_uses = lib.all_credential_uses();
+        for credential in (0..9).map(|c| format!("c{c}")) {
+            let mut expected: Vec<String> = vec![];
+            let refs = lib.projects.iter().flat_map(Project::credential_refs).chain(lib.hosts.iter().flat_map(Host::credential_refs));
+            for (_, at) in refs.filter(|(c, _)| **c == credential) {
+                let text = match at {
+                    CredentialRef::Project(name) => format!("{name} (project)"),
+                    CredentialRef::Host(name) => name.to_string(),
+                    CredentialRef::Desktop(name, protocol) => format!("{name} ({protocol})"),
+                    CredentialRef::Jump(jump, name) => format!("{} (jump host for {name})", jump.label()),
+                };
+                if !expected.contains(&text) {
+                    expected.push(text);
+                }
+            }
+            assert_eq!(all_uses.get(credential.as_str()).cloned().unwrap_or_default(), expected);
+            assert_eq!(lib.credential_uses(&credential), expected);
+        }
+        for (project, by_project) in lib.credentials_by_project() {
             let scanned: Vec<&Host> = project.hosts.iter().filter_map(|id| lib.host(id)).collect();
             assert_eq!(lib.hosts_of(project).collect::<Vec<_>>(), scanned);
+            let mut credentials: Vec<&CredentialId> = vec![];
+            for (id, _) in project.credential_refs().chain(scanned.iter().flat_map(|h| h.credential_refs())) {
+                if !credentials.contains(&id) {
+                    credentials.push(id);
+                }
+            }
+            assert_eq!(by_project, credentials);
+
             let mut expected = lib.clone();
             expected.projects.retain(|p| p.id != project.id);
             let mut only_here = 0;

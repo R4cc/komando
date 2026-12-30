@@ -2,7 +2,10 @@
 //! Master Password, then every saved password and key, what signs in with it, and ways to see,
 //! copy or delete it (shown only while the Vault is unlocked).
 
-use super::settings::{group, setting_row, setting_row_below, settings_block};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::settings::{group, long_group, setting_row, setting_row_below, settings_block};
 use super::vault::{MASTER_PASSWORD_HINT, no_recovery_warning};
 use super::*;
 use crate::model::CredentialId;
@@ -309,58 +312,26 @@ impl Workspace {
         }
         items.sort_by_cached_key(|(_, c)| c.label.to_lowercase());
 
+        let uses: Rc<HashMap<String, Vec<String>>> =
+            Rc::new(self.library.all_credential_uses().into_iter().map(|(id, uses)| (id.to_string(), uses)).collect());
         let mut sections = Vec::new();
         let mut grouped = HashSet::new();
-        for project in &self.library.projects {
-            let rows: Vec<_> = self
-                .library
-                .project_credentials(project)
-                .into_iter()
-                .filter_map(|id| {
-                    let credential = vault.get(id)?;
-                    grouped.insert(id.as_str());
-                    let shown = self.vault_revealed.contains(id);
-                    let uses = self.library.credential_uses(id);
-                    Some(credential_row(
-                        id,
-                        &credential.label,
-                        &credential.secret,
-                        &uses,
-                        shown,
-                        p,
-                        cx,
-                    ))
-                })
-                .collect();
-            if !rows.is_empty() {
+        for (project, ids) in self.library.credentials_by_project() {
+            let ids: Vec<&CredentialId> = ids.into_iter().filter(|id| vault.get(id).is_some()).collect();
+            if !ids.is_empty() {
+                grouped.extend(ids.iter().map(|id| id.as_str()));
                 // Scope row/action ids: a shared Credential can appear in several Projects.
                 sections.push(
                     div()
                         .id(SharedString::from(format!("vault-project-{}", project.id)))
-                        .child(settings_block(&project.name, p, group(p, rows)))
+                        .child(settings_block(&project.name, p, self.credential_group(ids, uses.clone(), p, cx)))
                         .into_any_element(),
                 );
             }
         }
-        let other_rows: Vec<_> = items
-            .into_iter()
-            .filter(|(id, _)| !grouped.contains(id.as_str()))
-            .map(|(id, credential)| {
-                let shown = self.vault_revealed.contains(id);
-                let uses = self.library.credential_uses(id);
-                credential_row(
-                    id,
-                    &credential.label,
-                    &credential.secret,
-                    &uses,
-                    shown,
-                    p,
-                    cx,
-                )
-            })
-            .collect();
-        if !other_rows.is_empty() {
-            sections.push(settings_block("Other saved items", p, group(p, other_rows)));
+        let others: Vec<&CredentialId> = items.into_iter().map(|(id, _)| id).filter(|id| !grouped.contains(id.as_str())).collect();
+        if !others.is_empty() {
+            sections.push(settings_block("Other saved items", p, self.credential_group(others, uses, p, cx)));
         }
 
         div()
@@ -394,6 +365,36 @@ impl Workspace {
             )
             .children(sections)
             .into_any_element()
+    }
+
+    /// The rows of the Credentials `ids`, in that order. There can be hundreds.
+    fn credential_group(
+        &self,
+        ids: Vec<&CredentialId>,
+        uses: Rc<HashMap<String, Vec<String>>>,
+        p: AppPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Those shown are taller, and their key's text keeps how far it is scrolled.
+        let revealed: Vec<usize> = (0..ids.len()).filter(|&i| self.vault_revealed.contains(ids[i])).collect();
+        // Their text wraps, so they are as tall as what it says and its font make them.
+        let shown: Vec<_> = revealed
+            .iter()
+            .map(|&i| match self.vault.as_ref().and_then(|v| v.get(ids[i])).map(|c| &c.secret) {
+                Some(Secret::Password { password }) => (i, password.as_str(), None),
+                Some(Secret::PrivateKey { key, passphrase }) => (i, key.as_str(), passphrase.as_deref()),
+                None => (i, "", None),
+            })
+            .collect();
+        let ids: Vec<CredentialId> = ids.into_iter().cloned().collect();
+        let look = (ids.clone(), shown, p.mono_family);
+        let row = cx.processor(move |this, i: usize, _, cx| {
+            let id = &ids[i];
+            let Some(credential) = this.vault.as_ref().and_then(|v| v.get(id)) else { return div().into_any_element() };
+            let uses = uses.get(id).map(Vec::as_slice).unwrap_or_default();
+            credential_row(id, &credential.label, &credential.secret, uses, this.vault_revealed.contains(id), p, cx)
+        });
+        long_group("vault-rows", look.0.len(), look, p, row, |rows| rows.keep(revealed))
     }
 
     fn toggle_revealed(&mut self, id: &str, cx: &mut Context<Self>) {

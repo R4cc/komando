@@ -28,7 +28,7 @@ pub fn rows_in_view(
 ) -> RowsInView {
     let mut hasher = DefaultHasher::new();
     look.hash(&mut hasher);
-    RowsInView { id: id.into(), count, look: hasher.finish(), height: None, tab_stops: true, row: Box::new(row) }
+    RowsInView { id: id.into(), count, look: hasher.finish(), height: None, keep: vec![], tab_stops: true, row: Box::new(row) }
 }
 
 pub struct RowsInView {
@@ -36,6 +36,7 @@ pub struct RowsInView {
     count: usize,
     look: u64,
     height: Option<Pixels>,
+    keep: Vec<usize>,
     tab_stops: bool,
     row: BuildRow,
 }
@@ -44,6 +45,13 @@ impl RowsInView {
     /// Every row is this tall, so none has to be built to measure it.
     pub fn row_height(mut self, height: Pixels) -> Self {
         self.height = Some(height);
+        self
+    }
+
+    /// Rows built even out of view: those with something in them that a frame without them
+    /// would lose, such as how far it is scrolled.
+    pub fn keep(mut self, rows: Vec<usize>) -> Self {
+        self.keep = rows;
         self
     }
 
@@ -184,6 +192,7 @@ impl Element for RowsInView {
         }
         let mask = window.content_mask().bounds;
         let mut build: BTreeSet<usize> = showing(&kept.tops, mask.top() - bounds.top(), mask.bottom() - bounds.top()).collect();
+        build.extend(self.keep.iter().copied().filter(|i| *i < self.count));
         // Tab and Shift+Tab go to the next row built, and a row left out loses the focus. So the ends
         // of the column are always there to go in by, and so are the row that had the focus in the
         // last frame and its neighbors, where the focus may have gone since.
