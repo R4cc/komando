@@ -151,7 +151,7 @@ async fn an_unanswered_paced_overlap_check_stalls_or_cancels() {
             max_write: flow::MAX_REQUEST,
         };
         let handle = channel.open_file("/file", OpenFlags::READ).await.unwrap();
-        let mut input = Download::Paced(PacedFile { channel: &channel, handle, size: Some(FILE_LEN) });
+        let input = PacedFile { channel: &channel, handle, size: Some(FILE_LEN) };
         let progress = Progress::default();
         let started = tokio::time::Instant::now();
         let checking = tokio::time::timeout(Duration::from_secs(120), input.matches_overlap(1024, &[0; 64], "/file", &progress));
