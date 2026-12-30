@@ -181,7 +181,7 @@ impl TerminalView {
         let (selected, can_type, hit, link, in_split) = {
             let this = this.read(cx);
             let highlighter = this.highlight.then(|| cx.try_global::<ActiveHighlights>().map(|h| h.0.clone())).flatten();
-            let selected = this.term.lock().selection_to_string().is_some_and(|t| !t.is_empty());
+            let selected = selection::selects_text(&*this.term.lock());
             let hit = highlighter.zip(this.menu_point).and_then(|(h, at)| highlighted_at(&*this.term.lock(), &h, at));
             let link = this.menu_point.and_then(|at| link_at(&*this.term.lock(), at)).map(|l| l.url);
             (selected, this.sink.is_some() && !this.is_disconnected(), hit, link, this.in_split)

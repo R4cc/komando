@@ -232,6 +232,22 @@ fn moved<T>(term: &Term<T>, mut p: GridPoint, key: &str, ctrl: bool) -> GridPoin
     p
 }
 
+/// Whether copying the selection gives any text: `selection_to_string` isn't empty. After Select
+/// all that is the whole Scrollback's text, so this looks at the first rows alone.
+pub(super) fn selects_text<T: EventListener>(term: &Term<T>) -> bool {
+    /// Every row before the last one gives text or a line break, of which one at the end isn't
+    /// copied. Only a row that ends in the gap before a wrapped wide character may give nothing.
+    const ENOUGH: i32 = 4;
+    let Some(range) = term.selection.as_ref().and_then(|s| s.to_range(term)) else { return false };
+    if range.end.line.0 - range.start.line.0 >= ENOUGH {
+        let end = GridPoint::new(range.start.line + ENOUGH - 1, term.last_column());
+        if !term.bounds_to_string(range.start, end).is_empty() {
+            return true;
+        }
+    }
+    term.selection_to_string().is_some_and(|text| !text.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +386,48 @@ mod tests {
         s.feed("$ abcdef");
         s.key("left", false, true);
         assert_eq!(s.text(), "f");
+    }
+
+    /// Whether there is anything to copy is what copying says, for any selection.
+    #[test]
+    fn a_selection_has_text_when_copying_it_gives_some() {
+        const PIECES: [&str; 10] = ["a", " ", "   ", "\t", "界", "\r\n", "\r\n", "\r\n\r\n\r\n", "word", "\x1b[41m  \x1b[0m"];
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        let (mut full, mut empty) = (0, 0);
+        for _ in 0..150 {
+            let cols = 2 + next(9);
+            let mut s = Shell::new(cols as u16, 1 + next(8) as u16);
+            for _ in 0..next(60) {
+                s.feed(PIECES[next(PIECES.len())]);
+            }
+            let mut term = s.term.lock();
+            for _ in 0..60 {
+                let mut point = || {
+                    let line = term.topmost_line() + next(term.total_lines());
+                    (GridPoint::new(line, Column(next(cols))), if next(2) == 0 { Side::Left } else { Side::Right })
+                };
+                let ((start, start_side), (end, end_side)) = (point(), point());
+                let kinds = [SelectionType::Simple, SelectionType::Block, SelectionType::Semantic, SelectionType::Lines];
+                let kind = kinds[next(4)];
+                // `selection_to_string` can't copy a block that starts past the last column.
+                let block = kind == SelectionType::Block;
+                let [start_side, end_side] = [start_side, end_side].map(|side| if block { Side::Left } else { side });
+                let mut selection = Selection::new(kind, start, start_side);
+                selection.update(end, end_side);
+                term.selection = Some(selection);
+                let expected = term.selection_to_string().is_some_and(|text| !text.is_empty());
+                assert_eq!(selects_text(&term), expected, "{:?} in {:?}", term.selection, scrollback_text(&*term));
+                if expected { full += 1 } else { empty += 1 }
+            }
+            term.selection = None;
+            assert!(!selects_text(&term));
+        }
+        assert!(full > 1000 && empty > 100, "{full} {empty}");
     }
 }
