@@ -1,9 +1,10 @@
 //! Downloads and uploads across all Hosts, and the panel that lists them (opened from the
 //! sidebar's Transfers entry).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
@@ -16,6 +17,7 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 
 use crate::sftp::{self, DownloadRequest, DownloadRetry, Entry, ErrorKind, OpError, Progress, Remote, format_size};
+pub use crate::sftp::ServerOp;
 use crate::theme::{AppPalette, Appearance};
 use crate::ui::file_browser::{BrowserEvent, FileBrowser};
 use crate::ui::popup::{self, Popup};
@@ -25,9 +27,9 @@ use crate::ui::widgets::{IconButtonSize, focus_outline, icon_button_sized, icon_
 pub enum Job {
     Download { remote_path: String, dir: PathBuf, open_after: bool },
     Upload { local: PathBuf, remote_dir: String, name: String, replace: bool },
-    /// Copy, move or delete on the server, one item after another: each path and, for a copy
-    /// or move, where it goes. With `replace`, what is there already is replaced. Its progress
-    /// counts items, not bytes; a retry picks up at the item that failed.
+    /// Copy, move or delete on the server: each path and, for a copy or move, where it goes. With
+    /// `replace`, what is there already is replaced. Its progress counts items, not bytes; a
+    /// retry takes the items that weren't finished.
     OnServer { op: ServerOp, items: Vec<(String, Option<String>)>, replace: bool },
     /// A file or folder `path` on another server (the Transfer's `copied_from`) copied into
     /// `remote_dir` as `name`, through this computer. With `replace`, what is there already is
@@ -42,13 +44,6 @@ pub struct CopiedFrom {
     pub browser: WeakEntity<FileBrowser>,
     pub host: SharedString,
     pub endpoint: sftp::Endpoint,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ServerOp {
-    Copy,
-    Move,
-    Delete,
 }
 
 impl ServerOp {
@@ -68,30 +63,6 @@ impl ServerOp {
             ServerOp::Delete => ("Deleting", "Deleted"),
         }
     }
-}
-
-/// Run a copy, move or delete on the server, counting finished items in `progress` and
-/// stopping between items once it is canceled.
-async fn run_on_server(
-    remote: &Remote,
-    op: ServerOp,
-    items: &[(String, Option<String>)],
-    replace: bool,
-    progress: &Progress,
-) -> Result<(), OpError> {
-    progress.total.store(items.len() as u64, Ordering::Relaxed);
-    for (from, to) in items {
-        progress.check()?;
-        match (op, to) {
-            (ServerOp::Delete, _) => remote.remove(from).await?,
-            (ServerOp::Copy, Some(to)) => remote.copy(from, to, replace).await?,
-            (ServerOp::Move, Some(to)) if replace => remote.rename_replacing(from, to).await?,
-            (ServerOp::Move, Some(to)) => remote.rename(from, to).await?,
-            (_, None) => {}
-        }
-        progress.done.fetch_add(1, Ordering::Relaxed);
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +107,8 @@ pub struct Transfer {
     destination: sftp::Endpoint,
     download_retry: Arc<DownloadRetry>,
     progress: Arc<Progress>,
+    /// For a job on the server, the places in its list of the items this attempt finished.
+    finished: Arc<Mutex<HashSet<usize>>>,
     pub state: State,
     attempt: usize,
     retry: Option<Retry>,
@@ -680,6 +653,7 @@ impl Transfers {
                 destination: remote.endpoint.clone(),
                 download_retry: Arc::default(),
                 progress: Arc::default(),
+                finished: Arc::default(),
                 state: State::Active,
                 attempt: 1,
                 retry: None,
@@ -730,6 +704,7 @@ impl Transfers {
                 copied_from: None,
                 destination: remote.endpoint.clone(),
                 progress,
+                finished: Arc::default(),
                 state: State::Active,
                 seen: false,
                 in_burst: true,
@@ -796,6 +771,8 @@ impl Transfers {
         t.in_burst = true;
         let progress = Arc::new(Progress::default());
         t.progress = progress.clone();
+        let finished = Arc::<Mutex<HashSet<usize>>>::default();
+        t.finished = finished.clone();
         t.rate = Rate::default();
         t.local_exists = None;
         t.state = State::Active;
@@ -826,7 +803,7 @@ impl Transfers {
                     remote.upload(&local, &remote_dir, &name, replace, &progress).await.map(|p| (None, Some(p)))
                 }
                 Job::OnServer { op, items, replace } => {
-                    run_on_server(&remote, op, &items, replace, &progress).await?;
+                    remote.run_on_server(op, &items, replace, &progress, &finished).await?;
                     // A copy or move shows where its first item went.
                     Ok((None, items.first().and_then(|(_, to)| to.clone())))
                 }
@@ -905,10 +882,11 @@ impl Transfers {
         if !dirs.is_empty() && let Some(browser) = t.source.upgrade() {
             browser.update(cx, |b, cx| dirs.iter().for_each(|dir| b.changed_on_server(dir, cx)));
         }
-        // A retry picks up at the item that failed (or wasn't reached).
+        // A retry takes the items that failed or weren't reached.
         if let (State::Failed { .. }, Job::OnServer { items, .. }) = (&t.state, &mut t.job) {
-            let done = (t.progress.done.load(Ordering::Relaxed) as usize).min(items.len());
-            items.drain(..done);
+            let finished = std::mem::take(&mut *t.finished.lock().unwrap_or_else(|e| e.into_inner()));
+            let mut place = 0..;
+            items.retain(|_| place.next().is_some_and(|i| !finished.contains(&i)));
         }
     }
 
@@ -1556,6 +1534,7 @@ mod keyboard_tests {
             destination: Default::default(),
             download_retry: Arc::default(),
             progress: Arc::default(),
+            finished: Arc::default(),
             state: State::Failed { at: Local::now(), error: OpError::new(ErrorKind::Other, "Failed") },
             attempt: 1,
             retry: None,
@@ -1586,6 +1565,28 @@ mod keyboard_tests {
             headless::press_key(window, "enter", cx);
             assert_eq!(panel.read(cx).items.len(), 1);
             cx.update_window(window, |_, window, cx| assert!(panel.read(cx).takes_escape(window, cx))).unwrap();
+        });
+    }
+
+    /// Items of a job on the server finish in any order, so they needn't be the first ones.
+    #[test]
+    fn a_retry_takes_the_items_that_did_not_finish() {
+        on_an_open_panel(|_, panel, cx| {
+            panel.update(cx, |panel, cx| {
+                let item = |i: usize| (format!("/srv/{i}"), None);
+                panel.items[0].job = Job::OnServer { op: ServerOp::Delete, items: (0..5).map(item).collect(), replace: false };
+                let left = |panel: &Transfers| match &panel.items[0].job {
+                    Job::OnServer { items, .. } => items.clone(),
+                    job => panic!("another job: {job:?}"),
+                };
+                let failed = || Err(OpError::new(ErrorKind::Other, "Failed"));
+                panel.items[0].finished.lock().unwrap().extend([0, 3]);
+                panel.finish_item(2, failed(), cx);
+                assert_eq!(left(panel), [1, 2, 4].map(item));
+                // Failed again before any finished: all of them are still to do.
+                panel.finish_item(2, failed(), cx);
+                assert_eq!(left(panel), [1, 2, 4].map(item));
+            });
         });
     }
 

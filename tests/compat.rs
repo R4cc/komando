@@ -1540,3 +1540,118 @@ fn compat_sftp_single_file_download() {
         r.sink.close();
     }
 }
+
+/// Time file operations on many items across a distant server's round trips, each on a connection
+/// of its own at the same time as the others. `KOMANDO_LATENCY_MS` is the latency one way,
+/// `KOMANDO_FILE_OPS` picks some by name.
+#[test]
+#[ignore = "needs a local OpenSSH server"]
+fn compat_many_file_operations_on_a_distant_server() {
+    use komando::sftp::{self, Remote, ServerOp};
+    use std::sync::Arc;
+    type Work = fn(Arc<Remote>, PathBuf) -> futures::future::BoxFuture<'static, ()>;
+
+    let ms = std::env::var("KOMANDO_LATENCY_MS").map_or(25, |value| value.parse::<u64>().unwrap());
+    let only = std::env::var("KOMANDO_FILE_OPS").unwrap_or_default();
+    let shell = LocalSshd::start("many-files", 12).expect("sshd and ssh-keygen");
+    let sftp_only = LocalSshd::start_with("many-files-sftp", 13, "ed25519", "ForceCommand internal-sftp\n").expect("sshd");
+    let fill = |dir: PathBuf, count: usize, len: usize| {
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..count {
+            std::fs::write(dir.join(format!("file{i:05}.log")), noise(len, i as u64 + 1)).unwrap();
+        }
+    };
+    let works: [(&str, bool, Work); 9] = [
+        ("list-100", true, |rm, dir| Box::pin(async move {
+            assert_eq!(rm.list(dir.to_str().unwrap()).await.unwrap().entries.len(), 100);
+        })),
+        ("list-10000", true, |rm, dir| Box::pin(async move {
+            assert_eq!(rm.list(dir.to_str().unwrap()).await.unwrap().entries.len(), 10_000);
+        })),
+        ("delete-folder-2000", true, |rm, dir| Box::pin(async move {
+            rm.remove(dir.to_str().unwrap()).await.unwrap();
+            assert!(!dir.exists());
+        })),
+        ("delete-tree-300x5", true, |rm, dir| Box::pin(async move {
+            rm.remove(dir.to_str().unwrap()).await.unwrap();
+            assert!(!dir.exists());
+        })),
+        ("delete-items-200", true, |rm, dir| Box::pin(async move {
+            on_each(&rm, &dir, ServerOp::Delete).await;
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        })),
+        ("move-items-200", true, |rm, dir| Box::pin(async move {
+            on_each(&rm, &dir, ServerOp::Move).await;
+            assert_eq!(std::fs::read_dir(dir.with_extension("to")).unwrap().count(), 200);
+        })),
+        ("copy-items-100", true, |rm, dir| Box::pin(async move {
+            on_each(&rm, &dir, ServerOp::Copy).await;
+            assert_same_tree(&dir, &dir.with_extension("to"));
+        })),
+        ("copy-folder-100-no-shell", false, |rm, dir| Box::pin(async move {
+            let to = dir.with_extension("to").join("copy");
+            rm.copy(dir.to_str().unwrap(), to.to_str().unwrap(), false).await.unwrap();
+            assert_same_tree(&dir, &to);
+        })),
+        ("copy-file-64MB-no-shell", false, |rm, dir| Box::pin(async move {
+            let (from, to) = (dir.join("file00000.log"), dir.with_extension("to").join("copy"));
+            rm.copy(from.to_str().unwrap(), to.to_str().unwrap(), false).await.unwrap();
+            assert!(same_file(&from, &to));
+        })),
+    ];
+    let threads: Vec<_> = works
+        .into_iter()
+        .filter(|(name, ..)| name.contains(&only))
+        .map(|(name, with_shell, work)| {
+            let sshd = if with_shell { &shell } else { &sftp_only };
+            let dir = sshd.dir.join(name);
+            match name {
+                "list-100" => fill(dir.clone(), 100, 0),
+                "list-10000" => fill(dir.clone(), 10_000, 0),
+                "delete-folder-2000" => fill(dir.clone(), 2000, 10),
+                "delete-tree-300x5" => (0..300).for_each(|d| fill(dir.join(format!("dir{d:03}")), 5, 10)),
+                "copy-file-64MB-no-shell" => fill(dir.clone(), 1, 64 << 20),
+                "copy-folder-100-no-shell" => (0..10).for_each(|d| fill(dir.join(format!("dir{d}")), 10, 20_000)),
+                "copy-items-100" => fill(dir.clone(), 100, 1000),
+                _ => fill(dir.clone(), 200, 1000),
+            }
+            std::fs::create_dir_all(dir.with_extension("to")).unwrap();
+            let mut hop = sshd.hop("local", "127.0.0.1");
+            hop.port = DelayProxy::start(sshd.port, Duration::from_millis(ms), None).port;
+            let mut r = sshd.connect_target(vec![hop], GridSize { cols: 100, rows: 30, cell_width: 9, cell_height: 18 }, true);
+            r.wait("sign-in", |r| r.hops.iter().any(|(_, step)| *step == HopStep::Done));
+            let remote = Arc::new(futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap());
+            (name, dir, remote, work, r)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|(name, dir, remote, work, r)| {
+            let task = sftp::spawn(async move {
+                let start = Instant::now();
+                work(remote, dir).await;
+                eprintln!("[{ms}ms one-way] {name} {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+            });
+            (task, r)
+        })
+        .collect();
+    for (task, r) in threads {
+        futures::executor::block_on(task).unwrap();
+        r.sink.close();
+    }
+}
+
+/// Copy, move or delete the files in `dir` as one job in Transfers, into the folder next to it.
+async fn on_each(remote: &komando::sftp::Remote, dir: &std::path::Path, op: komando::sftp::ServerOp) {
+    use komando::sftp::{Progress, ServerOp};
+    let items: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let file = entry.unwrap().path();
+            let to = dir.with_extension("to").join(file.file_name().unwrap());
+            (file.to_str().unwrap().to_string(), (op != ServerOp::Delete).then(|| to.to_str().unwrap().to_string()))
+        })
+        .collect();
+    let (progress, finished) = (Progress::default(), std::sync::Mutex::default());
+    remote.run_on_server(op, &items, false, &progress, &finished).await.unwrap();
+    assert_eq!(finished.into_inner().unwrap().len(), items.len());
+}

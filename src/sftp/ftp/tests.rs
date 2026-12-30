@@ -964,6 +964,23 @@ fn ftp_folder_delete() {
     assert!(fs.lock().unwrap().nodes.is_empty());
 }
 
+/// FTP takes the items of a job in turn: one that fails leaves the rest alone.
+#[test]
+fn a_job_on_the_server_stops_at_the_item_that_fails() {
+    use crate::sftp::{Remote, ServerOp};
+    use fake::Node::{Dir, File};
+    let mut fs = fake::Fs::with(&[("/a", File(vec![])), ("/b", File(vec![])), ("/kept", Dir), ("/kept/c", File(vec![])), ("/d", File(vec![]))]);
+    fs.read_only.push("/kept".into());
+    let fs = std::sync::Arc::new(std::sync::Mutex::new(fs));
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    let remote = Remote::ftp(std::sync::Arc::new(ftp));
+    let items = ["/a", "/b", "/kept/c", "/d"].map(|path| (path.to_string(), None));
+    let (progress, finished) = (Progress::default(), std::sync::Mutex::default());
+    assert!(runtime.block_on(remote.run_on_server(ServerOp::Delete, &items, false, &progress, &finished)).is_err());
+    assert_eq!(finished.into_inner().unwrap(), [0, 1].into());
+    assert_eq!(fs.lock().unwrap().nodes.keys().collect::<Vec<_>>(), ["/d", "/kept", "/kept/c"]);
+}
+
 /// A link whose name holds " -> " is still a link: LIST cuts its name short there, so it
 /// can't be found by name alone, and MLSD calls it a folder.
 #[test]

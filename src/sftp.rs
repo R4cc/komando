@@ -89,6 +89,12 @@ const PARALLEL: usize = 32;
 /// How many files or empty folders a delete asks the server to remove at once. Those hold nothing
 /// open there, unlike transfers.
 const DELETES: usize = 256;
+/// How many files the server's shell copies at once. Each takes a session on the connection, of
+/// which OpenSSH allows ten.
+const SHELL_COPIES: u32 = 4;
+/// A larger file is copied by the server's shell on its own, as folders are: its disk is what that
+/// waits for, not the round trips.
+const SMALL_COPY: u64 = 16 * 1024 * 1024;
 /// How many bytes all transfers on one connection may have in flight together, in KiB: many
 /// small files at once, but large ones two at a time, so however many transfers run, the
 /// server answers every request within the timeout on a slow link too. More wait their turn.
@@ -718,6 +724,25 @@ impl Endpoint {
     }
 }
 
+/// A change to items already on the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerOp {
+    Copy,
+    Move,
+    Delete,
+}
+
+/// Whether the changes to `items` come out the same in any order: no path among them is in, or the
+/// same as, another. Names that differ only in case count as the same, as they may be there.
+fn independent(items: &[(String, Option<String>)]) -> bool {
+    let mut paths = HashSet::new();
+    let all = || items.iter().flat_map(|(from, to)| std::iter::once(from).chain(to));
+    all().all(|path| paths.insert(path.to_lowercase()))
+        && paths.iter().all(|path| {
+            path.match_indices('/').all(|(i, _)| i == 0 || !paths.contains(&path[..i]))
+        })
+}
+
 enum Backend {
     Sftp(Box<Sftp>),
     Ftp(Arc<ftp::Ftp>),
@@ -795,7 +820,7 @@ impl Remote {
     /// Rename or move. Fails rather than replace an existing file.
     pub async fn rename(&self, from: &str, to: &str) -> Result<(), OpError> {
         match &self.backend {
-            Backend::Sftp(sftp) => sftp.rename(from, to).await,
+            Backend::Sftp(sftp) => sftp.rename(from, to, &ShellTurns::default()).await,
             Backend::Ftp(ftp) => ftp.rename(from, to).await,
         }
     }
@@ -811,7 +836,7 @@ impl Remote {
     /// Move `from` to `to`, replacing what is at `to` once the move succeeded.
     pub async fn rename_replacing(&self, from: &str, to: &str) -> Result<(), OpError> {
         match &self.backend {
-            Backend::Sftp(sftp) => sftp.rename_replacing(from, to).await,
+            Backend::Sftp(sftp) => sftp.rename_replacing(from, to, &ShellTurns::default()).await,
             Backend::Ftp(ftp) => ftp.rename_replacing(from, to).await,
         }
     }
@@ -819,8 +844,45 @@ impl Remote {
     /// Copy a file or folder to `to` on the server, replacing what is there with `replace`.
     pub async fn copy(&self, from: &str, to: &str, replace: bool) -> Result<(), OpError> {
         match &self.backend {
-            Backend::Sftp(sftp) => sftp.copy(from, to, replace).await,
+            Backend::Sftp(sftp) => sftp.copy(from, to, replace, &ShellTurns::default()).await,
             Backend::Ftp(ftp) => ftp.copy(from, to, replace).await,
+        }
+    }
+
+    /// Copy, move or delete `items` on the server: each path and, for a copy or move, where it
+    /// goes. With `replace`, what is there already is replaced. Counts finished items in
+    /// `progress` and puts their places in the list in `finished`.
+    ///
+    /// SFTP answers many requests in one round trip, so it works on several items at once. One that
+    /// fails, or a cancel, starts no more of them; those under way still finish.
+    pub async fn run_on_server(
+        &self, op: ServerOp, items: &[(String, Option<String>)], replace: bool, progress: &Progress, finished: &Mutex<HashSet<usize>>,
+    ) -> Result<(), OpError> {
+        progress.total.store(items.len() as u64, Ordering::Relaxed);
+        let at_once = if matches!(self.backend, Backend::Sftp(_)) && independent(items) { PARALLEL } else { 1 };
+        let turns = &ShellTurns::default();
+        let jobs = (0..items.len()).map(|i| async move {
+            progress.check()?;
+            self.run_item(op, &items[i], replace, turns).await?;
+            finished.lock().unwrap_or_else(|e| e.into_inner()).insert(i);
+            progress.add(1);
+            Ok(())
+        });
+        all_started(jobs, at_once).await
+    }
+
+    async fn run_item(
+        &self, op: ServerOp, (from, to): &(String, Option<String>), replace: bool, turns: &ShellTurns,
+    ) -> Result<(), OpError> {
+        match (op, to, &self.backend) {
+            (ServerOp::Delete, ..) => self.remove(from).await,
+            (ServerOp::Copy, Some(to), Backend::Sftp(sftp)) => sftp.copy(from, to, replace, turns).await,
+            (ServerOp::Copy, Some(to), Backend::Ftp(ftp)) => ftp.copy(from, to, replace).await,
+            (ServerOp::Move, Some(to), Backend::Sftp(sftp)) if replace => sftp.rename_replacing(from, to, turns).await,
+            (ServerOp::Move, Some(to), Backend::Sftp(sftp)) => sftp.rename(from, to, turns).await,
+            (ServerOp::Move, Some(to), Backend::Ftp(ftp)) if replace => ftp.rename_replacing(from, to).await,
+            (ServerOp::Move, Some(to), Backend::Ftp(ftp)) => ftp.rename(from, to).await,
+            (_, None, _) => Ok(()),
         }
     }
 
@@ -1041,6 +1103,8 @@ pub struct Sftp {
     /// Probed lazily once so `cp`/`mv`/`rm` never run with POSIX quoting on Windows `cmd.exe`,
     /// PowerShell, or `csh`/`tcsh`.
     posix_shell: tokio::sync::OnceCell<bool>,
+    /// Small files the server's shell may copy next to other copies on this connection.
+    small_copies: tokio::sync::Semaphore,
     /// Files and empty folders the server is removing (see [`DELETES`]).
     deletes: tokio::sync::Semaphore,
 }
@@ -1645,6 +1709,22 @@ struct Room<'a> {
     _budget: tokio::sync::SemaphorePermit<'a>,
 }
 
+/// Whose turn it is among the commands one job (a copy or move of some items) has the server's
+/// shell run: up to [`SHELL_COPIES`] small files together, anything else on its own.
+struct ShellTurns(tokio::sync::Semaphore);
+
+impl Default for ShellTurns {
+    fn default() -> Self {
+        Self(tokio::sync::Semaphore::new(SHELL_COPIES as usize))
+    }
+}
+
+impl ShellTurns {
+    async fn alone(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.0.acquire_many(SHELL_COPIES).await.expect("never closed")
+    }
+}
+
 /// A remote path claimed by one upload until dropped, so a second upload to the same place
 /// can't take over (and delete) the first one's partial file.
 struct UploadClaim<'a> {
@@ -1705,6 +1785,7 @@ impl Sftp {
             slots: tokio::sync::Semaphore::new(PARALLEL),
             paced: Arc::default(),
             posix_shell: tokio::sync::OnceCell::new(),
+            small_copies: tokio::sync::Semaphore::new(SHELL_COPIES as usize),
             deletes: tokio::sync::Semaphore::new(DELETES),
         })
     }
@@ -1841,7 +1922,7 @@ impl Sftp {
     }
 
     /// Rename or move. Fails rather than replace an existing file.
-    pub async fn rename(&self, from: &str, to: &str) -> Result<(), OpError> {
+    async fn rename(&self, from: &str, to: &str, turns: &ShellTurns) -> Result<(), OpError> {
         if from == to {
             return Ok(());
         }
@@ -1854,6 +1935,7 @@ impl Sftp {
                 let err = OpError::from(err);
                 // Across file systems the server can't rename; `mv` copies instead.
                 if err.kind == ErrorKind::Other {
+                    let _alone = turns.alone().await;
                     let out = match self.exec_posix(&[from, to], &format!("mv -- {} {}", shell_quote(from), shell_quote(to))).await {
                         Ok(out) => out,
                         // No POSIX shell here: the rename's own error says more.
@@ -1926,7 +2008,7 @@ impl Sftp {
 
     /// Move `from` to `to`, replacing what is at `to`. The old one is moved aside, not deleted,
     /// until the new one is in its place: if that fails, it goes back and nothing is lost.
-    pub async fn rename_replacing(&self, from: &str, to: &str) -> Result<(), OpError> {
+    async fn rename_replacing(&self, from: &str, to: &str, turns: &ShellTurns) -> Result<(), OpError> {
         if from == to {
             return Ok(());
         }
@@ -1935,9 +2017,9 @@ impl Sftp {
             return Err(OpError::new(ErrorKind::Other, format!("\"{}\" is inside the \"{}\" it would replace.", file_name(from), file_name(to))));
         }
         if !self.exists(to).await? {
-            return self.rename(from, to).await;
+            return self.rename(from, to, turns).await;
         }
-        self.replace_existing(to, self.rename(from, to)).await
+        self.replace_existing(to, self.rename(from, to, turns)).await
     }
 
     /// Put something in the place of `to`, which exists, with `put_in`. The old one is moved
@@ -1968,24 +2050,28 @@ impl Sftp {
     /// into place once complete; on any failure the partial is removed. So a `cp` that stops
     /// halfway (a folder it can't read, a full disk) or a dropped connection never leaves a
     /// truncated copy that looks finished, and a retry isn't refused as already existing.
-    pub async fn copy(&self, from: &str, to: &str, replace: bool) -> Result<(), OpError> {
+    async fn copy(&self, from: &str, to: &str, replace: bool, turns: &ShellTurns) -> Result<(), OpError> {
         // Into itself: without `cp` (which refuses), each copied level would be copied again.
         if is_within(to, from) {
             return Err(OpError::new(ErrorKind::Other, format!("\"{}\" can't be copied into itself.", file_name(from))));
         }
-        let exists = self.exists(to).await?;
+        let (exists, source) = tokio::join!(self.exists(to), self.sftp.symlink_metadata(from));
+        let exists = exists?;
         if exists && !replace {
             return Err(OpError::new(ErrorKind::Exists, format!("\"{}\" already exists in {}", file_name(to), parent(to).unwrap_or_default())));
         }
         if exists && is_within(from, to) {
             return Err(OpError::new(ErrorKind::Other, format!("\"{}\" is inside the \"{}\" it would replace.", file_name(from), file_name(to))));
         }
+        let small = source.is_ok_and(|attrs| {
+            attrs.permissions.is_some_and(|m| m & S_IFMT == S_IFREG) && attrs.size.is_some_and(|size| size <= SMALL_COPY)
+        });
         let partial = copy_partial_path(to, &crate::model::new_id());
         let result = async {
-            self.copy_new(from, &partial).await?;
+            self.copy_new(from, &partial, small, turns).await?;
             if exists {
                 // The old one stays as it was until the copy is in its place.
-                self.rename_replacing(&partial, to).await
+                self.rename_replacing(&partial, to, turns).await
             } else {
                 self.sftp.rename(partial.as_str(), to).await.map_err(|e| OpError::from(e).at(to))
             }
@@ -2015,8 +2101,25 @@ impl Sftp {
     }
 
     /// Copy to `to`, where nothing is: with `cp` on the server, or through this connection.
-    async fn copy_new(&self, from: &str, to: &str) -> Result<(), OpError> {
-        match self.exec_posix(&[from, to], &format!("cp -Rp -- {} {}", shell_quote(from), shell_quote(to))).await {
+    /// `small`: a small file, which may be copied next to the job's others.
+    async fn copy_new(&self, from: &str, to: &str, small: bool, turns: &ShellTurns) -> Result<(), OpError> {
+        let copy = || async { self.exec_posix(&[from, to], &format!("cp -Rp -- {} {}", shell_quote(from), shell_quote(to))).await };
+        let mut copied = None;
+        if small {
+            let _turn = turns.0.acquire().await.expect("never closed");
+            let _small = self.small_copies.acquire().await.expect("never closed");
+            copied = Some(copy().await).filter(|copied| !matches!(copied, Err(err) if err.kind == ErrorKind::Unsupported));
+        }
+        // A server that allows few sessions may have refused one next to the others: alone, it is
+        // refused only if commands don't run there.
+        let copied = match copied {
+            Some(copied) => copied,
+            None => {
+                let _alone = turns.alone().await;
+                copy().await
+            }
+        };
+        match copied {
             Ok(out) if out.code == Some(0) => Ok(()),
             // No cp on the server.
             Ok(out) if out.code == Some(127) => self.copy_tree(from, to).await,
