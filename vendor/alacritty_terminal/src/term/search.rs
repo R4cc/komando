@@ -539,7 +539,7 @@ impl<T> Term<T> {
             let own_row = line == point.line;
             let mut row = brackets;
             let matched = match self.grid.raw_line(line) {
-                Some((bytes, _)) if !own_row => row.close_in_raw(bytes, forward),
+                Some((_, bytes)) if !own_row => row.close_in_raw(bytes, forward),
                 _ => true,
             };
             if matched {

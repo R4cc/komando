@@ -381,14 +381,14 @@ impl<T> Storage<T> {
         slot.stored().is_none().then(|| self.raw.bytes(slot.raw().expect("no row, so a raw line")))
     }
 
-    /// Komando patch: the bytes and wrap flag of the raw line at `line`, whether or not its cells
+    /// Komando patch: the raw line at `line` and its bytes, whether or not its cells
     /// were already decoded (any mutation releases the raw line first). None for a row that wrapped
     /// before the alternate screen got wider: whether it still does depends on its last cell.
     #[inline]
-    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
+    pub(crate) fn raw_line(&self, line: Line) -> Option<(&RawLine, &[u8])> {
         let raw = self.slot(line).raw()?;
         let settled = !raw.wraps || raw.cols as usize == self.raw.columns();
-        settled.then(|| (self.raw.bytes(raw), raw.wraps))
+        settled.then(|| (raw, self.raw.bytes(raw)))
     }
 
     /// Komando patch: keep the row at `line` as bytes, if it can be (see `RawStore::pack`).

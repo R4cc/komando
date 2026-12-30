@@ -420,6 +420,12 @@ that has the match, and of rows kept as cells. With 100,000 colored log lines an
 frame's search takes 2.8 ms instead of 140 ms (about 440 ms the first time, when it made the cells) (dev build at opt-level
 3). `brackets_match_in_raw_lines_as_in_cells` compares it with upstream's loop on random output.
 
+## Raw lines in runs of one style
+
+`Term::raw_runs` hands over a raw line's text in pieces of one style, without its cells, for Komando's
+copy with colors. Like `append_raw_text` it refuses lines with tabs. `raw_lines_read_like_cells`
+compares the pieces with the cells.
+
 ## Updating alacritty_terminal
 
 Copy the new release's crate source over this folder (leaving out `Cargo.lock`, `.cargo-ok`,

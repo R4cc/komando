@@ -669,9 +669,9 @@ impl<T> Grid<T> {
         self.raw.raw_bytes(line)
     }
 
-    /// Komando patch: the bytes and wrap flag of the raw line at `line`, if it is one.
+    /// Komando patch: the raw line at `line` and its bytes, if it is one.
     #[inline]
-    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
+    pub(crate) fn raw_line(&self, line: Line) -> Option<(&RawLine, &[u8])> {
         self.raw.raw_line(line)
     }
 

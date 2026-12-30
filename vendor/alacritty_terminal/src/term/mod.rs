@@ -639,8 +639,19 @@ impl<T> Term<T> {
     /// Returns `None` (leaving `out` unchanged) if the row is stored as cells or holds a tab.
     #[inline]
     pub fn append_raw_text(&self, line: Line, out: &mut String) -> Option<bool> {
-        let (bytes, wraps) = self.grid.raw_line(line)?;
-        raw_lines::append_text(bytes, out).then_some(wraps)
+        let (raw, bytes) = self.grid.raw_line(line)?;
+        raw_lines::append_text(bytes, out).then_some(raw.wraps)
+    }
+
+    /// Komando patch: like `append_raw_text`, but `each` gets the text in pieces of one style: the
+    /// text, its foreground, background and attributes, as its cells have them.
+    pub fn raw_runs(
+        &self,
+        line: Line,
+        each: impl FnMut(&str, Color, Color, Flags),
+    ) -> Option<bool> {
+        let (raw, bytes) = self.grid.raw_line(line)?;
+        raw_lines::runs(raw, bytes, each).then_some(raw.wraps)
     }
 
     /// Convert a single line in the grid to a String.

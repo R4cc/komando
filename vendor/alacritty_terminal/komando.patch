@@ -1,5 +1,5 @@
 diff --git a/src/grid/mod.rs b/src/grid/mod.rs
-index 4e394d9..5d02e1f 100644
+index 4e394d9..36b9208 100644
 --- a/src/grid/mod.rs
 +++ b/src/grid/mod.rs
 @@ -1,7 +1,9 @@
@@ -414,9 +414,9 @@ index 4e394d9..5d02e1f 100644
 +        self.raw.raw_bytes(line)
 +    }
 +
-+    /// Komando patch: the bytes and wrap flag of the raw line at `line`, if it is one.
++    /// Komando patch: the raw line at `line` and its bytes, if it is one.
 +    #[inline]
-+    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
++    pub(crate) fn raw_line(&self, line: Line) -> Option<(&RawLine, &[u8])> {
 +        self.raw.raw_line(line)
 +    }
 +
@@ -1855,7 +1855,7 @@ index 040f724..6f8abb8 100644
          &mut self.inner[..=(index.end.0)]
      }
 diff --git a/src/grid/storage.rs b/src/grid/storage.rs
-index 6d7984d..0e7c18f 100644
+index 6d7984d..849d7f1 100644
 --- a/src/grid/storage.rs
 +++ b/src/grid/storage.rs
 @@ -1,12 +1,13 @@
@@ -2213,14 +2213,14 @@ index 6d7984d..0e7c18f 100644
 +        slot.stored().is_none().then(|| self.raw.bytes(slot.raw().expect("no row, so a raw line")))
 +    }
 +
-+    /// Komando patch: the bytes and wrap flag of the raw line at `line`, whether or not its cells
++    /// Komando patch: the raw line at `line` and its bytes, whether or not its cells
 +    /// were already decoded (any mutation releases the raw line first). None for a row that wrapped
 +    /// before the alternate screen got wider: whether it still does depends on its last cell.
 +    #[inline]
-+    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
++    pub(crate) fn raw_line(&self, line: Line) -> Option<(&RawLine, &[u8])> {
 +        let raw = self.slot(line).raw()?;
 +        let settled = !raw.wraps || raw.cols as usize == self.raw.columns();
-+        settled.then(|| (self.raw.bytes(raw), raw.wraps))
++        settled.then(|| (raw, self.raw.bytes(raw)))
 +    }
 +
 +    /// Komando patch: keep the row at `line` as bytes, if it can be (see `RawStore::pack`).
@@ -2996,10 +2996,10 @@ index 0000000..e2d9610
 +}
 diff --git b/src/term/komando_tests.rs b/src/term/komando_tests.rs
 new file mode 100644
-index 0000000..8445fe9
+index 0000000..9af1fd4
 --- /dev/null
 +++ b/src/term/komando_tests.rs
-@@ -0,0 +1,891 @@
+@@ -0,0 +1,905 @@
 +//! Komando patch: tests that `Term::input_ascii` leaves the terminal exactly as calling
 +//! `Term::input` for each character does.
 +
@@ -3007,6 +3007,7 @@ index 0000000..8445fe9
 +use crate::grid::{BidirectionalIterator, Dimensions, Scroll};
 +use crate::index::{Column, Line, Point};
 +use crate::term::cell::{Cell, Flags, LineLength};
++use crate::term::raw_lines::Style;
 +use crate::term::test::TermSize;
 +use crate::term::{Config, Term, TermDamage};
 +use crate::vte::ansi::cursor_icon::CursorIcon;
@@ -3379,6 +3380,19 @@ index 0000000..8445fe9
 +                }
 +                let row = grid.read_row(line, &mut scratch);
 +                assert_eq!(row, &cells.grid[line], "{line:?}: {context}");
++                let mut runs = Vec::new();
++                let whole = raw.raw_runs(line, |text, fg, bg, flags| {
++                    runs.extend(text.chars().map(|c| (c, fg, bg, flags)));
++                });
++                raw_text.clear();
++                assert_eq!(whole, raw.append_raw_text(line, &mut raw_text), "{line:?}: {context}");
++                if whole.is_some() {
++                    let kind = Flags::WIDE_CHAR | Flags::WRAPLINE;
++                    let shown = row.iter().filter(|cell| !cell.flags.intersects(spacer));
++                    let mut shown = shown.map(|cell| (cell.c, cell.fg, cell.bg, cell.flags - kind));
++                    assert!(runs.into_iter().eq(shown.by_ref().take(raw_text.chars().count())), "{line:?}: {context}");
++                    assert!(shown.all(|cell| cell.0 == ' ' && cell.2 == Style::DEFAULT.bg), "{line:?}: {context}");
++                }
 +            }
 +            let point = |rng: &mut Rng| {
 +                Point::new(grid.topmost_line() + rng.below(grid.total_lines()), Column(rng.below(columns)))
@@ -3892,7 +3906,7 @@ index 0000000..8445fe9
 +    assert!(found > 500 && missing > 500 && raw_rows > 1000, "{found} {missing} {raw_rows}");
 +}
 diff --git a/src/term/mod.rs b/src/term/mod.rs
-index 8eb6797..45b84ba 100644
+index 8eb6797..85b20b0 100644
 --- a/src/term/mod.rs
 +++ b/src/term/mod.rs
 @@ -14,11 +14,13 @@ use log::{debug, trace};
@@ -3995,7 +4009,7 @@ index 8eb6797..45b84ba 100644
              grid,
              tabs,
              inactive_keyboard_mode_stack: Default::default(),
-@@ -562,12 +602,47 @@ impl<T> Term<T> {
+@@ -562,12 +602,58 @@ impl<T> Term<T> {
              let start_col = if line == start.line { start.column } else { Column(0) };
              let end_col = if line == end.line { end.column } else { self.last_column() };
  
@@ -4036,14 +4050,25 @@ index 8eb6797..45b84ba 100644
 +    /// Returns `None` (leaving `out` unchanged) if the row is stored as cells or holds a tab.
 +    #[inline]
 +    pub fn append_raw_text(&self, line: Line, out: &mut String) -> Option<bool> {
-+        let (bytes, wraps) = self.grid.raw_line(line)?;
-+        raw_lines::append_text(bytes, out).then_some(wraps)
++        let (raw, bytes) = self.grid.raw_line(line)?;
++        raw_lines::append_text(bytes, out).then_some(raw.wraps)
++    }
++
++    /// Komando patch: like `append_raw_text`, but `each` gets the text in pieces of one style: the
++    /// text, its foreground, background and attributes, as its cells have them.
++    pub fn raw_runs(
++        &self,
++        line: Line,
++        each: impl FnMut(&str, Color, Color, Flags),
++    ) -> Option<bool> {
++        let (raw, bytes) = self.grid.raw_line(line)?;
++        raw_lines::runs(raw, bytes, each).then_some(raw.wraps)
 +    }
 +
      /// Convert a single line in the grid to a String.
      fn line_to_string(
          &self,
-@@ -577,7 +652,9 @@ impl<T> Term<T> {
+@@ -577,7 +663,9 @@ impl<T> Term<T> {
      ) -> String {
          let mut text = String::new();
  
@@ -4054,7 +4079,7 @@ index 8eb6797..45b84ba 100644
          let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
  
          // Include wide char when trailing spacer is selected.
-@@ -615,18 +692,21 @@ impl<T> Term<T> {
+@@ -615,18 +703,21 @@ impl<T> Term<T> {
  
          if cols.end >= self.columns() - 1
              && (line_length.0 == 0
@@ -4079,7 +4104,7 @@ index 8eb6797..45b84ba 100644
          }
  
          text
-@@ -979,6 +1059,52 @@ impl<T> Term<T> {
+@@ -979,6 +1070,52 @@ impl<T> Term<T> {
          self.damage_cursor();
      }
  
@@ -4132,7 +4157,7 @@ index 8eb6797..45b84ba 100644
      /// Write `c` to the cell at the cursor position.
      #[inline(always)]
      fn write_at_cursor(&mut self, c: char) {
-@@ -1025,6 +1151,107 @@ impl<T> Term<T> {
+@@ -1025,6 +1162,107 @@ impl<T> Term<T> {
          self.damage.damage_point(point);
      }
  
@@ -4240,7 +4265,7 @@ index 8eb6797..45b84ba 100644
      #[inline]
      fn set_keyboard_mode(&mut self, mode: TermMode, apply: KeyboardModesApplyBehavior) {
          let active_mode = self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL;
-@@ -1081,6 +1308,7 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1081,6 +1319,7 @@ impl<T: EventListener> Handler for Term<T> {
              }
  
              self.grid[line][column].push_zerowidth(c);
@@ -4248,7 +4273,7 @@ index 8eb6797..45b84ba 100644
              return;
          }
  
-@@ -1137,6 +1365,425 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1137,6 +1376,425 @@ impl<T: EventListener> Handler for Term<T> {
          }
      }
  
@@ -4674,7 +4699,7 @@ index 8eb6797..45b84ba 100644
      #[inline]
      fn decaln(&mut self) {
          trace!("Decalnning");
-@@ -1798,12 +2445,18 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1798,12 +2456,18 @@ impl<T: EventListener> Handler for Term<T> {
  
                      self.vi_mode_cursor.point.line =
                          (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
@@ -4694,7 +4719,7 @@ index 8eb6797..45b84ba 100644
  
                  self.vi_mode_cursor.point.line =
                      self.vi_mode_cursor.point.line.grid_clamp(self, Boundary::Cursor);
-@@ -1873,6 +2526,9 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1873,6 +2537,9 @@ impl<T: EventListener> Handler for Term<T> {
      #[inline]
      fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
          trace!("Setting hyperlink: {hyperlink:?}");
@@ -4704,7 +4729,7 @@ index 8eb6797..45b84ba 100644
          self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
      }
  
-@@ -1884,12 +2540,19 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1884,12 +2551,19 @@ impl<T: EventListener> Handler for Term<T> {
          match attr {
              Attr::Foreground(color) => cursor.template.fg = color,
              Attr::Background(color) => cursor.template.bg = color,
@@ -4726,7 +4751,7 @@ index 8eb6797..45b84ba 100644
              },
              Attr::Reverse => cursor.template.flags.insert(Flags::INVERSE),
              Attr::CancelReverse => cursor.template.flags.remove(Flags::INVERSE),
-@@ -2218,9 +2881,14 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -2218,9 +2892,14 @@ impl<T: EventListener> Handler for Term<T> {
      }
  
      #[inline]
@@ -4742,7 +4767,7 @@ index 8eb6797..45b84ba 100644
          self.title.clone_from(&title);
  
          let title_event = match title {
-@@ -2318,17 +2986,22 @@ pub enum ClipboardType {
+@@ -2318,17 +2997,22 @@ pub enum ClipboardType {
  
  struct TabStops {
      tabs: Vec<bool>,
@@ -4766,7 +4791,7 @@ index 8eb6797..45b84ba 100644
          unsafe {
              ptr::write_bytes(self.tabs.as_mut_ptr(), 0, self.tabs.len());
          }
-@@ -2356,6 +3029,7 @@ impl Index<Column> for TabStops {
+@@ -2356,6 +3040,7 @@ impl Index<Column> for TabStops {
  
  impl IndexMut<Column> for TabStops {
      fn index_mut(&mut self, index: Column) -> &mut bool {
@@ -4774,7 +4799,7 @@ index 8eb6797..45b84ba 100644
          self.tabs.index_mut(index.0)
      }
  }
-@@ -2504,6 +3178,12 @@ pub mod test {
+@@ -2504,6 +3189,12 @@ pub mod test {
      }
  }
  
@@ -4787,7 +4812,7 @@ index 8eb6797..45b84ba 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -2775,7 +3455,9 @@ mod tests {
+@@ -2775,7 +3466,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4798,7 +4823,7 @@ index 8eb6797..45b84ba 100644
      }
  
      #[test]
-@@ -2800,8 +3482,9 @@ mod tests {
+@@ -2800,8 +3493,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4810,7 +4835,7 @@ index 8eb6797..45b84ba 100644
      }
  
      #[test]
-@@ -3300,3 +3983,151 @@ mod tests {
+@@ -3300,3 +3994,151 @@ mod tests {
          assert_eq!(version_number("999.99.99"), 9_99_99_99);
      }
  }
@@ -4964,10 +4989,10 @@ index 8eb6797..45b84ba 100644
 +}
 diff --git b/src/term/raw_lines.rs b/src/term/raw_lines.rs
 new file mode 100644
-index 0000000..b3fcbd8
+index 0000000..e9a3066
 --- /dev/null
 +++ b/src/term/raw_lines.rs
-@@ -0,0 +1,1195 @@
+@@ -0,0 +1,1223 @@
 +//! Komando patch: which lines of output are kept as bytes (see `grid::raw`), and their cells.
 +//!
 +//! [`scan`] takes whole lines, up to and including their CR LF, that only hold text, color and
@@ -5736,6 +5761,34 @@ index 0000000..b3fcbd8
 +    true
 +}
 +
++/// Hand `each` the text of a raw line, which `scan` took, in pieces of one style, unless the line
++/// contains a tab: then it returns `false`.
++pub(super) fn runs(
++    line: &RawLine,
++    bytes: &[u8],
++    mut each: impl FnMut(&str, Color, Color, Flags),
++) -> bool {
++    if bytes.contains(&b'\t') {
++        return false;
++    }
++    let text = std::str::from_utf8(bytes).expect("scan only takes UTF-8");
++    let mut style = Style { fg: line.fg, flags: line.flags, ..Style::DEFAULT };
++    let mut at = 0;
++    loop {
++        let esc = text[at..].find(ESC as char).map(|run| at + run);
++        let run = &text[at..esc.unwrap_or(text.len())];
++        if !run.is_empty() {
++            each(run, style.fg, style.bg, style.flags);
++        }
++        let Some(params) = esc.map(|esc| esc + 2) else { return true };
++        let end = params_end(bytes, params).expect("scan only takes whole sequences");
++        if bytes[end] == b'm' {
++            apply_sgr(&bytes[params..end], &mut style);
++        }
++        at = end + 1;
++    }
++}
++
 +enum Piece<'a> {
 +    Ascii(&'a [u8]),
 +    Char(char),
@@ -6164,7 +6217,7 @@ index 0000000..b3fcbd8
 +    }
 +}
 diff --git a/src/term/search.rs b/src/term/search.rs
-index 1bdc659..ac7ae82 100644
+index 1bdc659..071f193 100644
 --- a/src/term/search.rs
 +++ b/src/term/search.rs
 @@ -20,6 +20,51 @@ const BRACKET_PAIRS: [(char, char); 4] = [('(', ')'), ('[', ']'), ('{', '}'), ('
@@ -6247,7 +6300,7 @@ index 1bdc659..ac7ae82 100644
 +            let own_row = line == point.line;
 +            let mut row = brackets;
 +            let matched = match self.grid.raw_line(line) {
-+                Some((bytes, _)) if !own_row => row.close_in_raw(bytes, forward),
++                Some((_, bytes)) if !own_row => row.close_in_raw(bytes, forward),
 +                _ => true,
              };
 +            if matched {

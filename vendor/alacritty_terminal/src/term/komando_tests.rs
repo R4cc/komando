@@ -5,6 +5,7 @@ use crate::event::VoidListener;
 use crate::grid::{BidirectionalIterator, Dimensions, Scroll};
 use crate::index::{Column, Line, Point};
 use crate::term::cell::{Cell, Flags, LineLength};
+use crate::term::raw_lines::Style;
 use crate::term::test::TermSize;
 use crate::term::{Config, Term, TermDamage};
 use crate::vte::ansi::cursor_icon::CursorIcon;
@@ -377,6 +378,19 @@ fn raw_lines_read_like_cells() {
                 }
                 let row = grid.read_row(line, &mut scratch);
                 assert_eq!(row, &cells.grid[line], "{line:?}: {context}");
+                let mut runs = Vec::new();
+                let whole = raw.raw_runs(line, |text, fg, bg, flags| {
+                    runs.extend(text.chars().map(|c| (c, fg, bg, flags)));
+                });
+                raw_text.clear();
+                assert_eq!(whole, raw.append_raw_text(line, &mut raw_text), "{line:?}: {context}");
+                if whole.is_some() {
+                    let kind = Flags::WIDE_CHAR | Flags::WRAPLINE;
+                    let shown = row.iter().filter(|cell| !cell.flags.intersects(spacer));
+                    let mut shown = shown.map(|cell| (cell.c, cell.fg, cell.bg, cell.flags - kind));
+                    assert!(runs.into_iter().eq(shown.by_ref().take(raw_text.chars().count())), "{line:?}: {context}");
+                    assert!(shown.all(|cell| cell.0 == ' ' && cell.2 == Style::DEFAULT.bg), "{line:?}: {context}");
+                }
             }
             let point = |rng: &mut Rng| {
                 Point::new(grid.topmost_line() + rng.below(grid.total_lines()), Column(rng.below(columns)))

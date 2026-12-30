@@ -766,6 +766,34 @@ pub(super) fn append_text(bytes: &[u8], out: &mut String) -> bool {
     true
 }
 
+/// Hand `each` the text of a raw line, which `scan` took, in pieces of one style, unless the line
+/// contains a tab: then it returns `false`.
+pub(super) fn runs(
+    line: &RawLine,
+    bytes: &[u8],
+    mut each: impl FnMut(&str, Color, Color, Flags),
+) -> bool {
+    if bytes.contains(&b'\t') {
+        return false;
+    }
+    let text = std::str::from_utf8(bytes).expect("scan only takes UTF-8");
+    let mut style = Style { fg: line.fg, flags: line.flags, ..Style::DEFAULT };
+    let mut at = 0;
+    loop {
+        let esc = text[at..].find(ESC as char).map(|run| at + run);
+        let run = &text[at..esc.unwrap_or(text.len())];
+        if !run.is_empty() {
+            each(run, style.fg, style.bg, style.flags);
+        }
+        let Some(params) = esc.map(|esc| esc + 2) else { return true };
+        let end = params_end(bytes, params).expect("scan only takes whole sequences");
+        if bytes[end] == b'm' {
+            apply_sgr(&bytes[params..end], &mut style);
+        }
+        at = end + 1;
+    }
+}
+
 enum Piece<'a> {
     Ascii(&'a [u8]),
     Char(char),
