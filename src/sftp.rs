@@ -86,6 +86,9 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// own (open, read, close) that one at a time would wait out back to back; but servers limit
 /// open files (OpenSSH fails opens past a few hundred).
 const PARALLEL: usize = 32;
+/// How many files or empty folders a delete asks the server to remove at once. Those hold nothing
+/// open there, unlike transfers.
+const DELETES: usize = 256;
 /// How many bytes all transfers on one connection may have in flight together, in KiB: many
 /// small files at once, but large ones two at a time, so however many transfers run, the
 /// server answers every request within the timeout on a slow link too. More wait their turn.
@@ -1038,6 +1041,8 @@ pub struct Sftp {
     /// Probed lazily once so `cp`/`mv`/`rm` never run with POSIX quoting on Windows `cmd.exe`,
     /// PowerShell, or `csh`/`tcsh`.
     posix_shell: tokio::sync::OnceCell<bool>,
+    /// Files and empty folders the server is removing (see [`DELETES`]).
+    deletes: tokio::sync::Semaphore,
 }
 
 /// An SFTP channel, whose transfers' reads and writes are paced by [`flow::Flow`]. A connection has
@@ -1700,6 +1705,7 @@ impl Sftp {
             slots: tokio::sync::Semaphore::new(PARALLEL),
             paced: Arc::default(),
             posix_shell: tokio::sync::OnceCell::new(),
+            deletes: tokio::sync::Semaphore::new(DELETES),
         })
     }
 
@@ -1885,13 +1891,17 @@ impl Sftp {
                         if is_dir_mode(attrs.permissions) { folders.push(child) } else { files.push(child) }
                     }
                     futures::stream::iter(files)
-                        .map(|file| async move { self.sftp.remove_file(file.as_str()).await.map_err(|e| OpError::from(e).at(&file)) })
-                        .buffer_unordered(PARALLEL)
+                        .map(|file| async move {
+                            let _turn = self.deletes.acquire().await.expect("never closed");
+                            self.sftp.remove_file(file.as_str()).await.map_err(|e| OpError::from(e).at(&file))
+                        })
+                        .buffer_unordered(DELETES)
                         .try_collect::<Vec<()>>()
                         .await?;
                     Ok::<_, OpError>(folders)
                 })
-                .buffer_unordered(8)
+                // Listed only [`PARALLEL`] at a time; the next ones don't wait for the deletes.
+                .buffer_unordered(DELETES)
                 .try_collect()
                 .await?;
             let below: Vec<String> = below.into_iter().flatten().collect();
@@ -1903,8 +1913,11 @@ impl Sftp {
         }
         for level in levels.into_iter().rev() {
             futures::stream::iter(level)
-                .map(|dir| async move { self.sftp.remove_dir(dir.as_str()).await.map_err(|e| OpError::from(e).at(&dir)) })
-                .buffer_unordered(PARALLEL)
+                .map(|dir| async move {
+                    let _turn = self.deletes.acquire().await.expect("never closed");
+                    self.sftp.remove_dir(dir.as_str()).await.map_err(|e| OpError::from(e).at(&dir))
+                })
+                .buffer_unordered(DELETES)
                 .try_collect::<Vec<()>>()
                 .await?;
         }
