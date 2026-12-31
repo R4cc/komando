@@ -1249,7 +1249,7 @@ impl Render for Workspace {
         self.w.bounds = window.bounds();
         self.sync_claims(window, cx);
         self.sync_activity_timer(cx);
-        self.remember_tabs();
+        self.remember_tabs(cx);
         self.close_stale_forwards_menu(window, cx);
         self.close_stale_tab_panel(window, cx);
         self.focus_question(window, cx);

@@ -54,6 +54,8 @@ pub(super) struct WindowState {
     pub sidebar_width_px: f32,
     /// The sidebar as a view of its own (see `sidebar::SidebarView`), made when first drawn.
     pub sidebar_view: Option<Entity<sidebar::SidebarView>>,
+    /// The title bar's signal bars while a connection searches.
+    pub searching_bars: Entity<crate::ui::widgets::SearchingBars>,
     /// What the sidebar was last drawn from, for the tests to compare with what it should show.
     #[cfg(test)]
     pub sidebar_drawn: Option<String>,
@@ -136,6 +138,7 @@ impl WindowState {
             sidebar_compact: false,
             sidebar_width_px: SIDEBAR_WIDTH,
             sidebar_view: None,
+            searching_bars: cx.new(|_| crate::ui::widgets::SearchingBars),
             #[cfg(test)]
             sidebar_drawn: None,
             nav: nav::NavState::new(cx),

@@ -6,8 +6,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, BoxShadow, ElementId, FontWeight, Hsla, IntoElement, ParentElement,
-    SharedString, Stateful, Styled, Transformation, div, point, prelude::*, px, svg,
+    Animation, AnimationExt as _, AnyElement, BoxShadow, Context, ElementId, Entity, FontWeight, Hsla, IntoElement, ParentElement,
+    SharedString, Stateful, Styled, Transformation, Window, div, point, prelude::*, px, svg,
 };
 
 use std::time::{Duration, Instant};
@@ -725,7 +725,9 @@ pub fn progress_ring(id: impl Into<ElementId>, fraction: Option<f32>, size: f32,
             .size(px(size))
             .child(
                 gpui::canvas(
-                    move |_, window, cx| GlidingFill::shown(id, fraction.clamp(0., 1.), window, cx),
+                    move |_, window, cx| {
+                        GlidingFill::shown(id, fraction.clamp(0., 1.), size * std::f32::consts::PI, window, cx)
+                    },
                     move |bounds, shown, window, _| paint(bounds, 0., shown, window),
                 )
                 .size(px(size)),
@@ -762,7 +764,9 @@ pub fn progress_bar(id: impl Into<ElementId>, fraction: Option<f32>, height: f32
         Some(fraction) => bar
             .child(
                 gpui::canvas(
-                    move |_, window, cx| GlidingFill::shown(id, fraction.clamp(0., 1.), window, cx),
+                    move |bounds, window, cx| {
+                        GlidingFill::shown(id, fraction.clamp(0., 1.), f32::from(bounds.size.width), window, cx)
+                    },
                     move |bounds, shown, window, _| paint(bounds, 0., shown, window),
                 )
                 .size_full(),
@@ -794,13 +798,15 @@ impl GlidingFill {
 
     /// The fraction to draw this frame for a ring showing `target`, asking for the next frame
     /// while it is still on its way there.
-    fn shown(id: ElementId, target: f32, window: &mut gpui::Window, cx: &mut gpui::App) -> f32 {
+    /// `length` is how long the whole fill is, in pixels: a step of less than one is drawn at
+    /// once, as nobody sees it glide but each frame of it draws the window again.
+    fn shown(id: ElementId, target: f32, length: f32, window: &mut gpui::Window, cx: &mut gpui::App) -> f32 {
         let state = window.use_keyed_state(id, cx, |_, _| GlidingFill { shown: 0., at: std::time::Instant::now() });
         let now = std::time::Instant::now();
         let shown = state.update(cx, |fill, _| {
             let elapsed = now.duration_since(fill.at).as_secs_f32();
             fill.at = now;
-            fill.shown = glide(fill.shown, target, elapsed, Self::LAG);
+            fill.shown = if (target - fill.shown) * length < 1. { target } else { glide(fill.shown, target, elapsed, Self::LAG) };
             fill.shown
         });
         // Reduced motion: no glide, the ring shows the progress as it comes.
@@ -1076,15 +1082,40 @@ fn searching_level(index: usize, delta: f32) -> f32 {
     ease((delta - on) / 0.08) * (1. - ease((delta - 0.8) / 0.12))
 }
 
+/// The signal bars while a connection searches: they light up one after another, shortest first,
+/// hold, then fade out together. A view of its own, so that each step of the animation draws these
+/// again and not the whole window: views beside it, such as the sidebar, are replayed.
+pub struct SearchingBars;
+
+impl Render for SearchingBars {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = cx.global::<crate::theme::Appearance>().app.text_muted;
+        let animation = Animation::new(SEARCH_CYCLE).repeat().with_max_fps(30.);
+        signal_meter().with_animation("connection-searching", animation, move |el, delta| {
+            el.children((0..4).map(|index| signal_bar(index).bg(color.opacity(0.22 + 0.78 * searching_level(index, delta)))))
+        })
+    }
+}
+
+fn signal_bar(index: usize) -> gpui::Div {
+    div().w(px(3.)).h(px(4. + index as f32 * 3.)).rounded(px(1.))
+}
+
+fn signal_meter() -> gpui::Div {
+    div().h(px(13.)).flex().items_end().gap(px(2.))
+}
+
 /// A connection's state as signal bars, with a stable footprint and a hover target larger
 /// than the bars. `hops` are an SSH connection's measured round trips; a connection that isn't
 /// measured (a Remote Desktop, `None`) shows full bars while connected. `protocol` names it for
-/// screen readers. Local shells keep their ordinary status dot.
+/// screen readers. Local shells keep their ordinary status dot. `searching_bars` is
+/// drawn while it connects.
 pub fn connection_indicator(
     status: &crate::session::Status,
     hops: Option<&[crate::session::latency::HopLatency]>,
     protocol: &str,
     address: &str,
+    searching_bars: &Entity<SearchingBars>,
     reduce_motion: bool,
     p: AppPalette,
 ) -> impl IntoElement {
@@ -1150,18 +1181,9 @@ pub fn connection_indicator(
         (_, Some(hop)) => format!("{protocol} connection: {bars} of 4 bars · {}", hop.description(Instant::now())),
         _ => format!("{protocol} connection: latency unavailable"),
     };
-    let bar = |index: usize| div().w(px(3.)).h(px(4. + index as f32 * 3.)).rounded(px(1.));
-    let meter = div().h(px(13.)).flex().items_end().gap(px(2.));
+    let (meter, bar) = (signal_meter(), signal_bar);
     let meter = if searching && !reduce_motion {
-        // The bars light up one after another, shortest first, hold, then fade out together.
-        meter
-            .with_animation("connection-searching", Animation::new(SEARCH_CYCLE).repeat(), move |el, delta| {
-                el.children((0..4).map(|index| {
-                    let lit = searching_level(index, delta);
-                    bar(index).bg(p.text_muted.opacity(0.22 + 0.78 * lit))
-                }))
-            })
-            .into_any_element()
+        searching_bars.clone().into_any_element()
     } else if searching {
         meter.children((0..4).map(|index| bar(index).bg(p.text_muted.opacity(0.6)))).into_any_element()
     } else if matches!(status, Status::Disconnected(_)) {

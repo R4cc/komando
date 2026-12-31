@@ -11,18 +11,34 @@ use gpui::{WindowBounds, WindowId};
 pub(super) struct TabMemory {
     written: OpenTabs,
     revision: Option<u64>,
+    /// They changed since and are written soon.
+    due: bool,
 }
 
+/// How long after a change the tabs are written. Writing them takes a few milliseconds, which would
+/// hold up showing the tab switched to, each time.
+const WRITE_AFTER: Duration = Duration::from_millis(500);
+
 impl Workspace {
-    /// Write the tabs when they changed since last written. Called on every frame while
+    /// Write the tabs soon when they changed since last written. Called on every frame while
     /// Restore tabs on start is on; the tabs are worked out again only when `Sessions` says
     /// they may have changed.
-    pub(super) fn remember_tabs(&mut self) {
-        let Some(memory) = &self.tab_memory else { return };
-        if memory.revision == Some(self.sessions.revision()) {
+    pub(super) fn remember_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(memory) = &mut self.tab_memory else { return };
+        if memory.due || memory.revision == Some(self.sessions.revision()) {
             return;
         }
-        self.write_tabs();
+        memory.due = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WRITE_AFTER).await;
+            let _ = this.update(cx, |this, _| {
+                // Quitting wrote them, and closes the windows one by one.
+                if !this.quitting {
+                    this.write_tabs();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Write the tabs and the windows' places now, when they differ from those last written:
@@ -38,10 +54,11 @@ impl Workspace {
             // Not written: the next change to the tabs tries again.
             if let Some(memory) = &mut self.tab_memory {
                 memory.revision = Some(revision);
+                memory.due = false;
             }
             return;
         }
-        self.tab_memory = Some(TabMemory { written: now, revision: Some(revision) });
+        self.tab_memory = Some(TabMemory { written: now, revision: Some(revision), due: false });
     }
 
     /// The tabs as Restore tabs on start keeps them, with each window's place.
@@ -102,7 +119,7 @@ impl Workspace {
         } else if on {
             // Differs from any real set of tabs, so the next frame writes them.
             let differs = OpenTabs { active: Some(usize::MAX), ..OpenTabs::default() };
-            self.tab_memory = Some(TabMemory { written: differs, revision: None });
+            self.tab_memory = Some(TabMemory { written: differs, revision: None, due: false });
         } else if was_restore || self.tab_memory.is_some() {
             self.tab_memory = None;
             if let Err(err) = OpenTabs::clear(&self.data_dir) {
@@ -353,7 +370,7 @@ impl Workspace {
             let tabs = crate::ui::widgets::plural(missing, "tab");
             self.show_toast(format!("{tabs} couldn't be reopened: the host or shell is no longer saved."), cx);
         }
-        self.tab_memory = Some(TabMemory { written: self.saved_tabs(), revision: Some(self.sessions.revision()) });
+        self.tab_memory = Some(TabMemory { written: self.saved_tabs(), revision: Some(self.sessions.revision()), due: false });
         cx.notify();
     }
 

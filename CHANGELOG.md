@@ -27,6 +27,10 @@ All notable changes to Komando are listed here. The format follows
   thousands of hosts scrolls smoothly.
 - **Projects:** Deleting or sharing a project with many hosts is much faster.
 - **Vault:** The vault page stays responsive with hundreds of saved passwords and keys.
+- **Connecting:** The window uses about 80% less CPU while a session connects and its latency is first measured.
+- **Transfers:** The panel stays smooth with thousands of transfers in the list, and running transfers redraw the
+  window less often.
+- **Startup:** With **Restore last tabs** on, switching tabs no longer waits for the disk.
 - **Terminal:** The right-click menu opens without delay after you select the whole scrollback, and programs
   that clear the screen for every update use less CPU.
 - **Terminal:** On Windows, copying a large selection with colors and styles is about 6 times faster and
