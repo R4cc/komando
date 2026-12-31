@@ -717,6 +717,11 @@ impl Workspace {
                         .id("picker-list-box")
                         .role(gpui::Role::ListBox)
                         .aria_label("Hosts")
+                        // Gives way in a window too low for all of the card.
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .flex_shrink_1()
                         .p(px(6.))
                         .child(
                             gpui::uniform_list(
@@ -727,7 +732,9 @@ impl Workspace {
                                 }),
                             )
                             .track_scroll(scroll)
-                            .h(px(content_h)),
+                            .h(px(content_h))
+                            .min_h_0()
+                            .flex_shrink_1(),
                         )
                         .into_any_element()
                 };

@@ -47,11 +47,32 @@ impl Workspace {
     /// The tabs as Restore tabs on start keeps them, with each window's place.
     fn saved_tabs(&self) -> OpenTabs {
         let (mut tabs, windows) = self.sessions.tabs();
+        // Hosts that open once the Vault is unlocked, after those open now: closing Komando before
+        // that mustn't forget them.
+        let mut waiting = Vec::new();
+        for (window, job) in &self.pending {
+            let Pending::Open { project_id, host_id, protocol, .. } = job else { continue };
+            let (project, host) = (project_id.clone(), host_id.clone());
+            if !self.library.project(project_id).is_some_and(|p| p.hosts.contains(host_id)) {
+                continue;
+            }
+            let tab = match protocol {
+                Protocol::Ssh => SavedTab::Host { project, host },
+                Protocol::Sftp => SavedTab::Files { project, host },
+                Protocol::Telnet => SavedTab::Telnet { project, host },
+                Protocol::Ftp => SavedTab::Ftp { project, host },
+                Protocol::Rdp | Protocol::Vnc => continue,
+            };
+            waiting.push((*window, tabs.tabs.len()));
+            tabs.tabs.push(tab);
+        }
         let mut kept = Vec::with_capacity(windows.len());
         for (mut saved, id) in std::mem::take(&mut tabs.windows).into_iter().zip(windows) {
             // Every window has a state; one without would have nowhere to reopen.
             if let Some(state) = self.states().find(|state| state.id == id) {
                 windows::save_bounds(state.window_bounds, &mut saved);
+                // A window that shows nothing until its Host opens.
+                saved.active = saved.active.or_else(|| waiting.iter().find(|(window, _)| *window == id).map(|(_, tab)| *tab));
                 kept.push(saved);
             }
         }
@@ -89,6 +110,28 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// The item On launch opens was renamed, or moved to another Project: it still opens it.
+    pub(super) fn move_on_launch(&mut self, old: &ItemKey, new: &ItemKey, cx: &mut Context<Self>) {
+        use crate::model::OnLaunch;
+        let moved = match (&self.settings.on_launch, old, new) {
+            (OnLaunch::Shell { project, shell }, ItemKey::Shell { project: from, name }, ItemKey::Shell { project: to, name: renamed })
+                if project == from && shell == name =>
+            {
+                OnLaunch::Shell { project: to.clone(), shell: renamed.clone() }
+            }
+            (OnLaunch::Host { project, host, protocol }, ItemKey::Host { project: from, host: id }, ItemKey::Host { project: to, .. })
+                if project == from && host == id =>
+            {
+                OnLaunch::Host { project: to.clone(), host: host.clone(), protocol: *protocol }
+            }
+            _ => return,
+        };
+        if moved != self.settings.on_launch {
+            self.settings.on_launch = moved;
+            self.save_settings(cx);
+        }
     }
 
     /// Open the single Session picked in Settings → General → On launch.

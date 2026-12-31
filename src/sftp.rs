@@ -596,13 +596,16 @@ fn is_device_name(stem: &str) -> bool {
     }
 }
 
+/// The folders (remote path, local path) and the files (with the size) of a folder download.
+type DownloadNames = (Vec<(String, String)>, Vec<(String, String, u64)>);
+
 /// Where a folder download puts each remote entry: local names (relative to the download's
-/// root, "/" separated) for the folders (remote path, local path) and for the files (with the size).
+/// root, "/" separated) for the folders and for the files.
 /// Names that would be the same here ("foo." and "foo" on Windows; "README" and "readme" where
 /// `ignores_case`, see [`ignores_case`]) get "name (1)" like a top-level download does, so nothing
 /// is ever written over. Entries are handled in a fixed order (shallow first, then by name), so
 /// the same listing always gives the same names however it was read.
-fn map_download_names(dirs: &[String], files: &[(String, u64)], ignores_case: bool) -> (Vec<(String, String)>, Vec<(String, String, u64)>) {
+fn map_download_names(dirs: &[String], files: &[(String, u64)], ignores_case: bool) -> DownloadNames {
     let mut entries: Vec<(&str, Option<u64>)> = dirs
         .iter()
         .filter(|rel| !rel.is_empty())

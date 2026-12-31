@@ -2029,6 +2029,54 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> Result<()> {
         save_toml(dir, Self::FILE, Self::VERSION, self)
     }
+
+    /// Save, keeping what another Komando (one running as administrator, say) changed in the file
+    /// since `seen`: only the settings changed here are written over it.
+    pub fn save_changes(&self, dir: &Path, seen: &mut SettingsSeen) -> Result<()> {
+        let path = dir.join(Self::FILE);
+        let ours = toml::Table::try_from(self)?;
+        with_file_lock(&path, || {
+            let theirs = match file_revision(&path) {
+                now if now == seen.revision => None,
+                _ => fs::read_to_string(&path).ok().and_then(|text| text.parse::<toml::Table>().ok()),
+            };
+            seen.revision = match theirs {
+                None => Some(save_toml_revision(dir, Self::FILE, Self::VERSION, self)?),
+                Some(mut merged) => {
+                    merged.remove("version");
+                    for key in seen.settings.keys().filter(|key| !ours.contains_key(*key)) {
+                        merged.remove(key);
+                    }
+                    for (key, value) in ours.iter().filter(|(key, value)| seen.settings.get(*key) != Some(*value)) {
+                        merged.insert(key.clone(), value.clone());
+                    }
+                    save_toml(dir, Self::FILE, Self::VERSION, &merged)?;
+                    // It holds more than this one knows of: merged again the next time.
+                    None
+                }
+            };
+            Ok(())
+        })?;
+        seen.settings = ours;
+        Ok(())
+    }
+}
+
+/// The settings as this Komando last read or saved them, to tell its own changes from another's
+/// (see [`Settings::save_changes`]).
+#[derive(Default)]
+pub struct SettingsSeen {
+    /// The file's revision while it holds just `settings`.
+    revision: Option<u64>,
+    settings: toml::Table,
+}
+
+impl SettingsSeen {
+    /// `settings`, just loaded from `dir`.
+    pub fn new(dir: &Path, settings: &Settings) -> Self {
+        let settings = toml::Table::try_from(settings).unwrap_or_default();
+        Self { revision: file_revision(&dir.join(Settings::FILE)), settings }
+    }
 }
 
 /// A tab remembered for Restore tabs on start: what it opened. A `name` written by an earlier
@@ -2682,6 +2730,38 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     /// Restore tabs switched on or off leaves alone a tabs file a later Komando wrote.
+    /// Two Komandos run at once when a shell is opened as administrator, each with its own copy.
+    #[test]
+    fn settings_changed_by_another_komando_are_kept() {
+        let dir = std::env::temp_dir().join(format!("komando-settings-shared-{}", new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        Settings::default().save(&dir).unwrap();
+        let open = || {
+            let settings = Settings::load(&dir).0;
+            let seen = SettingsSeen::new(&dir, &settings);
+            (settings, seen)
+        };
+        let ((mut main, mut main_seen), (mut admin, mut admin_seen)) = (open(), open());
+        main.on_launch = OnLaunch::Shell { project: None, shell: "pwsh".into() };
+        main.font_family = "Main".into();
+        main.save_changes(&dir, &mut main_seen).unwrap();
+        admin.collapsed_projects.insert("p".into());
+        admin.save_changes(&dir, &mut admin_seen).unwrap();
+        // What the other changed stays, however often this one saves.
+        admin.font_family = "Admin".into();
+        admin.save_changes(&dir, &mut admin_seen).unwrap();
+        let saved = Settings::load(&dir).0;
+        assert_eq!((&saved.on_launch, saved.font_family.as_str()), (&main.on_launch, "Admin"));
+        assert!(saved.collapsed_projects.contains("p"));
+        // Set back to its default, which the file may leave out.
+        main.on_launch = OnLaunch::Nothing;
+        main.save_changes(&dir, &mut main_seen).unwrap();
+        let saved = Settings::load(&dir).0;
+        assert_eq!((&saved.on_launch, saved.font_family.as_str()), (&OnLaunch::Nothing, "Admin"));
+        assert!(saved.collapsed_projects.contains("p"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_tabs_file_from_a_newer_komando_is_recognized() {
         let dir = std::env::temp_dir().join(format!("komando-newer-tabs-{}", uuid::Uuid::new_v4()));

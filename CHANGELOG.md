@@ -37,6 +37,12 @@ All notable changes to Komando are listed here. The format follows
 - **Microsoft Store:** Package unplated and high-DPI icon assets indexed in `resources.pri` so the
   taskbar and Start icons render cleanly without an accent-colored square behind them.
 - **Terminal:** Selecting a bracket that has no match no longer makes a terminal with a long scrollback stutter.
+- **Startup:** Restored tabs that wait for the vault to be unlocked are remembered when you close Komando before
+  unlocking it.
+- **Startup:** **On launch** keeps opening a shell you rename and a host you move to another project.
+- **Settings:** Settings changed in one window are no longer undone by a window running as administrator, or the
+  other way round.
+- **Quick connect:** The list of hosts shrinks to fit low windows again instead of running off the dialog.
 - **Terminal:** Search finds text in output brought back with **Restore scrollback** right away.
 - **Terminal:** With a full scrollback, a command's mark no longer turns up on an unrelated line of output, where
   it also kept highlight rules from coloring the line.

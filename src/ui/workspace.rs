@@ -558,6 +558,8 @@ pub struct Workspace {
     /// The settings file when it was left as it is at start (as for `library_read_only`), so
     /// it isn't saved over this run.
     settings_read_only: Option<crate::model::Held>,
+    /// What this Komando knows of the settings file, which another one may change too.
+    settings_seen: crate::model::SettingsSeen,
     #[cfg(windows)]
     tray: Option<crate::platform::Tray>,
     #[cfg(any(windows, unix))]
@@ -717,6 +719,7 @@ pub struct Loaded {
     compiled_highlights: PendingHighlights,
     // Data files that couldn't be read, each kept aside so the next save doesn't replace it.
     settings_unreadable: Option<Unreadable>,
+    settings_seen: crate::model::SettingsSeen,
     library_unreadable: Option<Unreadable>,
     highlights_unreadable: Option<Unreadable>,
     /// The library file as it was read (see `Workspace::library_revision`).
@@ -749,6 +752,7 @@ impl Loaded {
 
     fn load_inner(data_dir: &Path, background_startup: bool) -> Self {
         let (settings, settings_unreadable) = Settings::load(data_dir);
+        let settings_seen = crate::model::SettingsSeen::new(data_dir, &settings);
         crate::perf::startup("settings loaded");
         let (highlights, highlights_unreadable) = highlight::load(data_dir);
         crate::perf::startup("highlights loaded");
@@ -804,6 +808,7 @@ impl Loaded {
             highlights,
             compiled_highlights,
             settings_unreadable,
+            settings_seen,
             library_unreadable,
             highlights_unreadable,
             library_revision,
@@ -855,6 +860,7 @@ impl Workspace {
             highlights,
             compiled_highlights,
             settings_unreadable,
+            settings_seen,
             library_unreadable,
             highlights_unreadable,
             library_revision,
@@ -915,6 +921,7 @@ impl Workspace {
             library_read_only: library_unreadable.as_ref().and_then(|u| u.in_place.clone()),
             library_revision: std::cell::Cell::new(library_revision),
             settings_read_only: settings_unreadable.as_ref().and_then(|u| u.in_place.clone()),
+            settings_seen,
             #[cfg(windows)]
             tray: crate::platform::Tray::new(window, settings.minimize_to_tray, !auxiliary),
             #[cfg(any(windows, unix))]
