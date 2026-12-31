@@ -49,6 +49,16 @@ All notable changes to Komando are listed here. The format follows
 - **Remote desktops:** A desktop that disconnects in a background tab shows its blurred last picture, not an empty
   pane.
 - **Remote desktops:** On macOS, keys pressed together with Cmd no longer stay held down on the desktop.
+- **Files:** Copying between servers, or on an FTP server, keeps names that this computer can't store (such as
+  `12:30.log`, or `README` next to `readme` on Windows) instead of changing them without saying so.
+- **Files:** Copying from one server to another over SFTP keeps permissions: scripts stay executable and private
+  files stay private.
+- **Files:** Copying a folder that has a named pipe or socket in it no longer blocks all transfers on servers that only
+  allow SFTP. Pipes, sockets and devices are left out, as in downloads.
+- **Files:** After an FTP folder couldn't be deleted completely, the next actions no longer fail or show the wrong
+  result.
+- **Files:** A name can be changed in upper and lower case only, such as `readme.txt` to `README.txt`, on Windows and
+  macOS servers.
 - **SSH:** Signing in with a saved key works again on servers that send their login banner right away.
 - **SSH:** When a server hangs up while you sign in, such as during a restart, Komando says so and automatic
   reconnect keeps trying, instead of asking for a password on the closed connection.

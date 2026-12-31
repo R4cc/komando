@@ -568,6 +568,9 @@ fn copies_between_servers_keep_the_tree_and_leave_nothing_behind() {
         ("/tree/a", Dir),
         ("/tree/a/file", File(b"data".to_vec())),
         ("/tree/empty", Dir),
+        // Names Windows doesn't take.
+        ("/tree/a:b", Dir),
+        ("/tree/a:b/12:30", File(vec![])),
     ])));
     let to = Arc::new(Mutex::new(fake::Fs::with(&[("/in", Dir), ("/in/notes.txt", File(b"old".to_vec()))])));
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
@@ -591,11 +594,53 @@ fn copies_between_servers_keep_the_tree_and_leave_nothing_behind() {
     let to = to.lock().unwrap();
     assert_eq!(to.nodes.get("/in/tree/a/file"), Some(&File(b"data".to_vec())));
     assert_eq!(to.nodes.get("/in/tree/empty"), Some(&Dir));
+    assert_eq!(to.nodes.get("/in/tree/a:b/12:30"), Some(&File(vec![])));
     assert_eq!(to.nodes.get("/in/notes.txt"), Some(&File(b"hello".to_vec())));
     assert!(!to.nodes.contains_key("/in/later.txt"));
     // No partial left on the server, nor the folder it went through here.
     assert!(to.nodes.keys().all(|key| !key.contains("komando-part")), "{:?}", to.nodes.keys());
     assert_eq!(temp_dirs(), before);
+}
+
+/// FTP copies through this computer, which can't hold every name a server has.
+#[test]
+fn copies_keep_names_this_computer_does_not_take() {
+    use fake::Node::{Dir, File};
+    use std::sync::Arc;
+
+    let names = ["tree/12:30.log", "tree/README", "tree/readme", "tree/aux.c", "tree/end.", "tree/a:b/c?d", "tree/tab\there"];
+    let mut fs = fake::Fs::with(&[("/tree", Dir), ("/tree/a:b", Dir), ("/tree/a:empty", Dir)]);
+    for name in names {
+        fs.nodes.insert(format!("/{name}"), File(name.into()));
+    }
+    let fs = Arc::new(Mutex::new(fs));
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    runtime.block_on(ftp.copy("/tree", "/copy", false)).unwrap();
+    let nodes = &fs.lock().unwrap().nodes;
+    for name in names {
+        let path = name.replacen("tree", "/copy", 1);
+        assert_eq!(nodes.get(&path), Some(&File(name.into())), "{path} among {:?}", nodes.keys());
+    }
+    assert_eq!(nodes.get("/copy/a:empty"), Some(&Dir));
+    assert_eq!(nodes.keys().filter(|path| path.starts_with("/copy/")).count(), names.len() + 2);
+}
+
+/// A command given up before its reply came must not hand the connection on: the reply would be
+/// read as the next command's.
+#[test]
+fn a_connection_with_a_reply_unread_is_not_reused() {
+    let fs = std::sync::Arc::new(std::sync::Mutex::new(fake::Fs::with(&[("/dir", fake::Node::Dir)])));
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    runtime.block_on(async {
+        let mut c = ftp.conn().await.unwrap();
+        let result = c.cwd("/dir").await;
+        c.settle(result).unwrap();
+        assert!(futures::FutureExt::now_or_never(c.pwd()).is_none(), "answered already");
+        drop(c);
+        assert!(ftp.idle.lock().unwrap().is_empty());
+        assert!(ftp.exists("/dir").await.unwrap());
+        assert!(!ftp.exists("/missing").await.unwrap());
+    });
 }
 
 #[test]

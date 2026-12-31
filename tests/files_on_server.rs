@@ -481,6 +481,23 @@ fn check_copy(read: usize) {
     assert_eq!(std::fs::read(rig.dir.join("one")).unwrap(), std::fs::read(from.join("file 7")).unwrap());
 }
 
+/// Opening a pipe waits for its other end, and the server answers nothing else meanwhile.
+#[test]
+fn a_copy_without_a_shell_leaves_out_pipes() {
+    let rig = Rig::new("pipes", Rules { batch: 100, read: 1 << 20, commands: 0 });
+    let from = rig.dir.join("from");
+    std::fs::create_dir(&from).unwrap();
+    std::fs::write(from.join("file"), "x").unwrap();
+    let pipe = std::ffi::CString::new(rig.path("from/pipe")).unwrap();
+    // SAFETY: a path that ends in NUL, as `mkfifo` reads it.
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    rig.run(rig.remote.copy(&rig.path("from"), &rig.path("to"), false)).unwrap();
+    assert_eq!(names(&rig.dir.join("to")), HashSet::from(["file".to_string()]));
+    let err = rig.run(rig.remote.copy(&rig.path("from/pipe"), &rig.path("alone"), false)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+    rig.assert_all_closed();
+}
+
 #[test]
 fn a_delete_takes_the_folder_and_nothing_links_point_at() {
     let rig = Rig::new("delete", Rules { batch: 100, read: 1 << 20, commands: 0 });
