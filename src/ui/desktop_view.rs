@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,9 +14,10 @@ use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, ClipboardItem, Context, Corners, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, ScrollDelta,
-    ScrollEvent, SharedString, Subscription, Task, Window, actions, canvas, div, point, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, Bounds, ClipboardItem, Context, Corners, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, SharedString, Subscription, Task, UTF16Selection, Window, actions, canvas, div, point,
+    prelude::*, px, size,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use zeroize::Zeroizing;
@@ -467,7 +469,7 @@ impl DesktopView {
 
     /// End the connection (the picture stays, as a terminal keeps its Scrollback).
     pub fn close(&mut self) {
-        if let Some(connection) = self.connection.take() {
+        if let Some(connection) = self.take_connection() {
             connection.send(DesktopInput::Close);
         }
         self.prompt = None;
@@ -478,6 +480,21 @@ impl DesktopView {
         self.pressed.clear();
         self.last_pointer = None;
         self.modifiers = Modifiers::default();
+    }
+
+    /// End the connection, keeping its last picture to show blurred: a hidden pane has let go
+    /// of its own copy (`release_hidden`).
+    fn take_connection(&mut self) -> Option<Connection> {
+        let connection = self.connection.take()?;
+        if self.image.is_none() && self.blurred.is_none() {
+            let mut picture = connection.picture.lock().expect("picture");
+            if picture.width > 0 && picture.height > 0 {
+                let update = picture.take_tiles(None);
+                self.remote_size = (update.grid.width, update.grid.height);
+                TiledImage::apply(&mut self.image, update);
+            }
+        }
+        Some(connection)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -685,6 +702,11 @@ impl DesktopView {
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        // Something newer took the place of a shared Vault password: once that is cleared, there
+        // is nothing to withdraw from the desktop.
+        if self.shared_secret.is_some_and(|secret| secret != CopiedSecret::hash(&text)) {
+            self.shared_secret = None;
+        }
         self.clipboard_seen = Some(text);
     }
 
@@ -693,10 +715,11 @@ impl DesktopView {
             DesktopEvent::Status(status) => {
                 if matches!(status, Status::Disconnected(_)) {
                     self.prompt = None;
-                    self.connection = None;
+                    self.take_connection();
                 }
                 let connected = matches!(status, Status::Connected) && !self.is_connected();
                 self.status = status;
+                self.prepare_blurred_image(cx);
                 // Connected with the keyboard already in the pane: its focus came too early
                 // to offer anything.
                 if connected && self.focus.is_focused(window) {
@@ -733,9 +756,10 @@ impl DesktopView {
             DesktopEvent::Status(status) => {
                 if matches!(status, Status::Disconnected(_)) {
                     self.pending_prompt = None;
-                    self.connection = None;
+                    self.take_connection();
                 }
                 self.status = status;
+                self.prepare_blurred_image(cx);
                 cx.emit(DesktopViewEvent::Changed);
                 cx.notify();
             }
@@ -860,7 +884,12 @@ impl DesktopView {
         };
         // A modifier held down before the pane had the keyboard (Ctrl, then a click into it)
         // was never pressed on the remote side: press it now, or Ctrl+C arrives as C.
-        self.sync_modifiers(*m);
+        self.sync_modifiers(Modifiers { shift: m.shift || (folds_shift(&ks.key) && window.modifiers().shift), ..*m });
+        // Plain text comes back through the input handler (`EntityInputHandler` below), as in the
+        // terminal: a key taken here never composes with the dead key before it (´ then e is é).
+        if m.is_subset_of(&Modifiers::shift()) && crate::keys::is_text_input(ks.key_char.as_deref()) {
+            return;
+        }
         if let Key::Code(code) = key {
             self.held.insert(code.scancode, code);
         }
@@ -881,6 +910,16 @@ impl DesktopView {
             self.send(DesktopInput::Key { key: Key::Code(*code), down: true });
         }
         cx.stop_propagation();
+    }
+
+    /// Type text from the platform's text input: a key, a dead-key composition or an IME's commit.
+    fn type_text(&mut self, text: &str) {
+        if !self.accepts_input() {
+            return;
+        }
+        for c in text.chars().filter(|c| !c.is_control()) {
+            self.send(DesktopInput::Key { key: Key::Char(c), down: true });
+        }
     }
 
     fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -916,6 +955,12 @@ impl DesktopView {
         // they do on the Mac. The Windows key is in the Send menu.
         let mac = cfg!(target_os = "macos");
         let windows = self.options.send_shortcuts && !mac;
+        // macOS doesn't tell of a key let go while Cmd is down: let them all go with Cmd.
+        if mac && old.platform && !new.platform {
+            for code in std::mem::take(&mut self.held).into_values() {
+                self.send(DesktopInput::Key { key: Key::Code(code), down: false });
+            }
+        }
         let ctrl = |m: Modifiers| m.control || (mac && m.platform);
         for (code, was, is) in [
             (CONTROL, ctrl(old), ctrl(new)),
@@ -1138,7 +1183,7 @@ impl DesktopView {
     /// `framed`: fitted inside the window (not full screen), the picture floats on the pane
     /// with a margin, rounded corners and a soft shadow, like a framed image, instead of
     /// running into bands of another color.
-    fn render_picture(&self, outline: gpui::Hsla, framed: bool, dark: bool) -> AnyElement {
+    fn render_picture(&self, outline: gpui::Hsla, framed: bool, dark: bool, cx: &mut Context<Self>) -> AnyElement {
         let image = if self.is_connected() && self.image_current {
             self.image.clone().map(Shown::Live)
         } else {
@@ -1149,6 +1194,7 @@ impl DesktopView {
         let placement = self.placement.clone();
         let pointer = self.pointer.clone();
         let scaling = self.options.scaling;
+        let (focus, view) = (self.focus.clone(), cx.entity());
         canvas(
             move |bounds, window, _| {
                 let before = pane.replace(Some((bounds, window.scale_factor())));
@@ -1157,7 +1203,8 @@ impl DesktopView {
                     window.request_animation_frame();
                 }
             },
-            move |bounds, _, window, _| {
+            move |bounds, _, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
                 let Some(image) = image else { return };
                 if w == 0 || h == 0 {
                     return;
@@ -1400,6 +1447,61 @@ impl DesktopView {
     }
 }
 
+/// Whether gpui folds Shift into `key` (`!` for Shift+1) and then reports Shift as not held.
+/// Letters and named keys keep it.
+fn folds_shift(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_alphabetic())
+}
+
+/// Text typed goes to the desktop once the platform has composed it. Nothing is drawn of what an
+/// IME is still composing: a desktop doesn't say where its cursor is.
+impl EntityInputHandler for DesktopView {
+    fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, window: &mut Window, _: &mut Context<Self>) {
+        if self.focus.is_focused(window) {
+            self.type_text(text);
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+
+    /// By the pointer, where a click last put the desktop's cursor, or at the pane's bottom left.
+    fn bounds_for_range(&mut self, _: Range<usize>, bounds: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let at = self.pointer.get().unwrap_or_else(|| point(bounds.left(), bounds.bottom() - px(40.)));
+        Some(Bounds::new(at, size(px(1.), px(20.))))
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.accepts_input()
+    }
+}
+
 /// What the pane draws: the live picture, or a blurred snapshot of it while not connected.
 enum Shown {
     Live(TiledImage),
@@ -1494,7 +1596,7 @@ impl Render for DesktopView {
                     }
                 }))
             })
-            .child(div().absolute().inset_0().when(dimmed, |el| el.opacity(0.35)).child(self.render_picture(outline, framed, app.dark)))
+            .child(div().absolute().inset_0().when(dimmed, |el| el.opacity(0.35)).child(self.render_picture(outline, framed, app.dark, cx)))
             .when_some(card, |el, card| el.child(div().absolute().inset_0().p(px(16.)).flex().items_center().justify_center().child(card)));
         div()
             .id("remote-desktop")
