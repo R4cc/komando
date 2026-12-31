@@ -21,6 +21,11 @@ All notable changes to Komando are listed here. The format follows
   deleting large folders over SFTP is more than 5 times faster.
 - **Files:** Copying, moving or deleting many selected files over SFTP now works on several files at once.
   If one fails, a retry takes only the items that weren't finished.
+- **Files:** On distant servers, opening a folder with thousands of links is about 5 times faster, moving or
+  deleting thousands of selected files about 4 times, and transferring many small files about 3 times where the
+  server says it allows more open files, as OpenSSH does.
+- **Files:** Opening Files and the first download on a connection take fewer round trips.
+- **Files:** The folder shown is no longer listed again without a break while many files upload into it.
 - **Files:** Copying folders with many small files is much faster on servers that only allow SFTP.
 - **Transfers:** Starting thousands of uploads at once no longer freezes the window for several seconds.
 - **Import:** Reading a large SSH config no longer freezes the window, and choosing and reviewing

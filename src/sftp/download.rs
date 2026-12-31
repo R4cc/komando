@@ -169,10 +169,13 @@ impl DownloadState {
             .flush()
             .await
             .map_err(|e| OpError::local(&e, &partial.path))?;
-        output
-            .sync_all()
-            .await
-            .map_err(|e| OpError::local(&e, &partial.path))?;
+        // One that only passes through on its way to a server isn't kept here.
+        if self.origin.is_none() {
+            output
+                .sync_all()
+                .await
+                .map_err(|e| OpError::local(&e, &partial.path))?;
+        }
         drop(output);
         progress.check()?;
         set_local_mode(&partial.path, mode).await;

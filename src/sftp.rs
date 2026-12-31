@@ -28,6 +28,7 @@ mod upload_tests;
 
 pub use download::DownloadRetry;
 use download::{DownloadState, Origin, Revision};
+use russh_sftp::client::rawsession::Limits;
 use std::future::Future;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -84,8 +85,17 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How many files a folder transfer (or delete) works on at once, and how many files all
 /// transfers on one connection have open together. Each file costs a few round trips of its
 /// own (open, read, close) that one at a time would wait out back to back; but servers limit
-/// open files (OpenSSH fails opens past a few hundred).
+/// open files (OpenSSH fails opens past a few hundred). A server that says how many it allows gets
+/// more (see [`files_at_once`]).
 const PARALLEL: usize = 32;
+/// The most files open together, however many the server allows.
+const MOST_PARALLEL: usize = 128;
+/// How many requests that hold nothing open on the server are sent at once, such as asking what a
+/// link points at.
+pub const LOOKUPS: usize = 256;
+/// How many selected items are moved or deleted at once. Those under way finish when the job is
+/// canceled.
+const CHANGES: usize = 128;
 /// How many files or empty folders a delete asks the server to remove at once. Those hold nothing
 /// open there, unlike transfers.
 const DELETES: usize = 256;
@@ -99,6 +109,12 @@ const SMALL_COPY: u64 = 16 * 1024 * 1024;
 /// small files at once, but large ones two at a time, so however many transfers run, the
 /// server answers every request within the timeout on a slow link too. More wait their turn.
 const BUDGET_KIB: u32 = 8192;
+
+/// How many files to have open together on a server that allows `open_handles`: a quarter of them,
+/// as other channels and programs of the account may need some too.
+fn files_at_once(open_handles: Option<u64>) -> usize {
+    open_handles.map_or(PARALLEL, |most| usize::try_from(most / 4).unwrap_or(usize::MAX).clamp(PARALLEL, MOST_PARALLEL))
+}
 
 /// Run `future` on the SSH runtime. The handle can be awaited from any executor.
 pub fn spawn<F>(future: F) -> impl Future<Output = Result<F::Output, OpError>>
@@ -868,7 +884,12 @@ impl Remote {
         &self, op: ServerOp, items: &[(String, Option<String>)], replace: bool, progress: &Progress, finished: &Mutex<HashSet<usize>>,
     ) -> Result<(), OpError> {
         progress.total.store(items.len() as u64, Ordering::Relaxed);
-        let at_once = if matches!(self.backend, Backend::Sftp(_)) && independent(items) { PARALLEL } else { 1 };
+        let at_once = match (&self.backend, op) {
+            (Backend::Sftp(_), _) if !independent(items) => 1,
+            (Backend::Sftp(_), ServerOp::Copy) => PARALLEL,
+            (Backend::Sftp(_), ServerOp::Move | ServerOp::Delete) => CHANGES,
+            (Backend::Ftp(_), _) => 1,
+        };
         let turns = &Turns { progress: Some(progress), ..Default::default() };
         let jobs = (0..items.len()).map(|i| async move {
             turns.check()?;
@@ -943,7 +964,7 @@ impl Remote {
     ) -> impl futures::Stream<Item = (usize, Result<PathBuf, OpError>)> + 'a {
         let parallel = match &self.backend {
             // Leave room to look up metadata while all file slots are busy.
-            Backend::Sftp(_) => PARALLEL * 2,
+            Backend::Sftp(sftp) => sftp.parallel * 2,
             // A file can finish its local writes while its connection starts the next one.
             Backend::Ftp(_) => ftp::MAX_CONNECTIONS * 2,
         };
@@ -1114,6 +1135,10 @@ pub struct Sftp {
     pub identity: Identity,
     /// The folder SFTP starts in (the user's home).
     pub home: String,
+    /// What the server says it allows.
+    limits: Option<Limits>,
+    /// How many files transfers have open together (see [`files_at_once`]).
+    parallel: usize,
     /// Remote paths an upload on this connection is writing to right now.
     uploading: Mutex<HashSet<String>>,
     /// What the transfers on this connection may have in flight together (KiB permits).
@@ -1147,17 +1172,22 @@ struct PacedChannel {
 }
 
 impl PacedChannel {
-    async fn open(handle: &Handle<Client>) -> Result<PacedChannel> {
+    /// A second channel, to a server whose `limits` the first one asked for.
+    async fn open(handle: &Handle<Client>, limits: Option<Limits>) -> Result<PacedChannel> {
         let channel = handle.channel_open_session().await?;
         channel.request_subsystem(true, "sftp").await?;
         // A queued download read must survive while earlier replies are still coming in.
         // Downloads use the channel's receive-idle deadline. Other operations below have
         // their own deadlines.
-        Self::start(channel.into_stream(), u32::MAX.into()).await
+        Ok(Self::start(channel.into_stream(), u32::MAX.into(), limits, false).await?.0)
     }
 
-    /// Start SFTP on `stream`. Each request may take `request_timeout_secs`.
-    async fn start<S>(stream: S, request_timeout_secs: u64) -> Result<PacedChannel>
+    /// Start SFTP on `stream`. Each request may take `request_timeout_secs`. Asks for the server's
+    /// limits unless they are known, and with `home` for the folder SFTP starts in, in the same round
+    /// trip.
+    async fn start<S>(
+        stream: S, request_timeout_secs: u64, limits: Option<Limits>, home: bool,
+    ) -> Result<(PacedChannel, Option<Limits>, Option<String>)>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
@@ -1166,14 +1196,27 @@ impl PacedChannel {
         let mut raw = RawSftpSession::new_with_config(stream, config);
         let version = raw.init().await?;
         let (mut max_read, mut max_write) = (flow::MAX_REQUEST, flow::MAX_REQUEST);
-        if version.extensions.get(russh_sftp::extensions::LIMITS).is_some_and(|v| v == "1") {
-            let limits = russh_sftp::client::rawsession::Limits::from(raw.limits().await?);
+        let says = version.extensions.get(russh_sftp::extensions::LIMITS).is_some_and(|v| v == "1");
+        let limits = async {
+            match limits {
+                None if says => raw.limits().await.map(|limits| Some(Limits::from(limits))),
+                known => Ok(known),
+            }
+        };
+        let home = async {
+            let name = if home { raw.realpath(".").await.ok() } else { None };
+            name.and_then(|name| name.files.into_iter().next()).map(|file| file.filename)
+        };
+        let (limits, home) = tokio::join!(limits, home);
+        let limits = limits?;
+        if let Some(limits) = limits {
             let within = |limit: Option<u64>, len: u32| limit.filter(|&l| l > 0).map_or(len, |l| len.min(l.min(u32::MAX as u64) as u32));
             max_read = within(limits.read_len, max_read);
             max_write = within(limits.write_len, max_write);
             raw.set_limits(limits);
         }
-        Ok(PacedChannel { raw: Arc::new(raw), receive_activity, down: Arc::default(), up: Arc::default(), max_read, max_write })
+        let channel = PacedChannel { raw: Arc::new(raw), receive_activity, down: Arc::default(), up: Arc::default(), max_read, max_write };
+        Ok((channel, limits, home))
     }
 
     /// Open a remote file on this channel.
@@ -1811,18 +1854,17 @@ impl Sftp {
             .map_err(|e| anyhow!("Couldn't open a channel: {e}"))?;
         channel.request_subsystem(true, "sftp").await.map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
         let start = async {
-            let sftp = tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::start(channel.into_stream(), REQUEST_TIMEOUT_SECS))
+            tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::start(channel.into_stream(), REQUEST_TIMEOUT_SECS, None, true))
                 .await
                 .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
-                .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
-            let home = sftp.canonicalize(".").await.unwrap_or_else(|_| "/".into());
-            Ok::<_, anyhow::Error>((sftp, home))
+                .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))
         };
         // The identity doesn't depend on SFTP: asked for while it starts, which saves a round
         // trip. The server has opened SFTP's channel by now, so one with a single session slot
         // gave it to SFTP, rather than to `id`.
         let who = async { Ok(tokio::time::timeout(Duration::from_secs(10), Self::exec_on(&handle, "id")).await) };
-        let ((sftp, home), who) = tokio::try_join!(start, who)?;
+        let ((sftp, limits, home), who) = tokio::try_join!(start, who)?;
+        let parallel = files_at_once(limits.and_then(|limits| limits.open_handles));
         let identity = match who {
             Ok(Ok(out)) if out.code == Some(0) => Identity::parse_id(&out.stdout),
             _ => Identity::default(),
@@ -1831,10 +1873,12 @@ impl Sftp {
             sftp,
             handle,
             identity,
-            home,
+            home: home.unwrap_or_else(|| "/".into()),
+            limits,
+            parallel,
             uploading: Mutex::default(),
             budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
-            slots: tokio::sync::Semaphore::new(PARALLEL),
+            slots: tokio::sync::Semaphore::new(parallel),
             paced: Arc::default(),
             posix_shell: tokio::sync::OnceCell::new(),
             small_copies: tokio::sync::Semaphore::new(SHELL_COPIES as usize),
@@ -1953,7 +1997,7 @@ impl Sftp {
             let session = &self.sftp;
             let resolved: Vec<(usize, Option<FileAttributes>)> = futures::stream::iter(links)
                 .map(|(i, full)| async move { (i, session.metadata(&full).await.ok()) })
-                .buffered(32)
+                .buffered(LOOKUPS)
                 .collect()
                 .await;
             let mut targets: HashMap<usize, FileAttributes> =
@@ -2349,6 +2393,8 @@ impl Sftp {
     async fn download_attempt(
         &self, remote_path: &str, local_dir: &Path, progress: &Progress, state: &mut DownloadState,
     ) -> Result<PathBuf, OpError> {
+        // The first one on a connection starts the channel for it meanwhile.
+        self.warm_up();
         let attrs = self.sftp.metadata(remote_path).await.map_err(|e| OpError::from(e).at(remote_path))?;
         let name = local_file_name(file_name(remote_path));
         if is_dir_mode(attrs.permissions) {
@@ -2406,8 +2452,8 @@ impl Sftp {
         state.finish(attrs.permissions, progress).await
     }
 
-    async fn open_paced_channel(handle: &Handle<Client>) -> Option<PacedChannel> {
-        match tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::open(handle)).await {
+    async fn open_paced_channel(handle: &Handle<Client>, limits: Option<Limits>) -> Option<PacedChannel> {
+        match tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::open(handle, limits)).await {
             Ok(Ok(paced)) => Some(paced),
             Ok(Err(err)) => {
                 log::warn!("Transfers share the SFTP channel: a second one did not open: {err:#}");
@@ -2420,9 +2466,18 @@ impl Sftp {
         }
     }
 
+    /// Start opening the transfers' channel, unless it is there. It goes on even if the transfer that
+    /// wanted it fails.
+    fn warm_up(&self) {
+        if !self.paced.initialized() {
+            let (paced, handle, limits) = (self.paced.clone(), self.handle.clone(), self.limits);
+            tokio::spawn(async move { paced.get_or_init(|| Self::open_paced_channel(&handle, limits)).await; });
+        }
+    }
+
     /// The channel transfers use: one of their own, or the only one there is.
     async fn paced_channel(&self) -> &PacedChannel {
-        self.paced.get_or_init(|| Self::open_paced_channel(&self.handle)).await.as_ref().unwrap_or(&self.sftp)
+        self.paced.get_or_init(|| Self::open_paced_channel(&self.handle, self.limits)).await.as_ref().unwrap_or(&self.sftp)
     }
 
     /// Create a new remote file to upload to.
@@ -2446,11 +2501,7 @@ impl Sftp {
         // progress bar knows the total. Open the transfer channel during the scan so a
         // cold folder download doesn't wait for the channel and the scan back to back.
         progress.check()?;
-        if !self.paced.initialized() {
-            // Let the SSH channel open finish even if the scan fails or finds no files.
-            let (paced, handle) = (self.paced.clone(), self.handle.clone());
-            tokio::spawn(async move { paced.get_or_init(|| Self::open_paced_channel(&handle)).await; });
-        }
+        self.warm_up();
         let (dirs, attrs) = self.plan_download_dir(remote_path, progress).await?;
         let mut files: Vec<(String, u64)> = vec![];
         // The remote mode of each file, by its path in the folder.
@@ -2502,7 +2553,7 @@ impl Sftp {
                     set_local_mode(&local, modes.get(&rel).copied()).await;
                     Ok(())
                 });
-            all(jobs, PARALLEL).await?;
+            all(jobs, self.parallel).await?;
             finish_local(partial, &target).await
         }
         .await;
@@ -2514,7 +2565,7 @@ impl Sftp {
 
     /// Gather relative paths and file attributes. Links can never add folders to the walk.
     async fn plan_download_dir(&self, root: &str, progress: &Progress) -> Result<(Vec<String>, Vec<(String, FileAttributes)>), OpError> {
-        let (dirs, mut files) = walk_download_dirs(progress, PARALLEL, |rel| async move {
+        let (dirs, mut files) = walk_download_dirs(progress, self.parallel, |rel| async move {
             let dir = if rel.is_empty() { root.to_string() } else { join(root, &rel) };
             let read = self.read_dir_in_turn(&dir).await?;
             Ok(read.into_iter().map(|(name, attrs)| {
@@ -2538,7 +2589,7 @@ impl Sftp {
                 progress.check()?;
                 Ok::<_, OpError>(self.sftp.metadata(&join(root, &rel)).await.ok().map(|attrs| (rel, attrs)))
             })
-            .buffer_unordered(PARALLEL)
+            .buffer_unordered(LOOKUPS)
             .try_filter_map(|target| futures::future::ready(Ok(target)))
             .try_collect::<Vec<_>>()
             .await?;
@@ -2566,10 +2617,7 @@ impl Sftp {
         let _claim = self.claim_upload(&target, name, remote_dir)?;
         // Warm up the paced transfer channel while walking local files and stating the target
         // so a cold upload doesn't pay those round trips back to back.
-        if !self.paced.initialized() {
-            let (paced, handle) = (self.paced.clone(), self.handle.clone());
-            tokio::spawn(async move { paced.get_or_init(|| Self::open_paced_channel(&handle)).await; });
-        }
+        self.warm_up();
         // Off the SSH runtime's few threads: walking a large folder blocks for a while, and
         // every terminal on the runtime would freeze meanwhile. Overlap with the target LSTAT.
         let walk = local.to_path_buf();
@@ -2616,7 +2664,7 @@ impl Sftp {
                         async move { self.sftp.create_dir(remote.as_str()).await.map_err(|e| OpError::from(e).at(&remote)) }
                     })
                     .collect();
-                all(jobs, PARALLEL).await?;
+                all(jobs, self.parallel).await?;
             }
             let jobs: Vec<_> = plan
                 .iter()
@@ -2645,7 +2693,7 @@ impl Sftp {
                     }
                 })
                 .collect();
-            all(jobs, PARALLEL).await?;
+            all(jobs, self.parallel).await?;
             progress.check()?;
             if existing.is_none() {
                 self.sftp.rename(partial.as_str(), target.as_str()).await.map_err(|e| OpError::from(e).at(&target))?;

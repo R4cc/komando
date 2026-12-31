@@ -50,7 +50,7 @@ async fn list(batches: &[usize], end: StatusCode, after: StatusCode) -> (Result<
             answered += 1;
         }
     });
-    let channel = PacedChannel::start(client, REQUEST_TIMEOUT_SECS).await.unwrap();
+    let channel = PacedChannel::start(client, REQUEST_TIMEOUT_SECS, None, false).await.unwrap().0;
     let listed = channel.read_dir("/folder").await;
     let at_once = tokio::time::timeout(Duration::from_secs(10), server).await.expect("closed the folder").unwrap();
     (listed.map(|entries| entries.into_iter().map(|(name, _)| name).collect()), at_once)
