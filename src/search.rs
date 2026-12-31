@@ -341,7 +341,17 @@ impl Snapshot {
         let mut scratch = Row::default();
         while line <= to {
             let start = self.text.len();
-            let wraps = push_row(grid.read_row(line, &mut scratch), &mut self.text);
+            // Straight from those bytes where they hold no tabs, which is several times faster.
+            let wraps = match term.append_raw_text(line, &mut self.text) {
+                Some(wraps) => {
+                    if !wraps {
+                        // As `push_row` does, leave out the blanks at the end.
+                        self.text.truncate(start + self.text[start..].trim_end_matches(' ').len());
+                    }
+                    wraps
+                }
+                None => push_row(grid.read_row(line, &mut scratch), &mut self.text),
+            };
             self.rows.push(start..self.text.len());
             if !wraps {
                 self.text.push('\n');
@@ -817,6 +827,34 @@ mod tests {
         let matches = Matches::find(&snapshot, &query("字x"));
         let (start, end) = grid_span(&term, &snapshot, matches.ranges[0].clone(), 0).unwrap();
         assert_eq!((start.line.0, start.column.0, end.column.0), (2, 2, 4));
+    }
+
+    /// Lines the terminal keeps as bytes are copied without their cells, to the same text.
+    #[test]
+    fn lines_kept_as_bytes_are_copied_as_their_cells_read() {
+        let (mut term, mut p) = term(20, 4, 5000);
+        let kinds = [
+            "plain", "", "   ", "ends in blanks   ", "\x1b[31mred\x1b[0m and \x1b[44mblue   \x1b[0m", "wraps past the end of the row, twice over",
+            "wraps in blanks          x", "a blank wraps       ", "a blank wraps        \x1b[1m  ", "wide 漢字 at the end of 漢字漢字", "a\tb", "e\u{301}tude",
+        ];
+        let output: String = (0..3000).map(|i| format!("{}\n", kinds[i % kinds.len()])).collect();
+        print(&mut term, &mut p, &output);
+        let grid = term.grid();
+        let lines = || (grid.topmost_line().0..=grid.bottommost_line().0).map(Line);
+        let raw = lines().filter(|&line| grid.is_raw(line)).count();
+        assert!(raw > 500, "only {raw} of {} lines", grid.total_lines());
+        let (mut text, mut rows, mut scratch) = (String::new(), vec![], Row::default());
+        for line in lines() {
+            let start = text.len();
+            let wraps = push_row(grid.read_row(line, &mut scratch), &mut text);
+            rows.push(start..text.len());
+            if !wraps {
+                text.push('\n');
+            }
+        }
+        let copy = Snapshot::copy(&term);
+        assert_eq!(copy.rows, rows);
+        assert!(copy.text == text);
     }
 
     #[test]

@@ -1,5 +1,31 @@
+diff --git a/src/event_loop.rs b/src/event_loop.rs
+index 9b55cb5..dd7cf97 100644
+--- a/src/event_loop.rs
++++ b/src/event_loop.rs
+@@ -21,7 +21,10 @@ use crate::{thread, tty};
+ use vte::ansi;
+ 
+ /// Max bytes to read from the PTY before forced terminal synchronization.
+-pub(crate) const READ_BUFFER_SIZE: usize = 0x10_0000;
++///
++/// Komando patch: 256 KiB rather than 1 MiB, in every local Session. It only fills up while something
++/// else holds the terminal.
++pub(crate) const READ_BUFFER_SIZE: usize = 0x4_0000;
+ 
+ /// Max bytes to read from the PTY while the terminal is locked.
+ const MAX_LOCKED_READ: usize = u16::MAX as usize;
+@@ -205,7 +208,8 @@ where
+     pub fn spawn(mut self) -> JoinHandle<(Self, State)> {
+         thread::spawn_named("PTY reader", move || {
+             let mut state = State::default();
+-            let mut buf = [0u8; READ_BUFFER_SIZE];
++            // Komando patch: on the heap, whose pages aren't touched before they are used.
++            let mut buf = vec![0u8; READ_BUFFER_SIZE];
+ 
+             let poll_opts = PollMode::Level;
+             let mut interest = PollingEvent::readable(0);
 diff --git a/src/grid/mod.rs b/src/grid/mod.rs
-index 4e394d9..36b9208 100644
+index 4e394d9..e382ffa 100644
 --- a/src/grid/mod.rs
 +++ b/src/grid/mod.rs
 @@ -1,7 +1,9 @@
@@ -95,7 +121,7 @@ index 4e394d9..36b9208 100644
      }
  
      pub fn scroll_display(&mut self, scroll: Scroll) {
-@@ -172,11 +214,138 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -172,11 +214,139 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          };
      }
  
@@ -173,6 +199,7 @@ index 4e394d9..36b9208 100644
 +        self.untrimmed = pending - count;
 +        if self.untrimmed == 0 {
 +            self.raw.raw_store().release_spare();
++            self.raw.drop_spare_rows();
          }
 +        self.untrimmed
 +    }
@@ -235,7 +262,7 @@ index 4e394d9..36b9208 100644
      }
  
      fn decrease_scroll_limit(&mut self, count: usize) {
-@@ -246,6 +415,97 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -246,6 +416,97 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
      }
  
@@ -333,7 +360,7 @@ index 4e394d9..36b9208 100644
      /// Move lines at the bottom toward the top.
      ///
      /// This is the performance-sensitive part of scrolling.
-@@ -254,6 +514,36 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -254,6 +515,36 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          T: ResetDiscriminant<D>,
          D: PartialEq,
      {
@@ -370,7 +397,7 @@ index 4e394d9..36b9208 100644
          // When rotating the entire region with fixed lines at the top, just reset everything.
          if region.end - region.start <= positions && region.start != 0 {
              for i in (region.start.0..region.end.0).map(Line::from) {
-@@ -293,6 +583,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -293,6 +584,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              for i in (region.end.0..screen_lines).rev().map(Line::from) {
                  self.raw.swap(i, i - positions);
              }
@@ -387,7 +414,7 @@ index 4e394d9..36b9208 100644
          } else {
              // Rotate lines without moving anything into history.
              for i in (region.start.0..region.end.0 - positions as i32).map(Line::from) {
-@@ -339,6 +639,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -339,6 +640,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          D: PartialEq,
      {
          self.clear_history();
@@ -397,7 +424,7 @@ index 4e394d9..36b9208 100644
  
          self.saved_cursor = Cursor::default();
          self.cursor = Cursor::default();
-@@ -353,6 +656,44 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -353,6 +657,44 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
  }
  
  impl<T> Grid<T> {
@@ -442,7 +469,7 @@ index 4e394d9..36b9208 100644
      /// Reset a visible region within the grid.
      pub fn reset_region<D, R: RangeBounds<Line>>(&mut self, bounds: R)
      where
-@@ -383,6 +724,7 @@ impl<T> Grid<T> {
+@@ -383,6 +725,7 @@ impl<T> Grid<T> {
      pub fn clear_history(&mut self) {
          // Explicitly purge all lines from history.
          self.raw.shrink_lines(self.history_size());
@@ -450,7 +477,7 @@ index 4e394d9..36b9208 100644
  
          // Reset display offset.
          self.display_offset = 0;
-@@ -405,6 +747,14 @@ impl<T> Grid<T> {
+@@ -405,6 +748,14 @@ impl<T> Grid<T> {
      #[inline]
      pub fn truncate(&mut self) {
          self.raw.truncate();
@@ -465,7 +492,7 @@ index 4e394d9..36b9208 100644
      }
  
      /// Iterate over all cells in the grid starting at a specific point.
-@@ -434,13 +784,16 @@ impl<T> Grid<T> {
+@@ -434,13 +785,16 @@ impl<T> Grid<T> {
      }
  
      #[inline]
@@ -484,7 +511,7 @@ index 4e394d9..36b9208 100644
      fn eq(&self, other: &Self) -> bool {
          // Compare struct fields and check result of grid comparison.
          self.raw.eq(&other.raw)
-@@ -466,7 +819,7 @@ impl<T> IndexMut<Line> for Grid<T> {
+@@ -466,7 +820,7 @@ impl<T> IndexMut<Line> for Grid<T> {
      }
  }
  
@@ -493,7 +520,7 @@ index 4e394d9..36b9208 100644
      type Output = T;
  
      #[inline]
-@@ -475,7 +828,7 @@ impl<T> Index<Point> for Grid<T> {
+@@ -475,7 +829,7 @@ impl<T> Index<Point> for Grid<T> {
      }
  }
  
@@ -502,7 +529,7 @@ index 4e394d9..36b9208 100644
      #[inline]
      fn index_mut(&mut self, point: Point) -> &mut T {
          &mut self[point.line][point.column]
-@@ -577,7 +930,7 @@ pub struct GridIterator<'a, T> {
+@@ -577,7 +931,7 @@ pub struct GridIterator<'a, T> {
      end: Point,
  }
  
@@ -511,7 +538,7 @@ index 4e394d9..36b9208 100644
      /// Current iterator position.
      pub fn point(&self) -> Point {
          self.point
-@@ -589,7 +942,7 @@ impl<'a, T> GridIterator<'a, T> {
+@@ -589,7 +943,7 @@ impl<'a, T> GridIterator<'a, T> {
      }
  }
  
@@ -520,7 +547,7 @@ index 4e394d9..36b9208 100644
      type Item = Indexed<&'a T>;
  
      fn next(&mut self) -> Option<Self::Item> {
-@@ -633,7 +986,7 @@ pub trait BidirectionalIterator: Iterator {
+@@ -633,7 +987,7 @@ pub trait BidirectionalIterator: Iterator {
      fn prev(&mut self) -> Option<Self::Item>;
  }
  
@@ -1857,10 +1884,10 @@ index 040f724..6f8abb8 100644
          &mut self.inner[..=(index.end.0)]
      }
 diff --git a/src/grid/storage.rs b/src/grid/storage.rs
-index 6d7984d..b4d8ba5 100644
+index 6d7984d..3749440 100644
 --- a/src/grid/storage.rs
 +++ b/src/grid/storage.rs
-@@ -1,12 +1,13 @@
+@@ -1,17 +1,22 @@
  use std::cmp::max;
  use std::mem;
 -use std::mem::MaybeUninit;
@@ -1876,7 +1903,16 @@ index 6d7984d..b4d8ba5 100644
  use crate::index::Line;
  
  /// Maximum number of buffered lines outside of the grid for performance optimization.
-@@ -31,7 +32,8 @@ const MAX_CACHE_SIZE: usize = 1_000;
+ const MAX_CACHE_SIZE: usize = 1_000;
+ 
++/// Komando patch: the fewest rows added when the history grows, and the spare ones left once
++/// output pauses (see `Storage::drop_spare_rows`).
++const MIN_CACHE_SIZE: usize = 64;
++
+ /// A ring buffer for optimizing indexing and rotation.
+ ///
+ /// The [`Storage::rotate`] and [`Storage::rotate_down`] functions are fast modular additions on
+@@ -31,7 +36,8 @@ const MAX_CACHE_SIZE: usize = 1_000;
  #[derive(Clone, Debug)]
  #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
  pub struct Storage<T> {
@@ -1886,7 +1922,7 @@ index 6d7984d..b4d8ba5 100644
  
      /// Starting point for the storage of rows.
      ///
-@@ -50,18 +52,56 @@ pub struct Storage<T> {
+@@ -50,18 +56,56 @@ pub struct Storage<T> {
      /// As long as `len` is bigger than `inner`, it is also possible to grow the scrollback buffer
      /// without any additional insertions.
      len: usize,
@@ -1945,7 +1981,7 @@ index 6d7984d..b4d8ba5 100644
  impl<T> Storage<T> {
      #[inline]
      pub fn with_capacity(visible_lines: usize, columns: usize) -> Storage<T>
-@@ -70,9 +110,17 @@ impl<T> Storage<T> {
+@@ -70,9 +114,17 @@ impl<T> Storage<T> {
      {
          // Initialize visible lines; the scrollback buffer is initialized dynamically.
          let mut inner = Vec::with_capacity(visible_lines);
@@ -1965,16 +2001,45 @@ index 6d7984d..b4d8ba5 100644
      }
  
      /// Increase the number of lines in the buffer.
-@@ -118,9 +166,42 @@ impl<T> Storage<T> {
+@@ -84,8 +136,10 @@ impl<T> Storage<T> {
+         // Number of lines the buffer needs to grow.
+         let additional_lines = next - self.visible_lines;
+ 
++        // Komando patch: just those. A screen that got taller says nothing of more to come, and
++        // the alternate screen has no history to use spare rows for.
+         let columns = self[Line(0)].len();
+-        self.initialize(additional_lines, columns);
++        self.grow(additional_lines, columns, 0);
+ 
+         // Update visible lines.
+         self.visible_lines = next;
+@@ -116,63 +170,167 @@ impl<T> Storage<T> {
+     /// Truncate the invisible elements from the raw buffer.
+     #[inline]
      pub fn truncate(&mut self) {
++        self.truncate_to(self.len);
++    }
++
++    /// Komando patch: keep `rows` rows, of which at least those in use.
++    fn truncate_to(&mut self, rows: usize) {
          self.rezero();
  
-+        for slot in &mut self.inner[self.len..] {
+-        self.inner.truncate(self.len);
++        for slot in &mut self.inner[rows..] {
 +            self.raw.release(slot);
 +        }
-         self.inner.truncate(self.len);
-     }
- 
++        self.inner.truncate(rows);
++    }
++
++    /// Komando patch: give back the memory of the blank rows held ready for more output, but for a
++    /// few: up to `MAX_CACHE_SIZE` rows of 4 KB (at 177 columns) in every terminal.
++    pub(crate) fn drop_spare_rows(&mut self) {
++        if self.inner.len() > self.len + 2 * MIN_CACHE_SIZE {
++            self.truncate_to(self.len + MIN_CACHE_SIZE);
++        }
++        self.recycled = Recycled::default();
++    }
++
 +    /// Komando patch: make the cells of every raw line.
 +    pub fn store_rows(&mut self) {
 +        for slot in &mut self.inner {
@@ -2003,17 +2068,28 @@ index 6d7984d..b4d8ba5 100644
 +        self.truncate();
 +        self.inner.extend(rows.rev());
 +        self.len = self.inner.len();
-+    }
-+
+     }
+ 
      /// Dynamically grow the storage buffer at runtime.
      #[inline]
      pub fn initialize(&mut self, additional_rows: usize, columns: usize)
-@@ -128,51 +209,97 @@ impl<T> Storage<T> {
++    where
++        T: Default,
++    {
++        // Komando patch: twice as many rows each time up to `MAX_CACHE_SIZE`, rather than that many at
++        // once: most terminals never fill them.
++        self.grow(additional_rows, columns, self.inner.len().clamp(MIN_CACHE_SIZE, MAX_CACHE_SIZE));
++    }
++
++    /// Komando patch: use `additional_rows` more rows. If they aren't there, add them, at least
++    /// `at_least`.
++    fn grow(&mut self, additional_rows: usize, columns: usize, at_least: usize)
+     where
          T: Default,
      {
          if self.len + additional_rows > self.inner.len() {
 -            self.rezero();
-+            let added = max(additional_rows, MAX_CACHE_SIZE);
++            let added = max(additional_rows, at_least);
 +            self.insert_slots(added, |storage, realloc_size| {
 +                // Komando patch: rows from the row source first, as far as it has them ready.
 +                if storage.row_source.is_some() {
@@ -2137,7 +2213,7 @@ index 6d7984d..b4d8ba5 100644
      }
  
      /// Rotate the grid, moving all lines up/down in history.
-@@ -181,7 +308,208 @@ impl<T> Storage<T> {
+@@ -181,7 +339,208 @@ impl<T> Storage<T> {
          debug_assert!(count.unsigned_abs() <= self.inner.len());
  
          let len = self.inner.len();
@@ -2347,7 +2423,7 @@ index 6d7984d..b4d8ba5 100644
      }
  
      /// Rotate all existing lines down in history.
-@@ -196,7 +524,7 @@ impl<T> Storage<T> {
+@@ -196,7 +555,7 @@ impl<T> Storage<T> {
  
      /// Update the raw storage buffer.
      #[inline]
@@ -2356,7 +2432,7 @@ index 6d7984d..b4d8ba5 100644
          self.len = vec.len();
          self.inner = vec;
          self.zero = 0;
-@@ -204,7 +532,7 @@ impl<T> Storage<T> {
+@@ -204,7 +563,7 @@ impl<T> Storage<T> {
  
      /// Remove all rows from storage.
      #[inline]
@@ -2365,7 +2441,7 @@ index 6d7984d..b4d8ba5 100644
          self.truncate();
  
          let mut buffer = Vec::new();
-@@ -251,7 +579,7 @@ impl<T> Index<Line> for Storage<T> {
+@@ -251,7 +610,7 @@ impl<T> Index<Line> for Storage<T> {
      #[inline]
      fn index(&self, index: Line) -> &Self::Output {
          let index = self.compute_index(index);
@@ -2374,7 +2450,7 @@ index 6d7984d..b4d8ba5 100644
      }
  }
  
-@@ -259,15 +587,16 @@ impl<T> IndexMut<Line> for Storage<T> {
+@@ -259,15 +618,16 @@ impl<T> IndexMut<Line> for Storage<T> {
      #[inline]
      fn index_mut(&mut self, index: Line) -> &mut Self::Output {
          let index = self.compute_index(index);
@@ -2389,11 +2465,11 @@ index 6d7984d..b4d8ba5 100644
 +    use crate::grid::raw::{RawStore, Slot};
      use crate::grid::row::Row;
 -    use crate::grid::storage::{MAX_CACHE_SIZE, Storage};
-+    use crate::grid::storage::{MAX_CACHE_SIZE, Recycled, Storage};
++    use crate::grid::storage::{MIN_CACHE_SIZE, Recycled, Storage};
      use crate::index::{Column, Line};
      use crate::term::cell::Flags;
  
-@@ -276,6 +605,10 @@ mod tests {
+@@ -276,6 +636,10 @@ mod tests {
              *self == ' ' || *self == '\t'
          }
  
@@ -2404,7 +2480,7 @@ index 6d7984d..b4d8ba5 100644
          fn reset(&mut self, template: &Self) {
              *self = *template;
          }
-@@ -303,15 +636,15 @@ mod tests {
+@@ -303,15 +667,15 @@ mod tests {
      fn indexing() {
          let mut storage = Storage::<char>::with_capacity(3, 1);
  
@@ -2426,7 +2502,16 @@ index 6d7984d..b4d8ba5 100644
      }
  
      #[test]
-@@ -354,6 +687,9 @@ mod tests {
+@@ -344,8 +708,6 @@ mod tests {
+     ///   1: 1
+     ///   2: -
+     ///   3: \0
+-    ///   ...
+-    ///   MAX_CACHE_SIZE: \0
+     #[test]
+     fn grow_after_zero() {
+         // Setup storage area.
+@@ -354,6 +716,9 @@ mod tests {
              zero: 0,
              visible_lines: 3,
              len: 3,
@@ -2436,7 +2521,7 @@ index 6d7984d..b4d8ba5 100644
          };
  
          // Grow buffer.
-@@ -365,11 +701,14 @@ mod tests {
+@@ -365,11 +730,14 @@ mod tests {
              zero: 0,
              visible_lines: 4,
              len: 4,
@@ -2444,7 +2529,8 @@ index 6d7984d..b4d8ba5 100644
 +            recycled: Recycled::default(),
 +            raw: RawStore::default(),
          };
-         expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
+-        expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
++        expected.inner.push(filled_row('\0'));
  
          assert_eq!(storage.visible_lines, expected.visible_lines);
 -        assert_eq!(storage.inner, expected.inner);
@@ -2452,7 +2538,16 @@ index 6d7984d..b4d8ba5 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -395,6 +734,9 @@ mod tests {
+@@ -385,8 +753,6 @@ mod tests {
+     ///   1: 1
+     ///   2: -
+     ///   3: \0
+-    ///   ...
+-    ///   MAX_CACHE_SIZE: \0
+     #[test]
+     fn grow_before_zero() {
+         // Setup storage area.
+@@ -395,6 +761,9 @@ mod tests {
              zero: 1,
              visible_lines: 3,
              len: 3,
@@ -2462,7 +2557,7 @@ index 6d7984d..b4d8ba5 100644
          };
  
          // Grow buffer.
-@@ -406,11 +748,14 @@ mod tests {
+@@ -406,11 +775,14 @@ mod tests {
              zero: 0,
              visible_lines: 4,
              len: 4,
@@ -2470,7 +2565,8 @@ index 6d7984d..b4d8ba5 100644
 +            recycled: Recycled::default(),
 +            raw: RawStore::default(),
          };
-         expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
+-        expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
++        expected.inner.push(filled_row('\0'));
  
          assert_eq!(storage.visible_lines, expected.visible_lines);
 -        assert_eq!(storage.inner, expected.inner);
@@ -2478,7 +2574,7 @@ index 6d7984d..b4d8ba5 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -433,6 +778,9 @@ mod tests {
+@@ -433,6 +805,9 @@ mod tests {
              zero: 1,
              visible_lines: 3,
              len: 3,
@@ -2488,7 +2584,7 @@ index 6d7984d..b4d8ba5 100644
          };
  
          // Shrink buffer.
-@@ -444,9 +792,12 @@ mod tests {
+@@ -444,9 +819,12 @@ mod tests {
              zero: 1,
              visible_lines: 2,
              len: 2,
@@ -2502,7 +2598,7 @@ index 6d7984d..b4d8ba5 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -469,6 +820,9 @@ mod tests {
+@@ -469,6 +847,9 @@ mod tests {
              zero: 0,
              visible_lines: 3,
              len: 3,
@@ -2512,7 +2608,7 @@ index 6d7984d..b4d8ba5 100644
          };
  
          // Shrink buffer.
-@@ -480,9 +834,12 @@ mod tests {
+@@ -480,9 +861,12 @@ mod tests {
              zero: 0,
              visible_lines: 2,
              len: 2,
@@ -2526,7 +2622,7 @@ index 6d7984d..b4d8ba5 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -518,6 +875,9 @@ mod tests {
+@@ -518,6 +902,9 @@ mod tests {
              zero: 2,
              visible_lines: 6,
              len: 6,
@@ -2536,7 +2632,7 @@ index 6d7984d..b4d8ba5 100644
          };
  
          // Shrink buffer.
-@@ -536,9 +896,12 @@ mod tests {
+@@ -536,9 +923,12 @@ mod tests {
              zero: 2,
              visible_lines: 2,
              len: 2,
@@ -2550,7 +2646,7 @@ index 6d7984d..b4d8ba5 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -570,6 +933,9 @@ mod tests {
+@@ -570,6 +960,9 @@ mod tests {
              zero: 2,
              visible_lines: 1,
              len: 2,
@@ -2560,7 +2656,7 @@ index 6d7984d..b4d8ba5 100644
          };
  
          // Truncate buffer.
-@@ -581,9 +947,12 @@ mod tests {
+@@ -581,9 +974,12 @@ mod tests {
              zero: 0,
              visible_lines: 1,
              len: 2,
@@ -2574,7 +2670,7 @@ index 6d7984d..b4d8ba5 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -605,6 +974,9 @@ mod tests {
+@@ -605,6 +1001,9 @@ mod tests {
              zero: 2,
              visible_lines: 1,
              len: 2,
@@ -2584,7 +2680,7 @@ index 6d7984d..b4d8ba5 100644
          };
  
          // Truncate buffer.
-@@ -616,9 +988,12 @@ mod tests {
+@@ -616,9 +1015,12 @@ mod tests {
              zero: 0,
              visible_lines: 1,
              len: 2,
@@ -2598,7 +2694,7 @@ index 6d7984d..b4d8ba5 100644
          assert_eq!(storage.zero, expected.zero);
          assert_eq!(storage.len, expected.len);
      }
-@@ -662,6 +1037,9 @@ mod tests {
+@@ -662,6 +1064,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 6,
@@ -2608,7 +2704,7 @@ index 6d7984d..b4d8ba5 100644
          };
  
          // Shrink buffer.
-@@ -680,8 +1058,11 @@ mod tests {
+@@ -680,8 +1085,11 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 3,
@@ -2621,7 +2717,7 @@ index 6d7984d..b4d8ba5 100644
          assert_eq!(storage.zero, shrinking_expected.zero);
          assert_eq!(storage.len, shrinking_expected.len);
  
-@@ -701,9 +1082,12 @@ mod tests {
+@@ -701,9 +1109,12 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 4,
@@ -2635,7 +2731,7 @@ index 6d7984d..b4d8ba5 100644
          assert_eq!(storage.zero, growing_expected.zero);
          assert_eq!(storage.len, growing_expected.len);
      }
-@@ -723,6 +1107,9 @@ mod tests {
+@@ -723,6 +1134,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 6,
@@ -2645,9 +2741,12 @@ index 6d7984d..b4d8ba5 100644
          };
  
          // Initialize additional lines.
-@@ -740,11 +1127,12 @@ mod tests {
+@@ -738,13 +1152,14 @@ mod tests {
+             filled_row('4'),
+             filled_row('5'),
          ];
-         let expected_init_size = std::cmp::max(init_size, MAX_CACHE_SIZE);
+-        let expected_init_size = std::cmp::max(init_size, MAX_CACHE_SIZE);
++        let expected_init_size = std::cmp::max(init_size, MIN_CACHE_SIZE);
          expected_inner.append(&mut vec![filled_row('\0'); expected_init_size]);
 -        let expected_storage = Storage { inner: expected_inner, zero: 0, visible_lines: 0, len: 9 };
 +        let expected_storage =
@@ -2660,7 +2759,7 @@ index 6d7984d..b4d8ba5 100644
      }
  
      #[test]
-@@ -754,6 +1142,9 @@ mod tests {
+@@ -754,6 +1169,9 @@ mod tests {
              zero: 2,
              visible_lines: 0,
              len: 3,
@@ -2670,7 +2769,7 @@ index 6d7984d..b4d8ba5 100644
          };
  
          storage.rotate(2);
-@@ -761,9 +1152,13 @@ mod tests {
+@@ -761,9 +1179,13 @@ mod tests {
          assert!(storage.zero < storage.inner.len());
      }
  
@@ -6604,7 +6703,7 @@ index 9d1a49a..b63273d 100644
      }
  }
 diff --git a/src/tty/windows/conpty.rs b/src/tty/windows/conpty.rs
-index 5d6359e..3188527 100644
+index 5d6359e..8af9280 100644
 --- a/src/tty/windows/conpty.rs
 +++ b/src/tty/windows/conpty.rs
 @@ -3,19 +3,22 @@ use std::collections::{HashMap, HashSet};
@@ -6633,6 +6732,15 @@ index 5d6359e..3188527 100644
      InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
      STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
  };
+@@ -26,7 +29,7 @@ use crate::tty::windows::blocking::{UnblockedReader, UnblockedWriter};
+ use crate::tty::windows::child::ChildExitWatcher;
+ use crate::tty::windows::{Pty, cmdline, win32_string};
+ 
+-const PIPE_CAPACITY: usize = crate::event_loop::READ_BUFFER_SIZE;
++const PIPE_CAPACITY: usize = 0x10_0000;
+ 
+ /// Load the pseudoconsole API from conpty.dll if possible, otherwise use the
+ /// standard Windows API.
 @@ -71,7 +74,8 @@ impl ConptyApi {
      fn load_conpty() -> Option<Self> {
          type LoadedFn = unsafe extern "system" fn() -> isize;

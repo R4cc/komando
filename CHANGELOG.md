@@ -31,6 +31,8 @@ All notable changes to Komando are listed here. The format follows
 - **Transfers:** The panel stays smooth with thousands of transfers in the list, and transfers whose size isn't
   known yet use much less CPU.
 - **Startup:** With **Restore last tabs** on, switching tabs no longer waits for the disk.
+- **Terminal:** Sessions use much less memory: about 6 MB less each after a few commands, and more after resizing.
+- **Terminal:** Searching a long scrollback no longer holds up output and typing noticeably while it is copied.
 - **Terminal:** The right-click menu opens without delay after you select the whole scrollback, and programs
   that clear the screen for every update use less CPU.
 - **Terminal:** On Windows, copying a large selection with colors and styles is about 6 times faster and

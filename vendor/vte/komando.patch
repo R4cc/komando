@@ -1,8 +1,19 @@
 diff --git a/src/ansi.rs b/src/ansi.rs
-index 592266e..999d45c 100644
+index 592266e..579fe2d 100644
 --- a/src/ansi.rs
 +++ b/src/ansi.rs
-@@ -505,6 +505,28 @@ pub trait Handler {
+@@ -260,7 +260,9 @@ struct SyncState<T: Timeout> {
+ 
+ impl<T: Timeout> Default for SyncState<T> {
+     fn default() -> Self {
+-        Self { buffer: Vec::with_capacity(SYNC_BUFFER_SIZE), timeout: Default::default() }
++        // Komando patch: 2 MiB for every terminal, though few programs send synchronized updates and
++        // theirs are a few KB. It grows with the first one and then keeps its size.
++        Self { buffer: Vec::new(), timeout: Default::default() }
+     }
+ }
+ 
+@@ -505,6 +507,28 @@ pub trait Handler {
      /// A character to be displayed.
      fn input(&mut self, _c: char) {}
  
@@ -31,7 +42,7 @@ index 592266e..999d45c 100644
      /// Set cursor to position.
      fn goto(&mut self, _line: i32, _col: usize) {}
  
-@@ -1292,6 +1314,25 @@ where
+@@ -1292,6 +1316,25 @@ where
          self.state.preceding_char = Some(c);
      }
  
@@ -57,7 +68,7 @@ index 592266e..999d45c 100644
      #[inline]
      fn execute(&mut self, byte: u8) {
          match byte {
-@@ -1524,6 +1565,14 @@ where
+@@ -1524,6 +1567,14 @@ where
          }
      }
  
@@ -72,7 +83,7 @@ index 592266e..999d45c 100644
      #[allow(clippy::cognitive_complexity)]
      #[inline]
      fn csi_dispatch(
-@@ -1827,6 +1876,68 @@ where
+@@ -1827,6 +1878,68 @@ where
      }
  }
  
@@ -141,7 +152,7 @@ index 592266e..999d45c 100644
  #[inline]
  fn attrs_from_sgr_parameters<H: Handler>(handler: &mut H, params: &mut ParamsIter<'_>) {
      while let Some(param) = params.next() {
-@@ -2092,6 +2203,53 @@ mod tests {
+@@ -2092,6 +2205,53 @@ mod tests {
          }
      }
  
@@ -195,7 +206,7 @@ index 592266e..999d45c 100644
      #[test]
      fn parse_control_attribute() {
          static BYTES: &[u8] = &[0x1B, b'[', b'1', b'm'];
-@@ -2455,4 +2613,17 @@ mod tests {
+@@ -2455,4 +2615,17 @@ mod tests {
          let rgb2 = Rgb { r: 0xFE, g: 0xDC, b: 0xBA };
          assert!((rgb1.contrast(rgb2) - 9.786_558_997_257_74).abs() < f64::EPSILON);
      }
