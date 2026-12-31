@@ -200,6 +200,16 @@ impl Session {
                         Some((&msg::EXT_INFO, mut r)) => {
                             return self.handle_ext_info(&mut r).map_err(Into::into);
                         }
+                        // Komando patch: the service may be asked for before there is a sign-in
+                        // request to send (`Msg::AwaitExtensionInfo`), and a server may send its
+                        // banner as soon as it accepts it (RFC 4252, section 5.4).
+                        Some((&msg::USERAUTH_BANNER, mut r)) if *accepted => {
+                            let banner = map_err!(String::decode(&mut r))?;
+                            let _language_tag = map_err!(String::decode(&mut r))?;
+                            map_err!(ensure_end(&r))?;
+                            client.auth_banner(&banner, self).await?;
+                            return Ok(());
+                        }
                         other => {
                             debug!("unknown message: {other:?}");
                             return Err(crate::Error::Inconsistent.into());

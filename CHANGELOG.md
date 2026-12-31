@@ -37,6 +37,15 @@ All notable changes to Komando are listed here. The format follows
 - **Microsoft Store:** Package unplated and high-DPI icon assets indexed in `resources.pri` so the
   taskbar and Start icons render cleanly without an accent-colored square behind them.
 - **Terminal:** Selecting a bracket that has no match no longer makes a terminal with a long scrollback stutter.
+- **SSH:** Signing in with a saved key works again on servers that send their login banner right away.
+- **SSH:** When a server hangs up while you sign in, such as during a restart, Komando says so and automatic
+  reconnect keeps trying, instead of asking for a password on the closed connection.
+- **SSH:** A host with several keys of the same type in `known_hosts` is trusted when any of them matches,
+  instead of being reported as changed.
+- **SSH:** A mistyped one-time code no longer makes Komando ask for the saved password, or say that it was
+  rejected.
+- **Serial ports:** On Windows, a session no longer ends when the device holds back what you type or paste
+  through flow control.
 
 ## [1.0.0] - 2026-12-26
 
