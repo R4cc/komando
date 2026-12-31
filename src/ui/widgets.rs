@@ -725,9 +725,7 @@ pub fn progress_ring(id: impl Into<ElementId>, fraction: Option<f32>, size: f32,
             .size(px(size))
             .child(
                 gpui::canvas(
-                    move |_, window, cx| {
-                        GlidingFill::shown(id, fraction.clamp(0., 1.), size * std::f32::consts::PI, window, cx)
-                    },
+                    move |_, window, cx| GlidingFill::shown(id, fraction.clamp(0., 1.), window, cx),
                     move |bounds, shown, window, _| paint(bounds, 0., shown, window),
                 )
                 .size(px(size)),
@@ -735,7 +733,8 @@ pub fn progress_ring(id: impl Into<ElementId>, fraction: Option<f32>, size: f32,
             .into_any_element(),
         None => div()
             .size(px(size))
-            .with_animation(id, Animation::new(std::time::Duration::from_millis(1000)).repeat(), move |el, delta| {
+            // Each step draws the window again: 30 a second turn a ring this small smoothly enough.
+            .with_animation(id, Animation::new(std::time::Duration::from_millis(1000)).repeat().with_max_fps(30.), move |el, delta| {
                 el.child(gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| paint(bounds, delta, 0.25, window)).size(px(size)))
             })
             .into_any_element(),
@@ -764,9 +763,7 @@ pub fn progress_bar(id: impl Into<ElementId>, fraction: Option<f32>, height: f32
         Some(fraction) => bar
             .child(
                 gpui::canvas(
-                    move |bounds, window, cx| {
-                        GlidingFill::shown(id, fraction.clamp(0., 1.), f32::from(bounds.size.width), window, cx)
-                    },
+                    move |_, window, cx| GlidingFill::shown(id, fraction.clamp(0., 1.), window, cx),
                     move |bounds, shown, window, _| paint(bounds, 0., shown, window),
                 )
                 .size_full(),
@@ -798,15 +795,13 @@ impl GlidingFill {
 
     /// The fraction to draw this frame for a ring showing `target`, asking for the next frame
     /// while it is still on its way there.
-    /// `length` is how long the whole fill is, in pixels: a step of less than one is drawn at
-    /// once, as nobody sees it glide but each frame of it draws the window again.
-    fn shown(id: ElementId, target: f32, length: f32, window: &mut gpui::Window, cx: &mut gpui::App) -> f32 {
+    fn shown(id: ElementId, target: f32, window: &mut gpui::Window, cx: &mut gpui::App) -> f32 {
         let state = window.use_keyed_state(id, cx, |_, _| GlidingFill { shown: 0., at: std::time::Instant::now() });
         let now = std::time::Instant::now();
         let shown = state.update(cx, |fill, _| {
             let elapsed = now.duration_since(fill.at).as_secs_f32();
             fill.at = now;
-            fill.shown = if (target - fill.shown) * length < 1. { target } else { glide(fill.shown, target, elapsed, Self::LAG) };
+            fill.shown = glide(fill.shown, target, elapsed, Self::LAG);
             fill.shown
         });
         // Reduced motion: no glide, the ring shows the progress as it comes.
