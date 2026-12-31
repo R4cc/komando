@@ -3998,7 +3998,7 @@ index 0000000..9af1fd4
 +    assert!(found > 500 && missing > 500 && raw_rows > 1000, "{found} {missing} {raw_rows}");
 +}
 diff --git a/src/term/mod.rs b/src/term/mod.rs
-index 8eb6797..85b20b0 100644
+index 8eb6797..990cd60 100644
 --- a/src/term/mod.rs
 +++ b/src/term/mod.rs
 @@ -14,11 +14,13 @@ use log::{debug, trace};
@@ -4196,7 +4196,21 @@ index 8eb6797..85b20b0 100644
          }
  
          text
-@@ -979,6 +1070,52 @@ impl<T> Term<T> {
+@@ -651,6 +742,13 @@ impl<T> Term<T> {
+         &mut self.grid
+     }
+ 
++    /// Komando patch: tag a cell with `hyperlink`. Through `grid_mut`, the tag would stay on the
++    /// row when it is reused for a new line, which looks for one only where there may be any.
++    pub fn set_cell_hyperlink(&mut self, point: Point, hyperlink: cell::Hyperlink) {
++        self.grid_has_extra = true;
++        self.grid[point].set_hyperlink(Some(hyperlink));
++    }
++
+     /// Resize terminal to new dimensions.
+     pub fn resize<S: Dimensions>(&mut self, size: S) {
+         let old_cols = self.columns();
+@@ -979,6 +1077,52 @@ impl<T> Term<T> {
          self.damage_cursor();
      }
  
@@ -4249,7 +4263,7 @@ index 8eb6797..85b20b0 100644
      /// Write `c` to the cell at the cursor position.
      #[inline(always)]
      fn write_at_cursor(&mut self, c: char) {
-@@ -1025,6 +1162,107 @@ impl<T> Term<T> {
+@@ -1025,6 +1169,107 @@ impl<T> Term<T> {
          self.damage.damage_point(point);
      }
  
@@ -4357,7 +4371,7 @@ index 8eb6797..85b20b0 100644
      #[inline]
      fn set_keyboard_mode(&mut self, mode: TermMode, apply: KeyboardModesApplyBehavior) {
          let active_mode = self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL;
-@@ -1081,6 +1319,7 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1081,6 +1326,7 @@ impl<T: EventListener> Handler for Term<T> {
              }
  
              self.grid[line][column].push_zerowidth(c);
@@ -4365,7 +4379,7 @@ index 8eb6797..85b20b0 100644
              return;
          }
  
-@@ -1137,6 +1376,425 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1137,6 +1383,425 @@ impl<T: EventListener> Handler for Term<T> {
          }
      }
  
@@ -4791,7 +4805,7 @@ index 8eb6797..85b20b0 100644
      #[inline]
      fn decaln(&mut self) {
          trace!("Decalnning");
-@@ -1798,12 +2456,18 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1798,12 +2463,18 @@ impl<T: EventListener> Handler for Term<T> {
  
                      self.vi_mode_cursor.point.line =
                          (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
@@ -4811,7 +4825,7 @@ index 8eb6797..85b20b0 100644
  
                  self.vi_mode_cursor.point.line =
                      self.vi_mode_cursor.point.line.grid_clamp(self, Boundary::Cursor);
-@@ -1873,6 +2537,9 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1873,6 +2544,9 @@ impl<T: EventListener> Handler for Term<T> {
      #[inline]
      fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
          trace!("Setting hyperlink: {hyperlink:?}");
@@ -4821,7 +4835,7 @@ index 8eb6797..85b20b0 100644
          self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
      }
  
-@@ -1884,12 +2551,19 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1884,12 +2558,19 @@ impl<T: EventListener> Handler for Term<T> {
          match attr {
              Attr::Foreground(color) => cursor.template.fg = color,
              Attr::Background(color) => cursor.template.bg = color,
@@ -4843,7 +4857,7 @@ index 8eb6797..85b20b0 100644
              },
              Attr::Reverse => cursor.template.flags.insert(Flags::INVERSE),
              Attr::CancelReverse => cursor.template.flags.remove(Flags::INVERSE),
-@@ -2218,9 +2892,14 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -2218,9 +2899,14 @@ impl<T: EventListener> Handler for Term<T> {
      }
  
      #[inline]
@@ -4859,7 +4873,7 @@ index 8eb6797..85b20b0 100644
          self.title.clone_from(&title);
  
          let title_event = match title {
-@@ -2318,17 +2997,22 @@ pub enum ClipboardType {
+@@ -2318,17 +3004,22 @@ pub enum ClipboardType {
  
  struct TabStops {
      tabs: Vec<bool>,
@@ -4883,7 +4897,7 @@ index 8eb6797..85b20b0 100644
          unsafe {
              ptr::write_bytes(self.tabs.as_mut_ptr(), 0, self.tabs.len());
          }
-@@ -2356,6 +3040,7 @@ impl Index<Column> for TabStops {
+@@ -2356,6 +3047,7 @@ impl Index<Column> for TabStops {
  
  impl IndexMut<Column> for TabStops {
      fn index_mut(&mut self, index: Column) -> &mut bool {
@@ -4891,7 +4905,7 @@ index 8eb6797..85b20b0 100644
          self.tabs.index_mut(index.0)
      }
  }
-@@ -2504,6 +3189,12 @@ pub mod test {
+@@ -2504,6 +3196,12 @@ pub mod test {
      }
  }
  
@@ -4904,7 +4918,7 @@ index 8eb6797..85b20b0 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -2775,7 +3466,9 @@ mod tests {
+@@ -2775,7 +3473,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4915,7 +4929,7 @@ index 8eb6797..85b20b0 100644
      }
  
      #[test]
-@@ -2800,8 +3493,9 @@ mod tests {
+@@ -2800,8 +3500,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -4927,7 +4941,7 @@ index 8eb6797..85b20b0 100644
      }
  
      #[test]
-@@ -3300,3 +3994,151 @@ mod tests {
+@@ -3300,3 +4001,151 @@ mod tests {
          assert_eq!(version_number("999.99.99"), 9_99_99_99);
      }
  }

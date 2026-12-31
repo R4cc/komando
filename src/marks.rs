@@ -243,7 +243,7 @@ impl Marks {
 }
 
 fn stamp<T>(term: &mut Term<T>, line: Line, id: u64) {
-    term.grid_mut()[line][Column(0)].set_hyperlink(Some(Hyperlink::new(Some(id), tag_uri().to_string())));
+    term.set_cell_hyperlink(Point::new(line, Column(0)), Hyperlink::new(Some(id), tag_uri().to_string()));
 }
 
 /// Whether a row's first cell carries a Command Mark: the row starts an entered line.
@@ -604,6 +604,25 @@ mod tests {
         // "first" scrolled off the top together with its row; "second" is still there.
         let names: Vec<String> = sh.commands().into_iter().map(|(c, _)| c).collect();
         assert_eq!(names, vec!["second".to_string()]);
+    }
+
+    /// The Scrollback reuses the row of a line that dropped off for a new one, whose first cell
+    /// must not keep the mark: it would be drawn and jumped to as a command.
+    #[test]
+    fn a_reused_row_does_not_keep_the_mark_of_its_old_line() {
+        let mut sh = Shell::new(40, 5, 100);
+        // As when the pool has no blank row ready.
+        sh.term.lock().grid_mut().set_row_source(None);
+        sh.run("tail -f app.log", &[]);
+        for i in 0..3_000 {
+            sh.print(&format!("91% done {i}\r\n"));
+            if i > 200 {
+                let term = sh.term.lock();
+                let grid = term.grid();
+                let mut lines = (grid.topmost_line().0..=grid.bottommost_line().0).map(Line);
+                assert_eq!(lines.find(|&line| is_marked(&grid[line][Column(0)])), None, "after line {i}");
+            }
+        }
     }
 
     /// A busy log with a full 100k-line Scrollback and a few marks: the cost of finding the

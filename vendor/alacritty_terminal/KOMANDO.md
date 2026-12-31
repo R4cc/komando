@@ -427,6 +427,12 @@ upstream's loop on random output.
 copy with colors. Like `append_raw_text` it refuses lines with tabs. `raw_lines_read_like_cells`
 compares the pieces with the cells.
 
+## Tagging a cell
+
+A reused row is cleared of links and combining characters only if the terminal ever had any
+(`grid_has_extra`). `Term::set_cell_hyperlink`, for Komando's Command Marks, notes that it does.
+Set through `grid_mut`, a mark stayed on its row and showed up on a line of output later.
+
 ## Spare rows kept when the screen is cleared
 
 `ESC [2J` moves the screen into the history and hides it (`Grid::hide_history`).

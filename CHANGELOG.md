@@ -37,6 +37,18 @@ All notable changes to Komando are listed here. The format follows
 - **Microsoft Store:** Package unplated and high-DPI icon assets indexed in `resources.pri` so the
   taskbar and Start icons render cleanly without an accent-colored square behind them.
 - **Terminal:** Selecting a bracket that has no match no longer makes a terminal with a long scrollback stutter.
+- **Terminal:** Search finds text in output brought back with **Restore scrollback** right away.
+- **Terminal:** With a full scrollback, a command's mark no longer turns up on an unrelated line of output, where
+  it also kept highlight rules from coloring the line.
+- **Terminal:** Shift and the mouse wheel scroll the scrollback on Windows, also in programs that use the mouse.
+- **Remote desktops:** Dead keys combine with the next letter again (´ then e types é), and text composed with an
+  input method reaches the desktop.
+- **Remote desktops:** Shortcuts with Shift and a digit or symbol, such as Ctrl+Shift+1, keep their Shift in RDP.
+- **Remote desktops:** Clearing a shared vault password no longer empties the desktop's clipboard when something
+  newer was copied there.
+- **Remote desktops:** A desktop that disconnects in a background tab shows its blurred last picture, not an empty
+  pane.
+- **Remote desktops:** On macOS, keys pressed together with Cmd no longer stay held down on the desktop.
 - **SSH:** Signing in with a saved key works again on servers that send their login banner right away.
 - **SSH:** When a server hangs up while you sign in, such as during a restart, Komando says so and automatic
   reconnect keeps trying, instead of asking for a password on the closed connection.

@@ -595,7 +595,9 @@ impl TerminalView {
 
     pub(super) fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (_, ch) = self.cell.get();
-        let dy = f32::from(event.delta.pixel_delta(px(ch)).y);
+        let delta = event.delta.pixel_delta(px(ch));
+        // With Shift held, the wheel arrives as a sideways scroll.
+        let dy = f32::from(if event.modifiers.shift && delta.y == px(0.) { delta.x } else { delta.y });
         // Touchpads send many small deltas: keep the remainder so they add up to lines.
         if matches!(event.touch_phase, TouchPhase::Started) || dy * self.scroll_remainder < 0. {
             self.scroll_remainder = 0.;
