@@ -2033,7 +2033,7 @@ index 9f9f15b..96087b1 100644
          // One packet's worth of nesting; without the guard this aborts on stack overflow.
          let deep = nested_cert(2848);
 diff --git a/src/keys/known_hosts.rs b/src/keys/known_hosts.rs
-index d0e0ba4..404e2bd 100644
+index d0e0ba4..bfbc88d 100644
 --- a/src/keys/known_hosts.rs
 +++ b/src/keys/known_hosts.rs
 @@ -27,25 +27,19 @@ pub fn check_known_hosts_path<P: AsRef<Path>>(
@@ -2220,15 +2220,14 @@ index d0e0ba4..404e2bd 100644
  }
  
  /// Record a host's public key into the user's known_hosts file.
-@@ -228,5 +295,11 @@ mod test {
+@@ -228,5 +295,10 @@ mod test {
          )
          .unwrap();
          assert!(check_known_hosts_path(host, port, &hostkey, &path).is_err());
 +
 +        // Komando patch: with several keys of one type for a host, any of them will do.
 +        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
-+        f.write_all(b"pijul.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X
-+").unwrap();
++        f.write_all(b"pijul.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X\n").unwrap();
 +        assert!(check_known_hosts_path(host, port, &hostkey, &path).unwrap());
      }
  }

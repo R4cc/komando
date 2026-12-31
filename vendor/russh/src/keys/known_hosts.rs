@@ -298,8 +298,7 @@ mod test {
 
         // Komando patch: with several keys of one type for a host, any of them will do.
         let mut f = OpenOptions::new().append(true).open(&path).unwrap();
-        f.write_all(b"pijul.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X
-").unwrap();
+        f.write_all(b"pijul.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X\n").unwrap();
         assert!(check_known_hosts_path(host, port, &hostkey, &path).unwrap());
     }
 }
