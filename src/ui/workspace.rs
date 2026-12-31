@@ -700,7 +700,9 @@ impl Drop for Workspace {
 /// work runs while the graphics driver is still starting rather than after it.
 enum PendingHighlights {
     Ready(highlighting::CompiledHighlights),
-    Pending(futures::channel::oneshot::Receiver<highlighting::CompiledHighlights>),
+    /// Compiled once the first frame is on screen. It takes tens of milliseconds of CPU, which on
+    /// a PC with one or two slow cores the first frame would have to wait for.
+    AfterFirstFrame,
 }
 
 /// Vault unlock state preloaded on the startup thread so Windows DPAPI and vault disk I/O
@@ -739,8 +741,8 @@ impl Loaded {
         Self::load_inner(data_dir, false)
     }
 
-    /// Load for app startup: kicks off highlight regex compilation on a background thread as
-    /// soon as `highlights.json` is read and preloads remembered vault unlock + existence.
+    /// Load for app startup: leaves highlight regex compilation until the first frame is on
+    /// screen and preloads remembered vault unlock + existence.
     pub(crate) fn load_for_startup(data_dir: &Path) -> Self {
         Self::load_inner(data_dir, true)
     }
@@ -757,21 +759,7 @@ impl Loaded {
         let (highlights, highlights_unreadable) = highlight::load(data_dir);
         crate::perf::startup("highlights loaded");
         let compiled_highlights = if background_startup {
-            let (tx, rx) = futures::channel::oneshot::channel();
-            let sets_bg = highlights.clone();
-            let settings_bg = settings.clone();
-            match std::thread::Builder::new().name("compile-highlights".into()).spawn(move || {
-                let compiled = highlighting::compile_highlights(&sets_bg, &settings_bg);
-                crate::perf::startup("highlights compiled");
-                let _ = tx.send(compiled);
-            }) {
-                Ok(_) => PendingHighlights::Pending(rx),
-                Err(_) => {
-                    let compiled = highlighting::compile_highlights(&highlights, &settings);
-                    crate::perf::startup("highlights compiled");
-                    PendingHighlights::Ready(compiled)
-                }
-            }
+            PendingHighlights::AfterFirstFrame
         } else {
             let compiled = highlighting::compile_highlights(&highlights, &settings);
             crate::perf::startup("highlights compiled");
@@ -984,24 +972,17 @@ impl Workspace {
         crate::perf::startup("appearance applied");
         match compiled_highlights {
             PendingHighlights::Ready(compiled) => this.install_initial_highlights(compiled, cx),
-            PendingHighlights::Pending(mut rx) => match rx.try_recv() {
-                Ok(Some(compiled)) => this.install_initial_highlights(compiled, cx),
-                _ => {
-                    // Window opens immediately with no highlight regex wait; once the background
-                    // thread finishes, install the compiled rules and repaint open terminals.
-                    cx.set_global(ActiveHighlights::default());
-                    cx.spawn(async move |this, cx| {
-                        if let Ok(compiled) = rx.await {
-                            let _ = this.update(cx, |this, cx| {
-                                if this.highlights_generation == 0 {
-                                    this.install_highlights(compiled, cx);
-                                }
-                            });
-                        }
+            PendingHighlights::AfterFirstFrame => {
+                cx.set_global(ActiveHighlights::default());
+                // The callback runs just before the frame is presented; the task it starts, after.
+                let this = cx.weak_entity();
+                window.on_next_frame(move |_, cx| {
+                    cx.spawn(async move |cx| {
+                        let _ = this.update(cx, |this, cx| this.compile_initial_highlights(cx));
                     })
                     .detach();
-                }
-            },
+                });
+            }
         }
         // The first window, and what every window's events go through first.
         this.sessions.set_current(window.window_handle().window_id());

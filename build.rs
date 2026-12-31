@@ -1,13 +1,6 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-/// Fonts needed on frame 1 (UI and default terminal mono), compressed into
-/// `$OUT_DIR/fonts_core.bin` at build time and inflated once at startup.
-const CORE_FONT_PATHS: &[&str] = &[
-    "assets/fonts/CascadiaMono-Regular.ttf",
-    "assets/fonts/CascadiaMono-Bold.ttf",
-];
-
 /// Additional bundled fonts available as terminal fonts in Settings, compressed into
 /// `$OUT_DIR/fonts_extra.bin` and loaded lazily only if selected or when the font picker opens.
 const EXTRA_FONT_PATHS: &[(&str, &str)] = &[
@@ -37,18 +30,6 @@ fn write_if_changed(path: &Path, bytes: &[u8]) {
 }
 
 fn pack_fonts(out_dir: &Path, level: flate2::Compression) {
-    let mut pack = Vec::new();
-    pack.extend_from_slice(&(CORE_FONT_PATHS.len() as u32).to_le_bytes());
-    for path in CORE_FONT_PATHS {
-        println!("cargo:rerun-if-changed={path}");
-        let raw = std::fs::read(path).unwrap_or_else(|e| panic!("reading {path}: {e}"));
-        let comp = deflate(&raw, level);
-        pack.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-        pack.extend_from_slice(&(comp.len() as u32).to_le_bytes());
-        pack.extend_from_slice(&comp);
-    }
-    write_if_changed(&out_dir.join("fonts_core.bin"), &pack);
-
     let mut blob = Vec::new();
     let mut index = String::from(
         "static EXTRA_FONTS_BLOB: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/fonts_extra.bin\"));\n\

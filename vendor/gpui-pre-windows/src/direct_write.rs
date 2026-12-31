@@ -256,13 +256,15 @@ impl DirectWriteState {
         for font_data in fonts {
             match font_data {
                 Cow::Borrowed(data) => unsafe {
+                    // Komando: DirectWrite copies the font unless it's told who owns the memory.
+                    // Borrowed data is `'static`, so any object serves as the owner.
                     let font_file = components
                         .in_memory_loader
                         .CreateInMemoryFontFileReference(
                             &components.factory,
                             data.as_ptr().cast(),
                             data.len() as _,
-                            None,
+                            &components.factory,
                         )?;
                     components.builder.AddFontFile(&font_file)?;
                 },

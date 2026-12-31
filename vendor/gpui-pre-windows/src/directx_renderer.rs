@@ -82,14 +82,14 @@ struct DirectXResources {
 }
 
 struct DirectXRenderPipelines {
-    shadow_pipeline: PipelineState<Shadow>,
-    quad_pipeline: PipelineState<Quad>,
-    path_rasterization_pipeline: PipelineState<PathRasterizationSprite>,
-    path_sprite_pipeline: PipelineState<PathSprite>,
-    underline_pipeline: PipelineState<Underline>,
-    mono_sprites: PipelineState<MonochromeSprite>,
-    subpixel_sprites: PipelineState<SubpixelSprite>,
-    poly_sprites: PipelineState<PolychromeSprite>,
+    shadow_pipeline: LazyPipeline<Shadow>,
+    quad_pipeline: LazyPipeline<Quad>,
+    path_rasterization_pipeline: LazyPipeline<PathRasterizationSprite>,
+    path_sprite_pipeline: LazyPipeline<PathSprite>,
+    underline_pipeline: LazyPipeline<Underline>,
+    mono_sprites: LazyPipeline<MonochromeSprite>,
+    subpixel_sprites: LazyPipeline<SubpixelSprite>,
+    poly_sprites: LazyPipeline<PolychromeSprite>,
 }
 
 struct DirectXGlobalElements {
@@ -174,8 +174,7 @@ impl DirectXRenderer {
                 .context("Creating DirectX resources")?;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectX global elements")?;
-        let pipelines = DirectXRenderPipelines::new(&devices.device)
-            .context("Creating DirectX render pipelines")?;
+        let pipelines = DirectXRenderPipelines::new();
 
         let direct_composition = if disable_direct_composition {
             None
@@ -302,8 +301,7 @@ impl DirectXRenderer {
         .context("Creating DirectX resources")?;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectXGlobalElements")?;
-        let pipelines = DirectXRenderPipelines::new(&devices.device)
-            .context("Creating DirectXRenderPipelines")?;
+        let pipelines = DirectXRenderPipelines::new();
 
         let direct_composition = if disable_direct_composition {
             None
@@ -595,7 +593,7 @@ impl DirectXRenderer {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        self.pipelines.shadow_pipeline.draw_range(
+        self.pipelines.shadow_pipeline.get()?.draw_range(
             &devices.device_context,
             self.globals
                 .batch_params_buffer
@@ -611,7 +609,7 @@ impl DirectXRenderer {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        self.pipelines.quad_pipeline.draw_range(
+        self.pipelines.quad_pipeline.get()?.draw_range(
             &devices.device_context,
             self.globals
                 .batch_params_buffer
@@ -667,7 +665,7 @@ impl DirectXRenderer {
             &vertices,
         )?;
 
-        self.pipelines.path_rasterization_pipeline.draw(
+        self.pipelines.path_rasterization_pipeline.get()?.draw(
             &devices.device_context,
             D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             vertices.len() as u32,
@@ -729,7 +727,7 @@ impl DirectXRenderer {
         )?;
 
         // Draw the sprites with the path texture
-        self.pipelines.path_sprite_pipeline.draw_with_texture(
+        self.pipelines.path_sprite_pipeline.get()?.draw_with_texture(
             &devices.device_context,
             slice::from_ref(&targets.srv),
             slice::from_ref(&self.globals.sampler),
@@ -742,7 +740,7 @@ impl DirectXRenderer {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        self.pipelines.underline_pipeline.draw_range(
+        self.pipelines.underline_pipeline.get()?.draw_range(
             &devices.device_context,
             self.globals
                 .batch_params_buffer
@@ -766,7 +764,7 @@ impl DirectXRenderer {
         let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
             return Ok(());
         };
-        self.pipelines.mono_sprites.draw_range_with_texture(
+        self.pipelines.mono_sprites.get()?.draw_range_with_texture(
             &devices.device_context,
             &texture_view,
             self.globals
@@ -792,7 +790,7 @@ impl DirectXRenderer {
         let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
             return Ok(());
         };
-        self.pipelines.subpixel_sprites.draw_range_with_texture(
+        self.pipelines.subpixel_sprites.get()?.draw_range_with_texture(
             &devices.device_context,
             &texture_view,
             self.globals
@@ -818,7 +816,7 @@ impl DirectXRenderer {
         let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
             return Ok(());
         };
-        self.pipelines.poly_sprites.draw_range_with_texture(
+        self.pipelines.poly_sprites.get()?.draw_range_with_texture(
             &devices.device_context,
             &texture_view,
             self.globals
@@ -937,76 +935,57 @@ impl DirectXResources {
 }
 
 impl DirectXRenderPipelines {
-    pub fn new(device: &ID3D11Device) -> Result<Self> {
-        // Komando: the pipelines with the default blending share one blend state.
-        let default_blend = create_blend_state(device)?;
-        let shadow_pipeline = PipelineState::new(
-            device,
-            "shadow_pipeline",
-            ShaderModule::Shadow,
-            4,
-            default_blend.clone(),
-        )?;
-        let quad_pipeline = PipelineState::new(
-            device,
-            "quad_pipeline",
-            ShaderModule::Quad,
-            64,
-            default_blend.clone(),
-        )?;
-        let path_rasterization_pipeline = PipelineState::new(
-            device,
-            "path_rasterization_pipeline",
-            ShaderModule::PathRasterization,
-            32,
-            create_blend_state_for_path_rasterization(device)?,
-        )?;
-        let path_sprite_pipeline = PipelineState::new(
-            device,
-            "path_sprite_pipeline",
-            ShaderModule::PathSprite,
-            4,
-            create_blend_state_for_path_sprite(device)?,
-        )?;
-        let underline_pipeline = PipelineState::new(
-            device,
-            "underline_pipeline",
-            ShaderModule::Underline,
-            4,
-            default_blend.clone(),
-        )?;
-        let mono_sprites = PipelineState::new(
-            device,
-            "monochrome_sprite_pipeline",
-            ShaderModule::MonochromeSprite,
-            512,
-            default_blend.clone(),
-        )?;
-        let subpixel_sprites = PipelineState::new(
-            device,
-            "subpixel_sprite_pipeline",
-            ShaderModule::SubpixelSprite,
-            512,
-            create_blend_state_for_subpixel_rendering(device)?,
-        )?;
-        let poly_sprites = PipelineState::new(
-            device,
-            "polychrome_sprite_pipeline",
-            ShaderModule::PolychromeSprite,
-            16,
-            default_blend,
-        )?;
-
-        Ok(Self {
-            shadow_pipeline,
-            quad_pipeline,
-            path_rasterization_pipeline,
-            path_sprite_pipeline,
-            underline_pipeline,
-            mono_sprites,
-            subpixel_sprites,
-            poly_sprites,
-        })
+    fn new() -> Self {
+        Self {
+            shadow_pipeline: LazyPipeline::new(
+                "shadow_pipeline",
+                ShaderModule::Shadow,
+                4,
+                create_blend_state,
+            ),
+            quad_pipeline: LazyPipeline::new(
+                "quad_pipeline",
+                ShaderModule::Quad,
+                64,
+                create_blend_state,
+            ),
+            path_rasterization_pipeline: LazyPipeline::new(
+                "path_rasterization_pipeline",
+                ShaderModule::PathRasterization,
+                32,
+                create_blend_state_for_path_rasterization,
+            ),
+            path_sprite_pipeline: LazyPipeline::new(
+                "path_sprite_pipeline",
+                ShaderModule::PathSprite,
+                4,
+                create_blend_state_for_path_sprite,
+            ),
+            underline_pipeline: LazyPipeline::new(
+                "underline_pipeline",
+                ShaderModule::Underline,
+                4,
+                create_blend_state,
+            ),
+            mono_sprites: LazyPipeline::new(
+                "monochrome_sprite_pipeline",
+                ShaderModule::MonochromeSprite,
+                512,
+                create_blend_state,
+            ),
+            subpixel_sprites: LazyPipeline::new(
+                "subpixel_sprite_pipeline",
+                ShaderModule::SubpixelSprite,
+                512,
+                create_blend_state_for_subpixel_rendering,
+            ),
+            poly_sprites: LazyPipeline::new(
+                "polychrome_sprite_pipeline",
+                ShaderModule::PolychromeSprite,
+                16,
+                create_blend_state,
+            ),
+        }
     }
 }
 
@@ -1093,6 +1072,63 @@ struct PipelineState<T> {
     view: Option<ID3D11ShaderResourceView>,
     blend_state: ID3D11BlendState,
     _marker: std::marker::PhantomData<T>,
+}
+
+/// Komando: a pipeline made when a frame first draws with it. The driver may compile a shader
+/// when it's created, and the first frame needs only some of the pipelines.
+struct LazyPipeline<T> {
+    label: &'static str,
+    shader_module: ShaderModule,
+    buffer_size: usize,
+    blend_state: fn(&ID3D11Device) -> Result<ID3D11BlendState>,
+    state: Option<PipelineState<T>>,
+}
+
+impl<T> LazyPipeline<T> {
+    fn new(
+        label: &'static str,
+        shader_module: ShaderModule,
+        buffer_size: usize,
+        blend_state: fn(&ID3D11Device) -> Result<ID3D11BlendState>,
+    ) -> Self {
+        Self {
+            label,
+            shader_module,
+            buffer_size,
+            blend_state,
+            state: None,
+        }
+    }
+
+    /// Uploads what the next draws show, making the pipeline first if this is its first use.
+    fn update_buffer(
+        &mut self,
+        device: &ID3D11Device,
+        device_context: &ID3D11DeviceContext,
+        data: &[T],
+    ) -> Result<()> {
+        let state = match &mut self.state {
+            Some(state) => state,
+            empty => empty.insert(
+                PipelineState::new(
+                    device,
+                    self.label,
+                    self.shader_module,
+                    self.buffer_size,
+                    (self.blend_state)(device)?,
+                )
+                .with_context(|| format!("Creating {}", self.label))?,
+            ),
+        };
+        state.update_buffer(device, device_context, data)
+    }
+
+    /// The pipeline, once `update_buffer` has made it.
+    fn get(&self) -> Result<&PipelineState<T>> {
+        self.state
+            .as_ref()
+            .with_context(|| format!("{} has no data", self.label))
+    }
 }
 
 impl<T> PipelineState<T> {

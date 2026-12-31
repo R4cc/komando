@@ -35,6 +35,8 @@ All notable changes to Komando are listed here. The format follows
 - **Connecting:** The window uses about 80% less CPU while a session connects and its latency is first measured.
 - **Transfers:** The panel stays smooth with thousands of transfers in the list, and transfers whose size isn't
   known yet use much less CPU.
+- **Startup:** The window opens sooner on PCs with a slow processor, most of all the first time after
+  installing or updating Komando or the graphics driver.
 - **Startup:** With **Restore last tabs** on, switching tabs no longer waits for the disk.
 - **Terminal:** Sessions use less memory: 2 to 6 MB less each, and more after making the window taller.
 - **Terminal:** Searching a long scrollback no longer holds up output and typing noticeably while it is copied.

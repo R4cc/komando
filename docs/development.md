@@ -433,12 +433,12 @@ Set `KOMANDO_STARTUP_TRACE=1` and Komando prints each startup step with the time
 process was created, so the time Windows spends loading the executable is included:
 
 ```
-startup     10.5 ms  (+  10.5)  main
-startup     24.9 ms  (+  14.4)  platform ready
-startup     33.3 ms  (+   8.4)  app initialized
-startup     45.9 ms  (+  12.3)  highlights compiled
-startup    151.0 ms  (+ 105.1)  window created
-startup    175.2 ms  (+  24.2)  first frame drawn
+startup     13.6 ms  (+   4.4)  platform ready
+startup     16.9 ms  (+   0.1)  app initialized
+startup     18.4 ms  (+   1.5)  window created
+startup     30.1 ms  (+  10.1)  window opened
+startup    168.0 ms  (+ 137.8)  first frame drawn
+startup    184.7 ms  (+  16.7)  highlights compiled
 ```
 
 Release builds have no console. Read the same lines from the log file: redirecting stderr with
@@ -446,14 +446,17 @@ Release builds have no console. Read the same lines from the log file: redirecti
 
 On a fast PC the longest step is creating the Direct3D device, which loads the GPU driver
 (~120 ms on an RTX 5070 Ti). gpui starts it on a thread of its own as soon as its platform is
-created and collects the devices when the first window opens (`vendor/gpui-pre-windows/KOMANDO.md`).
-Until then the main thread sets up DirectWrite, registers the bundled fonts and reads the
-settings, Hosts and Highlight Rules (`Loaded::load`); `window created` is when the devices were
-ready. Work moved before the window opens is free while the driver loads, so the gap before
-`window created` shows how much more fits. To see how
-startup feels on a slow PC, pin Komando to one or two CPUs (`SetProcessAffinityMask`) and run
-busy loops on the same CPUs; a Job object's CPU rate cap is enforced too coarsely to slow a
-startup this short.
+created and collects the devices when the first window draws (`vendor/gpui-pre-windows/KOMANDO.md`).
+Until then the main thread sets up DirectWrite, registers the bundled fonts, reads the settings,
+Hosts and Highlight Rules (`Loaded::load`) and builds the first frame.
+
+With several cores, work done while the driver loads is free. With one or two it isn't: all of it
+adds up before the window shows. So put off what the first frame doesn't need, as compiling the
+Highlight Rules is, rather than moving it to another thread. To see how startup feels on such a
+PC, pin Komando to one or two CPUs (`SetProcessAffinityMask`), and compare CPU cycles
+(`QueryProcessCycleTime`) as well as time; a Job object's CPU rate cap is enforced too coarsely to
+slow a startup this short. Graphics drivers keep compiled shaders per executable, so a copy of
+`komando.exe` under a new name shows the first start after an update.
 
 For load tests the demo has a stress mode: `KOMANDO_DEMO_STRESS=30,10,24` creates 30 projects of
 10 hosts and opens 24 sessions, all against the demo's test SSH server. Point the server's

@@ -100,6 +100,26 @@ impl Workspace {
         self.install_highlights_inner(compiled, true, cx);
     }
 
+    /// Compile the rules read at startup in the background, then repaint the open terminals with
+    /// them. Rules changed in the meantime are compiled and installed by the change itself.
+    pub(super) fn compile_initial_highlights(&mut self, cx: &mut Context<Self>) {
+        if self.highlights_generation != 0 {
+            return;
+        }
+        let (sets, settings) = (self.highlights.clone(), self.settings.clone());
+        let task = cx.background_spawn(async move { compile_highlights(&sets, &settings) });
+        cx.spawn(async move |this, cx| {
+            let compiled = task.await;
+            crate::perf::startup("highlights compiled");
+            let _ = this.update(cx, |this, cx| {
+                if this.highlights_generation == 0 {
+                    this.install_highlights(compiled, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn install_initial_highlights(&mut self, compiled: CompiledHighlights, cx: &mut Context<Self>) {
         self.install_highlights_inner(compiled, false, cx);
     }

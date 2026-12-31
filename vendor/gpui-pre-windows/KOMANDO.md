@@ -7,7 +7,8 @@ diff against the published crate. Each change is marked `Komando:` in the source
 The first three are about how the window behaves while Windows moves, resizes, minimizes or
 hides it. The next two make startup shorter. None changes what a frame looks like. The sixth
 keeps copied secrets out of Clipboard History. The seventh stops resizing from reallocating
-GPU memory at every step. The eighth builds the first frame while the GPU driver loads.
+GPU memory at every step. The eighth builds the first frame while the GPU driver loads. The
+ninth and tenth leave out work and memory the first frame doesn't need.
 
 ## 1. A hidden or minimized window isn't invalidated every vblank
 
@@ -168,6 +169,21 @@ Komando's `build.rs` also delay-loads DLLs that startup doesn't use. Measured wi
 startup trace on an RTX 5070 Ti, the first frame came 30 ms sooner (194 → 164 ms, median of 10
 warm launches), and the window appears already drawn.
 
+## 9. Pipelines are made when a frame first draws with them
+
+The renderer created all eight pipelines before the first frame, and the driver may compile a
+shader when it's created. NVIDIA's keeps the result per executable, so the first start after an
+update paid for all of them. Each is now a `LazyPipeline`, made by the first `update_buffer` that
+has something to draw. Together with 10 and Komando compiling its Highlight Rules after the first
+frame, pinned to one CPU of a Ryzen 7 9800X3D (medians of 7, development builds, until the window
+is visible): 292 → 221 ms with no shaders cached, 210 → 193 ms with them.
+
+## 10. Bundled fonts aren't copied
+
+`CreateInMemoryFontFileReference` copies the font unless it's given an owner for the memory.
+Fonts passed as `Cow::Borrowed` are `'static`, so `add_fonts` names the factory as the owner and
+DirectWrite reads them where they are, in the executable.
+
 ## Checking it
 
 These changes only build on Windows. The crate and the Komando library type-check for
@@ -191,8 +207,8 @@ These changes only build on Windows. The crate and the Komando library type-chec
 - **Clipboard:** with Clipboard History on, copy a password from the Vault page, then press
   Win+V. It should not be listed, while text copied from a terminal is.
 - **Startup:** run with `KOMANDO_STARTUP_TRACE=1` and `KOMANDO_LOG=info` and read the log
-  (`docs/development.md`, Profiling). `highlights compiled` should come before `window created`,
-  and `window opened` well before `first frame drawn`. The window should appear with its content
+  (`docs/development.md`, Profiling). `window opened` should come well before
+  `first frame drawn`, and `highlights compiled` after it. The window should appear with its content
   drawn, maximized or full screen if it was closed that way. Drag a file onto a terminal and
   check Narrator still reads the window.
 

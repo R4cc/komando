@@ -54,9 +54,12 @@ use crate::ui::workspace::{
     },
 };
 
-/// Core fonts needed on frame 1 (Cascadia Mono), deflate-compressed
-/// at build time in `build.rs`.
-static CORE_FONTS_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fonts_core.bin"));
+/// Core fonts needed on frame 1 (Cascadia Mono). Stored as they are: every launch uses them, so
+/// compressing them would cost each one the time to inflate them and the memory for a copy.
+static CORE_FONTS: [&[u8]; 2] = [
+    include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/CascadiaMono-Bold.ttf"),
+];
 include!(concat!(env!("OUT_DIR"), "/fonts_extra_index.rs"));
 
 /// Bitmask of `EXTRA_FONTS_INDEX` entries already registered with GPUI's text system.
@@ -70,24 +73,9 @@ fn inflate_font(comp: &[u8], raw_len: usize) -> Cow<'static, [u8]> {
     Cow::Owned(raw)
 }
 
-/// Inflate only the core fonts needed on frame 1 (UI and default terminal mono).
+/// The core fonts needed on frame 1 (the default terminal font), used straight from the executable.
 pub fn bundled_core_fonts() -> Vec<Cow<'static, [u8]>> {
-    let mut cursor = CORE_FONTS_BLOB;
-    let take_u32 = |buf: &mut &[u8]| -> usize {
-        let (head, rest) = buf.split_at(4);
-        *buf = rest;
-        u32::from_le_bytes(head.try_into().expect("u32")) as usize
-    };
-    let count = take_u32(&mut cursor);
-    let mut fonts = Vec::with_capacity(count);
-    for _ in 0..count {
-        let raw_len = take_u32(&mut cursor);
-        let comp_len = take_u32(&mut cursor);
-        let (comp, rest) = cursor.split_at(comp_len);
-        cursor = rest;
-        fonts.push(inflate_font(comp, raw_len));
-    }
-    fonts
+    CORE_FONTS.map(Cow::Borrowed).to_vec()
 }
 
 /// Inflate any extra bundled font entries whose family matches `family` (case-insensitively),
@@ -289,8 +277,8 @@ pub fn run(options: Options) {
     #[cfg(windows)]
     platform::crash::install(&options.data_dir);
     perf::startup("logging ready");
-    // Overlap disk I/O, core font inflation, the interface font lookup, vault unlock restoration, and
-    // background highlight compilation with GPUI's platform/GPU initialization on a helper thread.
+    // Overlap disk I/O, the chosen terminal font's inflation, the interface font lookup and vault
+    // unlock restoration with GPUI's platform/GPU initialization on a helper thread.
     let preload_dir = options.data_dir.clone();
     let preload = std::thread::Builder::new()
         .name("startup-preload".into())
@@ -340,7 +328,8 @@ pub fn run(options: Options) {
                     let workspace = cx.new(|cx| {
                         Workspace::from_loaded(options.data_dir.clone(), loaded, options.startup.clone(), window, cx)
                     });
-                    window.on_next_frame(|_, _| perf::startup("first frame drawn"));
+                    // The callback runs just before the frame is drawn; the task it starts, after.
+                    window.on_next_frame(|_, cx| cx.spawn(async |_| perf::startup("first frame drawn")).detach());
                     cx.new(|cx| gpui_component::Root::new(workspace, window, cx))
                 },
             )
@@ -518,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn bundled_fonts_inflate_to_valid_truetype_files() {
+    fn bundled_fonts_are_valid_truetype_files() {
         let core = super::bundled_core_fonts();
         assert_eq!(core.len(), 2);
         let (ibm, ibm_mask) = super::inflate_extra_font_family("ibm plex mono");
