@@ -742,6 +742,13 @@ impl<T> Term<T> {
         &mut self.grid
     }
 
+    /// Komando patch: tag a cell with `hyperlink`. Through `grid_mut`, the tag would stay on the
+    /// row when it is reused for a new line, which looks for one only where there may be any.
+    pub fn set_cell_hyperlink(&mut self, point: Point, hyperlink: cell::Hyperlink) {
+        self.grid_has_extra = true;
+        self.grid[point].set_hyperlink(Some(hyperlink));
+    }
+
     /// Resize terminal to new dimensions.
     pub fn resize<S: Dimensions>(&mut self, size: S) {
         let old_cols = self.columns();

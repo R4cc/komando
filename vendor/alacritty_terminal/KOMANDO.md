@@ -427,6 +427,12 @@ upstream's loop on random output.
 copy with colors. Like `append_raw_text` it refuses lines with tabs. `raw_lines_read_like_cells`
 compares the pieces with the cells.
 
+## Tagging a cell
+
+A reused row is cleared of links and combining characters only if the terminal ever had any
+(`grid_has_extra`). `Term::set_cell_hyperlink`, for Komando's Command Marks, notes that it does.
+Set through `grid_mut`, a mark stayed on its row and showed up on a line of output later.
+
 ## Spare rows kept when the screen is cleared
 
 `ESC [2J` moves the screen into the history and hides it (`Grid::hide_history`).
@@ -440,6 +446,19 @@ replaced. Every path that brings a spare row into use already cleared it. A 21-r
 `clearing_for_every_frame_keeps_the_spare_rows` counts the rows asked for, and
 `spare_rows_kept_by_a_clear_come_back_blank` compares a terminal with one whose spare rows are
 dropped after every step.
+
+## Spare rows added as they are needed, and given back
+
+The first line that scrolled added `MAX_CACHE_SIZE` (1,000) full-width rows to the ring, 4 MB at 177
+columns, and so did every row a taller window added, to the alternate screen too, which has no
+history. `Storage::initialize` now adds as many rows as there are, at least 64 and at most 1,000, and
+`grow_visible_lines` just those needed. Once `trim_history` is through all rows, output having paused,
+`Storage::drop_spare_rows` gives back all but 64 of the spare ones. A terminal that showed 60 short
+lines holds 0.8 MB instead of 6.6 MB (with the smaller sync buffer in `vendor/vte`), and 200,000
+lines through cells take as long as before.
+
+The PTY thread's read buffer is 256 KiB on the heap instead of 1 MiB on its stack, all of which was
+touched as the thread started. The ConPTY pipes keep their 1 MiB.
 
 ## Updating alacritty_terminal
 

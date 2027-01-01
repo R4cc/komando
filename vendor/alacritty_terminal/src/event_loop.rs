@@ -21,7 +21,10 @@ use crate::{thread, tty};
 use vte::ansi;
 
 /// Max bytes to read from the PTY before forced terminal synchronization.
-pub(crate) const READ_BUFFER_SIZE: usize = 0x10_0000;
+///
+/// Komando patch: 256 KiB rather than 1 MiB, in every local Session. It only fills up while something
+/// else holds the terminal.
+pub(crate) const READ_BUFFER_SIZE: usize = 0x4_0000;
 
 /// Max bytes to read from the PTY while the terminal is locked.
 const MAX_LOCKED_READ: usize = u16::MAX as usize;
@@ -205,7 +208,8 @@ where
     pub fn spawn(mut self) -> JoinHandle<(Self, State)> {
         thread::spawn_named("PTY reader", move || {
             let mut state = State::default();
-            let mut buf = [0u8; READ_BUFFER_SIZE];
+            // Komando patch: on the heap, whose pages aren't touched before they are used.
+            let mut buf = vec![0u8; READ_BUFFER_SIZE];
 
             let poll_opts = PollMode::Level;
             let mut interest = PollingEvent::readable(0);

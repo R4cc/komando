@@ -455,13 +455,7 @@ pub(super) fn live_session_items(menu: PopupMenu, id: usize, keys: bool, ws: &gp
     menu.item(disconnect).item(if keys { close.action(Box::new(nav::NavDelete)) } else { close })
 }
 
-/// The rows of `old` that differ from `new`, past their shared start and end, and how many
-/// rows of `new` take their place.
-pub(super) fn changed_rows<T: PartialEq>(old: &[T], new: &[T]) -> (std::ops::Range<usize>, usize) {
-    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
-    (start..old.len() - end, new.len() - start - end)
-}
+pub(super) use crate::ui::rows_in_view::changed_rows;
 
 /// The ✕ in a dialog's top-right corner. It does what Escape does there.
 pub(super) fn close_x(id: &'static str, p: AppPalette) -> gpui::Stateful<gpui::Div> {

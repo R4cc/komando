@@ -287,6 +287,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.untrimmed = pending - count;
         if self.untrimmed == 0 {
             self.raw.raw_store().release_spare();
+            self.raw.drop_spare_rows();
         }
         self.untrimmed
     }

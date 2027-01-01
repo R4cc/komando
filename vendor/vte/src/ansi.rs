@@ -260,7 +260,9 @@ struct SyncState<T: Timeout> {
 
 impl<T: Timeout> Default for SyncState<T> {
     fn default() -> Self {
-        Self { buffer: Vec::with_capacity(SYNC_BUFFER_SIZE), timeout: Default::default() }
+        // Komando patch: 2 MiB for every terminal, though few programs send synchronized updates and
+        // theirs are a few KB. It grows with the first one and then keeps its size.
+        Self { buffer: Vec::new(), timeout: Default::default() }
     }
 }
 

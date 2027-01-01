@@ -32,10 +32,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use zeroize::Zeroizing;
 
 use super::{
-    Access, Allowed, DownloadMetadata, DownloadState, Entry, ErrorKind, Kind, Listing, OpError, Progress,
+    Access, Allowed, DownloadMetadata, DownloadState, Entry, ErrorKind, Kind, Listing, OpError, Origin, Progress,
     Revision, S_IFDIR, S_IFLNK, S_IFREG, UploadClaim,
-    all, copy_partial_path, create_download_dirs, create_download_file, depth, file_name, finish_local, ignores_case, is_within, join, join_rel,
-    local_file_name, map_download_names, parent, plan_local_checked, reserve_local, set_local_mode, transfer_buf_len, unread_error, walk_download_dirs,
+    all, copy_partial_path, create_download_dirs, create_download_file, depth, differs_in_case, file_name, finish_local, ignores_case, is_within, join, join_rel,
+    local_file_name, map_download_names, only_name, parent, plan_local_checked, reserve_local, set_local_mode, transfer_buf_len, unread_error, walk_download_dirs,
 };
 use download::{read_data, receive};
 pub use tls::Tls;
@@ -258,6 +258,9 @@ impl std::ops::Deref for Conn<'_> {
 
 impl std::ops::DerefMut for Conn<'_> {
     fn deref_mut(&mut self) -> &mut Stream {
+        // Cut short, a command leaves its reply unread, and the next one would take it for its own:
+        // not reused until `settle` has seen how this one went.
+        self.keep = false;
         self.stream.as_mut().expect("held until dropped")
     }
 }
@@ -627,7 +630,14 @@ impl Ftp {
         }
         let mut c = self.conn().await?;
         if self.stat_on(&mut c, to).await?.is_some() {
-            return Err(OpError::new(ErrorKind::Exists, format!("\"{}\" already exists in {}", file_name(to), parent(to).unwrap_or_default())));
+            // On a server that ignores case, it may be `from` itself.
+            let own = match differs_in_case(from, to) {
+                Some(dir) => only_name(from, to, self.list_on(&mut c, &dir).await?.1.iter().map(|raw| raw.name.as_str())),
+                None => false,
+            };
+            if !own {
+                return Err(OpError::new(ErrorKind::Exists, format!("\"{}\" already exists in {}", file_name(to), parent(to).unwrap_or_default())));
+            }
         }
         Self::rename_on(&mut c, from, to).await
     }
@@ -771,9 +781,9 @@ impl Ftp {
         let guard = super::TempDirGuard::new(staging);
         let progress = Progress::default();
         let result = async {
-            let local = self.download(from, guard.path(), &progress).await?;
+            let (local, origin) = self.download_staged(from, guard.path(), &progress).await?;
             let dir = parent(to).unwrap_or_else(|| "/".into());
-            self.upload(&local, &dir, file_name(to), replace, &progress).await.map(drop)
+            self.upload_from(&local, &dir, file_name(to), replace, &progress, Some(&origin)).await.map(drop)
         }
         .await;
         drop(guard);
@@ -791,6 +801,15 @@ impl Ftp {
         result
     }
 
+    /// Download what goes on to a server from here, and what of it can't be kept here.
+    pub(super) async fn download_staged(&self, remote_path: &str, staging: &Path, progress: &Progress) -> Result<(PathBuf, Origin), OpError> {
+        let mut state = DownloadState::staged();
+        progress.start_at(0);
+        let result = self.download_attempt(remote_path, staging, progress, &mut state).await;
+        state.after(&result, progress).await;
+        result.map(|local| (local, state.origin.take().unwrap_or_default()))
+    }
+
     pub(super) async fn download_attempt(
         &self, remote_path: &str, local_dir: &Path, progress: &Progress, state: &mut DownloadState,
     ) -> Result<PathBuf, OpError> {
@@ -804,7 +823,7 @@ impl Ftp {
                 drop(c);
                 state.discard().await;
                 let name = local_file_name(file_name(remote_path));
-                return self.download_dir(remote_path, local_dir, &name, progress).await;
+                return self.download_dir(remote_path, local_dir, &name, progress, state.origin.as_mut()).await;
             }
             Seen::Other => {
                 return Err(OpError::new(ErrorKind::Unsupported, format!("\"{}\" is not a regular file, so it can't be downloaded.", file_name(remote_path))));
@@ -900,6 +919,9 @@ impl Ftp {
             return Err(OpError::new(ErrorKind::Connection, "The file ended before its reported size").at(remote_path));
         }
         drop(c);
+        if let Some(origin) = &mut state.origin {
+            origin.note("", "", info.mode);
+        }
         state.finish(info.mode, progress).await
     }
 
@@ -922,7 +944,9 @@ impl Ftp {
         Ok(Some(Revision { size, modified: (modified.timestamp(), modified.timestamp_subsec_nanos()) }))
     }
 
-    async fn download_dir(&self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress) -> Result<PathBuf, OpError> {
+    async fn download_dir(
+        &self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress, origin: Option<&mut Origin>,
+    ) -> Result<PathBuf, OpError> {
         // Walk first: an unreadable folder fails before anything is written, and the
         // progress bar knows the total. Each listing holds one pool connection at a time.
         let (dirs, raws) = walk_download_dirs(progress, MAX_CONNECTIONS, |rel| async move {
@@ -974,6 +998,10 @@ impl Ftp {
         let (target, partial, _) = reserve_local(local_dir, name, true).await?;
         let result = async {
             let (local_dirs, local_files) = map_download_names(&dirs, &files, ignores_case(&partial));
+            if let Some(origin) = origin {
+                local_dirs.iter().for_each(|(rel, local)| origin.note(local, rel, None));
+                local_files.iter().for_each(|(rel, local, _)| origin.note(local, rel, modes.get(rel).copied()));
+            }
             create_download_dirs(&partial, &local_dirs).await?;
             let (partial, modes) = (&partial, &modes);
             let jobs = local_files
@@ -1014,6 +1042,14 @@ impl Ftp {
 
     /// Upload a local file or folder into `remote_dir` as `name` (see `Sftp::upload`).
     pub async fn upload(&self, local: &Path, remote_dir: &str, name: &str, replace: bool, progress: &Progress) -> Result<String, OpError> {
+        self.upload_from(local, remote_dir, name, replace, progress, None).await
+    }
+
+    /// Upload `local`, with the names it has at its `origin` if it came from one (see
+    /// `Sftp::upload_from`). FTP has no standard way to set permissions.
+    pub(super) async fn upload_from(
+        &self, local: &Path, remote_dir: &str, name: &str, replace: bool, progress: &Progress, origin: Option<&Origin>,
+    ) -> Result<String, OpError> {
         let target = join(remote_dir, name);
         let _claim = self.claim_upload(&target, name, remote_dir)?;
         let walk = local.to_path_buf();
@@ -1039,7 +1075,7 @@ impl Ftp {
         // Its own partial: another window's or tab's upload of the same name (which this
         // connection's claim doesn't see) writes to another.
         let partial = copy_partial_path(&target, &crate::model::new_id());
-        let remote_of = |rel: &str| if rel.is_empty() { partial.clone() } else { join(&partial, rel) };
+        let remote_of = |rel: &str| if rel.is_empty() { partial.clone() } else { join(&partial, origin.map_or(rel, |origin| origin.name(rel))) };
         let result = async {
             // Folders first, a level at a time (each needs its parent), in parallel across the
             // connection pool, then the files.

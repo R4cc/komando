@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -269,6 +269,13 @@ pub struct FileBrowser {
     editing_path: bool,
     /// Something changed on the server while a listing was loading, which may predate it.
     refresh_after_load: bool,
+    /// As `refresh_after_load`, but a transfer changed it: there may be hundreds more to come (see
+    /// `refresh_soon`).
+    changed_by_transfer: bool,
+    /// When the last listing arrived, and how long it took.
+    listed: Option<(Instant, Duration)>,
+    /// Lists the folder again in a while, for what transfers changed.
+    refresh_due: Option<gpui::Task<()>>,
     edit: Option<Edit>,
     favorites_open: bool,
     /// The favorites list's own focus: it takes the keyboard when the list opens, so Tab
@@ -428,6 +435,9 @@ impl FileBrowser {
             path_input,
             editing_path: false,
             refresh_after_load: false,
+            changed_by_transfer: false,
+            listed: None,
+            refresh_due: None,
             edit: None,
             favorites_open: false,
             favorites_focus: cx.focus_handle(),
@@ -749,10 +759,33 @@ impl FileBrowser {
         self.listings.changed_in(dir);
         if self.loading {
             // The listing on its way may have been read before the change: list again after.
-            self.refresh_after_load = true;
+            self.changed_by_transfer = true;
         } else if self.cwd.as_deref() == Some(dir) {
-            self.refresh(cx);
+            self.refresh_soon(cx);
         }
+    }
+
+    /// List the folder shown again, now or a little after the last time. With hundreds of files
+    /// uploading into it, it would otherwise be listed without a break until the last one is there.
+    fn refresh_soon(&mut self, cx: &mut Context<Self>) {
+        if self.refresh_due.is_some() {
+            return;
+        }
+        let wait = self.listed.map_or(Duration::ZERO, |(at, took)| wait_to_list(at.elapsed(), took));
+        if wait.is_zero() {
+            self.refresh(cx);
+            return;
+        }
+        self.refresh_due = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.refresh_due = None;
+                // One on its way since, or another folder, was asked for after the change.
+                if !this.loading {
+                    this.refresh(cx);
+                }
+            });
+        }));
     }
 
     /// Go to the folder holding `path` and select it.
@@ -781,6 +814,9 @@ impl FileBrowser {
         }
         self.loading = true;
         self.sync_indicator(true, cx);
+        // This one shows what changed until now.
+        self.refresh_due = None;
+        let started = Instant::now();
         let asked = path.clone();
         let task = sftp::spawn(async move { remote.list(&path).await });
         cx.spawn(async move |this, cx| {
@@ -793,6 +829,7 @@ impl FileBrowser {
                     this.listings.put(&asked, Arc::clone(listing));
                 }
                 if seq == this.load_seq {
+                    this.listed = Some((Instant::now(), started.elapsed()));
                     this.loaded(result, history, false, cx);
                 }
             });
@@ -854,8 +891,11 @@ impl FileBrowser {
                 self.selection_cache.invalidate();
                 self.scroll_to_selection();
                 if !kept {
+                    let by_transfer = std::mem::take(&mut self.changed_by_transfer);
                     if std::mem::take(&mut self.refresh_after_load) {
                         self.refresh(cx);
+                    } else if by_transfer {
+                        self.refresh_soon(cx);
                     } else {
                         self.prefetch_subfolders(cx);
                     }
@@ -863,6 +903,7 @@ impl FileBrowser {
             }
             Err(err) => {
                 self.refresh_after_load = false;
+                self.changed_by_transfer = false;
                 self.select_after_load = None;
                 match (&self.cwd, history) {
                     // Reloading the folder on screen failed: it's gone or no longer readable.
@@ -2052,6 +2093,13 @@ fn keep_both_targets(pairs: Vec<(String, String)>, dest: &str, existing: &[Strin
         .collect()
 }
 
+/// How long to wait before listing a folder again that transfers go on changing, `since` its last
+/// listing arrived, which took `took`: at least a second between them, and most of the time free on
+/// a slow link.
+fn wait_to_list(since: Duration, took: Duration) -> Duration {
+    (took * 5).clamp(Duration::from_secs(1), Duration::from_secs(15)).saturating_sub(since)
+}
+
 /// The file names of those of `paths` the server already has. Asked together: one at a time,
 /// a thousand dropped files would wait a thousand round trips before the first upload starts.
 fn taken_names(remote: Arc<Remote>, paths: Vec<String>) -> impl Future<Output = Result<Vec<String>, OpError>> {
@@ -2064,7 +2112,7 @@ fn taken_names(remote: Arc<Remote>, paths: Vec<String>) -> impl Future<Output = 
                 async move { remote.exists(&path).await.map(|exists| exists.then(|| sftp::file_name(&path).to_string())) }
             })
             .collect();
-        let taken: Vec<Option<String>> = futures::stream::iter(checks).buffered(32).try_collect().await?;
+        let taken: Vec<Option<String>> = futures::stream::iter(checks).buffered(sftp::LOOKUPS).try_collect().await?;
         Ok::<_, OpError>(taken.into_iter().flatten().collect::<Vec<_>>())
     });
     async move { task.await.and_then(|r| r) }
@@ -4089,6 +4137,16 @@ mod tests {
     fn what_cant_be_transferred_is_named_in_one_or_many() {
         assert_eq!(not_transferable(&["pipe"], "uploaded"), "\"pipe\" isn't a file or folder, so it can't be uploaded.");
         assert_eq!(not_transferable(&["a", "b"], "downloaded"), "\"a\" and 1 more aren't files or folders, so they can't be downloaded.");
+    }
+
+    #[test]
+    fn a_folder_transfers_change_is_not_listed_without_a_break() {
+        let ms = Duration::from_millis;
+        assert_eq!(wait_to_list(ms(0), ms(40)), ms(1000));
+        assert_eq!(wait_to_list(ms(700), ms(40)), ms(300));
+        assert_eq!(wait_to_list(ms(5000), ms(40)), ms(0), "long after the last one, at once");
+        assert_eq!(wait_to_list(ms(0), ms(2000)), ms(10_000), "a slow listing leaves the link free for longer");
+        assert_eq!(wait_to_list(ms(0), ms(60_000)), ms(15_000));
     }
 
     #[test]

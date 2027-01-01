@@ -26,6 +26,11 @@ enum Mode {
     Interactive,
     /// A password, then a one-time code by keyboard-interactive.
     PasswordThenCode,
+    /// Asks for the password and then the code in one keyboard-interactive try, and says only
+    /// at the end whether both were right, as PAM does.
+    PasswordAndCode,
+    /// Hangs up on a password, like sshd after too many wrong ones or while restarting.
+    HangsUp,
     /// Keys only.
     KeysOnly,
     /// Offers keyboard-interactive before the password but turns it down without a question,
@@ -36,6 +41,8 @@ enum Mode {
 #[derive(Clone)]
 struct TestServer {
     mode: Mode,
+    /// Whether the password given in this try was right, in [`Mode::PasswordAndCode`].
+    password: Option<bool>,
 }
 
 impl server::Server for TestServer {
@@ -50,6 +57,7 @@ impl server::Handler for TestServer {
 
     async fn auth_password(&mut self, _: &str, password: &str) -> Result<server::Auth, Self::Error> {
         Ok(match self.mode {
+            Mode::HangsUp => return Err(russh::Error::Disconnect),
             Mode::EmptyInteractiveThenPassword if password == PASSWORD => server::Auth::Accept,
             Mode::PasswordThenCode if password == PASSWORD => server::Auth::Reject {
                 proceed_with_methods: Some(MethodSet::from(&[MethodKind::KeyboardInteractive][..])),
@@ -65,10 +73,30 @@ impl server::Handler for TestServer {
         _: &str,
         response: Option<Response<'a>>,
     ) -> Result<server::Auth, Self::Error> {
+        if let Mode::PasswordAndCode = self.mode {
+            let ask = |question: &'static str| server::Auth::Partial {
+                name: Cow::Borrowed(""),
+                instructions: Cow::Borrowed(""),
+                prompts: Cow::Owned(vec![(Cow::Borrowed(question), false)]),
+            };
+            let answer = response.and_then(|mut answers| answers.next());
+            return Ok(match (answer.as_deref(), self.password) {
+                (None, _) => {
+                    self.password = None;
+                    ask("Password: ")
+                }
+                (Some(answer), None) => {
+                    self.password = Some(answer == PASSWORD.as_bytes());
+                    ask("Verification code: ")
+                }
+                (Some(answer), Some(true)) if answer == CODE.as_bytes() => server::Auth::Accept,
+                _ => server::Auth::reject(),
+            });
+        }
         let (question, instructions, expected) = match self.mode {
             Mode::Interactive => ("Password: ", "", PASSWORD),
             Mode::PasswordThenCode => ("Verification code: ", "Enter the code from your app.", CODE),
-            Mode::KeysOnly | Mode::EmptyInteractiveThenPassword => return Ok(server::Auth::reject()),
+            _ => return Ok(server::Auth::reject()),
         };
         Ok(match response {
             None => server::Auth::Partial {
@@ -110,13 +138,14 @@ fn start(mode: Mode) -> (u16, tokio::runtime::Runtime) {
 /// A server that also has the host `certificates`.
 fn start_with(mode: Mode, certificates: Vec<russh::keys::Certificate>) -> (u16, tokio::runtime::Runtime) {
     let methods: &[MethodKind] = match mode {
-        Mode::Interactive => &[MethodKind::KeyboardInteractive],
+        Mode::Interactive | Mode::PasswordAndCode => &[MethodKind::KeyboardInteractive],
+        Mode::HangsUp => &[MethodKind::Password],
         Mode::PasswordThenCode => &[MethodKind::Password],
         Mode::KeysOnly => &[MethodKind::PublicKey],
         Mode::EmptyInteractiveThenPassword => &[MethodKind::KeyboardInteractive, MethodKind::Password],
     };
     let config = server::Config { certificates, methods: MethodSet::from(methods), ..ssh_server::config(HOST_KEY_SEED) };
-    ssh_server::start(TestServer { mode }, config, 1)
+    ssh_server::start(TestServer { mode, password: None }, config, 1)
 }
 
 /// A question the Session asked: its label, whether it was hidden, the "Remember" box, and
@@ -290,6 +319,44 @@ fn a_password_then_a_one_time_code() {
     assert_eq!(outcome.asked, [code]);
 }
 
+fn code_question(error: Option<&str>) -> Asked {
+    Asked {
+        label: "alice@127.0.0.1 asks: Verification code".into(),
+        secret: true,
+        remember: None,
+        error: error.map(str::to_string),
+    }
+}
+
+/// A mistyped code is no reason to ask for the saved password.
+#[test]
+fn a_mistyped_code_leaves_the_saved_password_in_use() {
+    let (port, _server) = start(Mode::PasswordAndCode);
+    let outcome = sign_in("mistyped-code", port, saved_password(), &[("000000", false), (CODE, false)]);
+    assert!(outcome.signed_in, "ended: {:?}", outcome.ended);
+    assert_eq!(outcome.asked, [code_question(None), code_question(Some("Not accepted. Try again."))]);
+}
+
+/// The server doesn't say which of the two was wrong, so an old saved password is asked for in the end.
+#[test]
+fn an_old_saved_password_beside_a_code_is_asked_for() {
+    let (port, _server) = start(Mode::PasswordAndCode);
+    let old = Some(Secret::Password { password: "old".into() });
+    let outcome = sign_in("old-password-code", port, old, &[(CODE, false), (CODE, false), (PASSWORD, false), (CODE, false)]);
+    assert!(outcome.signed_in, "ended: {:?}", outcome.ended);
+    let again = Some("Not accepted. Try again.");
+    assert_eq!(outcome.asked, [code_question(None), code_question(again), password_question(again, false), code_question(None)]);
+}
+
+/// Nothing can be asked of a server that hung up, so the password isn't asked for again.
+#[test]
+fn a_server_that_hangs_up_while_signing_in_ends_the_session() {
+    let (port, _server) = start(Mode::HangsUp);
+    let outcome = sign_in("hangs-up", port, saved_password(), &[(PASSWORD, false)]);
+    assert_eq!(outcome.asked, []);
+    assert_eq!(outcome.ended.as_deref(), Some("127.0.0.1 closed the connection while signing in."));
+}
+
 #[test]
 fn a_server_without_passwords_says_what_it_takes() {
     let (port, _server) = start(Mode::KeysOnly);
@@ -385,7 +452,7 @@ fn start_outdated() -> (u16, tokio::runtime::Runtime) {
         ..Default::default()
     };
     let config = server::Config { preferred, methods: MethodSet::from(&[MethodKind::KeyboardInteractive][..]), ..ssh_server::config(HOST_KEY_SEED) };
-    ssh_server::start(TestServer { mode: Mode::Interactive }, config, 1)
+    ssh_server::start(TestServer { mode: Mode::Interactive, password: None }, config, 1)
 }
 
 fn saved_password() -> Option<Secret> {
@@ -461,7 +528,7 @@ fn under_the_policy_the_trusted_type_of_host_key_is_asked_for() {
     let ecdsa = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ecdsa { curve: russh::keys::EcdsaCurve::NistP256 }).unwrap();
     let mut config = server::Config { methods: MethodSet::from(&[MethodKind::KeyboardInteractive][..]), ..ssh_server::config(HOST_KEY_SEED) };
     config.keys.push(ecdsa.clone());
-    let (port, _server) = ssh_server::start(TestServer { mode: Mode::Interactive }, config, 1);
+    let (port, _server) = ssh_server::start(TestServer { mode: Mode::Interactive, password: None }, config, 1);
     let policy = Policy { disable_changed_host_keys: true, ..Policy::default() };
     let known_hosts = trusted(port, &ecdsa);
     let outcome = sign_in_with("two-keys", port, saved_password(), &[], Setup { known_hosts: &known_hosts, policy, ..Default::default() });

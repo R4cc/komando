@@ -244,6 +244,8 @@ impl TerminalView {
             term.grid_mut().restore_history();
             term.scroll_display(Scroll::Delta(half));
         }
+        // The search bar covers the lines brought back too.
+        self.search_output(cx);
         cx.notify();
     }
 

@@ -88,6 +88,15 @@ the full second. A server sends EXT_INFO right behind its NEWKEYS or not until s
 sends that request, which signing in needs anyway, and stops waiting when it is answered. The algorithm
 chosen is the same. Sign-in to such a server on the same PC went from 1.00 s to 3 ms.
 
+A server may send its banner as soon as it accepts the service, which can now be before there is a
+request to send, so `WaitingAuthServiceRequest` takes a `USERAUTH_BANNER` too.
+
+## The change: a session that ends while signing in is an error
+
+When the connection closed before the server answered, `wait_recv_reply` said the sign-in was turned
+down with no methods left, which looks like a server that doesn't say what it takes. It returns
+`Error::RecvError` now, as keyboard-interactive did already.
+
 ## The change: a key held here signs at once
 
 `authenticate_publickey` first asked the server whether the key would do, and signed only after its
@@ -119,6 +128,9 @@ reason, for `tools/check-vendored-advisories.py`; its entries end with 0.65.4.
 `known_host_keys_path` skips comments, `@` markers and lines it can't parse, takes any
 whitespace between fields, and reads bytes: one that isn't UTF-8, such as a comment in an old
 encoding, used to end the scan before the host's own line.
+
+`check_known_hosts_path` takes a key that matches any of the host's entries, as OpenSSH does. It
+used to call the key changed as soon as one entry of the same type differed.
 
 ## The change: packets received straight into the memory they are handed on in
 

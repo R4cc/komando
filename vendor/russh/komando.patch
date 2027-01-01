@@ -409,7 +409,7 @@ index ec96ac3..dd29bc6 100644
  mod tests {
      use super::*;
 diff --git a/src/client/encrypted.rs b/src/client/encrypted.rs
-index 5b7a676..aa25ff5 100644
+index 5b7a676..a64e56d 100644
 --- a/src/client/encrypted.rs
 +++ b/src/client/encrypted.rs
 @@ -29,6 +29,7 @@ use crate::helpers::{AlgorithmExt, EncodedExt, NameList, sign_with_hash_alg};
@@ -512,7 +512,24 @@ index 5b7a676..aa25ff5 100644
                                  if let Some(ref meth) = self.common.auth_method {
                                      let auth_request = AuthRequest::new(meth);
                                      if enc.write_auth_request(&self.common.auth_user, meth)? {
-@@ -875,6 +954,7 @@ impl Session {
+@@ -121,6 +200,16 @@ impl Session {
+                         Some((&msg::EXT_INFO, mut r)) => {
+                             return self.handle_ext_info(&mut r).map_err(Into::into);
+                         }
++                        // Komando patch: the service may be asked for before there is a sign-in
++                        // request to send (`Msg::AwaitExtensionInfo`), and a server may send its
++                        // banner as soon as it accepts it (RFC 4252, section 5.4).
++                        Some((&msg::USERAUTH_BANNER, mut r)) if *accepted => {
++                            let banner = map_err!(String::decode(&mut r))?;
++                            let _language_tag = map_err!(String::decode(&mut r))?;
++                            map_err!(ensure_end(&r))?;
++                            client.auth_banner(&banner, self).await?;
++                            return Ok(());
++                        }
+                         other => {
+                             debug!("unknown message: {other:?}");
+                             return Err(crate::Error::Inconsistent.into());
+@@ -875,6 +964,7 @@ impl Session {
                      pending_data: std::collections::VecDeque::new(),
                      pending_eof: false,
                      pending_close: false,
@@ -520,7 +537,7 @@ index 5b7a676..aa25ff5 100644
                  };
  
                  let (channel, channel_ref) = Channel::new(
-@@ -1122,11 +1202,7 @@ impl Session {
+@@ -1122,11 +1212,7 @@ impl Session {
                  } => {
                      debug!("sending ssh-userauth service requset");
                      if !*sent {
@@ -533,7 +550,7 @@ index 5b7a676..aa25ff5 100644
                          *sent = true
                      }
                      accepted
-@@ -1148,6 +1224,16 @@ impl Session {
+@@ -1148,6 +1234,16 @@ impl Session {
      }
  }
  
@@ -550,7 +567,7 @@ index 5b7a676..aa25ff5 100644
  #[cfg(test)]
  mod tests {
      use std::collections::HashMap;
-@@ -1448,6 +1534,12 @@ impl Encrypted {
+@@ -1448,6 +1544,12 @@ impl Encrypted {
          user: &str,
          auth_method: &auth::Method,
      ) -> Result<bool, crate::Error> {
@@ -582,7 +599,7 @@ index 1987f47..979be4d 100644
                      None
                  };
 diff --git a/src/client/mod.rs b/src/client/mod.rs
-index 442f1c7..535f330 100644
+index 442f1c7..a4a5121 100644
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
 @@ -42,6 +42,7 @@ use std::pin::Pin;
@@ -630,7 +647,23 @@ index 442f1c7..535f330 100644
      ChannelOpenX11 {
          originator_address: String,
          originator_port: u32,
-@@ -855,6 +870,41 @@ impl<H: Handler> Handle<H> {
+@@ -473,12 +488,9 @@ impl<H: Handler> Handle<H> {
+                         partial_success,
+                     });
+                 }
+-                None => {
+-                    return Ok(AuthResult::Failure {
+-                        remaining_methods: MethodSet::empty(),
+-                        partial_success: false,
+-                    });
+-                }
++                // Komando patch: the session ended without an answer. That is not the server
++                // turning the sign-in down, and nothing more can be asked of it.
++                None => return Err(crate::Error::RecvError),
+                 _ => {}
+             }
+         }
+@@ -855,6 +867,41 @@ impl<H: Handler> Handle<H> {
              .await
      }
  
@@ -672,7 +705,7 @@ index 442f1c7..535f330 100644
      /// Request an X11 channel, on which the X11 protocol may be tunneled.
      pub async fn channel_open_x11<A: Into<String>>(
          &self,
-@@ -1281,37 +1331,61 @@ where
+@@ -1281,37 +1328,61 @@ where
      })
  }
  
@@ -743,7 +776,7 @@ index 442f1c7..535f330 100644
      fn new(
          target_window_size: u32,
          common: CommonSession<Arc<Config>>,
-@@ -1337,6 +1411,7 @@ impl Session {
+@@ -1337,6 +1408,7 @@ impl Session {
              server_sig_algs: None,
              ext_info_count: 0,
              pending_auth_requests: 0,
@@ -751,7 +784,7 @@ index 442f1c7..535f330 100644
          }
      }
  
-@@ -1388,10 +1463,10 @@ impl Session {
+@@ -1388,10 +1460,10 @@ impl Session {
          }
      }
  
@@ -765,7 +798,7 @@ index 442f1c7..535f330 100644
          handler: &mut H,
          kex_done_signal: &mut Option<
              tokio::sync::oneshot::Sender<Option<crate::keys::agent::AgentSessionBinding>>,
-@@ -1402,7 +1477,7 @@ impl Session {
+@@ -1402,7 +1474,7 @@ impl Session {
  
          map_err!(self.common.packet_writer.flush_into(stream_write).await)?;
  
@@ -774,7 +807,7 @@ index 442f1c7..535f330 100644
  
          // Allow handing out references to the cipher
          let mut opening_cipher = Box::new(clear::Key) as Box<dyn OpeningKey + Send>;
-@@ -1411,12 +1486,21 @@ impl Session {
+@@ -1411,12 +1483,21 @@ impl Session {
          let keepalive_timer =
              crate::future_or_pending(self.common.config.keepalive_interval, tokio::time::sleep);
          pin!(keepalive_timer);
@@ -784,20 +817,20 @@ index 442f1c7..535f330 100644
              crate::future_or_pending(self.common.config.inactivity_timeout, tokio::time::sleep);
          pin!(inactivity_timer);
 +        let mut last_inactivity_reset = tokio::time::Instant::now();
-+
+ 
+-        let reading = start_reading(stream_read, buffer, opening_cipher);
 +        // Komando patch: reuse one pinned rekey timer across loop iterations instead of
 +        // creating and dropping a tokio timer wheel entry on every incoming packet.
 +        let rekey_sleep = tokio::time::sleep(Duration::from_secs(3600));
 +        pin!(rekey_sleep);
 +        let mut rekey_active = false;
 +        let mut rekey_armed_for: Option<Instant> = None;
- 
--        let reading = start_reading(stream_read, buffer, opening_cipher);
++
 +        let reading = start_reading_packet(stream_read, packets, opening_cipher);
          pin!(reading);
  
          #[allow(clippy::panic)] // false positive in select! macro
-@@ -1429,54 +1513,111 @@ impl Session {
+@@ -1429,54 +1510,111 @@ impl Session {
              // application output in its bounded receivers while a channel is
              // window-blocked.
              let can_receive_outbound = !self.kex.active() && !self.common.has_any_pending_data();
@@ -941,7 +974,7 @@ index 442f1c7..535f330 100644
                  }
                  () = &mut keepalive_timer => {
                      keepalive_elapsed = true;
-@@ -1542,12 +1683,14 @@ impl Session {
+@@ -1542,12 +1680,14 @@ impl Session {
              };
  
              self.flush()?;
@@ -962,7 +995,7 @@ index 442f1c7..535f330 100644
  
              if let Some(ref mut enc) = self.common.encrypted
                  && let EncryptedState::InitCompression = enc.state
-@@ -1567,13 +1710,20 @@ impl Session {
+@@ -1567,13 +1707,20 @@ impl Session {
                  // data from it.
                  self.common.alive_timeouts = 0;
              }
@@ -984,7 +1017,7 @@ index 442f1c7..535f330 100644
              }
              if !keepalive_elapsed
                  && let (futures::future::Either::Right(ref mut sleep), Some(d)) = (
-@@ -1581,7 +1731,12 @@ impl Session {
+@@ -1581,7 +1728,12 @@ impl Session {
                      self.common.config.inactivity_timeout,
                  )
              {
@@ -998,7 +1031,7 @@ index 442f1c7..535f330 100644
              }
          }
  
-@@ -1648,6 +1803,16 @@ impl Session {
+@@ -1648,6 +1800,16 @@ impl Session {
                  let id = self.channel_open_session()?;
                  self.channels.insert(id, channel_ref);
              }
@@ -1015,7 +1048,7 @@ index 442f1c7..535f330 100644
              Msg::ChannelOpenX11 {
                  originator_address,
                  originator_port,
-@@ -1789,9 +1954,21 @@ impl Session {
+@@ -1789,9 +1951,21 @@ impl Session {
                  if let Some(ref mut enc) = self.common.encrypted {
                      // Drop if the extension has been seen already
                      if !enc.received_extensions.contains(&extension_name) {
@@ -1040,7 +1073,7 @@ index 442f1c7..535f330 100644
                              enc.extension_info_awaiters
                                  .entry(extension_name)
                                  .or_insert(vec![])
-@@ -1901,6 +2078,7 @@ impl Session {
+@@ -1901,6 +2075,7 @@ impl Session {
                  .is_some_and(|enc| matches!(enc.state, EncryptedState::Authenticated))
      }
  
@@ -1048,7 +1081,7 @@ index 442f1c7..535f330 100644
      fn rekey_time_remaining(&self) -> Option<Duration> {
          if cfg!(target_arch = "wasm32") || !self.automatic_rekey_allowed() {
              return None;
-@@ -2035,8 +2213,46 @@ async fn reply<H: Handler>(
+@@ -2035,8 +2210,46 @@ async fn reply<H: Handler>(
                      session.common.strict_kex =
                          session.common.strict_kex || newkeys.names.strict_kex();
  
@@ -1095,7 +1128,7 @@ index 442f1c7..535f330 100644
                          handler
                              .kex_done(newkeys.kex.shared_secret_bytes(), &newkeys.names, session)
                              .await?;
-@@ -2060,20 +2276,11 @@ async fn reply<H: Handler>(
+@@ -2060,20 +2273,11 @@ async fn reply<H: Handler>(
                          session.pending_len = 0;
                      } else {
                          // This is the initial kex
@@ -1119,7 +1152,7 @@ index 442f1c7..535f330 100644
                          }
  
                          handler
-@@ -2302,6 +2509,102 @@ mod tests {
+@@ -2302,6 +2506,112 @@ mod tests {
          assert!(replies.try_recv().is_err());
      }
  
@@ -1217,12 +1250,22 @@ index 442f1c7..535f330 100644
 +        assert_eq!(first.try_recv(), Err(TryRecvError::Closed));
 +        assert_eq!(second.try_recv(), Err(TryRecvError::Closed));
 +        assert_eq!(ask(&mut session).try_recv(), Err(TryRecvError::Closed));
++
++        // A banner may come right behind the answer, before there is a request to send.
++        let mut banner = vec![msg::USERAUTH_BANNER];
++        "Authorized use only".encode(&mut banner).unwrap();
++        "".encode(&mut banner).unwrap();
++        session
++            .process_packet(&mut TestHandler, &banner)
++            .await
++            .unwrap();
++        assert_eq!(sent(&session), (true, true));
 +    }
 +
      #[tokio::test]
      async fn third_ext_info_is_rejected() {
          let (mut session, _sender, _reply) = keyboard_interactive_session();
-@@ -2316,12 +2619,20 @@ mod tests {
+@@ -2316,12 +2626,20 @@ mod tests {
                  .await
                  .unwrap();
          }
@@ -1248,7 +1291,7 @@ index 442f1c7..535f330 100644
              2
          );
      }
-@@ -2407,10 +2718,16 @@ mod tests {
+@@ -2407,10 +2725,16 @@ mod tests {
      #[test]
      fn limit_triggered_rekey_waits_for_authentication() {
          let (mut session, _sender, _replies) = keyboard_interactive_session();
@@ -1267,7 +1310,7 @@ index 442f1c7..535f330 100644
          assert_eq!(session.rekey_time_remaining(), None);
  
          session.common.encrypted.as_mut().unwrap().state = EncryptedState::Authenticated;
-@@ -2429,6 +2746,382 @@ mod tests {
+@@ -2429,6 +2753,382 @@ mod tests {
          assert!(session.kex.active());
      }
  
@@ -1650,7 +1693,7 @@ index 442f1c7..535f330 100644
      /// Drives the client event loop on one end of an in-memory stream and
      /// returns the type of the first packet it writes.
      async fn first_packet_from_event_loop(
-@@ -2578,7 +3271,8 @@ mod tests {
+@@ -2578,7 +3278,8 @@ mod tests {
  
          let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
          encoder.write_all(&payload).unwrap();
@@ -1660,7 +1703,7 @@ index 442f1c7..535f330 100644
          assert!(compressed.len() < 256 * 1024);
          compressed
      }
-@@ -2811,6 +3505,20 @@ impl Default for Config {
+@@ -2811,6 +3512,20 @@ impl Default for Config {
      }
  }
  
@@ -1681,7 +1724,7 @@ index 442f1c7..535f330 100644
  /// A client handler. Note that messages can be received from the
  /// server at any time during a session.
  ///
-@@ -2842,6 +3550,9 @@ pub trait Handler: Sized + Send {
+@@ -2842,6 +3557,9 @@ pub trait Handler: Sized + Send {
      /// The library verifies the key exchange signature before this call,
      /// but it's up to the implementation to decide whether the key or certificate
      /// is trusted.
@@ -1691,7 +1734,7 @@ index 442f1c7..535f330 100644
      #[allow(unused_variables)]
      fn check_server_key(
          &mut self,
-@@ -2850,12 +3561,48 @@ pub trait Handler: Sized + Send {
+@@ -2850,12 +3568,48 @@ pub trait Handler: Sized + Send {
          async { Ok(false) }
      }
  
@@ -1990,10 +2033,49 @@ index 9f9f15b..96087b1 100644
          // One packet's worth of nesting; without the guard this aborts on stack overflow.
          let deep = nested_cert(2848);
 diff --git a/src/keys/known_hosts.rs b/src/keys/known_hosts.rs
-index d0e0ba4..6812247 100644
+index d0e0ba4..bfbc88d 100644
 --- a/src/keys/known_hosts.rs
 +++ b/src/keys/known_hosts.rs
-@@ -72,7 +72,9 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
+@@ -27,25 +27,19 @@ pub fn check_known_hosts_path<P: AsRef<Path>>(
+     pubkey: &ssh_key::PublicKey,
+     path: P,
+ ) -> Result<bool, Error> {
+-    let check = known_host_keys_path(host, port, path)?
+-        .into_iter()
+-        .map(|(line, recorded)| {
+-            match (
+-                pubkey.algorithm() == recorded.algorithm(),
+-                *pubkey == recorded,
+-            ) {
+-                (true, true) => Ok(true),
+-                (true, false) => Err(Error::KeyChanged { line }),
+-                _ => Ok(false),
+-            }
+-        })
+-        // If any Err was returned, we stop here
+-        .collect::<Result<Vec<bool>, Error>>()?
+-        .into_iter()
+-        // Now we check the results for a match
+-        .any(|x| x);
+-
+-    Ok(check)
++    // Komando patch: a host may have several keys of one type (servers behind one name). As in
++    // OpenSSH, any recorded key that matches is enough; only without one has the key changed.
++    let recorded = known_host_keys_path(host, port, path)?;
++    if recorded.iter().any(|(_, recorded)| pubkey == recorded) {
++        return Ok(true);
++    }
++    match recorded
++        .iter()
++        .find(|(_, recorded)| pubkey.algorithm() == recorded.algorithm())
++    {
++        Some((line, _)) => Err(Error::KeyChanged { line: *line }),
++        None => Ok(false),
++    }
+ }
+ 
+ fn known_hosts_path() -> Result<PathBuf, Error> {
+@@ -72,7 +66,9 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
      } else {
          return Ok(vec![]);
      };
@@ -2004,7 +2086,7 @@ index d0e0ba4..6812247 100644
  
      let host_port = if port == 22 {
          Cow::Borrowed(host)
-@@ -82,32 +84,75 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
+@@ -82,32 +78,75 @@ pub fn known_host_keys_path<P: AsRef<Path>>(
      debug!("host_port = {host_port:?}");
      let mut line = 1;
      let mut matches = vec![];
@@ -2086,7 +2168,7 @@ index d0e0ba4..6812247 100644
          if entry.starts_with("|1|") {
              let mut parts = entry.split('|').skip(2);
              let Some(Ok(salt)) = parts.next().map(|p| BASE64_MIME.decode(p.as_bytes())) else {
-@@ -116,16 +161,44 @@ fn match_hostname(host: &str, pattern: &str) -> bool {
+@@ -116,16 +155,44 @@ fn match_hostname(host: &str, pattern: &str) -> bool {
              let Some(Ok(hash)) = parts.next().map(|p| BASE64_MIME.decode(p.as_bytes())) else {
                  continue;
              };
@@ -2100,13 +2182,13 @@ index d0e0ba4..6812247 100644
 +            };
 +            if hash_matches(host) || (host_lower != host && hash_matches(&host_lower)) {
 +                matched = true;
-+            }
-+        } else if let Some(negated) = entry.strip_prefix('!') {
-+            if wildcard_match(&negated.to_ascii_lowercase(), &host_lower) {
-+                return false;
              }
 -        } else if host == entry {
 -            return true;
++        } else if let Some(negated) = entry.strip_prefix('!') {
++            if wildcard_match(&negated.to_ascii_lowercase(), &host_lower) {
++                return false;
++            }
 +        } else if wildcard_match(&entry.to_ascii_lowercase(), &host_lower) {
 +            matched = true;
 +        }
@@ -2138,6 +2220,17 @@ index d0e0ba4..6812247 100644
  }
  
  /// Record a host's public key into the user's known_hosts file.
+@@ -228,5 +295,10 @@ mod test {
+         )
+         .unwrap();
+         assert!(check_known_hosts_path(host, port, &hostkey, &path).is_err());
++
++        // Komando patch: with several keys of one type for a host, any of them will do.
++        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
++        f.write_all(b"pijul.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X\n").unwrap();
++        assert!(check_known_hosts_path(host, port, &hostkey, &path).unwrap());
+     }
+ }
 diff --git a/src/lib_inner.rs b/src/lib_inner.rs
 index 5bb73a1..fcabab3 100644
 --- a/src/lib_inner.rs

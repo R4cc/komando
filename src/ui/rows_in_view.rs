@@ -17,6 +17,14 @@ use gpui::{
 
 type BuildRow = Box<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 
+/// The rows of `old` that differ from `new`, past their shared start and end, and how many
+/// rows of `new` take their place.
+pub fn changed_rows<T: PartialEq>(old: &[T], new: &[T]) -> (std::ops::Range<usize>, usize) {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    (start..old.len() - end, new.len() - start - end)
+}
+
 /// Rows `0..count`, each made by `row`. Every row is built once to learn how tall it is, and
 /// again when `look` changes: it stands for all that a row's height depends on beside the text
 /// style and the window's width, such as which rows are unfolded.

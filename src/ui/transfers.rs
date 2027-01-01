@@ -11,8 +11,8 @@ use chrono::{DateTime, Local};
 use futures::{SinkExt as _, StreamExt as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    SharedString, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, SharedString, WeakEntity, Window, div, list, prelude::*, px,
 };
 use gpui_component::tooltip::Tooltip;
 
@@ -21,6 +21,7 @@ pub use crate::sftp::ServerOp;
 use crate::theme::{AppPalette, Appearance};
 use crate::ui::file_browser::{BrowserEvent, FileBrowser};
 use crate::ui::popup::{self, Popup};
+use crate::ui::rows_in_view::changed_rows;
 use crate::ui::widgets::{IconButtonSize, focus_outline, icon_button_sized, icon_el, progress_bar};
 
 #[derive(Clone, Debug)]
@@ -335,6 +336,13 @@ fn combined_progress(parts: impl Iterator<Item = (u64, u64)>) -> Option<f32> {
     (total > 0).then_some(done as f32 / total as f32)
 }
 
+/// Up to so many transfers, all their rows are built, so Tab goes through every one. A longer list
+/// takes milliseconds per frame, or seconds with thousands: then only the rows in view are.
+const ALL_ROWS: usize = 40;
+/// As [`ALL_ROWS`] while something reads the window's accessibility tree, which has only the rows
+/// built. More rows than this would leave the window too slow to use, with a screen reader too.
+const ALL_ROWS_READ: usize = 300;
+
 /// Tells the workspace that the counts on the Transfers entry changed.
 pub struct TransfersChanged;
 
@@ -350,6 +358,10 @@ pub struct Transfers {
     /// What the Transfers entry showed at the last repaint from a tick.
     ticked: Activity,
     popup: Popup,
+    /// The rows of a long list (see [`ALL_ROWS`]), of which only those in view are built, and the
+    /// transfers they are for.
+    list: ListState,
+    listed: Vec<usize>,
     /// The panel's own focus: it takes the keyboard when it opens, so Tab reaches its controls
     /// and Escape closes it.
     focus: FocusHandle,
@@ -423,6 +435,8 @@ impl Transfers {
             ticking: false,
             ticked: Activity::Idle,
             popup: Popup::default(),
+            list: ListState::new(0, ListAlignment::Top, px(100.)),
+            listed: vec![],
             focus: cx.focus_handle(),
             return_focus: None,
         }
@@ -1109,6 +1123,26 @@ fn row_button(id: impl Into<gpui::ElementId>, icon: &str, tip: &'static str, p: 
 }
 
 impl Transfers {
+    /// Have the list show the transfers `ids`, keeping how far it is scrolled.
+    fn list_rows(&mut self, ids: Vec<usize>) {
+        if ids == self.listed {
+            return;
+        }
+        let (old, new) = changed_rows(&self.listed, &ids);
+        // At its top, it stays there: new transfers come in above the others.
+        let top = self.list.logical_scroll_top();
+        let at_top = top.item_ix == 0 && top.offset_in_item == px(0.);
+        self.list.splice(old, new);
+        if at_top {
+            self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        }
+        self.listed = ids;
+    }
+
+    fn row(&self, id: usize, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(self.render_row(&self.items[self.transfer_index(id)?], p, cx))
+    }
+
     fn render_row(&self, t: &Transfer, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let id = t.id;
         let done = t.progress.completed();
@@ -1350,8 +1384,9 @@ impl Render for Transfers {
         let (all, ok, failed) = self.counts();
         // The counts keep the digits of the largest, so the chips stay put while they go up.
         let digits = all.to_string().len();
+        let chosen = self.filter;
         let chip = |id: &'static str, label: &str, count: usize, filter: Filter, cx: &mut Context<Self>| {
-            let selected = self.filter == filter;
+            let selected = chosen == filter;
             div()
                 .id(id)
                 .role(gpui::Role::RadioButton)
@@ -1382,7 +1417,7 @@ impl Render for Transfers {
                         .child(format!("{count:\u{2007}<digits$}")),
                 )
         };
-        let shown: Vec<AnyElement> = self
+        let shown: Vec<usize> = self
             .items
             .iter()
             .filter(|t| match self.filter {
@@ -1390,7 +1425,7 @@ impl Render for Transfers {
                 Filter::Successful => matches!(t.state, State::Done { .. }),
                 Filter::Failed => matches!(t.state, State::Failed { .. }),
             })
-            .map(|t| self.render_row(t, p, cx))
+            .map(|t| t.id)
             .collect();
         let empty = shown.is_empty();
         let empty_label = match self.filter {
@@ -1401,6 +1436,23 @@ impl Render for Transfers {
         // Reserve space for the title bar, sidebar footer, panel heading, filters and actions
         // on shorter windows; a full-size window shows up to 440px of transfer rows.
         let list_height = (f32::from(window.bounds().size.height) - 260.).clamp(80., 440.);
+        let rows = div().id("transfers-list").role(gpui::Role::List).aria_label("Transfers");
+        let all_rows = if window.is_a11y_active() { ALL_ROWS_READ } else { ALL_ROWS };
+        let rows = if shown.len() <= all_rows {
+            self.listed.clear();
+            let built: Vec<AnyElement> = shown.iter().filter_map(|id| self.row(*id, p, cx)).collect();
+            rows.max_h(px(list_height)).overflow_y_scroll().p(px(4.)).flex().flex_col().gap(px(1.)).children(built).when(empty, |el| {
+                el.child(div().py(px(28.)).text_center().text_size(px(12.)).text_color(p.text_faint).child(empty_label))
+            })
+        } else {
+            self.list_rows(shown);
+            let row = cx.processor(move |this, ix: usize, _, cx| {
+                let row = this.listed.get(ix).and_then(|id| this.row(*id, p, cx));
+                div().w_full().pb(px(1.)).children(row).into_any_element()
+            });
+            // Far more rows than fit: it is always as tall as it can be.
+            rows.child(list(self.list.clone(), row).h(px(list_height)).p(px(4.)))
+        };
         // Whether "Clear" has anything to remove under the current filter.
         let finished = self.items.iter().any(|t| match self.filter {
             Filter::All => !matches!(t.state, State::Active),
@@ -1462,22 +1514,7 @@ impl Render for Transfers {
                     .child(chip("filter-failed", "Failed", failed, Filter::Failed, cx)),
             )
             .child(div().h(px(1.)).bg(p.border))
-            .child(
-                div()
-                    .id("transfers-list")
-                    .role(gpui::Role::List)
-                    .aria_label("Transfers")
-                    .max_h(px(list_height))
-                    .overflow_y_scroll()
-                    .p(px(4.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .children(shown)
-                    .when(empty, |el| {
-                        el.child(div().py(px(28.)).text_center().text_size(px(12.)).text_color(p.text_faint).child(empty_label))
-                    }),
-            )
+            .child(rows)
             // There while the list has anything, faded until something finishes, so the panel
             // doesn't grow (and its top move) when the first transfer ends.
             .when(!self.items.is_empty(), |el| {
