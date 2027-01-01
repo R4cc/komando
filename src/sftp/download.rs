@@ -42,13 +42,51 @@ pub(super) struct Revision {
     pub modified: (i64, u32),
 }
 
+/// What this computer can't hold of files only passing through it on their way to a server: names
+/// it doesn't take ("a:b" or "README" beside "readme" on Windows) and permission bits.
+#[derive(Default)]
+pub(super) struct Origin {
+    /// The remote path of each entry that goes by another here, by its path here ("/" separated,
+    /// relative to what was downloaded).
+    names: std::collections::HashMap<String, String>,
+    /// The permission bits of each file whose bits aren't the usual 0644, by its path here.
+    modes: std::collections::HashMap<String, u32>,
+}
+
+impl Origin {
+    pub fn note(&mut self, local: &str, remote: &str, mode: Option<u32>) {
+        if local != remote {
+            self.names.insert(local.to_string(), remote.to_string());
+        }
+        // No setuid, setgid or sticky bits, as in uploads (`unusual_mode`).
+        if let Some(mode) = mode.map(|mode| mode & 0o777).filter(|mode| *mode != 0o644) {
+            self.modes.insert(local.to_string(), mode);
+        }
+    }
+
+    pub fn name<'a>(&'a self, local: &'a str) -> &'a str {
+        self.names.get(local).map_or(local, String::as_str)
+    }
+
+    pub fn mode(&self, local: &str) -> Option<u32> {
+        self.modes.get(local).copied()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DownloadState {
     pub keep: bool,
+    /// Filled by a download that goes on to another place on a server: see [`Origin`].
+    pub origin: Option<Origin>,
     partial: Option<Partial>,
 }
 
 impl DownloadState {
+    /// For a download that goes on to a server from here.
+    pub fn staged() -> Self {
+        Self { origin: Some(Origin::default()), ..Self::default() }
+    }
+
     pub async fn discard(&mut self) {
         if let Some(mut partial) = self.partial.take() {
             drop(partial.output.take());
@@ -131,10 +169,13 @@ impl DownloadState {
             .flush()
             .await
             .map_err(|e| OpError::local(&e, &partial.path))?;
-        output
-            .sync_all()
-            .await
-            .map_err(|e| OpError::local(&e, &partial.path))?;
+        // One that only passes through on its way to a server isn't kept here.
+        if self.origin.is_none() {
+            output
+                .sync_all()
+                .await
+                .map_err(|e| OpError::local(&e, &partial.path))?;
+        }
         drop(output);
         progress.check()?;
         set_local_mode(&partial.path, mode).await;

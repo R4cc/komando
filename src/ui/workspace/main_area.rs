@@ -265,17 +265,17 @@ impl Workspace {
         let indicator = match entry.kind() {
             SessionKind::Ssh { .. } | SessionKind::Files { .. } => {
                 let hops = entry.ui.view.terminal().map(|view| view.read(cx).latency.as_slice()).unwrap_or_default();
-                connection_indicator(entry.status(), Some(hops), "SSH", &target, cx.reduce_motion(), p).into_any_element()
+                connection_indicator(entry.status(), Some(hops), "SSH", &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Desktop { protocol, .. } => {
-                connection_indicator(entry.status(), None, protocol.label(), &target, cx.reduce_motion(), p).into_any_element()
+                connection_indicator(entry.status(), None, protocol.label(), &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Telnet { .. } => {
-                connection_indicator(entry.status(), None, "Telnet", &target, cx.reduce_motion(), p).into_any_element()
+                connection_indicator(entry.status(), None, "Telnet", &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Ftp { host_id } => {
                 let label = if self.library.host(host_id).is_none_or(|h| h.ftp_server.tls) { "FTPS" } else { "FTP" };
-                connection_indicator(entry.status(), None, label, &target, cx.reduce_motion(), p).into_any_element()
+                connection_indicator(entry.status(), None, label, &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element()
             }
             SessionKind::Local { .. } | SessionKind::Serial { .. } => status_dot(match entry.status() {
                 Status::Connecting => p.warning,

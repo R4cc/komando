@@ -221,6 +221,12 @@ fn paste_lines(bytes: &[u8]) -> Vec<&[u8]> {
 fn send(port: &mut serial::Port, mut bytes: &[u8], rx: &Receiver<Command>, pending: &mut VecDeque<Command>) -> std::io::Result<bool> {
     while !bytes.is_empty() {
         match port.write(bytes) {
+            // On Windows, a write that timed out succeeds with nothing written.
+            Ok(0) if cfg!(windows) => {
+                if !wait(rx, pending, Duration::ZERO) {
+                    return Ok(false);
+                }
+            }
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
             Ok(n) => bytes = &bytes[n..],
             // Held back (XOFF, CTS low) for longer than the port's timeout: keep at it.

@@ -13,6 +13,10 @@ use crate::index::Line;
 /// Maximum number of buffered lines outside of the grid for performance optimization.
 const MAX_CACHE_SIZE: usize = 1_000;
 
+/// Komando patch: the fewest rows added when the history grows, and the spare ones left once
+/// output pauses (see `Storage::drop_spare_rows`).
+const MIN_CACHE_SIZE: usize = 64;
+
 /// A ring buffer for optimizing indexing and rotation.
 ///
 /// The [`Storage::rotate`] and [`Storage::rotate_down`] functions are fast modular additions on
@@ -132,8 +136,10 @@ impl<T> Storage<T> {
         // Number of lines the buffer needs to grow.
         let additional_lines = next - self.visible_lines;
 
+        // Komando patch: just those. A screen that got taller says nothing of more to come, and
+        // the alternate screen has no history to use spare rows for.
         let columns = self[Line(0)].len();
-        self.initialize(additional_lines, columns);
+        self.grow(additional_lines, columns, 0);
 
         // Update visible lines.
         self.visible_lines = next;
@@ -164,12 +170,26 @@ impl<T> Storage<T> {
     /// Truncate the invisible elements from the raw buffer.
     #[inline]
     pub fn truncate(&mut self) {
+        self.truncate_to(self.len);
+    }
+
+    /// Komando patch: keep `rows` rows, of which at least those in use.
+    fn truncate_to(&mut self, rows: usize) {
         self.rezero();
 
-        for slot in &mut self.inner[self.len..] {
+        for slot in &mut self.inner[rows..] {
             self.raw.release(slot);
         }
-        self.inner.truncate(self.len);
+        self.inner.truncate(rows);
+    }
+
+    /// Komando patch: give back the memory of the blank rows held ready for more output, but for a
+    /// few: up to `MAX_CACHE_SIZE` rows of 4 KB (at 177 columns) in every terminal.
+    pub(crate) fn drop_spare_rows(&mut self) {
+        if self.inner.len() > self.len + 2 * MIN_CACHE_SIZE {
+            self.truncate_to(self.len + MIN_CACHE_SIZE);
+        }
+        self.recycled = Recycled::default();
     }
 
     /// Komando patch: make the cells of every raw line.
@@ -179,10 +199,16 @@ impl<T> Storage<T> {
         }
     }
 
-    /// Komando patch: take every history row out of the buffer, oldest first.
+    /// Komando patch: take every history row out of the buffer, oldest first. The spare rows for
+    /// new history stay, as in `shrink_lines`: a program that clears the screen to redraw it
+    /// would have them all built again for every frame.
     pub(crate) fn take_history(&mut self) -> Vec<Slot<T>> {
-        self.truncate();
-        let mut rows = self.inner.split_off(self.visible_lines);
+        if self.inner.len() > self.len + MAX_CACHE_SIZE {
+            self.truncate();
+        } else {
+            self.rezero();
+        }
+        let mut rows: Vec<_> = self.inner.drain(self.visible_lines..self.len).collect();
         self.len = self.visible_lines;
         rows.reverse();
         rows
@@ -202,8 +228,19 @@ impl<T> Storage<T> {
     where
         T: Default,
     {
+        // Komando patch: twice as many rows each time up to `MAX_CACHE_SIZE`, rather than that many at
+        // once: most terminals never fill them.
+        self.grow(additional_rows, columns, self.inner.len().clamp(MIN_CACHE_SIZE, MAX_CACHE_SIZE));
+    }
+
+    /// Komando patch: use `additional_rows` more rows. If they aren't there, add them, at least
+    /// `at_least`.
+    fn grow(&mut self, additional_rows: usize, columns: usize, at_least: usize)
+    where
+        T: Default,
+    {
         if self.len + additional_rows > self.inner.len() {
-            let added = max(additional_rows, MAX_CACHE_SIZE);
+            let added = max(additional_rows, at_least);
             self.insert_slots(added, |storage, realloc_size| {
                 // Komando patch: rows from the row source first, as far as it has them ready.
                 if storage.row_source.is_some() {
@@ -381,14 +418,14 @@ impl<T> Storage<T> {
         slot.stored().is_none().then(|| self.raw.bytes(slot.raw().expect("no row, so a raw line")))
     }
 
-    /// Komando patch: the bytes and wrap flag of the raw line at `line`, whether or not its cells
+    /// Komando patch: the raw line at `line` and its bytes, whether or not its cells
     /// were already decoded (any mutation releases the raw line first). None for a row that wrapped
     /// before the alternate screen got wider: whether it still does depends on its last cell.
     #[inline]
-    pub(crate) fn raw_line(&self, line: Line) -> Option<(&[u8], bool)> {
+    pub(crate) fn raw_line(&self, line: Line) -> Option<(&RawLine, &[u8])> {
         let raw = self.slot(line).raw()?;
         let settled = !raw.wraps || raw.cols as usize == self.raw.columns();
-        settled.then(|| (self.raw.bytes(raw), raw.wraps))
+        settled.then(|| (raw, self.raw.bytes(raw)))
     }
 
     /// Komando patch: keep the row at `line` as bytes, if it can be (see `RawStore::pack`).
@@ -590,7 +627,7 @@ mod tests {
     use crate::grid::GridCell;
     use crate::grid::raw::{RawStore, Slot};
     use crate::grid::row::Row;
-    use crate::grid::storage::{MAX_CACHE_SIZE, Recycled, Storage};
+    use crate::grid::storage::{MIN_CACHE_SIZE, Recycled, Storage};
     use crate::index::{Column, Line};
     use crate::term::cell::Flags;
 
@@ -671,8 +708,6 @@ mod tests {
     ///   1: 1
     ///   2: -
     ///   3: \0
-    ///   ...
-    ///   MAX_CACHE_SIZE: \0
     #[test]
     fn grow_after_zero() {
         // Setup storage area.
@@ -699,7 +734,7 @@ mod tests {
             recycled: Recycled::default(),
             raw: RawStore::default(),
         };
-        expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
+        expected.inner.push(filled_row('\0'));
 
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(rows(&storage), rows(&expected));
@@ -718,8 +753,6 @@ mod tests {
     ///   1: 1
     ///   2: -
     ///   3: \0
-    ///   ...
-    ///   MAX_CACHE_SIZE: \0
     #[test]
     fn grow_before_zero() {
         // Setup storage area.
@@ -746,7 +779,7 @@ mod tests {
             recycled: Recycled::default(),
             raw: RawStore::default(),
         };
-        expected.inner.append(&mut vec![filled_row('\0'); MAX_CACHE_SIZE]);
+        expected.inner.push(filled_row('\0'));
 
         assert_eq!(storage.visible_lines, expected.visible_lines);
         assert_eq!(rows(&storage), rows(&expected));
@@ -1119,7 +1152,7 @@ mod tests {
             filled_row('4'),
             filled_row('5'),
         ];
-        let expected_init_size = std::cmp::max(init_size, MAX_CACHE_SIZE);
+        let expected_init_size = std::cmp::max(init_size, MIN_CACHE_SIZE);
         expected_inner.append(&mut vec![filled_row('\0'); expected_init_size]);
         let expected_storage =
             Storage { inner: expected_inner, zero: 0, visible_lines: 0, len: 9, row_source: None, recycled: Recycled::default(), raw: RawStore::default() };

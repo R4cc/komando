@@ -138,6 +138,12 @@ cut short (a truncated title or clipboard copy would be wrong), and a buffer tha
 64 KiB is released afterwards. Tested by `oversized_osc_is_dropped_and_bounded`. Keep this
 when updating unless vte bounds the `std` buffer itself.
 
+## The change: the synchronized update buffer grows when it is used
+
+Every `Processor` reserved 2 MiB for synchronized updates (`CSI ? 2026 h`), which most programs never
+send. The buffer starts empty now and keeps the size it grew to. How much is taken at most is
+checked against its length, as before.
+
 ## Why
 
 See `vendor/alacritty_terminal/KOMANDO.md` for the measurements: together the two changes

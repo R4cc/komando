@@ -2,9 +2,10 @@
 //! `Term::input` for each character does.
 
 use crate::event::VoidListener;
-use crate::grid::{Dimensions, Scroll};
+use crate::grid::{BidirectionalIterator, Dimensions, Scroll};
 use crate::index::{Column, Line, Point};
 use crate::term::cell::{Cell, Flags, LineLength};
+use crate::term::raw_lines::Style;
 use crate::term::test::TermSize;
 use crate::term::{Config, Term, TermDamage};
 use crate::vte::ansi::cursor_icon::CursorIcon;
@@ -377,6 +378,19 @@ fn raw_lines_read_like_cells() {
                 }
                 let row = grid.read_row(line, &mut scratch);
                 assert_eq!(row, &cells.grid[line], "{line:?}: {context}");
+                let mut runs = Vec::new();
+                let whole = raw.raw_runs(line, |text, fg, bg, flags| {
+                    runs.extend(text.chars().map(|c| (c, fg, bg, flags)));
+                });
+                raw_text.clear();
+                assert_eq!(whole, raw.append_raw_text(line, &mut raw_text), "{line:?}: {context}");
+                if whole.is_some() {
+                    let kind = Flags::WIDE_CHAR | Flags::WRAPLINE;
+                    let shown = row.iter().filter(|cell| !cell.flags.intersects(spacer));
+                    let mut shown = shown.map(|cell| (cell.c, cell.fg, cell.bg, cell.flags - kind));
+                    assert!(runs.into_iter().eq(shown.by_ref().take(raw_text.chars().count())), "{line:?}: {context}");
+                    assert!(shown.all(|cell| cell.0 == ' ' && cell.2 == Style::DEFAULT.bg), "{line:?}: {context}");
+                }
             }
             let point = |rng: &mut Rng| {
                 Point::new(grid.topmost_line() + rng.below(grid.total_lines()), Column(rng.below(columns)))
@@ -810,4 +824,82 @@ fn a_raw_line_that_wrapped_in_a_narrower_alternate_screen_reads_as_cells() {
     term.resize(TermSize::new(9, 3));
     assert_eq!(term.append_raw_text(Line(0), &mut text), None);
     assert_eq!(text, "abcde");
+}
+
+/// Finds the bracket belonging to the one at `point` a cell at a time, as upstream does.
+fn bracket_by_cells(term: &Term<VoidListener>, point: Point) -> Option<Point> {
+    let start = term.grid[point].c;
+    let (forward, end) = [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>')].iter().find_map(|&(open, close)| {
+        if open == start {
+            Some((true, close))
+        } else {
+            (close == start).then_some((false, open))
+        }
+    })?;
+    let mut iter = term.grid.iter_from(point);
+    let mut nested = 0;
+    while let Some(cell) = if forward { iter.next() } else { iter.prev() } {
+        if cell.c == end && nested == 0 {
+            return Some(cell.point);
+        } else if cell.c == start {
+            nested += 1;
+        } else if cell.c == end {
+            nested -= 1;
+        }
+    }
+    None
+}
+
+/// Brackets are matched in lines kept as bytes as they are in cells, past the `[` of escape
+/// sequences, and searching the history keeps no cells for it.
+#[test]
+fn brackets_match_in_raw_lines_as_in_cells() {
+    let mut rng = Rng(0x7a11_0c1d_55aa_0f0f);
+    let (mut found, mut missing, mut raw_rows) = (0, 0, 0);
+    for case in 0..300 {
+        let columns = [2, 7, 20, 60][rng.below(4)];
+        let lines = 1 + rng.below(6);
+        let mut term = Term::new(Config::default(), &TermSize::new(columns, lines), VoidListener);
+        term.raw.min_bytes = 1;
+        let mut parser: Processor = Processor::new();
+        // Few brackets of a kind in some cases, so that the search goes far.
+        let sparse = 1 + rng.below(40);
+        for _ in 0..1 + rng.below(4) {
+            let mut bytes = Vec::new();
+            for _ in 0..rng.below(40) {
+                for _ in 0..rng.below(12) {
+                    if rng.below(sparse) == 0 {
+                        let bracket = rng.pick(&["(", ")", "[", "]", "{", "}", "<", ">"]);
+                        bytes.extend_from_slice(bracket.as_bytes());
+                    }
+                    let other = ["ab ", "\t", "\x1b[31m", "\x1b[1;38;5;9m", "中", "é", "\x1b[0m", "x\u{301}"];
+                    bytes.extend_from_slice(rng.pick(&other).as_bytes());
+                }
+                bytes.extend_from_slice(b"\x1b[0m\r\n");
+            }
+            parser.advance(&mut term, &bytes);
+        }
+        let grid = &term.grid;
+        let mut points = Vec::new();
+        for line in (grid.topmost_line().0..=grid.bottommost_line().0).map(Line) {
+            raw_rows += grid.is_raw(line) as usize;
+            for column in (0..columns).map(Column) {
+                if "()[]{}<>".contains(grid.read_row(line, &mut Default::default())[column].c) {
+                    points.push(Point::new(line, column));
+                }
+            }
+        }
+        // First every search on the bytes, then the reference, which makes the cells.
+        let matches: Vec<_> = points.iter().map(|&point| term.bracket_search(point)).collect();
+        for line in (grid.topmost_line().0..=grid.bottommost_line().0).map(Line) {
+            if grid.is_raw(line) && !points.iter().any(|point| point.line == line) {
+                assert!(grid.raw_bytes(line).is_some(), "cells kept for {line:?} in case {case}");
+            }
+        }
+        for (&point, matched) in points.iter().zip(matches) {
+            assert_eq!(matched, bracket_by_cells(&term, point), "{point:?} in case {case}");
+            if matched.is_some() { found += 1 } else { missing += 1 }
+        }
+    }
+    assert!(found > 500 && missing > 500 && raw_rows > 1000, "{found} {missing} {raw_rows}");
 }

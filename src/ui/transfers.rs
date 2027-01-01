@@ -1,33 +1,36 @@
 //! Downloads and uploads across all Hosts, and the panel that lists them (opened from the
 //! sidebar's Transfers entry).
 
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 use futures::{SinkExt as _, StreamExt as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    SharedString, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, EventEmitter, FocusHandle, FontWeight, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, SharedString, WeakEntity, Window, div, list, prelude::*, px,
 };
 use gpui_component::tooltip::Tooltip;
 
 use crate::sftp::{self, DownloadRequest, DownloadRetry, Entry, ErrorKind, OpError, Progress, Remote, format_size};
+pub use crate::sftp::ServerOp;
 use crate::theme::{AppPalette, Appearance};
 use crate::ui::file_browser::{BrowserEvent, FileBrowser};
 use crate::ui::popup::{self, Popup};
+use crate::ui::rows_in_view::changed_rows;
 use crate::ui::widgets::{IconButtonSize, focus_outline, icon_button_sized, icon_el, progress_bar};
 
 #[derive(Clone, Debug)]
 pub enum Job {
     Download { remote_path: String, dir: PathBuf, open_after: bool },
     Upload { local: PathBuf, remote_dir: String, name: String, replace: bool },
-    /// Copy, move or delete on the server, one item after another: each path and, for a copy
-    /// or move, where it goes. With `replace`, what is there already is replaced. Its progress
-    /// counts items, not bytes; a retry picks up at the item that failed.
+    /// Copy, move or delete on the server: each path and, for a copy or move, where it goes. With
+    /// `replace`, what is there already is replaced. Its progress counts items, not bytes; a
+    /// retry takes the items that weren't finished.
     OnServer { op: ServerOp, items: Vec<(String, Option<String>)>, replace: bool },
     /// A file or folder `path` on another server (the Transfer's `copied_from`) copied into
     /// `remote_dir` as `name`, through this computer. With `replace`, what is there already is
@@ -42,13 +45,6 @@ pub struct CopiedFrom {
     pub browser: WeakEntity<FileBrowser>,
     pub host: SharedString,
     pub endpoint: sftp::Endpoint,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ServerOp {
-    Copy,
-    Move,
-    Delete,
 }
 
 impl ServerOp {
@@ -68,30 +64,6 @@ impl ServerOp {
             ServerOp::Delete => ("Deleting", "Deleted"),
         }
     }
-}
-
-/// Run a copy, move or delete on the server, counting finished items in `progress` and
-/// stopping between items once it is canceled.
-async fn run_on_server(
-    remote: &Remote,
-    op: ServerOp,
-    items: &[(String, Option<String>)],
-    replace: bool,
-    progress: &Progress,
-) -> Result<(), OpError> {
-    progress.total.store(items.len() as u64, Ordering::Relaxed);
-    for (from, to) in items {
-        progress.check()?;
-        match (op, to) {
-            (ServerOp::Delete, _) => remote.remove(from).await?,
-            (ServerOp::Copy, Some(to)) => remote.copy(from, to, replace).await?,
-            (ServerOp::Move, Some(to)) if replace => remote.rename_replacing(from, to).await?,
-            (ServerOp::Move, Some(to)) => remote.rename(from, to).await?,
-            (_, None) => {}
-        }
-        progress.done.fetch_add(1, Ordering::Relaxed);
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +108,8 @@ pub struct Transfer {
     destination: sftp::Endpoint,
     download_retry: Arc<DownloadRetry>,
     progress: Arc<Progress>,
+    /// For a job on the server, the places in its list of the items this attempt finished.
+    finished: Arc<Mutex<HashSet<usize>>>,
     pub state: State,
     attempt: usize,
     retry: Option<Retry>,
@@ -362,11 +336,18 @@ fn combined_progress(parts: impl Iterator<Item = (u64, u64)>) -> Option<f32> {
     (total > 0).then_some(done as f32 / total as f32)
 }
 
+/// Up to so many transfers, all their rows are built, so Tab goes through every one. A longer list
+/// takes milliseconds per frame, or seconds with thousands: then only the rows in view are.
+const ALL_ROWS: usize = 40;
+/// As [`ALL_ROWS`] while something reads the window's accessibility tree, which has only the rows
+/// built. More rows than this would leave the window too slow to use, with a screen reader too.
+const ALL_ROWS_READ: usize = 300;
+
 /// Tells the workspace that the counts on the Transfers entry changed.
 pub struct TransfersChanged;
 
 pub struct Transfers {
-    items: Vec<Transfer>,
+    items: VecDeque<Transfer>,
     next_id: usize,
     open: bool,
     /// When the panel last closed from a click outside it, so the click that closed it doesn't
@@ -377,6 +358,10 @@ pub struct Transfers {
     /// What the Transfers entry showed at the last repaint from a tick.
     ticked: Activity,
     popup: Popup,
+    /// The rows of a long list (see [`ALL_ROWS`]), of which only those in view are built, and the
+    /// transfers they are for.
+    list: ListState,
+    listed: Vec<usize>,
     /// The panel's own focus: it takes the keyboard when it opens, so Tab reaches its controls
     /// and Escape closes it.
     focus: FocusHandle,
@@ -442,7 +427,7 @@ impl Transfers {
         })
         .detach();
         Self {
-            items: vec![],
+            items: VecDeque::new(),
             next_id: 1,
             open: false,
             closed_at: None,
@@ -450,6 +435,8 @@ impl Transfers {
             ticking: false,
             ticked: Activity::Idle,
             popup: Popup::default(),
+            list: ListState::new(0, ListAlignment::Top, px(100.)),
+            listed: vec![],
             focus: cx.focus_handle(),
             return_focus: None,
         }
@@ -667,28 +654,26 @@ impl Transfers {
         let id = self.next_id;
         self.next_id += 1;
         // Newest first.
-        self.items.insert(
-            0,
-            Transfer {
-                id,
-                job,
-                name,
-                host,
-                is_dir,
-                source,
-                copied_from,
-                destination: remote.endpoint.clone(),
-                download_retry: Arc::default(),
-                progress: Arc::default(),
-                state: State::Active,
-                attempt: 1,
-                retry: None,
-                seen: false,
-                in_burst: false,
-                rate: Rate::default(),
-                local_exists: None,
-            },
-        );
+        self.items.push_front(Transfer {
+            id,
+            job,
+            name,
+            host,
+            is_dir,
+            source,
+            copied_from,
+            destination: remote.endpoint.clone(),
+            download_retry: Arc::default(),
+            progress: Arc::default(),
+            finished: Arc::default(),
+            state: State::Active,
+            attempt: 1,
+            retry: None,
+            seen: false,
+            in_burst: false,
+            rate: Rate::default(),
+            local_exists: None,
+        });
         self.run(id, remote, cx);
     }
 
@@ -730,6 +715,7 @@ impl Transfers {
                 copied_from: None,
                 destination: remote.endpoint.clone(),
                 progress,
+                finished: Arc::default(),
                 state: State::Active,
                 seen: false,
                 in_burst: true,
@@ -741,7 +727,7 @@ impl Transfers {
             });
         }
         let ids = first..self.next_id;
-        self.items.splice(..0, started.into_iter().rev());
+        started.into_iter().for_each(|t| self.items.push_front(t));
         let (mut send, receive) = futures::channel::mpsc::channel(128);
         let task = sftp::spawn(async move {
             let outcomes = remote.download_many(&dir, requests);
@@ -796,6 +782,8 @@ impl Transfers {
         t.in_burst = true;
         let progress = Arc::new(Progress::default());
         t.progress = progress.clone();
+        let finished = Arc::<Mutex<HashSet<usize>>>::default();
+        t.finished = finished.clone();
         t.rate = Rate::default();
         t.local_exists = None;
         t.state = State::Active;
@@ -826,7 +814,7 @@ impl Transfers {
                     remote.upload(&local, &remote_dir, &name, replace, &progress).await.map(|p| (None, Some(p)))
                 }
                 Job::OnServer { op, items, replace } => {
-                    run_on_server(&remote, op, &items, replace, &progress).await?;
+                    remote.run_on_server(op, &items, replace, &progress, &finished).await?;
                     // A copy or move shows where its first item went.
                     Ok((None, items.first().and_then(|(_, to)| to.clone())))
                 }
@@ -905,10 +893,11 @@ impl Transfers {
         if !dirs.is_empty() && let Some(browser) = t.source.upgrade() {
             browser.update(cx, |b, cx| dirs.iter().for_each(|dir| b.changed_on_server(dir, cx)));
         }
-        // A retry picks up at the item that failed (or wasn't reached).
+        // A retry takes the items that failed or weren't reached.
         if let (State::Failed { .. }, Job::OnServer { items, .. }) = (&t.state, &mut t.job) {
-            let done = (t.progress.done.load(Ordering::Relaxed) as usize).min(items.len());
-            items.drain(..done);
+            let finished = std::mem::take(&mut *t.finished.lock().unwrap_or_else(|e| e.into_inner()));
+            let mut place = 0..;
+            items.retain(|_| place.next().is_some_and(|i| !finished.contains(&i)));
         }
     }
 
@@ -1134,6 +1123,26 @@ fn row_button(id: impl Into<gpui::ElementId>, icon: &str, tip: &'static str, p: 
 }
 
 impl Transfers {
+    /// Have the list show the transfers `ids`, keeping how far it is scrolled.
+    fn list_rows(&mut self, ids: Vec<usize>) {
+        if ids == self.listed {
+            return;
+        }
+        let (old, new) = changed_rows(&self.listed, &ids);
+        // At its top, it stays there: new transfers come in above the others.
+        let top = self.list.logical_scroll_top();
+        let at_top = top.item_ix == 0 && top.offset_in_item == px(0.);
+        self.list.splice(old, new);
+        if at_top {
+            self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        }
+        self.listed = ids;
+    }
+
+    fn row(&self, id: usize, p: AppPalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(self.render_row(&self.items[self.transfer_index(id)?], p, cx))
+    }
+
     fn render_row(&self, t: &Transfer, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
         let id = t.id;
         let done = t.progress.completed();
@@ -1375,8 +1384,9 @@ impl Render for Transfers {
         let (all, ok, failed) = self.counts();
         // The counts keep the digits of the largest, so the chips stay put while they go up.
         let digits = all.to_string().len();
+        let chosen = self.filter;
         let chip = |id: &'static str, label: &str, count: usize, filter: Filter, cx: &mut Context<Self>| {
-            let selected = self.filter == filter;
+            let selected = chosen == filter;
             div()
                 .id(id)
                 .role(gpui::Role::RadioButton)
@@ -1407,7 +1417,7 @@ impl Render for Transfers {
                         .child(format!("{count:\u{2007}<digits$}")),
                 )
         };
-        let shown: Vec<AnyElement> = self
+        let shown: Vec<usize> = self
             .items
             .iter()
             .filter(|t| match self.filter {
@@ -1415,7 +1425,7 @@ impl Render for Transfers {
                 Filter::Successful => matches!(t.state, State::Done { .. }),
                 Filter::Failed => matches!(t.state, State::Failed { .. }),
             })
-            .map(|t| self.render_row(t, p, cx))
+            .map(|t| t.id)
             .collect();
         let empty = shown.is_empty();
         let empty_label = match self.filter {
@@ -1426,6 +1436,23 @@ impl Render for Transfers {
         // Reserve space for the title bar, sidebar footer, panel heading, filters and actions
         // on shorter windows; a full-size window shows up to 440px of transfer rows.
         let list_height = (f32::from(window.bounds().size.height) - 260.).clamp(80., 440.);
+        let rows = div().id("transfers-list").role(gpui::Role::List).aria_label("Transfers");
+        let all_rows = if window.is_a11y_active() { ALL_ROWS_READ } else { ALL_ROWS };
+        let rows = if shown.len() <= all_rows {
+            self.listed.clear();
+            let built: Vec<AnyElement> = shown.iter().filter_map(|id| self.row(*id, p, cx)).collect();
+            rows.max_h(px(list_height)).overflow_y_scroll().p(px(4.)).flex().flex_col().gap(px(1.)).children(built).when(empty, |el| {
+                el.child(div().py(px(28.)).text_center().text_size(px(12.)).text_color(p.text_faint).child(empty_label))
+            })
+        } else {
+            self.list_rows(shown);
+            let row = cx.processor(move |this, ix: usize, _, cx| {
+                let row = this.listed.get(ix).and_then(|id| this.row(*id, p, cx));
+                div().w_full().pb(px(1.)).children(row).into_any_element()
+            });
+            // Far more rows than fit: it is always as tall as it can be.
+            rows.child(list(self.list.clone(), row).h(px(list_height)).p(px(4.)))
+        };
         // Whether "Clear" has anything to remove under the current filter.
         let finished = self.items.iter().any(|t| match self.filter {
             Filter::All => !matches!(t.state, State::Active),
@@ -1487,22 +1514,7 @@ impl Render for Transfers {
                     .child(chip("filter-failed", "Failed", failed, Filter::Failed, cx)),
             )
             .child(div().h(px(1.)).bg(p.border))
-            .child(
-                div()
-                    .id("transfers-list")
-                    .role(gpui::Role::List)
-                    .aria_label("Transfers")
-                    .max_h(px(list_height))
-                    .overflow_y_scroll()
-                    .p(px(4.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .children(shown)
-                    .when(empty, |el| {
-                        el.child(div().py(px(28.)).text_center().text_size(px(12.)).text_color(p.text_faint).child(empty_label))
-                    }),
-            )
+            .child(rows)
             // There while the list has anything, faded until something finishes, so the panel
             // doesn't grow (and its top move) when the first transfer ends.
             .when(!self.items.is_empty(), |el| {
@@ -1556,6 +1568,7 @@ mod keyboard_tests {
             destination: Default::default(),
             download_retry: Arc::default(),
             progress: Arc::default(),
+            finished: Arc::default(),
             state: State::Failed { at: Local::now(), error: OpError::new(ErrorKind::Other, "Failed") },
             attempt: 1,
             retry: None,
@@ -1570,7 +1583,7 @@ mod keyboard_tests {
     fn on_an_open_panel(test: impl FnOnce(AnyWindowHandle, &Entity<Transfers>, &mut App) + 'static) {
         let build = |window: &mut Window, cx: &mut Context<Transfers>| {
             let mut panel = Transfers::new(cx);
-            panel.items = vec![failed(2), failed(1)];
+            panel.items = [failed(2), failed(1)].into();
             panel.toggle(window, cx);
             panel
         };
@@ -1586,6 +1599,28 @@ mod keyboard_tests {
             headless::press_key(window, "enter", cx);
             assert_eq!(panel.read(cx).items.len(), 1);
             cx.update_window(window, |_, window, cx| assert!(panel.read(cx).takes_escape(window, cx))).unwrap();
+        });
+    }
+
+    /// Items of a job on the server finish in any order, so they needn't be the first ones.
+    #[test]
+    fn a_retry_takes_the_items_that_did_not_finish() {
+        on_an_open_panel(|_, panel, cx| {
+            panel.update(cx, |panel, cx| {
+                let item = |i: usize| (format!("/srv/{i}"), None);
+                panel.items[0].job = Job::OnServer { op: ServerOp::Delete, items: (0..5).map(item).collect(), replace: false };
+                let left = |panel: &Transfers| match &panel.items[0].job {
+                    Job::OnServer { items, .. } => items.clone(),
+                    job => panic!("another job: {job:?}"),
+                };
+                let failed = || Err(OpError::new(ErrorKind::Other, "Failed"));
+                panel.items[0].finished.lock().unwrap().extend([0, 3]);
+                panel.finish_item(2, failed(), cx);
+                assert_eq!(left(panel), [1, 2, 4].map(item));
+                // Failed again before any finished: all of them are still to do.
+                panel.finish_item(2, failed(), cx);
+                assert_eq!(left(panel), [1, 2, 4].map(item));
+            });
         });
     }
 

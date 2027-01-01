@@ -27,25 +27,19 @@ pub fn check_known_hosts_path<P: AsRef<Path>>(
     pubkey: &ssh_key::PublicKey,
     path: P,
 ) -> Result<bool, Error> {
-    let check = known_host_keys_path(host, port, path)?
-        .into_iter()
-        .map(|(line, recorded)| {
-            match (
-                pubkey.algorithm() == recorded.algorithm(),
-                *pubkey == recorded,
-            ) {
-                (true, true) => Ok(true),
-                (true, false) => Err(Error::KeyChanged { line }),
-                _ => Ok(false),
-            }
-        })
-        // If any Err was returned, we stop here
-        .collect::<Result<Vec<bool>, Error>>()?
-        .into_iter()
-        // Now we check the results for a match
-        .any(|x| x);
-
-    Ok(check)
+    // Komando patch: a host may have several keys of one type (servers behind one name). As in
+    // OpenSSH, any recorded key that matches is enough; only without one has the key changed.
+    let recorded = known_host_keys_path(host, port, path)?;
+    if recorded.iter().any(|(_, recorded)| pubkey == recorded) {
+        return Ok(true);
+    }
+    match recorded
+        .iter()
+        .find(|(_, recorded)| pubkey.algorithm() == recorded.algorithm())
+    {
+        Some((line, _)) => Err(Error::KeyChanged { line: *line }),
+        None => Ok(false),
+    }
 }
 
 fn known_hosts_path() -> Result<PathBuf, Error> {
@@ -301,5 +295,10 @@ mod test {
         )
         .unwrap();
         assert!(check_known_hosts_path(host, port, &hostkey, &path).is_err());
+
+        // Komando patch: with several keys of one type for a host, any of them will do.
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"pijul.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA6rWI3G2sz07DnfFlrouTcysQlj2P+jpNSOEWD9OJ3X\n").unwrap();
+        assert!(check_known_hosts_path(host, port, &hostkey, &path).unwrap());
     }
 }

@@ -75,8 +75,8 @@ async fn upload(len: usize, size: u64, mode: Option<u32>, answers: Answers) -> (
     std::fs::write(&path, &data).unwrap();
     let mut input = tokio::fs::File::open(&path).await.unwrap();
     let progress = Progress::default();
-    let output = Upload::Paced(PacedUpload { channel: &channel, handle });
-    let outcome = tokio::time::timeout(Duration::from_secs(10), output.copy_from(&mut input, size, mode, &path, "/file", &progress))
+    let output = PacedUpload { channel: &channel, handle };
+    let outcome = tokio::time::timeout(Duration::from_secs(10), output.send(&mut input, size, mode, &path, "/file", &progress))
         .await
         .expect("a server holding its answers back until the close is not waited for before");
     std::fs::remove_file(&path).unwrap();

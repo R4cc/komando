@@ -315,7 +315,7 @@ impl Workspace {
         if let Some(held) = &self.settings_read_only {
             let message = format!("Settings aren't saved: {} {}. {}.", held.path.display(), held.why(), held.remedy());
             self.show_toast(message, cx);
-        } else if let Err(err) = self.settings.save(&self.data_dir) {
+        } else if let Err(err) = self.settings.save_changes(&self.data_dir, &mut self.settings_seen) {
             self.show_toast(format!("Couldn't save settings: {err:#}"), cx);
         }
     }

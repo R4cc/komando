@@ -409,6 +409,57 @@ Combining characters don't move the cursor, so output made only of them grew one
 end. `Cell::push_zerowidth` keeps the first 32 (`MAX_ZEROWIDTH`), well above what written
 languages and emoji use. `a_cell_keeps_a_bounded_number_of_combining_characters` covers it.
 
+## Matching brackets in raw lines
+
+Double-clicking a bracket selects up to the one that belongs to it. `Selection::to_range` looks for
+it again for every frame drawn, and without a match `Term::bracket_search` went through the whole
+Scrollback a cell at a time, which also made and kept the cells of every raw line. It now
+looks for the two brackets in the bytes of raw lines (`Brackets::close_in_raw` in
+`src/term/search.rs`), passing over the `[` of escape sequences, and only reads the cells of the row
+that has the match, and of rows kept as cells. With 100,000 colored log lines and no match, a
+frame's search takes 2.9 ms instead of 141 ms (dev build at opt-level 3); the first one took about
+440 ms, when it made the cells. `brackets_match_in_raw_lines_as_in_cells` compares it with
+upstream's loop on random output.
+
+## Raw lines in runs of one style
+
+`Term::raw_runs` hands over a raw line's text in pieces of one style, without its cells, for Komando's
+copy with colors. Like `append_raw_text` it refuses lines with tabs. `raw_lines_read_like_cells`
+compares the pieces with the cells.
+
+## Tagging a cell
+
+A reused row is cleared of links and combining characters only if the terminal ever had any
+(`grid_has_extra`). `Term::set_cell_hyperlink`, for Komando's Command Marks, notes that it does.
+Set through `grid_mut`, a mark stayed on its row and showed up on a line of output later.
+
+## Spare rows kept when the screen is cleared
+
+`ESC [2J` moves the screen into the history and hides it (`Grid::hide_history`).
+`Storage::take_history` dropped the spare rows past the history's end while at it, so a program
+that clears the normal screen before each frame had `Storage::initialize` build 1,000 new rows (4 MB
+at 177 columns) for each of them. It now keeps up to `MAX_CACHE_SIZE` spare rows, as
+`Storage::shrink_lines` always did, and only the rows that went into the hidden history have to be
+replaced. Every path that brings a spare row into use already cleared it. A 21-row frame after
+`ESC [2J ESC [H` takes 0.18 ms instead of 1.3 ms, and with `ESC [3J` too 0.07 ms instead of 1.1 ms
+(177 columns, no row source, dev build at opt-level 3).
+`clearing_for_every_frame_keeps_the_spare_rows` counts the rows asked for, and
+`spare_rows_kept_by_a_clear_come_back_blank` compares a terminal with one whose spare rows are
+dropped after every step.
+
+## Spare rows added as they are needed, and given back
+
+The first line that scrolled added `MAX_CACHE_SIZE` (1,000) full-width rows to the ring, 4 MB at 177
+columns, and so did every row a taller window added, to the alternate screen too, which has no
+history. `Storage::initialize` now adds as many rows as there are, at least 64 and at most 1,000, and
+`grow_visible_lines` just those needed. Once `trim_history` is through all rows, output having paused,
+`Storage::drop_spare_rows` gives back all but 64 of the spare ones. A terminal that showed 60 short
+lines holds 0.8 MB instead of 6.6 MB (with the smaller sync buffer in `vendor/vte`), and 200,000
+lines through cells take as long as before.
+
+The PTY thread's read buffer is 256 KiB on the heap instead of 1 MiB on its stack, all of which was
+touched as the thread started. The ConPTY pipes keep their 1 MiB.
+
 ## Updating alacritty_terminal
 
 Copy the new release's crate source over this folder (leaving out `Cargo.lock`, `.cargo-ok`,

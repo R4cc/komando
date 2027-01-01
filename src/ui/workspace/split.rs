@@ -507,6 +507,7 @@ impl Workspace {
         let old = ItemKey::Host { project: from.to_string(), host: host_id.to_string() };
         let new = ItemKey::Host { project: to.to_string(), host: host_id.to_string() };
         self.sessions.move_item(&old, &new, &name, None);
+        self.move_on_launch(&old, &new, cx);
         // Open the Project it went to, so it can be seen there.
         self.set_project_collapsed(to, false, cx);
         let project = self.library.project(to).map(|p| p.name.clone()).unwrap_or_default();

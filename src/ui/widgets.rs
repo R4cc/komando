@@ -6,8 +6,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, BoxShadow, ElementId, FontWeight, Hsla, IntoElement, ParentElement,
-    SharedString, Stateful, Styled, Transformation, div, point, prelude::*, px, svg,
+    Animation, AnimationExt as _, AnyElement, BoxShadow, Context, ElementId, Entity, FontWeight, Hsla, IntoElement, ParentElement,
+    SharedString, Stateful, Styled, Transformation, Window, div, point, prelude::*, px, svg,
 };
 
 use std::time::{Duration, Instant};
@@ -733,7 +733,8 @@ pub fn progress_ring(id: impl Into<ElementId>, fraction: Option<f32>, size: f32,
             .into_any_element(),
         None => div()
             .size(px(size))
-            .with_animation(id, Animation::new(std::time::Duration::from_millis(1000)).repeat(), move |el, delta| {
+            // Each step draws the window again: 30 a second turn a ring this small smoothly enough.
+            .with_animation(id, Animation::new(std::time::Duration::from_millis(1000)).repeat().with_max_fps(30.), move |el, delta| {
                 el.child(gpui::canvas(|_, _, _| {}, move |bounds, _, window, _| paint(bounds, delta, 0.25, window)).size(px(size)))
             })
             .into_any_element(),
@@ -1076,15 +1077,40 @@ fn searching_level(index: usize, delta: f32) -> f32 {
     ease((delta - on) / 0.08) * (1. - ease((delta - 0.8) / 0.12))
 }
 
+/// The signal bars while a connection searches: they light up one after another, shortest first,
+/// hold, then fade out together. A view of its own, so that each step of the animation draws these
+/// again and not the whole window: views beside it, such as the sidebar, are replayed.
+pub struct SearchingBars;
+
+impl Render for SearchingBars {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = cx.global::<crate::theme::Appearance>().app.text_muted;
+        let animation = Animation::new(SEARCH_CYCLE).repeat().with_max_fps(30.);
+        signal_meter().with_animation("connection-searching", animation, move |el, delta| {
+            el.children((0..4).map(|index| signal_bar(index).bg(color.opacity(0.22 + 0.78 * searching_level(index, delta)))))
+        })
+    }
+}
+
+fn signal_bar(index: usize) -> gpui::Div {
+    div().w(px(3.)).h(px(4. + index as f32 * 3.)).rounded(px(1.))
+}
+
+fn signal_meter() -> gpui::Div {
+    div().h(px(13.)).flex().items_end().gap(px(2.))
+}
+
 /// A connection's state as signal bars, with a stable footprint and a hover target larger
 /// than the bars. `hops` are an SSH connection's measured round trips; a connection that isn't
 /// measured (a Remote Desktop, `None`) shows full bars while connected. `protocol` names it for
-/// screen readers. Local shells keep their ordinary status dot.
+/// screen readers. Local shells keep their ordinary status dot. `searching_bars` is
+/// drawn while it connects.
 pub fn connection_indicator(
     status: &crate::session::Status,
     hops: Option<&[crate::session::latency::HopLatency]>,
     protocol: &str,
     address: &str,
+    searching_bars: &Entity<SearchingBars>,
     reduce_motion: bool,
     p: AppPalette,
 ) -> impl IntoElement {
@@ -1150,18 +1176,9 @@ pub fn connection_indicator(
         (_, Some(hop)) => format!("{protocol} connection: {bars} of 4 bars · {}", hop.description(Instant::now())),
         _ => format!("{protocol} connection: latency unavailable"),
     };
-    let bar = |index: usize| div().w(px(3.)).h(px(4. + index as f32 * 3.)).rounded(px(1.));
-    let meter = div().h(px(13.)).flex().items_end().gap(px(2.));
+    let (meter, bar) = (signal_meter(), signal_bar);
     let meter = if searching && !reduce_motion {
-        // The bars light up one after another, shortest first, hold, then fade out together.
-        meter
-            .with_animation("connection-searching", Animation::new(SEARCH_CYCLE).repeat(), move |el, delta| {
-                el.children((0..4).map(|index| {
-                    let lit = searching_level(index, delta);
-                    bar(index).bg(p.text_muted.opacity(0.22 + 0.78 * lit))
-                }))
-            })
-            .into_any_element()
+        searching_bars.clone().into_any_element()
     } else if searching {
         meter.children((0..4).map(|index| bar(index).bg(p.text_muted.opacity(0.6)))).into_any_element()
     } else if matches!(status, Status::Disconnected(_)) {

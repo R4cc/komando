@@ -639,8 +639,19 @@ impl<T> Term<T> {
     /// Returns `None` (leaving `out` unchanged) if the row is stored as cells or holds a tab.
     #[inline]
     pub fn append_raw_text(&self, line: Line, out: &mut String) -> Option<bool> {
-        let (bytes, wraps) = self.grid.raw_line(line)?;
-        raw_lines::append_text(bytes, out).then_some(wraps)
+        let (raw, bytes) = self.grid.raw_line(line)?;
+        raw_lines::append_text(bytes, out).then_some(raw.wraps)
+    }
+
+    /// Komando patch: like `append_raw_text`, but `each` gets the text in pieces of one style: the
+    /// text, its foreground, background and attributes, as its cells have them.
+    pub fn raw_runs(
+        &self,
+        line: Line,
+        each: impl FnMut(&str, Color, Color, Flags),
+    ) -> Option<bool> {
+        let (raw, bytes) = self.grid.raw_line(line)?;
+        raw_lines::runs(raw, bytes, each).then_some(raw.wraps)
     }
 
     /// Convert a single line in the grid to a String.
@@ -729,6 +740,13 @@ impl<T> Term<T> {
     /// Mutable access to the raw grid data structure.
     pub fn grid_mut(&mut self) -> &mut Grid<Cell> {
         &mut self.grid
+    }
+
+    /// Komando patch: tag a cell with `hyperlink`. Through `grid_mut`, the tag would stay on the
+    /// row when it is reused for a new line, which looks for one only where there may be any.
+    pub fn set_cell_hyperlink(&mut self, point: Point, hyperlink: cell::Hyperlink) {
+        self.grid_has_extra = true;
+        self.grid[point].set_hyperlink(Some(hyperlink));
     }
 
     /// Resize terminal to new dimensions.

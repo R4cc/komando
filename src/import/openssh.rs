@@ -16,6 +16,7 @@
 //! `Match` blocks count when they depend only on the name (`all`, `host`, `originalhost`,
 //! `final`); one that depends on the user, a command or the network is left out with a note.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -367,25 +368,89 @@ struct Settings {
 /// Keywords whose every occurrence counts, not only the first.
 const MULTIPLE: [&str; 6] = ["localforward", "remoteforward", "dynamicforward", "identityfile", "certificatefile", "sendenv"];
 
+/// The lines of an expanded configuration, and where in them a name's settings can be. Every host
+/// is looked up in every block; most blocks name one host, so going through all lines for each
+/// took nearly half a second for a file with 2000.
+struct Config<'a> {
+    lines: &'a [Line],
+    /// The lines that start a block (`Host`, `Match`) or a file, or end one: until the next of
+    /// them, all lines apply to a host or none does.
+    starts: Vec<usize>,
+    /// Of `starts`, by index: the `Host` lines that name hosts without a pattern, by each name in
+    /// lower case.
+    named: HashMap<String, Vec<usize>>,
+    /// Of `starts`, by index: every other one, which can matter to any name.
+    open: Vec<usize>,
+}
+
+impl<'a> Config<'a> {
+    fn new(lines: &'a [Line]) -> Self {
+        let mut config = Self { lines, starts: vec![], named: HashMap::new(), open: vec![] };
+        for (i, line) in lines.iter().enumerate() {
+            if !matches!(line.key.as_str(), ENTER | LEAVE | "host" | "match") {
+                continue;
+            }
+            let at = config.starts.len();
+            config.starts.push(i);
+            if line.key == "host" && line.args.iter().all(|name| name.is_ascii() && !is_pattern(name)) {
+                for name in &line.args {
+                    config.named.entry(name.to_ascii_lowercase()).or_default().push(at);
+                }
+            } else {
+                config.open.push(at);
+            }
+        }
+        config
+    }
+
+    /// The `starts` that can matter to `name`, by index and in file order. The others are `Host`
+    /// lines that don't match it.
+    fn starts_for(&self, name: &str) -> Vec<usize> {
+        // Lower case of a character outside ASCII can be one in it (the Kelvin sign's is `k`), so
+        // only an ASCII name is sure not to match what `named` leaves out.
+        if !name.is_ascii() {
+            return (0..self.starts.len()).collect();
+        }
+        let named = self.named.get(&name.to_ascii_lowercase()).map(Vec::as_slice).unwrap_or_default();
+        let mut starts: Vec<usize> = self.open.iter().chain(named).copied().collect();
+        starts.sort_unstable();
+        // `Host web web` names it twice.
+        starts.dedup();
+        starts
+    }
+}
+
 impl Settings {
     /// What `ssh` uses for `name`: the lines before the first `Host` or `Match` and those of
     /// every `Host` or `Match` block that matches it, in included files only those whose
     /// `Include` sits in a block that does.
-    fn for_host(lines: &[Line], name: &str) -> Self {
-        Self::walk(lines, name).0
+    fn for_host(config: &Config, name: &str) -> Self {
+        Self::walk(config, name, None).0
     }
 
-    /// `for_host`, and for each line whether it is read for `name` at all: false for the lines
-    /// of a file included from a block that doesn't apply to it.
-    fn walk(lines: &[Line], name: &str) -> (Self, Vec<bool>) {
+    /// `for_host`, and whether the `Host` line `block`, which names `name`, is read for it at
+    /// all: not in a file included from a block that doesn't apply to it.
+    fn walk(config: &Config, name: &str, block: Option<usize>) -> (Self, bool) {
+        let lines = config.lines;
         let mut settings = Settings::default();
-        let mut read = Vec::with_capacity(lines.len());
+        let mut read = false;
         // Whether the current file is read, and the block it sits in applies.
         let (mut gate, mut applies) = (true, true);
         // For each file being read, the gate and block of the file that includes it.
         let mut outer: Vec<(bool, bool)> = vec![];
-        for line in lines {
-            read.push(gate);
+        settings.take(&lines[..config.starts.first().copied().unwrap_or(lines.len())]);
+        let mut next = 0;
+        for at in config.starts_for(name) {
+            // The blocks skipped since the last one don't match: none applies here.
+            if at != next {
+                applies = false;
+            }
+            next = at + 1;
+            let start = config.starts[at];
+            let line = &lines[start];
+            if block == Some(start) {
+                read = gate;
+            }
             match line.key.as_str() {
                 ENTER => {
                     outer.push((gate, applies));
@@ -395,19 +460,28 @@ impl Settings {
                     (gate, applies) = outer.pop().unwrap_or((true, applies));
                 }
                 "host" => applies = gate && host_matches(&line.args, name),
-                "match" => {
+                _ => {
                     applies = gate && {
                         let host_name = usable_host_name(&settings, name).unwrap_or_else(|| name.to_string());
                         match_criteria(&line.args).is_some_and(|criteria| criteria.iter().all(|c| c.holds(name, &host_name)))
                     };
                 }
-                key if gate && applies && (MULTIPLE.contains(&key) || !settings.values.iter().any(|(k, _)| k == key)) => {
-                    settings.values.push((key.to_string(), line.args.clone()));
-                }
-                _ => {}
+            }
+            if gate && applies {
+                let end = config.starts.get(next).copied().unwrap_or(lines.len());
+                settings.take(&lines[start + 1..end]);
             }
         }
         (settings, read)
+    }
+
+    /// Take the lines of a block that applies.
+    fn take(&mut self, lines: &[Line]) {
+        for line in lines {
+            if MULTIPLE.contains(&line.key.as_str()) || !self.values.iter().any(|(k, _)| *k == line.key) {
+                self.values.push((line.key.clone(), line.args.clone()));
+            }
+        }
     }
 
     fn first(&self, key: &str) -> Option<&str> {
@@ -495,7 +569,7 @@ fn parse_jump(text: &str) -> Option<(Option<String>, String, Option<u16>)> {
 /// The Jump Hosts on the way to a host whose `ProxyJump` is `jumps`, each looked up in the
 /// file as `ssh -J` does. The first one's own `ProxyJump` comes before it; the later ones are
 /// reached through the one before them, which overrides theirs. None if one can't be read.
-fn route(lines: &[Line], jumps: &str, depth: usize, left: &mut Vec<LeftOut>) -> Option<Vec<JumpHost>> {
+fn route(config: &Config, jumps: &str, depth: usize, left: &mut Vec<LeftOut>) -> Option<Vec<JumpHost>> {
     if jumps.eq_ignore_ascii_case("none") {
         return Some(vec![]);
     }
@@ -505,9 +579,9 @@ fn route(lines: &[Line], jumps: &str, depth: usize, left: &mut Vec<LeftOut>) -> 
     let mut route = vec![];
     for (i, jump) in jumps.split(',').enumerate() {
         let (user, name, port) = parse_jump(jump.trim())?;
-        let settings = Settings::for_host(lines, &name);
+        let settings = Settings::for_host(config, &name);
         if let Some(before) = settings.first("proxyjump").filter(|_| i == 0) {
-            route.extend(self::route(lines, before, depth + 1, left)?);
+            route.extend(self::route(config, before, depth + 1, left)?);
         }
         let (address, config_port, config_user) = address_of(&settings, &name);
         // What signs in to the hop, or reaches it, but doesn't come over with it.
@@ -667,26 +741,29 @@ fn left_out(settings: &Settings) -> Vec<LeftOut> {
 
 /// The hosts of an expanded configuration, in file order.
 fn found(lines: &[Line]) -> Found {
+    let config = Config::new(lines);
     let mut hosts: Vec<FoundHost> = vec![];
+    let mut names = HashSet::new();
     let mut notes = vec![];
     for (i, line) in lines.iter().enumerate().filter(|(_, l)| l.key == "host") {
         // `Host ""` names no host.
         let Some(name) = line.args.iter().find(|n| !is_pattern(n) && !n.trim().is_empty()) else { continue };
-        if hosts.iter().any(|h| h.name.eq_ignore_ascii_case(name)) {
+        if names.contains(&name.to_ascii_lowercase()) {
             continue;
         }
         // A block in a file included from a block that doesn't apply to its name is never read.
-        let (settings, read) = Settings::walk(lines, name);
-        if !read[i] {
+        let (settings, read) = Settings::walk(&config, name, Some(i));
+        if !read {
             continue;
         }
+        names.insert(name.to_ascii_lowercase());
         let (address, port, user) = address_of(&settings, name);
         let mut left = left_out(&settings);
         let jump_hosts = match settings.first("proxyjump") {
             None => vec![],
             Some(jumps) => {
                 let mut hops_left = vec![];
-                match route(lines, jumps, 0, &mut hops_left) {
+                match route(&config, jumps, 0, &mut hops_left) {
                     Some(route) => {
                         left.splice(0..0, hops_left);
                         route
@@ -787,6 +864,88 @@ mod tests {
         let db = host(&found, "db");
         assert_eq!((db.address.as_str(), db.port, db.user.as_deref()), ("10.0.0.5", 22, Some("global")));
         assert_eq!(found.groups[0].name, GROUP);
+    }
+
+    /// What `Config` leaves out is found by going through every line: the settings and whether
+    /// each line is read, as [`Settings::walk`] says them.
+    fn walk_every_line(lines: &[Line], name: &str) -> (Settings, Vec<bool>) {
+        let mut settings = Settings::default();
+        let mut read = Vec::with_capacity(lines.len());
+        let (mut gate, mut applies) = (true, true);
+        let mut outer: Vec<(bool, bool)> = vec![];
+        for line in lines {
+            read.push(gate);
+            match line.key.as_str() {
+                ENTER => {
+                    outer.push((gate, applies));
+                    gate = gate && applies;
+                }
+                LEAVE => (gate, applies) = outer.pop().unwrap_or((true, applies)),
+                "host" => applies = gate && host_matches(&line.args, name),
+                "match" => {
+                    applies = gate && {
+                        let host_name = usable_host_name(&settings, name).unwrap_or_else(|| name.to_string());
+                        match_criteria(&line.args).is_some_and(|criteria| criteria.iter().all(|c| c.holds(name, &host_name)))
+                    };
+                }
+                key if gate && applies && (MULTIPLE.contains(&key) || !settings.values.iter().any(|(k, _)| k == key)) => {
+                    settings.values.push((key.to_string(), line.args.clone()));
+                }
+                _ => {}
+            }
+        }
+        (settings, read)
+    }
+
+    #[test]
+    fn looking_a_host_up_finds_what_going_through_every_line_does() {
+        // Made-up configurations from a fixed sequence: blocks of every kind, included files
+        // (nested, and inside blocks that do and don't apply) and the same names over and over.
+        let mut seed = 7u64;
+        let mut pick = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        const NAMES: [&str; 9] = ["web", "WEB", "db", "db.lan", "büro", "BÜRO", "k8s", "\u{212A}8s", "edge"];
+        const PATTERNS: [&str; 5] = ["*", "*.lan", "w?b", "!web", "B*"];
+        const MATCHES: [&str; 5] = ["all", "host web*", "originalhost db,edge", "!host 10.0.0.1", "user ops"];
+        const SETTINGS: [&str; 7] =
+            ["User u", "Port 22", "HostName 10.0.0.", "HostName %h.lan", "IdentityFile ~/k", "ProxyJump edge", "LocalForward 1 a:"];
+        let mut found_some = 0;
+        for _ in 0..400 {
+            let (mut lines, mut depth) = (vec![], 0);
+            for n in 0..pick(60) {
+                let text = match pick(10) {
+                    0 | 1 => format!("Host {} {}", NAMES[pick(NAMES.len())], NAMES[pick(NAMES.len())]),
+                    2 => format!("Host {}", NAMES[pick(NAMES.len())]),
+                    3 => format!("Host {} {}", PATTERNS[pick(PATTERNS.len())], NAMES[pick(NAMES.len())]),
+                    4 => format!("Match {}", MATCHES[pick(MATCHES.len())]),
+                    5 if depth < 3 => {
+                        depth += 1;
+                        lines.push(Line { key: ENTER.into(), args: vec![] });
+                        continue;
+                    }
+                    6 if depth > 0 => {
+                        depth -= 1;
+                        lines.push(Line { key: LEAVE.into(), args: vec![] });
+                        continue;
+                    }
+                    _ => format!("{}{n}", SETTINGS[pick(SETTINGS.len())]),
+                };
+                lines.push(parse_line(&text).unwrap());
+            }
+            lines.extend((0..depth).map(|_| Line { key: LEAVE.into(), args: vec![] }));
+            let config = Config::new(&lines);
+            for name in NAMES.into_iter().chain(["other", "x.lan", "wab"]) {
+                let (expected, read) = walk_every_line(&lines, name);
+                assert_eq!(Settings::for_host(&config, name).values, expected.values, "{name} in {lines:?}");
+                found_some += expected.values.len();
+                for (i, line) in lines.iter().enumerate().filter(|(_, l)| l.key == "host" && l.args.iter().any(|n| n == name)) {
+                    assert_eq!(Settings::walk(&config, name, Some(i)).1, read[i], "{name} at {i} ({line:?}) in {lines:?}");
+                }
+            }
+        }
+        assert!(found_some > 1000, "the configurations set something");
     }
 
     #[test]

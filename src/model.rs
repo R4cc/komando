@@ -3,7 +3,7 @@
 //! Secrets never live here: a Host or Project only names a Credential by id, and the
 //! Credential itself lives in the Vault (see `vault.rs`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1187,6 +1187,22 @@ impl Library {
         self.shells.clone().unwrap_or_else(default_shells)
     }
 
+    /// Look up one standalone Local Shell by name without cloning the rest when saved.
+    pub fn find_standalone_shell(&self, name: &str) -> Option<LocalShell> {
+        match &self.shells {
+            Some(shells) => shells.iter().find(|s| s.name == name).cloned(),
+            None => default_shells().into_iter().find(|s| s.name == name),
+        }
+    }
+
+    /// Whether a standalone Local Shell with `name` exists, without cloning `LocalShell`s when saved.
+    pub fn has_standalone_shell(&self, name: &str) -> bool {
+        match &self.shells {
+            Some(shells) => shells.iter().any(|s| s.name == name),
+            None => default_shells().iter().any(|s| s.name == name),
+        }
+    }
+
     /// The standalone shells to change: the detected ones become a saved list on first change.
     pub fn standalone_shells_mut(&mut self) -> &mut Vec<LocalShell> {
         self.shells.get_or_insert_with(default_shells)
@@ -1215,8 +1231,14 @@ impl Library {
         self.hosts.iter().find(|h| h.id == id)
     }
 
+    /// A Project's Hosts, in its order. More than a few are looked up through an index: `host`
+    /// goes through the Library for each.
     pub fn hosts_of<'a>(&'a self, project: &'a Project) -> impl Iterator<Item = &'a Host> + 'a {
-        project.hosts.iter().filter_map(|id| self.host(id))
+        let index = (project.hosts.len() > 32).then(|| self.host_indices());
+        project.hosts.iter().filter_map(move |id| match &index {
+            Some(index) => index.get(id.as_str()).map(|&i| &self.hosts[i]),
+            None => self.host(id),
+        })
     }
 
     /// Build once for a batch of Project lookups. Indices stay valid while the Library is
@@ -1410,11 +1432,15 @@ impl Library {
     pub fn remove_project(&mut self, id: &str) {
         let Some(index) = self.projects.iter().position(|p| p.id == id) else { return };
         let project = self.projects.remove(index);
-        for host in project.hosts {
-            if !self.projects.iter().any(|p| p.hosts.contains(&host)) {
-                self.remove_host(&host);
-            }
-        }
+        let elsewhere = host_ids(&self.projects);
+        let gone: HashSet<&str> = project.hosts.iter().map(String::as_str).filter(|h| !elsewhere.contains(h)).collect();
+        self.hosts.retain(|h| !gone.contains(h.id.as_str()));
+    }
+
+    /// How many of a Project's Hosts are in no other Project, and go when it is deleted.
+    pub fn hosts_only_in(&self, project: &Project) -> usize {
+        let elsewhere = host_ids(self.projects.iter().filter(|p| p.id != project.id));
+        project.hosts.iter().filter(|h| !elsewhere.contains(h.as_str())).count()
     }
 
     /// Number of Hosts, Projects and Jump Hosts that reference a Credential, for "used by N"
@@ -1431,33 +1457,43 @@ impl Library {
     /// What signs in with a Credential, for the Vault page: "web01", "web01 (RDP)",
     /// "bastion (jump host for web01)", "Production (project)". Each once, in library order.
     pub fn credential_uses(&self, credential: &str) -> Vec<String> {
-        let mut uses = Vec::new();
+        self.uses_where(|c| c == credential).remove(credential).unwrap_or_default()
+    }
+
+    /// [`Library::credential_uses`] of every Credential that has any, in one pass over the
+    /// Library.
+    pub fn all_credential_uses(&self) -> HashMap<&str, Vec<String>> {
+        self.uses_where(|_| true)
+    }
+
+    fn uses_where(&self, wanted: impl Fn(&str) -> bool) -> HashMap<&str, Vec<String>> {
+        let mut uses: HashMap<&str, Vec<String>> = HashMap::new();
+        let mut seen = HashSet::new();
         let refs = self.projects.iter().flat_map(Project::credential_refs).chain(self.hosts.iter().flat_map(Host::credential_refs));
-        for (_, at) in refs.filter(|(c, _)| *c == credential) {
+        for (credential, at) in refs.filter(|(c, _)| wanted(c)) {
             let text = match at {
                 CredentialRef::Project(name) => format!("{name} (project)"),
                 CredentialRef::Host(name) => name.to_string(),
                 CredentialRef::Desktop(name, protocol) => format!("{name} ({protocol})"),
                 CredentialRef::Jump(jump, name) => format!("{} (jump host for {name})", jump.label()),
             };
-            if !uses.contains(&text) {
-                uses.push(text);
+            if seen.insert((credential.as_str(), text.clone())) {
+                uses.entry(credential).or_default().push(text);
             }
         }
         uses
     }
 
-    /// A Project's Credentials in sidebar order: its defaults, then each Host's SSH,
+    /// Each Project's Credentials in sidebar order: its defaults, then each Host's SSH,
     /// Remote Desktop and Jump Host Credentials. Shared Credentials appear once per Project.
-    pub fn project_credentials<'a>(&'a self, project: &'a Project) -> Vec<&'a CredentialId> {
-        let mut credentials = Vec::new();
-        let refs = project.credential_refs().chain(self.hosts_of(project).flat_map(Host::credential_refs));
-        for (id, _) in refs {
-            if !credentials.contains(&id) {
-                credentials.push(id);
-            }
-        }
-        credentials
+    pub fn credentials_by_project(&self) -> impl Iterator<Item = (&Project, Vec<&CredentialId>)> {
+        let index = self.host_indices();
+        self.projects.iter().map(move |project| {
+            let hosts = project.hosts.iter().filter_map(|id| index.get(id.as_str())).map(|&i| &self.hosts[i]);
+            let refs = project.credential_refs().chain(hosts.flat_map(Host::credential_refs));
+            let mut seen = HashSet::new();
+            (project, refs.map(|(id, _)| id).filter(|id| seen.insert(*id)).collect())
+        })
     }
 
     /// Drop every reference to a deleted Credential. A Host that had it as its own asks
@@ -1486,6 +1522,11 @@ impl Library {
         }
         changed
     }
+}
+
+/// The ids of the Hosts in `projects`.
+fn host_ids<'a>(projects: impl IntoIterator<Item = &'a Project>) -> HashSet<&'a str> {
+    projects.into_iter().flat_map(|p| &p.hosts).map(String::as_str).collect()
 }
 
 /// Move `items[from]` to insertion slot `index` among the items as they are now (0 is the
@@ -1519,16 +1560,21 @@ pub enum TerminalThemeSetting {
 }
 
 /// What shows through Komando's window (Windows only).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum WindowBackground {
     /// Nothing: the window paints its own background.
-    #[default]
     Opaque,
     /// Windows 11 Mica: the desktop, blurred and tinted.
     Mica,
     /// The desktop and the windows behind, as they are.
     Transparent,
+}
+
+impl Default for WindowBackground {
+    fn default() -> Self {
+        if crate::platform::SUPPORTS_BACKDROP { Self::Mica } else { Self::Opaque }
+    }
 }
 
 impl WindowBackground {
@@ -1680,7 +1726,9 @@ pub struct Settings {
     pub vnc_shared: bool,
     /// The welcome tour was shown (or skipped) and isn't offered again on start.
     pub onboarded: bool,
-    /// Reopen the terminal tabs that were open when Komando last closed (see `OpenTabs`).
+    /// The old "Restore tabs on start" switch, now `on_launch = RestoreTabs`. Read once by
+    /// `load` and never written.
+    #[serde(skip_serializing)]
     pub restore_tabs: bool,
     /// Presentation mode: the terminal's font size while presenting.
     pub presentation_font_size: f32,
@@ -1691,6 +1739,32 @@ pub struct Settings {
     /// Whether programs on a Host may copy to the clipboard, for Hosts without a choice of
     /// their own.
     pub remote_clipboard: RemoteClipboard,
+    /// What Komando opens when it starts (kept last: serialized as a TOML table).
+    pub on_launch: OnLaunch,
+}
+
+/// What Komando opens when it starts (Settings → General → Startup).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum OnLaunch {
+    /// Open an empty window.
+    #[default]
+    Nothing,
+    /// Reopen the tabs and windows that were open when Komando last closed.
+    RestoreTabs,
+    /// Open one Local Shell, by name (`project` is `None` for a standalone one).
+    Shell {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
+        shell: String,
+    },
+    /// Open one Host session in a Project, with an explicit protocol.
+    Host {
+        project: ProjectId,
+        host: String,
+        #[serde(default)]
+        protocol: Protocol,
+    },
 }
 
 /// How a sidebar row closes the Session it stands for, as × does (Settings → General).
@@ -1879,7 +1953,7 @@ impl Default for Settings {
             background_blur: false,
             minimize_to_tray: false,
             disconnect_on_close_to_tray: true,
-            background_blur_intensity: 60,
+            background_blur_intensity: 100,
             check_for_updates: true,
             usage_ping: false,
             ssh_agent: String::new(),
@@ -1901,11 +1975,16 @@ impl Default for Settings {
             presentation_full_screen: true,
             presentation_hide_sidebar: true,
             remote_clipboard: RemoteClipboard::Ask,
+            on_launch: OnLaunch::Nothing,
         }
     }
 }
 
 impl Settings {
+    /// Whether Komando remembers and reopens the last open tabs on start.
+    pub fn restores_tabs(&self) -> bool {
+        self.on_launch == OnLaunch::RestoreTabs
+    }
     pub const FILE: &'static str = "settings.toml";
     /// The newest layout of the file this version reads and writes (see [`DataVersion`]).
     pub const VERSION: DataVersion = 1;
@@ -1941,11 +2020,62 @@ impl Settings {
         if std::mem::take(&mut self.background_blur) && self.window_background == WindowBackground::Opaque {
             self.window_background = WindowBackground::Mica;
         }
+        if std::mem::take(&mut self.restore_tabs) && self.on_launch == OnLaunch::Nothing {
+            self.on_launch = OnLaunch::RestoreTabs;
+        }
         self
     }
 
     pub fn save(&self, dir: &Path) -> Result<()> {
         save_toml(dir, Self::FILE, Self::VERSION, self)
+    }
+
+    /// Save, keeping what another Komando (one running as administrator, say) changed in the file
+    /// since `seen`: only the settings changed here are written over it.
+    pub fn save_changes(&self, dir: &Path, seen: &mut SettingsSeen) -> Result<()> {
+        let path = dir.join(Self::FILE);
+        let ours = toml::Table::try_from(self)?;
+        with_file_lock(&path, || {
+            let theirs = match file_revision(&path) {
+                now if now == seen.revision => None,
+                _ => fs::read_to_string(&path).ok().and_then(|text| text.parse::<toml::Table>().ok()),
+            };
+            seen.revision = match theirs {
+                None => Some(save_toml_revision(dir, Self::FILE, Self::VERSION, self)?),
+                Some(mut merged) => {
+                    merged.remove("version");
+                    for key in seen.settings.keys().filter(|key| !ours.contains_key(*key)) {
+                        merged.remove(key);
+                    }
+                    for (key, value) in ours.iter().filter(|(key, value)| seen.settings.get(*key) != Some(*value)) {
+                        merged.insert(key.clone(), value.clone());
+                    }
+                    save_toml(dir, Self::FILE, Self::VERSION, &merged)?;
+                    // It holds more than this one knows of: merged again the next time.
+                    None
+                }
+            };
+            Ok(())
+        })?;
+        seen.settings = ours;
+        Ok(())
+    }
+}
+
+/// The settings as this Komando last read or saved them, to tell its own changes from another's
+/// (see [`Settings::save_changes`]).
+#[derive(Default)]
+pub struct SettingsSeen {
+    /// The file's revision while it holds just `settings`.
+    revision: Option<u64>,
+    settings: toml::Table,
+}
+
+impl SettingsSeen {
+    /// `settings`, just loaded from `dir`.
+    pub fn new(dir: &Path, settings: &Settings) -> Self {
+        let settings = toml::Table::try_from(settings).unwrap_or_default();
+        Self { revision: file_revision(&dir.join(Settings::FILE)), settings }
     }
 }
 
@@ -2600,6 +2730,38 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     /// Restore tabs switched on or off leaves alone a tabs file a later Komando wrote.
+    /// Two Komandos run at once when a shell is opened as administrator, each with its own copy.
+    #[test]
+    fn settings_changed_by_another_komando_are_kept() {
+        let dir = std::env::temp_dir().join(format!("komando-settings-shared-{}", new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        Settings::default().save(&dir).unwrap();
+        let open = || {
+            let settings = Settings::load(&dir).0;
+            let seen = SettingsSeen::new(&dir, &settings);
+            (settings, seen)
+        };
+        let ((mut main, mut main_seen), (mut admin, mut admin_seen)) = (open(), open());
+        main.on_launch = OnLaunch::Shell { project: None, shell: "pwsh".into() };
+        main.font_family = "Main".into();
+        main.save_changes(&dir, &mut main_seen).unwrap();
+        admin.collapsed_projects.insert("p".into());
+        admin.save_changes(&dir, &mut admin_seen).unwrap();
+        // What the other changed stays, however often this one saves.
+        admin.font_family = "Admin".into();
+        admin.save_changes(&dir, &mut admin_seen).unwrap();
+        let saved = Settings::load(&dir).0;
+        assert_eq!((&saved.on_launch, saved.font_family.as_str()), (&main.on_launch, "Admin"));
+        assert!(saved.collapsed_projects.contains("p"));
+        // Set back to its default, which the file may leave out.
+        main.on_launch = OnLaunch::Nothing;
+        main.save_changes(&dir, &mut main_seen).unwrap();
+        let saved = Settings::load(&dir).0;
+        assert_eq!((&saved.on_launch, saved.font_family.as_str()), (&OnLaunch::Nothing, "Admin"));
+        assert!(saved.collapsed_projects.contains("p"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_tabs_file_from_a_newer_komando_is_recognized() {
         let dir = std::env::temp_dir().join(format!("komando-newer-tabs-{}", uuid::Uuid::new_v4()));
@@ -2856,7 +3018,7 @@ mod tests {
 
     #[test]
     fn background_blur_becomes_the_mica_window_background() {
-        let old: Settings = toml::from_str("background_blur = true").unwrap();
+        let old: Settings = toml::from_str("background_blur = true\nwindow_background = \"opaque\"").unwrap();
         let old = old.migrated();
         assert_eq!(old.window_background, WindowBackground::Mica);
         let text = toml::to_string_pretty(&old).unwrap();
@@ -2865,8 +3027,42 @@ mod tests {
         // Picked since: the old switch, if still in the file, doesn't override it.
         let picked: Settings = toml::from_str("background_blur = true\nwindow_background = \"transparent\"").unwrap();
         assert_eq!(picked.migrated().window_background, WindowBackground::Transparent);
-        let off: Settings = toml::from_str("background_blur = false").unwrap();
+        let off: Settings = toml::from_str("background_blur = false\nwindow_background = \"opaque\"").unwrap();
         assert_eq!(off.migrated().window_background, WindowBackground::Opaque);
+        let unset: Settings = toml::from_str("background_blur = false").unwrap();
+        assert_eq!(unset.migrated().window_background, WindowBackground::default());
+        let fresh = Settings::default();
+        assert_eq!(fresh.window_background, if crate::platform::SUPPORTS_BACKDROP { WindowBackground::Mica } else { WindowBackground::Opaque });
+        assert_eq!(fresh.background_blur_intensity, 100);
+    }
+
+    #[test]
+    fn on_launch_round_trips_and_migrates_restore_tabs() {
+        let old: Settings = toml::from_str("restore_tabs = true").unwrap();
+        let old = old.migrated();
+        assert_eq!(old.on_launch, OnLaunch::RestoreTabs);
+        assert!(old.restores_tabs());
+        let text = toml::to_string_pretty(&old).unwrap();
+        assert!(!text.contains("restore_tabs ="), "{text}");
+
+        // Explicit on_launch wins over a leftover restore_tabs switch.
+        let explicit: Settings = toml::from_str("restore_tabs = true\n[on_launch]\nmode = \"shell\"\nshell = \"PowerShell\"\n").unwrap();
+        assert_eq!(explicit.migrated().on_launch, OnLaunch::Shell { project: None, shell: "PowerShell".into() });
+
+        for choice in [
+            OnLaunch::Nothing,
+            OnLaunch::RestoreTabs,
+            OnLaunch::Shell { project: None, shell: "PowerShell 7".into() },
+            OnLaunch::Shell { project: Some("prod".into()), shell: "bash".into() },
+            OnLaunch::Host { project: "prod".into(), host: "web01".into(), protocol: Protocol::Vnc },
+            OnLaunch::Host { project: "prod".into(), host: "web01".into(), protocol: Protocol::Rdp },
+            OnLaunch::Host { project: "prod".into(), host: "web01".into(), protocol: Protocol::Sftp },
+        ] {
+            let settings = Settings { on_launch: choice.clone(), ..Settings::default() };
+            let encoded = toml::to_string_pretty(&settings).unwrap();
+            let decoded: Settings = toml::from_str(&encoded).unwrap();
+            assert_eq!(decoded.on_launch, choice, "{encoded}");
+        }
     }
 
     #[test]
@@ -3645,6 +3841,77 @@ startup_commands = [\"uptime\"]
         assert_eq!(lib.host(&again).unwrap().name, "web (copy 2)");
         assert!(lib.duplicate_host("p1", "missing").is_none());
         assert!(lib.duplicate_host("nope", "web").is_none());
+    }
+
+    /// Hosts in one Project, in both, in none or twice in one, and Projects naming Hosts that are
+    /// gone, as a hand-edited file can: each lookup gives what going through the Library does.
+    #[test]
+    fn indexed_library_lookups_match_a_scan() {
+        let mut lib = Library::default();
+        for i in 0..60 {
+            let mut host = named(&format!("h{i}"));
+            host.name = format!("host {}", i % 40);
+            if i % 3 > 0 {
+                host.credential = Inherited::Own(format!("c{}", i % 7));
+            }
+            if i % 5 == 0 {
+                host.jump_hosts = vec![JumpHost { credential: Some(format!("c{}", i % 4)), ..jump("edge") }; 2];
+            }
+            lib.hosts.push(host);
+        }
+        // A second Host with an id taken already: the first one counts.
+        lib.hosts.push(Host { name: "second h3".into(), ..named("h3") });
+        // The first has enough Hosts for `hosts_of` to look them up through an index.
+        let projects = [(0..45).chain([3, 99]).collect::<Vec<_>>(), (20..50).rev().collect(), vec![3, 3, 99, 41], vec![]];
+        for (p, ids) in projects.into_iter().enumerate() {
+            let mut project = project(Some("c1"), None);
+            (project.id, project.name) = (format!("p{p}"), format!("Project {p}"));
+            project.hosts = ids.iter().map(|i| format!("h{i}")).collect();
+            lib.projects.push(project);
+        }
+        let all_uses = lib.all_credential_uses();
+        for credential in (0..9).map(|c| format!("c{c}")) {
+            let mut expected: Vec<String> = vec![];
+            let refs = lib.projects.iter().flat_map(Project::credential_refs).chain(lib.hosts.iter().flat_map(Host::credential_refs));
+            for (_, at) in refs.filter(|(c, _)| **c == credential) {
+                let text = match at {
+                    CredentialRef::Project(name) => format!("{name} (project)"),
+                    CredentialRef::Host(name) => name.to_string(),
+                    CredentialRef::Desktop(name, protocol) => format!("{name} ({protocol})"),
+                    CredentialRef::Jump(jump, name) => format!("{} (jump host for {name})", jump.label()),
+                };
+                if !expected.contains(&text) {
+                    expected.push(text);
+                }
+            }
+            assert_eq!(all_uses.get(credential.as_str()).cloned().unwrap_or_default(), expected);
+            assert_eq!(lib.credential_uses(&credential), expected);
+        }
+        for (project, by_project) in lib.credentials_by_project() {
+            let scanned: Vec<&Host> = project.hosts.iter().filter_map(|id| lib.host(id)).collect();
+            assert_eq!(lib.hosts_of(project).collect::<Vec<_>>(), scanned);
+            let mut credentials: Vec<&CredentialId> = vec![];
+            for (id, _) in project.credential_refs().chain(scanned.iter().flat_map(|h| h.credential_refs())) {
+                if !credentials.contains(&id) {
+                    credentials.push(id);
+                }
+            }
+            assert_eq!(by_project, credentials);
+
+            let mut expected = lib.clone();
+            expected.projects.retain(|p| p.id != project.id);
+            let mut only_here = 0;
+            for id in &project.hosts {
+                if !expected.projects.iter().any(|p| p.hosts.contains(id)) {
+                    only_here += 1;
+                    expected.remove_host(id);
+                }
+            }
+            assert_eq!(lib.hosts_only_in(project), only_here);
+            let mut removed = lib.clone();
+            removed.remove_project(&project.id);
+            assert_eq!(removed, expected);
+        }
     }
 
     #[test]

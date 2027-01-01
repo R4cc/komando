@@ -78,8 +78,7 @@ Komando on Windows, Linux and macOS in parallel and attaches `Komando-0.2.0-x64.
 `Komando-0.2.0-macos-arm64.dmg` and `THIRD-PARTY-NOTICES.txt`, which the portable `.exe` has
 no room for and every other download also holds. It also attaches a software bill of materials for
 each platform (`Komando-0.2.0-windows-x64.cdx.json` and so on), which `packaging/sbom.sh` writes
-with [cargo-cyclonedx](https://github.com/CycloneDX/cyclonedx-rust-cargo). Every download filename includes the release version; the
-README links to the latest release's assets. Each platform's job can be rerun on its own. To rebuild an existing release, run the workflow
+with [cargo-cyclonedx](https://github.com/CycloneDX/cyclonedx-rust-cargo). Every download filename includes the release version; update the direct download buttons in [README.md](../README.md#install) and [docs/install.md](install.md) when bumping the version. Each platform's job can be rerun on its own. To rebuild an existing release, run the workflow
 manually with its tag.
 
 Once all four files are attached, sign them on your own computer:

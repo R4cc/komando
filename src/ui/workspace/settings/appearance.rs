@@ -300,7 +300,7 @@ impl Workspace {
             window_rows.push(setting_row(
                 p,
                 "Background",
-                "Mica shows the desktop through, blurred, and needs Windows 11. Transparent shows the windows behind too.",
+                "Mica shows the desktop through, blurred, and needs Windows 11. Windows turns it off when battery or energy saver is on, or transparency effects are off. Transparent shows the windows behind too.",
                 self.window_background_dropdown(p, cx),
             ));
         }

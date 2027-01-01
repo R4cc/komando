@@ -27,11 +27,14 @@ use alacritty_terminal::term::cell::Cell;
 /// The most memory the rows held ready may take: about 4,000 rows at 177 columns (released
 /// after [`IDLE`] with no requests, so idle sessions hold none).
 const BUDGET: usize = 16 << 20;
-/// Bounds on the rows held ready whatever the width. The terminal asks for 1,000 at a time.
+/// Bounds on the rows held ready whatever the width. The terminal asks for up to 1,000 at a time.
 const MIN_ROWS: usize = 1_000;
 const MAX_ROWS: usize = 4_096;
 /// Rows the worker builds between looks at the pool, so the parser can take them early.
 const BATCH: usize = 256;
+/// The fewest rows asked for at once that start the worker: a terminal asks for more each time, so
+/// one that shows a few commands' output never gets there.
+const ASKED_FROM: usize = 256;
 /// How long the worker keeps ready rows without a request before it gives them back.
 const IDLE: Duration = Duration::from_secs(1);
 /// Blank rows held ready to swap in for rows recycled from a full Scrollback, and the most
@@ -124,7 +127,7 @@ impl RowSource<Cell> for RowPool {
         }
         // Only a request for rows means the Scrollback is growing; a report only lowers the
         // number held ready.
-        if count > 0 {
+        if count >= ASKED_FROM {
             state.target = limit;
             state.asked = true;
         } else {

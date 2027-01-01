@@ -1518,7 +1518,12 @@ async fn run(
                 ),
             )
             .await
-            .ok_or_else(|| super::Lost(format!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port)))??;
+            .ok_or_else(|| super::Lost(format!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port)))?
+            .map_err(|err| match err.downcast_ref::<russh::Error>() {
+                // It hung up instead of answering: restarting, or tired of wrong passwords.
+                Some(russh::Error::RecvError | russh::Error::SendError) => hung_up(&hop.address),
+                _ => err,
+            })?;
         log.line(LogKind::Good, &format!("Signed in to {} as {user}", hop.name));
         signed_in_at.push(hop.signed_in_as(&user));
         let at = super::SignedInAt { address: hop.address.clone(), port: hop.port };
@@ -2561,6 +2566,10 @@ async fn authenticate(
     Err(anyhow!("Authentication failed."))
 }
 
+fn hung_up(address: &str) -> anyhow::Error {
+    super::Lost(format!("{address} closed the connection while signing in.")).into()
+}
+
 /// Sign in with the SSH Agent's keys, one after another, until the server takes one. `None`:
 /// there was no key to offer (no agent running, or not the key chosen for this Host).
 #[allow(clippy::too_many_arguments)]
@@ -2640,6 +2649,10 @@ async fn agent_keys(
         }
     }
     if handle.is_closed() {
+        // Too many keys can't be why: the connection dropped.
+        if offered == 0 || keys.len() == 1 {
+            return Err(hung_up(address));
+        }
         return Err(anyhow!(
             "{address} closed the connection after {offered} of the SSH agent's keys. Choose the key for this host in its sign-in settings, or turn the agent off there."
         ));
@@ -2723,6 +2736,8 @@ async fn keyboard_interactive(
     let mut typed = false;
     // The password given in this try, kept if it signs in.
     let mut given: Option<(Zeroizing<String>, bool)> = None;
+    // Used once more when it was turned down along with a typed code: either may be the wrong one.
+    let mut saved_again = state.saved;
     loop {
         match reply {
             KeyboardInteractiveAuthResponse::Success => {
@@ -2740,7 +2755,11 @@ async fn keyboard_interactive(
                 return Ok(Step::Refused(remaining_methods));
             }
             KeyboardInteractiveAuthResponse::Failure { remaining_methods, partial_success: false } => {
+                if typed && matches!(given, Some((_, false))) {
+                    state.saved = saved_again.take();
+                }
                 let (line, error) = match &given {
+                    Some((_, false)) if typed => ("Not accepted", "Not accepted. Try again."),
                     Some((_, false)) => ("The saved password was rejected.", "The saved password was rejected."),
                     Some((_, true)) => ("Wrong password", "Wrong password. Try again."),
                     None => ("Not accepted", "Not accepted. Try again."),

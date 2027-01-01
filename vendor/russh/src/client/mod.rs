@@ -488,12 +488,9 @@ impl<H: Handler> Handle<H> {
                         partial_success,
                     });
                 }
-                None => {
-                    return Ok(AuthResult::Failure {
-                        remaining_methods: MethodSet::empty(),
-                        partial_success: false,
-                    });
-                }
+                // Komando patch: the session ended without an answer. That is not the server
+                // turning the sign-in down, and nothing more can be asked of it.
+                None => return Err(crate::Error::RecvError),
                 _ => {}
             }
         }
@@ -2603,6 +2600,16 @@ mod tests {
         assert_eq!(first.try_recv(), Err(TryRecvError::Closed));
         assert_eq!(second.try_recv(), Err(TryRecvError::Closed));
         assert_eq!(ask(&mut session).try_recv(), Err(TryRecvError::Closed));
+
+        // A banner may come right behind the answer, before there is a request to send.
+        let mut banner = vec![msg::USERAUTH_BANNER];
+        "Authorized use only".encode(&mut banner).unwrap();
+        "".encode(&mut banner).unwrap();
+        session
+            .process_packet(&mut TestHandler, &banner)
+            .await
+            .unwrap();
+        assert_eq!(sent(&session), (true, true));
     }
 
     #[tokio::test]

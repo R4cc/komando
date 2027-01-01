@@ -22,10 +22,13 @@ pub mod listings;
 #[cfg(test)]
 mod download_tests;
 #[cfg(test)]
+mod listing_tests;
+#[cfg(test)]
 mod upload_tests;
 
 pub use download::DownloadRetry;
-use download::{DownloadState, Revision};
+use download::{DownloadState, Origin, Revision};
+use russh_sftp::client::rawsession::Limits;
 use std::future::Future;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -37,7 +40,7 @@ use anyhow::{Result, anyhow};
 use futures::{StreamExt as _, TryStreamExt as _};
 use russh::ChannelMsg;
 use russh::client::Handle;
-use russh_sftp::client::{RawSftpSession, SftpSession};
+use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -56,7 +59,6 @@ pub const PARTIAL_SUFFIX: &str = ".komando-part";
 /// such as /tmp) would otherwise have the upload truncate and overwrite the file it
 /// points to, with the user's permissions.
 const NEW_REMOTE_FILE: OpenFlags = OpenFlags::CREATE.union(OpenFlags::EXCLUDE).union(OpenFlags::WRITE);
-const CHUNK: usize = 256 * 1024;
 /// Write buffer for local download files: coalesces smaller network chunks (such as 16 KiB TLS
 /// records or slow-start SFTP reads) into larger disk writes.
 pub(super) const WRITE_BUF: usize = 512 * 1024;
@@ -74,7 +76,7 @@ pub(super) fn transfer_buf_len(size: Option<u64>, max: usize) -> usize {
 const PIPELINE: usize = 16;
 /// The largest read or write request: OpenSSH's limit (256 KiB packets, less headers).
 const REQUEST_KIB: usize = 255;
-/// How long the server may take to answer commands and writes, or a request on the fallback
+/// How long the server may take to answer commands and writes, or a request on the first
 /// channel. A request can wait behind up to [`BUDGET_KIB`] of data, 32 s at 256 KiB/s.
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 /// How long the server may take for each step of starting SFTP: opening the channel, starting
@@ -83,12 +85,36 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How many files a folder transfer (or delete) works on at once, and how many files all
 /// transfers on one connection have open together. Each file costs a few round trips of its
 /// own (open, read, close) that one at a time would wait out back to back; but servers limit
-/// open files (OpenSSH fails opens past a few hundred).
+/// open files (OpenSSH fails opens past a few hundred). A server that says how many it allows gets
+/// more (see [`files_at_once`]).
 const PARALLEL: usize = 32;
+/// The most files open together, however many the server allows.
+const MOST_PARALLEL: usize = 128;
+/// How many requests that hold nothing open on the server are sent at once, such as asking what a
+/// link points at.
+pub const LOOKUPS: usize = 256;
+/// How many selected items are moved or deleted at once. Those under way finish when the job is
+/// canceled.
+const CHANGES: usize = 128;
+/// How many files or empty folders a delete asks the server to remove at once. Those hold nothing
+/// open there, unlike transfers.
+const DELETES: usize = 256;
+/// How many files the server's shell copies at once. Each takes a session on the connection, of
+/// which OpenSSH allows ten.
+const SHELL_COPIES: u32 = 4;
+/// A larger file is copied by the server's shell on its own, as folders are: its disk is what that
+/// waits for, not the round trips.
+const SMALL_COPY: u64 = 16 * 1024 * 1024;
 /// How many bytes all transfers on one connection may have in flight together, in KiB: many
 /// small files at once, but large ones two at a time, so however many transfers run, the
 /// server answers every request within the timeout on a slow link too. More wait their turn.
 const BUDGET_KIB: u32 = 8192;
+
+/// How many files to have open together on a server that allows `open_handles`: a quarter of them,
+/// as other channels and programs of the account may need some too.
+fn files_at_once(open_handles: Option<u64>) -> usize {
+    open_handles.map_or(PARALLEL, |most| usize::try_from(most / 4).unwrap_or(usize::MAX).clamp(PARALLEL, MOST_PARALLEL))
+}
 
 /// Run `future` on the SSH runtime. The handle can be awaited from any executor.
 pub fn spawn<F>(future: F) -> impl Future<Output = Result<F::Output, OpError>>
@@ -177,22 +203,6 @@ impl OpError {
             _ => err.to_string(),
         };
         Self::new(ErrorKind::Local, format!("{what}: {}", path.display()))
-    }
-
-    /// An I/O error from a remote file (reads and writes surface SFTP errors this way).
-    fn remote_io(err: &std::io::Error) -> Self {
-        if let Some(inner) = err.get_ref().and_then(|e| e.downcast_ref::<SftpError>()) {
-            return Self::from(inner.clone());
-        }
-        match err.kind() {
-            std::io::ErrorKind::TimedOut => Self::new(ErrorKind::Connection, "The server stopped responding"),
-            std::io::ErrorKind::BrokenPipe
-            | std::io::ErrorKind::ConnectionAborted
-            | std::io::ErrorKind::ConnectionReset
-            | std::io::ErrorKind::NotConnected
-            | std::io::ErrorKind::UnexpectedEof => Self::connection(),
-            _ => Self::from_message(&err.to_string()),
-        }
     }
 }
 
@@ -344,6 +354,11 @@ fn is_dir_mode(mode: Option<u32>) -> bool {
 
 fn is_link_mode(mode: Option<u32>) -> bool {
     mode.is_some_and(|m| m & S_IFMT == S_IFLNK)
+}
+
+/// A device, pipe or socket. Opened like a file, it may never end or never answer.
+fn is_special(mode: Option<u32>) -> bool {
+    mode.is_some_and(|m| !matches!(m & S_IFMT, 0 | S_IFREG | S_IFDIR | S_IFLNK))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -597,13 +612,16 @@ fn is_device_name(stem: &str) -> bool {
     }
 }
 
+/// The folders (remote path, local path) and the files (with the size) of a folder download.
+type DownloadNames = (Vec<(String, String)>, Vec<(String, String, u64)>);
+
 /// Where a folder download puts each remote entry: local names (relative to the download's
-/// root, "/" separated) for the folders and for the files (remote path, local path, size).
+/// root, "/" separated) for the folders and for the files.
 /// Names that would be the same here ("foo." and "foo" on Windows; "README" and "readme" where
 /// `ignores_case`, see [`ignores_case`]) get "name (1)" like a top-level download does, so nothing
 /// is ever written over. Entries are handled in a fixed order (shallow first, then by name), so
 /// the same listing always gives the same names however it was read.
-fn map_download_names(dirs: &[String], files: &[(String, u64)], ignores_case: bool) -> (Vec<String>, Vec<(String, String, u64)>) {
+fn map_download_names(dirs: &[String], files: &[(String, u64)], ignores_case: bool) -> DownloadNames {
     let mut entries: Vec<(&str, Option<u64>)> = dirs
         .iter()
         .filter(|rel| !rel.is_empty())
@@ -628,7 +646,7 @@ fn map_download_names(dirs: &[String], files: &[(String, u64)], ignores_case: bo
             Some(size) => out_files.push((rel.to_string(), local, size)),
             None => {
                 local_dirs.insert(rel, local.clone());
-                out_dirs.push(local);
+                out_dirs.push((rel.to_string(), local));
             }
         }
     }
@@ -730,6 +748,25 @@ impl Endpoint {
     }
 }
 
+/// A change to items already on the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerOp {
+    Copy,
+    Move,
+    Delete,
+}
+
+/// Whether the changes to `items` come out the same in any order: no path among them is in, or the
+/// same as, another. Names that differ only in case count as the same, as they may be there.
+fn independent(items: &[(String, Option<String>)]) -> bool {
+    let mut paths = HashSet::new();
+    let all = || items.iter().flat_map(|(from, to)| std::iter::once(from).chain(to));
+    all().all(|path| paths.insert(path.to_lowercase()))
+        && paths.iter().all(|path| {
+            path.match_indices('/').all(|(i, _)| i == 0 || !paths.contains(&path[..i]))
+        })
+}
+
 enum Backend {
     Sftp(Box<Sftp>),
     Ftp(Arc<ftp::Ftp>),
@@ -741,7 +778,7 @@ impl Remote {
         match &self.backend {
             Backend::Sftp(sftp) => {
                 !sftp.handle.is_closed()
-                    && !sftp.receive_activity.is_closed()
+                    && !sftp.sftp.receive_activity.is_closed()
                     && sftp.paced.get().and_then(Option::as_ref).is_none_or(|channel| !channel.receive_activity.is_closed())
             }
             Backend::Ftp(_) => true,
@@ -807,7 +844,7 @@ impl Remote {
     /// Rename or move. Fails rather than replace an existing file.
     pub async fn rename(&self, from: &str, to: &str) -> Result<(), OpError> {
         match &self.backend {
-            Backend::Sftp(sftp) => sftp.rename(from, to).await,
+            Backend::Sftp(sftp) => sftp.rename(from, to, &Turns::default()).await,
             Backend::Ftp(ftp) => ftp.rename(from, to).await,
         }
     }
@@ -823,7 +860,7 @@ impl Remote {
     /// Move `from` to `to`, replacing what is at `to` once the move succeeded.
     pub async fn rename_replacing(&self, from: &str, to: &str) -> Result<(), OpError> {
         match &self.backend {
-            Backend::Sftp(sftp) => sftp.rename_replacing(from, to).await,
+            Backend::Sftp(sftp) => sftp.rename_replacing(from, to, &Turns::default()).await,
             Backend::Ftp(ftp) => ftp.rename_replacing(from, to).await,
         }
     }
@@ -831,8 +868,52 @@ impl Remote {
     /// Copy a file or folder to `to` on the server, replacing what is there with `replace`.
     pub async fn copy(&self, from: &str, to: &str, replace: bool) -> Result<(), OpError> {
         match &self.backend {
-            Backend::Sftp(sftp) => sftp.copy(from, to, replace).await,
+            Backend::Sftp(sftp) => sftp.copy(from, to, replace, &Turns::default()).await,
             Backend::Ftp(ftp) => ftp.copy(from, to, replace).await,
+        }
+    }
+
+    /// Copy, move or delete `items` on the server: each path and, for a copy or move, where it
+    /// goes. With `replace`, what is there already is replaced. Counts finished items in
+    /// `progress` and puts their places in the list in `finished`.
+    ///
+    /// SFTP answers many requests in one round trip, so it works on several items at once (see
+    /// [`Turns`]). One that fails, or a cancel, starts no more of them; those under way still finish:
+    /// small files and at most one folder or large file.
+    pub async fn run_on_server(
+        &self, op: ServerOp, items: &[(String, Option<String>)], replace: bool, progress: &Progress, finished: &Mutex<HashSet<usize>>,
+    ) -> Result<(), OpError> {
+        progress.total.store(items.len() as u64, Ordering::Relaxed);
+        let at_once = match (&self.backend, op) {
+            (Backend::Sftp(_), _) if !independent(items) => 1,
+            (Backend::Sftp(_), ServerOp::Copy) => PARALLEL,
+            (Backend::Sftp(_), ServerOp::Move | ServerOp::Delete) => CHANGES,
+            (Backend::Ftp(_), _) => 1,
+        };
+        let turns = &Turns { progress: Some(progress), ..Default::default() };
+        let jobs = (0..items.len()).map(|i| async move {
+            turns.check()?;
+            self.run_item(op, &items[i], replace, turns).await.inspect_err(|_| turns.failed.store(true, Ordering::Release))?;
+            finished.lock().unwrap_or_else(|e| e.into_inner()).insert(i);
+            progress.add(1);
+            Ok(())
+        });
+        all_started(jobs, at_once).await
+    }
+
+    async fn run_item(
+        &self, op: ServerOp, (from, to): &(String, Option<String>), replace: bool, turns: &Turns<'_>,
+    ) -> Result<(), OpError> {
+        match (op, to, &self.backend) {
+            (ServerOp::Delete, _, Backend::Sftp(sftp)) => sftp.remove_in_turn(from, turns).await,
+            (ServerOp::Delete, _, Backend::Ftp(_)) => self.remove(from).await,
+            (ServerOp::Copy, Some(to), Backend::Sftp(sftp)) => sftp.copy(from, to, replace, turns).await,
+            (ServerOp::Copy, Some(to), Backend::Ftp(ftp)) => ftp.copy(from, to, replace).await,
+            (ServerOp::Move, Some(to), Backend::Sftp(sftp)) if replace => sftp.rename_replacing(from, to, turns).await,
+            (ServerOp::Move, Some(to), Backend::Sftp(sftp)) => sftp.rename(from, to, turns).await,
+            (ServerOp::Move, Some(to), Backend::Ftp(ftp)) if replace => ftp.rename_replacing(from, to).await,
+            (ServerOp::Move, Some(to), Backend::Ftp(ftp)) => ftp.rename(from, to).await,
+            (_, None, _) => Ok(()),
         }
     }
 
@@ -883,7 +964,7 @@ impl Remote {
     ) -> impl futures::Stream<Item = (usize, Result<PathBuf, OpError>)> + 'a {
         let parallel = match &self.backend {
             // Leave room to look up metadata while all file slots are busy.
-            Backend::Sftp(_) => PARALLEL * 2,
+            Backend::Sftp(sftp) => sftp.parallel * 2,
             // A file can finish its local writes while its connection starts the next one.
             Backend::Ftp(_) => ftp::MAX_CONNECTIONS * 2,
         };
@@ -958,7 +1039,8 @@ impl Remote {
     /// Copy the file or folder `path` on this server into `remote_dir` on another server
     /// (`to`) as `name`, replacing what is there with `replace`. It goes through a private
     /// folder on this computer, removed afterwards: downloaded there, then uploaded, so it
-    /// takes the same care as either (partial files, permissions, any mix of SFTP and FTP).
+    /// takes the same care as either (partial files, any mix of SFTP and FTP). Names and
+    /// permissions this computer can't hold go around it (see [`Origin`]).
     /// `progress` counts both halves as one: half the bytes downloaded plus half uploaded.
     pub async fn copy_to(
         &self, path: &str, to: &Remote, remote_dir: &str, name: &str, replace: bool, progress: &Progress,
@@ -974,11 +1056,23 @@ impl Remote {
         let result = async {
             let down = Progress::default();
             let show = |down: &Progress| (down.completed() / 2, down.total.load(Ordering::Relaxed));
-            let local = mirror(progress, &down, show, self.download(path, guard.path(), &down)).await?;
+            let (local, origin) = mirror(progress, &down, show, async {
+                match &self.backend {
+                    Backend::Sftp(sftp) => sftp.download_staged(path, guard.path(), &down).await,
+                    Backend::Ftp(ftp) => ftp.download_staged(path, guard.path(), &down).await,
+                }
+            })
+            .await?;
             let (half, size) = (down.completed() / 2, down.total.load(Ordering::Relaxed));
             let up = Progress::default();
             let show = |up: &Progress| (half + up.completed() / 2, size.max(up.total.load(Ordering::Relaxed)));
-            mirror(progress, &up, show, to.upload(&local, remote_dir, name, replace, &up)).await
+            mirror(progress, &up, show, async {
+                match &to.backend {
+                    Backend::Sftp(sftp) => sftp.upload_from(&local, remote_dir, name, replace, &up, Some(&origin)).await,
+                    Backend::Ftp(ftp) => ftp.upload_from(&local, remote_dir, name, replace, &up, Some(&origin)).await,
+                }
+            })
+            .await
         }
         .await;
         drop(guard);
@@ -1035,12 +1129,16 @@ async fn mirror<T>(
 
 /// An SFTP channel on a Session's connection, plus who is signed in.
 pub struct Sftp {
-    sftp: SftpSession,
-    receive_activity: Arc<ReceiveActivity>,
+    /// Browsing and file operations, and transfers where a second channel is refused.
+    sftp: PacedChannel,
     handle: Arc<Handle<Client>>,
     pub identity: Identity,
     /// The folder SFTP starts in (the user's home).
     pub home: String,
+    /// What the server says it allows.
+    limits: Option<Limits>,
+    /// How many files transfers have open together (see [`files_at_once`]).
+    parallel: usize,
     /// Remote paths an upload on this connection is writing to right now.
     uploading: Mutex<HashSet<String>>,
     /// What the transfers on this connection may have in flight together (KiB permits).
@@ -1053,9 +1151,14 @@ pub struct Sftp {
     /// Probed lazily once so `cp`/`mv`/`rm` never run with POSIX quoting on Windows `cmd.exe`,
     /// PowerShell, or `csh`/`tcsh`.
     posix_shell: tokio::sync::OnceCell<bool>,
+    /// Small files the server's shell may copy next to other copies on this connection.
+    small_copies: tokio::sync::Semaphore,
+    /// Files and empty folders the server is removing (see [`DELETES`]).
+    deletes: tokio::sync::Semaphore,
 }
 
-/// A second SFTP channel, for transfers whose reads and writes are paced by [`flow::Flow`].
+/// An SFTP channel, whose transfers' reads and writes are paced by [`flow::Flow`]. A connection has
+/// one for browsing and a second one for transfers.
 struct PacedChannel {
     raw: Arc<RawSftpSession>,
     receive_activity: Arc<ReceiveActivity>,
@@ -1069,25 +1172,51 @@ struct PacedChannel {
 }
 
 impl PacedChannel {
-    async fn open(handle: &Handle<Client>) -> Result<PacedChannel> {
+    /// A second channel, to a server whose `limits` the first one asked for.
+    async fn open(handle: &Handle<Client>, limits: Option<Limits>) -> Result<PacedChannel> {
         let channel = handle.channel_open_session().await?;
         channel.request_subsystem(true, "sftp").await?;
         // A queued download read must survive while earlier replies are still coming in.
         // Downloads use the channel's receive-idle deadline. Other operations below have
         // their own deadlines.
-        let config = russh_sftp::client::Config { request_timeout_secs: u32::MAX.into(), ..Default::default() };
-        let (stream, receive_activity) = Watched::new(channel.into_stream());
+        Ok(Self::start(channel.into_stream(), u32::MAX.into(), limits, false).await?.0)
+    }
+
+    /// Start SFTP on `stream`. Each request may take `request_timeout_secs`. Asks for the server's
+    /// limits unless they are known, and with `home` for the folder SFTP starts in, in the same round
+    /// trip.
+    async fn start<S>(
+        stream: S, request_timeout_secs: u64, limits: Option<Limits>, home: bool,
+    ) -> Result<(PacedChannel, Option<Limits>, Option<String>)>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let config = russh_sftp::client::Config { request_timeout_secs, ..Default::default() };
+        let (stream, receive_activity) = Watched::new(stream);
         let mut raw = RawSftpSession::new_with_config(stream, config);
         let version = raw.init().await?;
         let (mut max_read, mut max_write) = (flow::MAX_REQUEST, flow::MAX_REQUEST);
-        if version.extensions.get(russh_sftp::extensions::LIMITS).is_some_and(|v| v == "1") {
-            let limits = russh_sftp::client::rawsession::Limits::from(raw.limits().await?);
+        let says = version.extensions.get(russh_sftp::extensions::LIMITS).is_some_and(|v| v == "1");
+        let limits = async {
+            match limits {
+                None if says => raw.limits().await.map(|limits| Some(Limits::from(limits))),
+                known => Ok(known),
+            }
+        };
+        let home = async {
+            let name = if home { raw.realpath(".").await.ok() } else { None };
+            name.and_then(|name| name.files.into_iter().next()).map(|file| file.filename)
+        };
+        let (limits, home) = tokio::join!(limits, home);
+        let limits = limits?;
+        if let Some(limits) = limits {
             let within = |limit: Option<u64>, len: u32| limit.filter(|&l| l > 0).map_or(len, |l| len.min(l.min(u32::MAX as u64) as u32));
             max_read = within(limits.read_len, max_read);
             max_write = within(limits.write_len, max_write);
             raw.set_limits(limits);
         }
-        Ok(PacedChannel { raw: Arc::new(raw), receive_activity, down: Arc::default(), up: Arc::default(), max_read, max_write })
+        let channel = PacedChannel { raw: Arc::new(raw), receive_activity, down: Arc::default(), up: Arc::default(), max_read, max_write };
+        Ok((channel, limits, home))
     }
 
     /// Open a remote file on this channel.
@@ -1095,7 +1224,81 @@ impl PacedChannel {
         let handle = timed_request(self.raw.open(path, flags, FileAttributes::empty())).await.map_err(|e| OpError::from(e).at(path))?;
         Ok(RemoteHandle { raw: self.raw.clone(), name: handle.handle })
     }
+
+    async fn canonicalize(&self, path: &str) -> Result<String, SftpError> {
+        let name = self.raw.realpath(path).await?;
+        name.files.into_iter().next().map(|file| file.filename).ok_or_else(|| SftpError::UnexpectedBehavior("no file".into()))
+    }
+
+    /// The attributes of what is at `path`, following a symlink.
+    async fn metadata(&self, path: &str) -> Result<FileAttributes, SftpError> {
+        self.raw.stat(path).await.map(|reply| reply.attrs)
+    }
+
+    async fn symlink_metadata(&self, path: &str) -> Result<FileAttributes, SftpError> {
+        self.raw.lstat(path).await.map(|reply| reply.attrs)
+    }
+
+    async fn set_metadata(&self, path: &str, attrs: FileAttributes) -> Result<(), SftpError> {
+        self.raw.setstat(path, attrs).await.map(drop)
+    }
+
+    async fn create_dir(&self, path: &str) -> Result<(), SftpError> {
+        self.raw.mkdir(path, FileAttributes::empty()).await.map(drop)
+    }
+
+    async fn rename(&self, from: &str, to: &str) -> Result<(), SftpError> {
+        self.raw.rename(from, to).await.map(drop)
+    }
+
+    async fn remove_file(&self, path: &str) -> Result<(), SftpError> {
+        self.raw.remove(path).await.map(drop)
+    }
+
+    async fn remove_dir(&self, path: &str) -> Result<(), SftpError> {
+        self.raw.rmdir(path).await.map(drop)
+    }
+
+    /// Everything in the folder `path`, by name and attributes, without `.` and `..`.
+    ///
+    /// A server sends a folder a batch at a time (OpenSSH: 100 items), so the batches are asked for
+    /// several at once rather than a round trip each: two at first, as nearly every folder needs
+    /// the second to say that it ends, then more for as long as there is more.
+    async fn read_dir(&self, path: &str) -> Result<Vec<(String, FileAttributes)>, SftpError> {
+        let handle = RemoteHandle { raw: self.raw.clone(), name: self.raw.opendir(path).await?.handle };
+        let mut entries = vec![];
+        let mut replies = VecDeque::new();
+        let (mut at_once, mut largest, mut ended) = (2, 1, false);
+        loop {
+            while !ended && replies.len() < at_once.min((MAX_LISTING_AHEAD / largest).max(2)) {
+                let mut reply = Box::pin(futures::future::maybe_done(self.raw.readdir(handle.name.clone())));
+                // Sent now, so the replies are taken in the order the server read the folder.
+                let _ = futures::poll!(reply.as_mut());
+                replies.push_back(reply);
+            }
+            let Some(mut reply) = replies.pop_front() else { break };
+            reply.as_mut().await;
+            match reply.as_mut().take_output().expect("done, and taken once") {
+                Ok(batch) => {
+                    largest = largest.max(batch.files.iter().map(|file| file.filename.len() + file.longname.len() + 40).sum());
+                    entries.extend(batch.files.into_iter().filter(|file| one_name(&file.filename)).map(|file| (file.filename, file.attrs)));
+                    at_once = (at_once * 2).min(MAX_LISTINGS_AT_ONCE);
+                }
+                Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => ended = true,
+                // Asked for past the end, which some servers call an error rather than the end.
+                Err(_) if ended => {}
+                Err(err) => return Err(err),
+            }
+        }
+        handle.close_soon().await;
+        Ok(entries)
+    }
 }
+
+/// The most batches of a folder's listing asked for at once, and roughly the bytes they may take
+/// together: a server with large batches gets fewer, so none waits long behind the others.
+const MAX_LISTINGS_AT_ONCE: usize = 16;
+const MAX_LISTING_AHEAD: usize = 1024 * 1024;
 
 async fn timed_request<T>(request: impl Future<Output = Result<T, SftpError>>) -> Result<T, SftpError> {
     tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS), request).await.unwrap_or(Err(SftpError::Timeout))
@@ -1108,7 +1311,7 @@ fn mode_attrs(mode: u32) -> FileAttributes {
     attrs
 }
 
-/// A file open on the [`PacedChannel`], closed when dropped if not before.
+/// A file or folder open on a [`PacedChannel`], closed when dropped if not before.
 struct RemoteHandle {
     raw: Arc<RawSftpSession>,
     /// The server's handle: opaque bytes, empty once closed.
@@ -1130,6 +1333,16 @@ impl RemoteHandle {
         let (has_mode, closed) = futures::future::join(set_mode, timed_request(self.raw.close(name.clone()))).await;
         closed.map(|_| has_mode)
     }
+
+    /// Close it without waiting for the server to confirm. What is asked for after this comes after
+    /// the close.
+    async fn close_soon(mut self) {
+        let (raw, name) = (self.raw.clone(), std::mem::take(&mut self.name));
+        let mut close = Box::pin(async move { drop(timed_request(raw.close(name)).await) });
+        if futures::poll!(close.as_mut()).is_pending() {
+            tokio::spawn(close);
+        }
+    }
 }
 
 impl Drop for RemoteHandle {
@@ -1146,71 +1359,6 @@ impl Drop for RemoteHandle {
 }
 
 /// A remote file opened for a download.
-enum Download<'a> {
-    Paced(PacedFile<'a>),
-    /// Read by the SFTP library, a fixed number of reads ahead.
-    Plain(Box<russh_sftp::client::fs::File>, &'a ReceiveActivity),
-}
-
-impl Download<'_> {
-    async fn copy_to(self, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress) -> Result<(), OpError> {
-        self.copy_from(0, output, remote, local, progress).await
-    }
-
-    /// Check the end of the previous attempt before appending to it. Its reads are watched like
-    /// the download's: the paced channel has no request deadline of its own.
-    async fn matches_overlap(&mut self, start: u64, expected: &[u8], remote: &str, progress: &Progress) -> Result<bool, OpError> {
-        match self {
-            Download::Plain(input, activity) => {
-                input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
-                let mut bytes = vec![0; expected.len()];
-                let matched = match download_watch::read(progress, Some(*activity), input.read_exact(&mut bytes)).await? {
-                    Ok(_) => bytes == expected,
-                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
-                    Err(e) => return Err(OpError::remote_io(&e).at(remote)),
-                };
-                if !matched {
-                    input.rewind().await.map_err(|e| OpError::remote_io(&e).at(remote))?;
-                }
-                Ok(matched)
-            }
-            Download::Paced(file) => {
-                let mut checked = 0;
-                while checked < expected.len() {
-                    let len = ((expected.len() - checked) as u32).min(file.channel.max_read);
-                    let read = file.channel.raw.read(&file.handle.name, start + checked as u64, len);
-                    let reply = download_watch::read(progress, Some(&file.channel.receive_activity), read).await?;
-                    match reply {
-                        Ok(reply) if !reply.data.is_empty() && expected[checked..].starts_with(&reply.data) => {
-                            checked += reply.data.len();
-                        }
-                        Ok(_) => return Ok(false),
-                        Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => return Ok(false),
-                        Err(e) => return Err(OpError::from(e).at(remote)),
-                    }
-                }
-                Ok(true)
-            }
-        }
-    }
-
-    async fn copy_from(
-        self, start: u64, output: &mut tokio::fs::File, remote: &str, local: &Path, progress: &Progress,
-    ) -> Result<(), OpError> {
-        match self {
-            Download::Plain(mut input, activity) => {
-                if start > 0 {
-                    input.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpError::remote_io(&e).at(remote))?;
-                }
-                let size = progress.total.load(Ordering::Relaxed);
-                copy_download_chunks(&mut *input, output, remote, local, progress, Some(activity), (size > 0).then_some(size)).await
-            }
-            // The file closes when `file` is dropped, without waiting for the server to confirm.
-            Download::Paced(file) => file.copy_to(start, output, remote, local, progress).await,
-        }
-    }
-}
-
 struct PacedFile<'a> {
     channel: &'a PacedChannel,
     handle: RemoteHandle,
@@ -1227,6 +1375,89 @@ impl Drop for ReadReply {
 }
 
 impl PacedFile<'_> {
+    /// Check the end of the previous attempt before appending to it. Its reads are watched like
+    /// the download's: the paced channel has no request deadline of its own.
+    async fn matches_overlap(&self, start: u64, expected: &[u8], remote: &str, progress: &Progress) -> Result<bool, OpError> {
+        let mut checked = 0;
+        while checked < expected.len() {
+            let len = ((expected.len() - checked) as u32).min(self.channel.max_read);
+            let read = self.channel.raw.read(&self.handle.name, start + checked as u64, len);
+            let reply = download_watch::read(progress, Some(&self.channel.receive_activity), read).await?;
+            match reply {
+                Ok(reply) if !reply.data.is_empty() && expected[checked..].starts_with(&reply.data) => {
+                    checked += reply.data.len();
+                }
+                Ok(_) => return Ok(false),
+                Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => return Ok(false),
+                Err(e) => return Err(OpError::from(e).at(remote)),
+            }
+        }
+        Ok(true)
+    }
+
+    /// Copy all of it to `output`, another file on the same channel: several parts at once, each
+    /// read and then written. `from` and `to` are the paths to name in an error.
+    async fn copy_to_remote(&self, output: &RemoteHandle, from: &str, to: &str, progress: &Progress) -> Result<(), OpError> {
+        let (channel, size) = (self.channel, self.size.unwrap_or(0));
+        let chunk = channel.max_read.min(channel.max_write);
+        // As many parts may be on their way here as back to the server.
+        let (reads, writes) = (&tokio::sync::Semaphore::new(PIPELINE), &tokio::sync::Semaphore::new(PIPELINE));
+        // Copies the part at `offset`. Its length is less than `chunk` where the file ends.
+        let copy = |offset: u64| {
+            let input = &self.handle;
+            async move {
+                let reading = reads.acquire().await.expect("never closed");
+                progress.check()?;
+                let mut data = vec![];
+                while data.len() < chunk as usize {
+                    let read = channel.raw.read(&input.name, offset + data.len() as u64, chunk - data.len() as u32);
+                    match timed_request(read).await {
+                        Ok(more) if more.data.is_empty() => break,
+                        Ok(more) if data.is_empty() => data = more.data,
+                        Ok(more) => data.extend_from_slice(&more.data),
+                        Err(SftpError::Status(status)) if status.status_code == StatusCode::Eof => break,
+                        Err(err) => return Err(OpError::from(err).at(from)),
+                    }
+                    // Less than asked for, as the file ends where the listing said.
+                    if offset + data.len() as u64 == size {
+                        break;
+                    }
+                }
+                drop(reading);
+                let len = data.len();
+                if len > 0 {
+                    let _writing = writes.acquire().await.expect("never closed");
+                    let write = channel.raw.write(output.name.clone(), offset, data);
+                    timed_request(write).await.map_err(|e| OpError::from(e).at(to))?;
+                }
+                Ok::<_, OpError>(len as u64)
+            }
+        };
+        let chunk = chunk as u64;
+        // Up to the listed size several parts at once, until one ends the file.
+        let ended = AtomicBool::new(false);
+        let offsets = (0..=size / chunk).map(|part| part * chunk).take_while(|_| !ended.load(Ordering::Relaxed));
+        let mut parts = std::pin::pin!(futures::stream::iter(offsets.map(copy)).buffered(2 * PIPELINE));
+        let (mut end, mut more) = (0, true);
+        while let Some(len) = parts.try_next().await? {
+            if !ended.load(Ordering::Relaxed) {
+                end += len;
+                more = len == chunk;
+                ended.store(!more, Ordering::Relaxed);
+            } else if len > 0 {
+                // It has grown since a part ended it: that part needs what came after it.
+                more = true;
+            }
+        }
+        // From there on, if it has grown, in turn.
+        while more {
+            let len = copy(end).await?;
+            end += len;
+            more = len == chunk;
+        }
+        Ok(())
+    }
+
     /// Read `len` bytes at `offset`, on a task of its own so its round trip is timed as it
     /// happens, not when the download loop gets to it.
     fn read(&self, offset: u64, len: u32) -> ReadReply {
@@ -1342,36 +1573,6 @@ impl PacedFile<'_> {
 }
 
 /// A remote file created for an upload.
-enum Upload<'a> {
-    Paced(PacedUpload<'a>),
-    /// Written by the SFTP library, a fixed number of writes ahead.
-    Plain(Box<russh_sftp::client::fs::File>),
-}
-
-impl Upload<'_> {
-    /// Write all of `input`, `size` bytes when last looked at, to the file, give it the
-    /// permission bits `mode`, if any, and close it, waiting for the server to confirm it all.
-    /// Returns whether the file has the mode.
-    async fn copy_from(
-        self, input: &mut tokio::fs::File, size: u64, mode: Option<u32>, local: &Path, remote: &str, progress: &Progress,
-    ) -> Result<bool, OpError> {
-        match self {
-            Upload::Plain(mut output) => {
-                copy_chunks(input, &mut *output, progress, |e| OpError::local(&e, local), |e| OpError::remote_io(&e)).await?;
-                output.shutdown().await.map_err(|e| OpError::remote_io(&e))?;
-                Ok(false)
-            }
-            Upload::Paced(file) => {
-                if let Some(data) = file.read_whole(input, size, local, progress).await? {
-                    return file.write_whole(data, mode, remote, progress).await;
-                }
-                file.copy_from(input, local, remote, progress).await?;
-                file.handle.close(mode).await.map_err(|e| OpError::from(e).at(remote))
-            }
-        }
-    }
-}
-
 struct PacedUpload<'a> {
     channel: &'a PacedChannel,
     handle: RemoteHandle,
@@ -1386,6 +1587,19 @@ impl<T> Drop for WriteReply<T> {
 }
 
 impl PacedUpload<'_> {
+    /// Write all of `input`, `size` bytes when last looked at, to the file, give it the
+    /// permission bits `mode`, if any, and close it, waiting for the server to confirm it all.
+    /// Returns whether the file has the mode.
+    async fn send(
+        self, input: &mut tokio::fs::File, size: u64, mode: Option<u32>, local: &Path, remote: &str, progress: &Progress,
+    ) -> Result<bool, OpError> {
+        if let Some(data) = self.read_whole(input, size, local, progress).await? {
+            return self.write_whole(data, mode, remote, progress).await;
+        }
+        self.copy_from(input, local, remote, progress).await?;
+        self.handle.close(mode).await.map_err(|e| OpError::from(e).at(remote))
+    }
+
     /// All of `input` if it fits one write, with room for it reserved. `None`: it doesn't, and
     /// nothing was read.
     async fn read_whole(
@@ -1561,6 +1775,51 @@ struct Room<'a> {
     _budget: tokio::sync::SemaphorePermit<'a>,
 }
 
+/// Whose turn it is among the items of one job (a copy, move or delete of some items). Small files
+/// go side by side. A folder or large file takes long, so those go one at a time: a cancel or an
+/// error then stops the job before the next one, as [`Turns::check`] is asked again once it is due.
+struct Turns<'a> {
+    large: tokio::sync::Semaphore,
+    /// Commands the server's shell runs: up to [`SHELL_COPIES`] small files, anything else alone.
+    shell: tokio::sync::Semaphore,
+    /// The job's, whose cancel ends it.
+    progress: Option<&'a Progress>,
+    /// An item failed.
+    failed: AtomicBool,
+}
+
+impl Default for Turns<'_> {
+    fn default() -> Self {
+        Self {
+            large: tokio::sync::Semaphore::new(1),
+            shell: tokio::sync::Semaphore::new(SHELL_COPIES as usize),
+            progress: None,
+            failed: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Turns<'_> {
+    /// Whether the job still goes on.
+    fn check(&self) -> Result<(), OpError> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err(OpError::canceled());
+        }
+        self.progress.map_or(Ok(()), Progress::check)
+    }
+
+    async fn large(&self) -> Result<tokio::sync::SemaphorePermit<'_>, OpError> {
+        let turn = self.large.acquire().await.expect("never closed");
+        self.check().map(|()| turn)
+    }
+
+    /// The shell's turn, next to up to [`SHELL_COPIES`] others or `alone`.
+    async fn shell(&self, alone: bool) -> Result<tokio::sync::SemaphorePermit<'_>, OpError> {
+        let turn = self.shell.acquire_many(if alone { SHELL_COPIES } else { 1 }).await.expect("never closed");
+        self.check().map(|()| turn)
+    }
+}
+
 /// A remote path claimed by one upload until dropped, so a second upload to the same place
 /// can't take over (and delete) the first one's partial file.
 struct UploadClaim<'a> {
@@ -1594,44 +1853,36 @@ impl Sftp {
             .map_err(|_| anyhow!("The server did not open a channel for SFTP in time."))?
             .map_err(|e| anyhow!("Couldn't open a channel: {e}"))?;
         channel.request_subsystem(true, "sftp").await.map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
-        let config = russh_sftp::client::Config {
-            request_timeout_secs: REQUEST_TIMEOUT_SECS,
-            max_concurrent_reads: PIPELINE,
-            max_concurrent_writes: PIPELINE,
-            // As large as the server allows (OpenSSH: 255 KiB); the default 32 KiB needs 8x
-            // the requests for the same data.
-            max_write_packet_len: (REQUEST_KIB * 1024) as u32,
-            ..Default::default()
-        };
-        let (stream, receive_activity) = Watched::new(channel.into_stream());
         let start = async {
-            let sftp = tokio::time::timeout(OPEN_TIMEOUT, SftpSession::new_with_config(stream, config))
+            tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::start(channel.into_stream(), REQUEST_TIMEOUT_SECS, None, true))
                 .await
                 .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
-                .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
-            let home = sftp.canonicalize(".").await.unwrap_or_else(|_| "/".into());
-            Ok::<_, anyhow::Error>((sftp, home))
+                .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))
         };
         // The identity doesn't depend on SFTP: asked for while it starts, which saves a round
         // trip. The server has opened SFTP's channel by now, so one with a single session slot
         // gave it to SFTP, rather than to `id`.
         let who = async { Ok(tokio::time::timeout(Duration::from_secs(10), Self::exec_on(&handle, "id")).await) };
-        let ((sftp, home), who) = tokio::try_join!(start, who)?;
+        let ((sftp, limits, home), who) = tokio::try_join!(start, who)?;
+        let parallel = files_at_once(limits.and_then(|limits| limits.open_handles));
         let identity = match who {
             Ok(Ok(out)) if out.code == Some(0) => Identity::parse_id(&out.stdout),
             _ => Identity::default(),
         };
         Ok(Sftp {
             sftp,
-            receive_activity,
             handle,
             identity,
-            home,
+            home: home.unwrap_or_else(|| "/".into()),
+            limits,
+            parallel,
             uploading: Mutex::default(),
             budget: tokio::sync::Semaphore::new(BUDGET_KIB as usize),
-            slots: tokio::sync::Semaphore::new(PARALLEL),
+            slots: tokio::sync::Semaphore::new(parallel),
             paced: Arc::default(),
             posix_shell: tokio::sync::OnceCell::new(),
+            small_copies: tokio::sync::Semaphore::new(SHELL_COPIES as usize),
+            deletes: tokio::sync::Semaphore::new(DELETES),
         })
     }
 
@@ -1731,7 +1982,7 @@ impl Sftp {
             return Err(OpError::new(ErrorKind::Other, format!("Not a folder: {path}")));
         }
         let dir_access = access(&self.identity, attrs.permissions, attrs.uid, attrs.gid, true);
-        let raw: Vec<(String, FileAttributes)> = entries(read?).collect();
+        let raw = read?;
         // Look up only symlinks, a few at a time, avoiding path and future allocations for plain
         // files and folders.
         let links: Vec<(usize, String)> = raw
@@ -1745,8 +1996,8 @@ impl Sftp {
         } else {
             let session = &self.sftp;
             let resolved: Vec<(usize, Option<FileAttributes>)> = futures::stream::iter(links)
-                .map(|(i, full)| async move { (i, session.metadata(full).await.ok()) })
-                .buffered(32)
+                .map(|(i, full)| async move { (i, session.metadata(&full).await.ok()) })
+                .buffered(LOOKUPS)
                 .collect()
                 .await;
             let mut targets: HashMap<usize, FileAttributes> =
@@ -1766,12 +2017,19 @@ impl Sftp {
         self.sftp.create_dir(path).await.map_err(|e| OpError::from(e).at(path))
     }
 
+    /// Whether what is found at `to` is `from` itself, on a server that ignores case.
+    async fn is_own_name(&self, from: &str, to: &str) -> Result<bool, OpError> {
+        let Some(dir) = differs_in_case(from, to) else { return Ok(false) };
+        let listed = self.read_dir(&dir).await?;
+        Ok(only_name(from, to, listed.iter().map(|(name, _)| name.as_str())))
+    }
+
     /// Rename or move. Fails rather than replace an existing file.
-    pub async fn rename(&self, from: &str, to: &str) -> Result<(), OpError> {
+    async fn rename(&self, from: &str, to: &str, turns: &Turns<'_>) -> Result<(), OpError> {
         if from == to {
             return Ok(());
         }
-        if self.exists(to).await? {
+        if self.exists(to).await? && !self.is_own_name(from, to).await? {
             return Err(OpError::new(ErrorKind::Exists, format!("\"{}\" already exists in {}", file_name(to), parent(to).unwrap_or_default())));
         }
         match self.sftp.rename(from, to).await {
@@ -1780,6 +2038,7 @@ impl Sftp {
                 let err = OpError::from(err);
                 // Across file systems the server can't rename; `mv` copies instead.
                 if err.kind == ErrorKind::Other {
+                    let _alone = turns.shell(true).await?;
                     let out = match self.exec_posix(&[from, to], &format!("mv -- {} {}", shell_quote(from), shell_quote(to))).await {
                         Ok(out) => out,
                         // No POSIX shell here: the rename's own error says more.
@@ -1798,10 +2057,15 @@ impl Sftp {
 
     /// Delete a file, or a folder with everything in it. Symlinks are removed, never followed.
     pub async fn remove(&self, path: &str) -> Result<(), OpError> {
+        self.remove_in_turn(path, &Turns::default()).await
+    }
+
+    async fn remove_in_turn(&self, path: &str, turns: &Turns<'_>) -> Result<(), OpError> {
         let attrs = self.sftp.symlink_metadata(path).await.map_err(|e| OpError::from(e).at(path))?;
         if !is_dir_mode(attrs.permissions) {
             return self.sftp.remove_file(path).await.map_err(|e| OpError::from(e).at(path));
         }
+        let _turn = turns.large().await?;
         // A level of folders at a time: list them, delete their files as they are found. Then
         // the folders themselves, deepest level first.
         let mut levels = vec![vec![path.to_string()]];
@@ -1812,18 +2076,22 @@ impl Sftp {
                 .map(|dir| async move {
                     let read = self.read_dir_in_turn(&dir).await?;
                     let (mut folders, mut files) = (vec![], vec![]);
-                    for (name, attrs) in entries(read) {
+                    for (name, attrs) in read {
                         let child = join(&dir, &name);
                         if is_dir_mode(attrs.permissions) { folders.push(child) } else { files.push(child) }
                     }
                     futures::stream::iter(files)
-                        .map(|file| async move { self.sftp.remove_file(file.as_str()).await.map_err(|e| OpError::from(e).at(&file)) })
-                        .buffer_unordered(PARALLEL)
+                        .map(|file| async move {
+                            let _turn = self.deletes.acquire().await.expect("never closed");
+                            self.sftp.remove_file(file.as_str()).await.map_err(|e| OpError::from(e).at(&file))
+                        })
+                        .buffer_unordered(DELETES)
                         .try_collect::<Vec<()>>()
                         .await?;
                     Ok::<_, OpError>(folders)
                 })
-                .buffer_unordered(8)
+                // Listed only [`PARALLEL`] at a time; the next ones don't wait for the deletes.
+                .buffer_unordered(2 * PARALLEL)
                 .try_collect()
                 .await?;
             let below: Vec<String> = below.into_iter().flatten().collect();
@@ -1835,8 +2103,11 @@ impl Sftp {
         }
         for level in levels.into_iter().rev() {
             futures::stream::iter(level)
-                .map(|dir| async move { self.sftp.remove_dir(dir.as_str()).await.map_err(|e| OpError::from(e).at(&dir)) })
-                .buffer_unordered(PARALLEL)
+                .map(|dir| async move {
+                    let _turn = self.deletes.acquire().await.expect("never closed");
+                    self.sftp.remove_dir(dir.as_str()).await.map_err(|e| OpError::from(e).at(&dir))
+                })
+                .buffer_unordered(DELETES)
                 .try_collect::<Vec<()>>()
                 .await?;
         }
@@ -1845,7 +2116,7 @@ impl Sftp {
 
     /// Move `from` to `to`, replacing what is at `to`. The old one is moved aside, not deleted,
     /// until the new one is in its place: if that fails, it goes back and nothing is lost.
-    pub async fn rename_replacing(&self, from: &str, to: &str) -> Result<(), OpError> {
+    async fn rename_replacing(&self, from: &str, to: &str, turns: &Turns<'_>) -> Result<(), OpError> {
         if from == to {
             return Ok(());
         }
@@ -1854,9 +2125,9 @@ impl Sftp {
             return Err(OpError::new(ErrorKind::Other, format!("\"{}\" is inside the \"{}\" it would replace.", file_name(from), file_name(to))));
         }
         if !self.exists(to).await? {
-            return self.rename(from, to).await;
+            return self.rename(from, to, turns).await;
         }
-        self.replace_existing(to, self.rename(from, to)).await
+        self.replace_existing(to, self.rename(from, to, turns)).await
     }
 
     /// Put something in the place of `to`, which exists, with `put_in`. The old one is moved
@@ -1887,24 +2158,29 @@ impl Sftp {
     /// into place once complete; on any failure the partial is removed. So a `cp` that stops
     /// halfway (a folder it can't read, a full disk) or a dropped connection never leaves a
     /// truncated copy that looks finished, and a retry isn't refused as already existing.
-    pub async fn copy(&self, from: &str, to: &str, replace: bool) -> Result<(), OpError> {
+    async fn copy(&self, from: &str, to: &str, replace: bool, turns: &Turns<'_>) -> Result<(), OpError> {
         // Into itself: without `cp` (which refuses), each copied level would be copied again.
         if is_within(to, from) {
             return Err(OpError::new(ErrorKind::Other, format!("\"{}\" can't be copied into itself.", file_name(from))));
         }
-        let exists = self.exists(to).await?;
+        let (exists, source) = tokio::join!(self.exists(to), self.sftp.symlink_metadata(from));
+        let exists = exists?;
         if exists && !replace {
             return Err(OpError::new(ErrorKind::Exists, format!("\"{}\" already exists in {}", file_name(to), parent(to).unwrap_or_default())));
         }
         if exists && is_within(from, to) {
             return Err(OpError::new(ErrorKind::Other, format!("\"{}\" is inside the \"{}\" it would replace.", file_name(from), file_name(to))));
         }
+        let small = source.is_ok_and(|attrs| {
+            attrs.permissions.is_some_and(|m| m & S_IFMT == S_IFREG) && attrs.size.is_some_and(|size| size <= SMALL_COPY)
+        });
+        let _turn = if small { None } else { Some(turns.large().await?) };
         let partial = copy_partial_path(to, &crate::model::new_id());
         let result = async {
-            self.copy_new(from, &partial).await?;
+            self.copy_new(from, &partial, small, turns).await?;
             if exists {
                 // The old one stays as it was until the copy is in its place.
-                self.rename_replacing(&partial, to).await
+                self.rename_replacing(&partial, to, turns).await
             } else {
                 self.sftp.rename(partial.as_str(), to).await.map_err(|e| OpError::from(e).at(to))
             }
@@ -1934,8 +2210,25 @@ impl Sftp {
     }
 
     /// Copy to `to`, where nothing is: with `cp` on the server, or through this connection.
-    async fn copy_new(&self, from: &str, to: &str) -> Result<(), OpError> {
-        match self.exec_posix(&[from, to], &format!("cp -Rp -- {} {}", shell_quote(from), shell_quote(to))).await {
+    /// `small`: a small file, which may be copied next to the job's others.
+    async fn copy_new(&self, from: &str, to: &str, small: bool, turns: &Turns<'_>) -> Result<(), OpError> {
+        let copy = || async { self.exec_posix(&[from, to], &format!("cp -Rp -- {} {}", shell_quote(from), shell_quote(to))).await };
+        let mut copied = None;
+        if small {
+            let _turn = turns.shell(false).await?;
+            let _small = self.small_copies.acquire().await.expect("never closed");
+            copied = Some(copy().await).filter(|copied| !matches!(copied, Err(err) if err.kind == ErrorKind::Unsupported));
+        }
+        // A server that allows few sessions may have refused one next to the others: alone, it is
+        // refused only if commands don't run there.
+        let copied = match copied {
+            Some(copied) => copied,
+            None => {
+                let _alone = turns.shell(true).await?;
+                copy().await
+            }
+        };
+        match copied {
             Ok(out) if out.code == Some(0) => Ok(()),
             // No cp on the server.
             Ok(out) if out.code == Some(127) => self.copy_tree(from, to).await,
@@ -1945,64 +2238,100 @@ impl Sftp {
         }
     }
 
+    /// Copy through this connection: the folders a level at a time, then the files side by side.
     async fn copy_tree(&self, from: &str, to: &str) -> Result<(), OpError> {
-        let mut stack = vec![(from.to_string(), to.to_string())];
-        while let Some((src, dst)) = stack.pop() {
-            let attrs = self.sftp.metadata(src.as_str()).await.map_err(|e| OpError::from(e).at(&src))?;
-            if is_dir_mode(attrs.permissions) {
-                self.sftp.create_dir(dst.as_str()).await.map_err(|e| OpError::from(e).at(&dst))?;
-                let read = self.read_dir(&src).await?;
-                for (name, attrs) in entries(read) {
-                    let child = join(&src, &name);
-                    // Links to folders are skipped (they can loop), as are links to nothing,
-                    // as in `walk_dir`.
-                    if is_link_mode(attrs.permissions)
-                        && !self.sftp.metadata(child.as_str()).await.is_ok_and(|t| !is_dir_mode(t.permissions))
-                    {
-                        continue;
-                    }
-                    stack.push((child, join(&dst, &name)));
-                }
-            } else {
-                let mut input = self.sftp.open(src.as_str()).await.map_err(|e| OpError::from(e).at(&src))?;
-                let mut output = self.create_file(&dst).await?;
-                copy_chunks(
-                    &mut input,
-                    &mut output,
-                    &Progress::default(),
-                    |e| OpError::remote_io(&e).at(&src),
-                    |e| OpError::remote_io(&e).at(&dst),
-                )
+        let attrs = self.sftp.metadata(from).await.map_err(|e| OpError::from(e).at(from))?;
+        if !is_dir_mode(attrs.permissions) {
+            if is_special(attrs.permissions) {
+                return Err(OpError::new(ErrorKind::Unsupported, format!("\"{}\" is not a regular file, so it can't be copied.", file_name(from))));
+            }
+            return self.copy_file(from, to, &attrs, &Progress::default()).await;
+        }
+        let mut level = vec![(from.to_string(), to.to_string())];
+        let mut files = vec![];
+        let mut plan = PlanSize::default();
+        while !level.is_empty() {
+            let listed: Vec<Vec<(String, String, FileAttributes)>> = futures::stream::iter(level)
+                .map(|(src, dst)| async move {
+                    self.sftp.create_dir(&dst).await.map_err(|e| OpError::from(e).at(&dst))?;
+                    let read = self.read_dir_in_turn(&src).await?;
+                    let children = futures::stream::iter(read)
+                        .map(|(name, attrs)| {
+                            let (child, copy) = (join(&src, &name), join(&dst, &name));
+                            async move { Ok::<_, OpError>(self.copied_attrs(&child, attrs).await?.map(|attrs| (child, copy, attrs))) }
+                        })
+                        .buffered(PARALLEL)
+                        .try_filter_map(|child| futures::future::ready(Ok(child)));
+                    children.try_collect().await
+                })
+                .buffer_unordered(PARALLEL)
+                .try_collect()
                 .await?;
-                output.shutdown().await.map_err(|e| OpError::remote_io(&e).at(&dst))?;
-                if let Some(mode) = attrs.permissions {
-                    let _ = self.set_mode(&dst, mode).await;
+            level = vec![];
+            for (src, dst, attrs) in listed.into_iter().flatten() {
+                plan.add([src.as_str(), dst.as_str()].into_iter())?;
+                if is_dir_mode(attrs.permissions) {
+                    level.push((src, dst));
+                } else {
+                    files.push((src, dst, attrs));
                 }
             }
+        }
+        // The first file that fails cancels the others, and those end before this does: what they
+        // asked for mustn't reach the server after the copy is removed again.
+        let progress = &Progress::default();
+        let jobs = files.into_iter().map(|(src, dst, attrs)| async move {
+            self.copy_file(&src, &dst, &attrs, progress).await.inspect_err(|_| progress.cancel())
+        });
+        all_started(jobs, PARALLEL).await
+    }
+
+    /// The attributes to copy an item of a folder by, following a link to a file. `None`: a link
+    /// to a folder (they can loop) or to nothing, or a pipe or device, left out as in downloads.
+    async fn copied_attrs(&self, path: &str, attrs: FileAttributes) -> Result<Option<FileAttributes>, OpError> {
+        let attrs = if is_link_mode(attrs.permissions) {
+            self.sftp.metadata(path).await.ok().filter(|target| !is_dir_mode(target.permissions))
+        } else if attrs.permissions.is_some() {
+            Some(attrs)
+        } else {
+            // The listing didn't say what it is.
+            Some(self.sftp.metadata(path).await.map_err(|e| OpError::from(e).at(path))?)
+        };
+        Ok(attrs.filter(|attrs| !is_special(attrs.permissions)))
+    }
+
+    /// Copy one file through this connection to `to`, where nothing is.
+    async fn copy_file(&self, from: &str, to: &str, attrs: &FileAttributes, progress: &Progress) -> Result<(), OpError> {
+        // Open twice on the server: to read and to write.
+        let _room = self.take_room(2, attrs.size.unwrap_or(0), progress).await?;
+        progress.check()?;
+        // Both answers are waited for even if one is an error: a file made after the copy is given up
+        // and removed again would stay.
+        let (input, output) = tokio::join!(self.open_download(from, attrs.size), self.create_upload(to));
+        let (input, output) = (input?, output?);
+        input.copy_to_remote(&output.handle, from, to, progress).await?;
+        // Before the room for another file is given back.
+        input.handle.close_soon().await;
+        let has_mode = output.handle.close(attrs.permissions).await.map_err(|e| OpError::from(e).at(to))?;
+        if let Some(mode) = attrs.permissions.filter(|_| !has_mode) {
+            let _ = self.set_mode(to, mode).await;
         }
         Ok(())
     }
 
-    async fn create_file(&self, path: &str) -> Result<russh_sftp::client::fs::File, OpError> {
-        self.sftp
-            .open_with_flags(path, NEW_REMOTE_FILE)
-            .await
-            .map_err(|e| OpError::from(e).at(path))
-    }
-
-    /// Room for a file of `size` among the connection's transfers: a slot to open it and its
-    /// share of the budget. Waits while others use them (shown as waiting), and gives up when
-    /// the transfer is canceled meanwhile.
-    async fn take_room(&self, size: u64, progress: &Progress) -> Result<Room<'_>, OpError> {
+    /// Room for a file of `size` among the connection's transfers: a slot for each of the
+    /// `handles` it opens and its share of the budget. Waits while others use them (shown as
+    /// waiting), and gives up when the transfer is canceled meanwhile.
+    async fn take_room(&self, handles: u32, size: u64, progress: &Progress) -> Result<Room<'_>, OpError> {
         let kib = budget_kib(size);
-        if let Ok(slot) = self.slots.try_acquire()
+        if let Ok(slot) = self.slots.try_acquire_many(handles)
             && let Ok(budget) = self.budget.try_acquire_many(kib)
         {
             return Ok(Room { _slot: slot, _budget: budget });
         }
         progress.waiting.fetch_add(1, Ordering::Relaxed);
         let acquire = async {
-            let slot = self.slots.acquire().await.expect("never closed");
+            let slot = self.slots.acquire_many(handles).await.expect("never closed");
             let budget = self.budget.acquire_many(kib).await.expect("never closed");
             Room { _slot: slot, _budget: budget }
         };
@@ -2017,15 +2346,15 @@ impl Sftp {
 
     /// List a folder for a transfer or delete, taking one of the connection's open-file slots
     /// for it (a listing holds the folder open on the server).
-    async fn read_dir_in_turn(&self, dir: &str) -> Result<russh_sftp::client::fs::ReadDir, OpError> {
+    async fn read_dir_in_turn(&self, dir: &str) -> Result<Vec<(String, FileAttributes)>, OpError> {
         let _slot = self.slots.acquire().await.expect("never closed");
         self.read_dir(dir).await
     }
 
     /// Everything in a folder, up to the limits on a listing (see [`download_watch::list`]).
-    async fn read_dir(&self, dir: &str) -> Result<russh_sftp::client::fs::ReadDir, OpError> {
+    async fn read_dir(&self, dir: &str) -> Result<Vec<(String, FileAttributes)>, OpError> {
         let listing = async { self.sftp.read_dir(dir).await.map_err(OpError::from) };
-        download_watch::list(&self.receive_activity, listing).await.map_err(|e| e.at(dir))
+        download_watch::list(&self.sftp.receive_activity, listing).await.map_err(|e| e.at(dir))
     }
 
     fn claim_upload(&self, target: &str, name: &str, remote_dir: &str) -> Result<UploadClaim<'_>, OpError> {
@@ -2052,24 +2381,34 @@ impl Sftp {
         result
     }
 
+    /// Download what goes on to a server from here, and what of it can't be kept here.
+    async fn download_staged(&self, remote_path: &str, staging: &Path, progress: &Progress) -> Result<(PathBuf, Origin), OpError> {
+        let mut state = DownloadState::staged();
+        progress.start_at(0);
+        let result = self.download_attempt(remote_path, staging, progress, &mut state).await;
+        state.after(&result, progress).await;
+        result.map(|local| (local, state.origin.take().unwrap_or_default()))
+    }
+
     async fn download_attempt(
         &self, remote_path: &str, local_dir: &Path, progress: &Progress, state: &mut DownloadState,
     ) -> Result<PathBuf, OpError> {
+        // The first one on a connection starts the channel for it meanwhile.
+        self.warm_up();
         let attrs = self.sftp.metadata(remote_path).await.map_err(|e| OpError::from(e).at(remote_path))?;
         let name = local_file_name(file_name(remote_path));
         if is_dir_mode(attrs.permissions) {
             state.discard().await;
-            return self.download_dir(remote_path, local_dir, &name, progress).await;
+            return self.download_dir(remote_path, local_dir, &name, progress, state.origin.as_mut()).await;
         }
-        // A device or pipe (such as /dev/zero) would never end: only files, as in folders.
-        if attrs.permissions.is_some_and(|m| !matches!(m & S_IFMT, 0 | S_IFREG)) {
+        if is_special(attrs.permissions) {
             return Err(OpError::new(ErrorKind::Unsupported, format!("\"{}\" is not a regular file, so it can't be downloaded.", file_name(remote_path))));
         }
         // Wait for room among the connection's other transfers before opening anything.
-        let room = self.take_room(attrs.size.unwrap_or(0), progress).await?;
+        let room = self.take_room(1, attrs.size.unwrap_or(0), progress).await?;
         progress.check()?;
         // Open the remote file before creating anything here: no access, no file.
-        let mut input = self.open_download(remote_path, attrs.size).await?;
+        let input = self.open_download(remote_path, attrs.size).await?;
         progress.total.store(attrs.size.unwrap_or(0), Ordering::Relaxed);
         let keep = state.keep;
         let revision = attrs.size.zip(attrs.mtime).map(|(size, mtime)| Revision { size, modified: (i64::from(mtime), 0) });
@@ -2090,15 +2429,16 @@ impl Sftp {
             progress.start_at(offset);
         }
         let (output, local) = partial.writer();
-        let result = input.copy_from(offset, output, remote_path, local, progress).await.and_then(|()| {
+        let result = input.copy_to(offset, output, remote_path, local, progress).await.and_then(|()| {
             if attrs.size.is_some_and(|size| progress.completed() < size) {
                 Err(OpError::new(ErrorKind::Connection, "The file ended before its reported size").at(remote_path))
             } else {
                 Ok(())
             }
         });
-        // The read handle closed with `input`. Free the slot so the next file can start while
-        // this one syncs locally.
+        // Close the read handle and free the slot, so the next file can start while this one syncs
+        // locally.
+        drop(input);
         drop(room);
         if let Err(e) = result {
             if keep && !matches!(e.kind, ErrorKind::Canceled | ErrorKind::Local) {
@@ -2106,11 +2446,14 @@ impl Sftp {
             }
             return Err(e);
         }
+        if let Some(origin) = &mut state.origin {
+            origin.note("", "", attrs.permissions);
+        }
         state.finish(attrs.permissions, progress).await
     }
 
-    async fn open_paced_channel(handle: &Handle<Client>) -> Option<PacedChannel> {
-        match tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::open(handle)).await {
+    async fn open_paced_channel(handle: &Handle<Client>, limits: Option<Limits>) -> Option<PacedChannel> {
+        match tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::open(handle, limits)).await {
             Ok(Ok(paced)) => Some(paced),
             Ok(Err(err)) => {
                 log::warn!("Transfers share the SFTP channel: a second one did not open: {err:#}");
@@ -2123,38 +2466,42 @@ impl Sftp {
         }
     }
 
-    async fn paced_channel(&self) -> Option<&PacedChannel> {
-        self.paced.get_or_init(|| Self::open_paced_channel(&self.handle)).await.as_ref()
+    /// Start opening the transfers' channel, unless it is there. It goes on even if the transfer that
+    /// wanted it fails.
+    fn warm_up(&self) {
+        if !self.paced.initialized() {
+            let (paced, handle, limits) = (self.paced.clone(), self.handle.clone(), self.limits);
+            tokio::spawn(async move { paced.get_or_init(|| Self::open_paced_channel(&handle, limits)).await; });
+        }
     }
 
-    /// Create a new remote file to upload to, on the paced channel if there is one.
-    async fn create_upload(&self, path: &str) -> Result<Upload<'_>, OpError> {
-        let Some(channel) = self.paced_channel().await else {
-            return self.create_file(path).await.map(|file| Upload::Plain(Box::new(file)));
-        };
+    /// The channel transfers use: one of their own, or the only one there is.
+    async fn paced_channel(&self) -> &PacedChannel {
+        self.paced.get_or_init(|| Self::open_paced_channel(&self.handle, self.limits)).await.as_ref().unwrap_or(&self.sftp)
+    }
+
+    /// Create a new remote file to upload to.
+    async fn create_upload(&self, path: &str) -> Result<PacedUpload<'_>, OpError> {
+        let channel = self.paced_channel().await;
         let handle = channel.open_file(path, NEW_REMOTE_FILE).await?;
-        Ok(Upload::Paced(PacedUpload { channel, handle }))
+        Ok(PacedUpload { channel, handle })
     }
 
-    /// Open a remote file to download, on the paced channel if there is one.
-    async fn open_download(&self, path: &str, size: Option<u64>) -> Result<Download<'_>, OpError> {
-        let Some(channel) = self.paced_channel().await else {
-            return self.sftp.open(path).await.map(|file| Download::Plain(Box::new(file), &self.receive_activity)).map_err(|e| OpError::from(e).at(path));
-        };
+    /// Open a remote file to download.
+    async fn open_download(&self, path: &str, size: Option<u64>) -> Result<PacedFile<'_>, OpError> {
+        let channel = self.paced_channel().await;
         let handle = channel.open_file(path, OpenFlags::READ).await?;
-        Ok(Download::Paced(PacedFile { channel, handle, size }))
+        Ok(PacedFile { channel, handle, size })
     }
 
-    async fn download_dir(&self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress) -> Result<PathBuf, OpError> {
+    async fn download_dir(
+        &self, remote_path: &str, local_dir: &Path, name: &str, progress: &Progress, origin: Option<&mut Origin>,
+    ) -> Result<PathBuf, OpError> {
         // Walk first: an unreadable folder fails before anything is written, and the
         // progress bar knows the total. Open the transfer channel during the scan so a
         // cold folder download doesn't wait for the channel and the scan back to back.
         progress.check()?;
-        if !self.paced.initialized() {
-            // Let the SSH channel open finish even if the scan fails or finds no files.
-            let (paced, handle) = (self.paced.clone(), self.handle.clone());
-            tokio::spawn(async move { paced.get_or_init(|| Self::open_paced_channel(&handle)).await; });
-        }
+        self.warm_up();
         let (dirs, attrs) = self.plan_download_dir(remote_path, progress).await?;
         let mut files: Vec<(String, u64)> = vec![];
         // The remote mode of each file, by its path in the folder.
@@ -2173,19 +2520,25 @@ impl Sftp {
         let result = async {
             // Named up front, not as the files arrive: they download side by side.
             let (local_dirs, local_files) = map_download_names(&dirs, &files, ignores_case(&partial));
+            if let Some(origin) = origin {
+                local_dirs.iter().for_each(|(rel, local)| origin.note(local, rel, None));
+                local_files.iter().for_each(|(rel, local, _)| origin.note(local, rel, modes.get(rel).copied()));
+            }
             create_download_dirs(&partial, &local_dirs).await?;
             let partial = &partial;
             let modes = &modes;
             let jobs = local_files
                 .into_iter()
                 .map(|(rel, local_rel, size)| async move {
-                    let room = self.take_room(size, progress).await?;
+                    let room = self.take_room(1, size, progress).await?;
                     progress.check()?;
                     let remote = join(remote_path, &rel);
                     let local = join_rel(partial, &local_rel);
                     let input = self.open_download(&remote, Some(size)).await?;
                     let mut output = create_download_file(&local).await?;
-                    input.copy_to(&mut output, &remote, &local, progress).await?;
+                    input.copy_to(0, &mut output, &remote, &local, progress).await?;
+                    // Closed in its turn, without waiting for the server to confirm.
+                    drop(input);
                     drop(room);
                     // Written and closed before the folder is renamed (Windows can't rename a
                     // folder with an open file in it). Not synced to disk one by one: with
@@ -2200,7 +2553,7 @@ impl Sftp {
                     set_local_mode(&local, modes.get(&rel).copied()).await;
                     Ok(())
                 });
-            all(jobs, PARALLEL).await?;
+            all(jobs, self.parallel).await?;
             finish_local(partial, &target).await
         }
         .await;
@@ -2212,10 +2565,10 @@ impl Sftp {
 
     /// Gather relative paths and file attributes. Links can never add folders to the walk.
     async fn plan_download_dir(&self, root: &str, progress: &Progress) -> Result<(Vec<String>, Vec<(String, FileAttributes)>), OpError> {
-        let (dirs, mut files) = walk_download_dirs(progress, PARALLEL, |rel| async move {
+        let (dirs, mut files) = walk_download_dirs(progress, self.parallel, |rel| async move {
             let dir = if rel.is_empty() { root.to_string() } else { join(root, &rel) };
             let read = self.read_dir_in_turn(&dir).await?;
-            Ok(entries(read).map(|(name, attrs)| {
+            Ok(read.into_iter().map(|(name, attrs)| {
                 let file = (!is_dir_mode(attrs.permissions)).then_some(attrs);
                 (join(&rel, &name), file)
             }).collect())
@@ -2234,9 +2587,9 @@ impl Sftp {
         let targets = futures::stream::iter(links)
             .map(|rel| async move {
                 progress.check()?;
-                Ok::<_, OpError>(self.sftp.metadata(join(root, &rel)).await.ok().map(|attrs| (rel, attrs)))
+                Ok::<_, OpError>(self.sftp.metadata(&join(root, &rel)).await.ok().map(|attrs| (rel, attrs)))
             })
-            .buffer_unordered(PARALLEL)
+            .buffer_unordered(LOOKUPS)
             .try_filter_map(|target| futures::future::ready(Ok(target)))
             .try_collect::<Vec<_>>()
             .await?;
@@ -2251,15 +2604,20 @@ impl Sftp {
     /// file or folder of that name is replaced once the upload is complete; otherwise an
     /// existing one fails the upload.
     pub async fn upload(&self, local: &Path, remote_dir: &str, name: &str, replace: bool, progress: &Progress) -> Result<String, OpError> {
+        self.upload_from(local, remote_dir, name, replace, progress, None).await
+    }
+
+    /// Upload `local`, which was downloaded from `origin` only to be uploaded if there is one: it
+    /// gets the names and permissions it has there.
+    async fn upload_from(
+        &self, local: &Path, remote_dir: &str, name: &str, replace: bool, progress: &Progress, origin: Option<&Origin>,
+    ) -> Result<String, OpError> {
         // Claimed before anything else, so of two uploads to the same place the first wins.
         let target = join(remote_dir, name);
         let _claim = self.claim_upload(&target, name, remote_dir)?;
         // Warm up the paced transfer channel while walking local files and stating the target
         // so a cold upload doesn't pay those round trips back to back.
-        if !self.paced.initialized() {
-            let (paced, handle) = (self.paced.clone(), self.handle.clone());
-            tokio::spawn(async move { paced.get_or_init(|| Self::open_paced_channel(&handle)).await; });
-        }
+        self.warm_up();
         // Off the SSH runtime's few threads: walking a large folder blocks for a while, and
         // every terminal on the runtime would freeze meanwhile. Overlap with the target LSTAT.
         let walk = local.to_path_buf();
@@ -2292,7 +2650,7 @@ impl Sftp {
         // Its own partial: another window's or tab's upload of the same name (which this
         // connection's claim doesn't see) writes to another.
         let partial = copy_partial_path(&target, &crate::model::new_id());
-        let remote_of = |rel: &str| if rel.is_empty() { partial.clone() } else { join(&partial, rel) };
+        let remote_of = |rel: &str| if rel.is_empty() { partial.clone() } else { join(&partial, origin.map_or(rel, |origin| origin.name(rel))) };
         let result = async {
             // Folders first, a level at a time (each needs its parent), then the files.
             let mut folders: Vec<&str> = plan.iter().filter(|(_, size)| size.is_none()).map(|(rel, _)| rel.as_str()).collect();
@@ -2306,7 +2664,7 @@ impl Sftp {
                         async move { self.sftp.create_dir(remote.as_str()).await.map_err(|e| OpError::from(e).at(&remote)) }
                     })
                     .collect();
-                all(jobs, PARALLEL).await?;
+                all(jobs, self.parallel).await?;
             }
             let jobs: Vec<_> = plan
                 .iter()
@@ -2314,14 +2672,18 @@ impl Sftp {
                 .map(|(rel, size)| {
                     let remote = remote_of(rel);
                     async move {
-                        let _room = self.take_room(size, progress).await?;
+                        let _room = self.take_room(1, size, progress).await?;
                         progress.check()?;
                         // The real local name: only download targets get Windows-safe names.
                         let local_path = join_rel(local, rel);
                         let mut input = tokio::fs::File::open(&local_path).await.map_err(|e| OpError::local(&e, &local_path))?;
                         let output = self.create_upload(&remote).await.map_err(|e| e.at(remote_dir))?;
-                        let mode = if replace_mode.is_none() { unusual_mode(&input).await } else { None };
-                        let has_mode = output.copy_from(&mut input, size, mode, &local_path, &remote, progress).await?;
+                        let mode = match origin {
+                            _ if replace_mode.is_some() => None,
+                            Some(origin) => origin.mode(rel),
+                            None => unusual_mode(&input).await,
+                        };
+                        let has_mode = output.send(&mut input, size, mode, &local_path, &remote, progress).await?;
                         if let Some(mode) = mode.filter(|_| !has_mode)
                             && let Err(err) = self.set_mode(&remote, mode).await
                         {
@@ -2331,7 +2693,7 @@ impl Sftp {
                     }
                 })
                 .collect();
-            all(jobs, PARALLEL).await?;
+            all(jobs, self.parallel).await?;
             progress.check()?;
             if existing.is_none() {
                 self.sftp.rename(partial.as_str(), target.as_str()).await.map_err(|e| OpError::from(e).at(&target))?;
@@ -2377,12 +2739,23 @@ fn is_clean_absolute(path: &str) -> bool {
             && path.split('/').skip(1).all(|seg| !matches!(seg, "" | "." | "..")))
 }
 
-/// A folder listing's entries, by name and attributes, without `.` and `..`.
-fn entries(read: russh_sftp::client::fs::ReadDir) -> impl Iterator<Item = (String, FileAttributes)> {
-    read.filter_map(|entry| {
-        let name = entry.file_name();
-        one_name(&name).then(|| (name, entry.metadata()))
-    })
+/// The folder `from` and `to` are both in, if their names differ only in upper and lower case.
+fn differs_in_case(from: &str, to: &str) -> Option<String> {
+    let dir = parent(from)?;
+    (from != to && parent(to).as_ref() == Some(&dir) && file_name(from).to_lowercase() == file_name(to).to_lowercase()).then_some(dir)
+}
+
+/// Whether a folder that lists `names` has `from` in it and nothing called just like `to`.
+fn only_name<'a>(from: &str, to: &str, names: impl Iterator<Item = &'a str>) -> bool {
+    let (from, to) = (file_name(from), file_name(to));
+    let mut found = false;
+    for name in names {
+        if name == to {
+            return false;
+        }
+        found |= name == from;
+    }
+    found
 }
 
 /// Whether remote path `path` is `dir` or inside it.
@@ -2535,6 +2908,23 @@ async fn all<F: Future<Output = Result<(), OpError>>>(jobs: impl IntoIterator<It
     futures::stream::iter(jobs).buffer_unordered(at_once).try_collect::<Vec<()>>().await.map(drop)
 }
 
+/// Run `jobs`, up to `at_once` at a time. The first error starts no more of them, and is returned
+/// once those running have ended.
+async fn all_started<F: Future<Output = Result<(), OpError>>>(
+    jobs: impl IntoIterator<Item = F>, at_once: usize,
+) -> Result<(), OpError> {
+    let mut jobs = jobs.into_iter();
+    let mut running: futures::stream::FuturesUnordered<F> = jobs.by_ref().take(at_once).collect();
+    let mut result = Ok(());
+    while let Some(ended) = running.next().await {
+        result = result.and(ended);
+        if result.is_ok() {
+            running.extend(jobs.next());
+        }
+    }
+    result
+}
+
 /// What a list of a folder's contents takes in memory, roughly. A server can make up folders
 /// without an end.
 #[derive(Default)]
@@ -2619,10 +3009,10 @@ fn join_rel(base: &Path, rel: &str) -> PathBuf {
     path
 }
 
-async fn create_download_dirs(base: &Path, dirs: &[String]) -> Result<(), OpError> {
+async fn create_download_dirs(base: &Path, dirs: &[(String, String)]) -> Result<(), OpError> {
     // The root is already reserved. Every other directory must be new. The names are made
     // distinct by `map_download_names`; this is the backstop should that ever miss one.
-    for rel in dirs.iter().filter(|rel| !rel.is_empty()) {
+    for (_, rel) in dirs.iter().filter(|(_, rel)| !rel.is_empty()) {
         let dir = join_rel(base, rel);
         tokio::fs::create_dir(&dir).await.map_err(|e| download_local_error(&e, &dir))?;
     }
@@ -2688,58 +3078,6 @@ async fn finish_local(partial: &Path, target: &Path) -> Result<PathBuf, OpError>
     })
     .await
     .map_err(|e| OpError::new(ErrorKind::Other, e.to_string()))?
-}
-
-/// Copy `input` to `output` a chunk at a time, for transfers without the paced channel.
-/// The error mappers say which side each is (the remote file or the local one).
-async fn copy_chunks(
-    input: &mut (impl tokio::io::AsyncRead + Unpin),
-    output: &mut (impl tokio::io::AsyncWrite + Unpin),
-    progress: &Progress,
-    read_error: impl Fn(std::io::Error) -> OpError,
-    write_error: impl Fn(std::io::Error) -> OpError,
-) -> Result<(), OpError> {
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        progress.check()?;
-        let n = input.read(&mut buf).await.map_err(&read_error)?;
-        if n == 0 {
-            return Ok(());
-        }
-        output.write_all(&buf[..n]).await.map_err(&write_error)?;
-        progress.add(n as u64);
-    }
-}
-
-async fn copy_download_chunks(
-    input: &mut (impl tokio::io::AsyncRead + Unpin),
-    output: &mut tokio::fs::File,
-    remote: &str,
-    local: &Path,
-    progress: &Progress,
-    activity: Option<&ReceiveActivity>,
-    size: Option<u64>,
-) -> Result<(), OpError> {
-    let mut buf = vec![0u8; transfer_buf_len(size, CHUNK)];
-    let mut writer = tokio::io::BufWriter::with_capacity(transfer_buf_len(size, WRITE_BUF), output);
-    let result = loop {
-        let n = match download_watch::read(progress, activity, input.read(&mut buf)).await {
-            Ok(Ok(n)) => n,
-            Ok(Err(err)) => break Err(OpError::remote_io(&err).at(remote)),
-            Err(err) => break Err(err),
-        };
-        if n == 0 {
-            break Ok(());
-        }
-        if let Err(err) = writer.write_all(&buf[..n]).await {
-            break Err(OpError::local(&err, local));
-        }
-        progress.add(n as u64);
-    };
-    if !matches!(&result, Err(e) if e.kind == ErrorKind::Canceled) {
-        writer.flush().await.map_err(|err| OpError::local(&err, local))?;
-    }
-    result
 }
 
 /// Whether a name from a server's listing names one entry of the folder listed. `.`, `..`,
@@ -3016,6 +3354,29 @@ mod tests {
     }
 
     #[test]
+    fn a_new_case_for_a_name_is_no_conflict_unless_another_item_has_it() {
+        assert_eq!(differs_in_case("/a/readme", "/a/README"), Some("/a".into()));
+        for (from, to) in [("/a/readme", "/a/readme"), ("/a/readme", "/b/README"), ("/a/readme", "/a/other")] {
+            assert_eq!(differs_in_case(from, to), None);
+        }
+        let own = |names: &[&str]| only_name("/a/readme", "/a/README", names.iter().copied());
+        assert!(own(&["x", "readme"]));
+        assert!(!own(&["readme", "README"]));
+        // A listing without it, as of a hidden file: something else may be there.
+        assert!(!own(&["x"]));
+    }
+
+    #[test]
+    fn what_only_passes_through_keeps_its_name_and_mode() {
+        let mut origin = Origin::default();
+        origin.note("a_b/run", "a:b/run", Some(0o104755));
+        origin.note("plain", "plain", Some(0o100644));
+        origin.note("key", "key", Some(0o100600));
+        assert_eq!((origin.name("a_b/run"), origin.name("plain")), ("a:b/run", "plain"));
+        assert_eq!((origin.mode("a_b/run"), origin.mode("plain"), origin.mode("key")), (Some(0o755), None, Some(0o600)));
+    }
+
+    #[test]
     fn unique_names_keep_the_extension() {
         let taken = ["app.conf", "app (1).conf", "logs", ".env"];
         let is_taken = |n: &str| taken.contains(&n);
@@ -3127,7 +3488,7 @@ mod tests {
         let dirs: Vec<String> = ["", "x", "x/..", "x/../.."].map(String::from).into();
         let files: Vec<(String, u64)> = [("x/../../evil", 1), ("..", 2)].map(|(rel, size)| (rel.to_string(), size)).into();
         let (local_dirs, local_files) = map_download_names(&dirs, &files, true);
-        for path in local_dirs.iter().chain(local_files.iter().map(|(_, local, _)| local)) {
+        for path in local_dirs.iter().map(|(_, local)| local).chain(local_files.iter().map(|(_, local, _)| local)) {
             assert!(path.split('/').all(|part| !matches!(part, "" | "." | "..")), "{path} leaves the download folder");
         }
     }
@@ -3141,7 +3502,8 @@ mod tests {
                 .map(|(rel, size)| (rel.to_string(), size))
                 .into();
         let (local_dirs, local_files) = map_download_names(&dirs, &files, true);
-        assert_eq!(local_dirs, ["Docs", "a_b", "a_b (1)", "docs (1)", "a_b/nested", "docs (1)/x"]);
+        let local_names: Vec<&str> = local_dirs.iter().map(|(_, local)| local.as_str()).collect();
+        assert_eq!(local_names, ["Docs", "a_b", "a_b (1)", "docs (1)", "a_b/nested", "docs (1)/x"]);
         let local_of = |rel: &str| local_files.iter().find(|(r, _, _)| r == rel).map(|(_, local, _)| local.as_str()).unwrap();
         assert_eq!(local_of("a:b.txt"), "a_b.txt");
         assert_eq!(local_of("a?b.txt"), "a_b (1).txt");
@@ -3152,7 +3514,7 @@ mod tests {
         assert_eq!(local_of("docs/con.log"), "docs (1)/con_.log");
         assert_eq!(local_of("Docs/Y"), "Docs/Y");
         // Nothing shares a path, ignoring case.
-        let all: Vec<String> = local_dirs.iter().cloned().chain(local_files.iter().map(|(_, local, _)| local.clone())).collect();
+        let all: Vec<String> = local_dirs.iter().map(|(_, local)| local.clone()).chain(local_files.iter().map(|(_, local, _)| local.clone())).collect();
         let distinct: HashSet<_> = all.iter().map(|path| path.to_uppercase()).collect();
         assert_eq!(distinct.len(), all.len());
         // However the walk happened to list them.
@@ -3363,9 +3725,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("komando-sftp-{}", crate::model::new_id()));
         std::fs::create_dir(&dir).unwrap();
         // The root has already been reserved, and parents precede their children.
-        create_download_dirs(&dir, &[String::new(), "a_b".into(), "a_b/nested".into()]).await.unwrap();
+        let dirs = ["", "a_b", "a_b/nested"].map(|rel| (rel.to_string(), rel.to_string()));
+        create_download_dirs(&dir, &dirs).await.unwrap();
         assert!(dir.join("a_b/nested").is_dir());
-        assert!(create_download_dirs(&dir, &["a_b".into()]).await.is_err());
+        assert!(create_download_dirs(&dir, &dirs[1..2]).await.is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -3455,7 +3818,7 @@ mod tests {
             }
             let (local_dirs, local_files) = map_download_names(&dirs, &files, true);
             let mut seen = HashSet::new();
-            for local in local_dirs.iter().chain(local_files.iter().map(|(_, l, _)| l)) {
+            for local in local_dirs.iter().map(|(_, l)| l).chain(local_files.iter().map(|(_, l, _)| l)) {
                 for part in local.split('/') {
                     assert!(!matches!(part, "" | "." | ".."), "{local:?} has the part {part:?}");
                     assert_eq!(local_file_name(part), part, "{part:?} of {local:?} isn't a safe name");

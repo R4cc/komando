@@ -1,8 +1,12 @@
 //! Komando patch: a clear hides the Scrollback instead of erasing it, and it can come back.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use crate::event::VoidListener;
-use crate::grid::Dimensions;
+use crate::grid::{Dimensions, Row, RowSource};
 use crate::index::{Column, Line};
+use crate::term::cell::Cell;
 use crate::term::test::TermSize;
 use crate::term::{Config, Term};
 use crate::vte::ansi::Processor;
@@ -100,4 +104,84 @@ fn a_reset_erases_the_hidden_rows() {
     print_rows(&mut term, &mut p, 0..10);
     feed(&mut term, &mut p, "\x1b[2J\x1bc");
     assert_eq!(term.grid().hidden_history(), 0);
+}
+
+/// Counts the rows a grid asks for, and leaves building them to it.
+#[derive(Debug, Default)]
+struct Asked(AtomicUsize);
+
+impl RowSource<Cell> for Asked {
+    fn take_rows(&self, _: usize, count: usize, _: usize, _: &mut Vec<Row<Cell>>) {
+        self.0.fetch_add(count, Ordering::Relaxed);
+    }
+}
+
+/// A program that clears the screen before it draws each frame has new rows built only for those
+/// that went into the hidden history, not a whole batch every time.
+#[test]
+fn clearing_for_every_frame_keeps_the_spare_rows() {
+    let (mut term, mut p) = term(20, 24, 10_000);
+    let asked = Arc::new(Asked::default());
+    term.grid_mut().set_row_source(Some(asked.clone()));
+    for _ in 0..100 {
+        feed(&mut term, &mut p, "\x1b[2J\x1b[H");
+        print_rows(&mut term, &mut p, 0..20);
+    }
+    let hidden = term.grid().hidden_history();
+    assert!(hidden >= 99 * 20, "{hidden}");
+    let asked = asked.0.load(Ordering::Relaxed);
+    assert!(asked < hidden + 2 * 1000, "{asked} rows for {hidden}");
+}
+
+/// The spare rows a clear keeps hold old text, colors and bytes: none of it shows again.
+#[test]
+fn spare_rows_kept_by_a_clear_come_back_blank() {
+    let mut state = 0x1f2e_3d4c_5b6a_7988_u64;
+    let mut next = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    for case in 0..200 {
+        let (mut columns, mut lines, history) = (2 + next(30), 1 + next(8), [5, 60, 3000][next(3)]);
+        let (mut kept, mut p) = term(columns, lines, history);
+        let (mut dropped, mut q) = term(columns, lines, history);
+        for step in 0..12 {
+            let mut text = String::new();
+            for i in 0..[3, 30, 1200][next(3)] {
+                match next(12) {
+                    0 => text.push_str("\x1b[44m"),
+                    1 => text.push_str("\x1b[2;5H"),
+                    2 if next(8) == 0 => text.push_str("\x1b[2J"),
+                    3 if next(8) == 0 => text.push_str("\x1b[H\x1b[2J\x1b[3J"),
+                    _ => text.push_str(&format!("\x1b[3{}mline {i} of a step\x1b[0m\r\n", i % 8)),
+                }
+            }
+            text.push_str(["", "\x1b[2J", "\x1b[H\x1b[2J\x1b[3J"][next(3)]);
+            feed(&mut kept, &mut p, &text);
+            feed(&mut dropped, &mut q, &text);
+            match next(6) {
+                0 => {
+                    (columns, lines) = (2 + next(30), 1 + next(8));
+                    kept.resize(TermSize::new(columns, lines));
+                    dropped.resize(TermSize::new(columns, lines));
+                },
+                1 => {
+                    kept.grid_mut().restore_history();
+                    dropped.grid_mut().restore_history();
+                },
+                _ => (),
+            }
+            dropped.grid_mut().truncate();
+            let (a, b) = (kept.grid(), dropped.grid());
+            assert_eq!(a.hidden_history(), b.hidden_history(), "case {case}, step {step}");
+            assert_eq!(a.total_lines(), b.total_lines(), "case {case}, step {step}");
+            for line in (a.topmost_line().0..=a.bottommost_line().0).map(Line) {
+                assert_eq!(a[line], b[line], "{line:?}: case {case}, step {step}");
+            }
+            a.assert_raw_counts();
+            b.assert_raw_counts();
+        }
+    }
 }

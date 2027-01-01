@@ -422,11 +422,27 @@ impl SessionParts {
     }
 }
 
+/// What picking a result in `Overlay::Picker` does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerPurpose {
+    /// Quick connect: opens or switches to the chosen Session.
+    Connect,
+    /// Settings → General → On launch: saves the chosen Session to open at start.
+    OnLaunch,
+}
+
 // Only one Overlay exists at a time, so the size of its largest form costs nothing.
 #[allow(clippy::large_enum_variant)]
 enum Overlay {
-    /// Quick connect. `selected` is the result Enter opens, moved with Up and Down.
-    Picker { query: Entity<InputState>, results: Vec<PickerResult>, selected: usize, scroll: ScrollHandle },
+    /// Quick connect, or picking a startup Session. `selected` is the result Enter picks, moved
+    /// with Up and Down.
+    Picker {
+        query: Entity<InputState>,
+        results: Vec<PickerResult>,
+        selected: usize,
+        scroll: gpui::UniformListScrollHandle,
+        purpose: PickerPurpose,
+    },
     /// Add a Host to a Project, or edit one.
     HostForm(forms::HostForm),
     /// Create a Project, or edit one.
@@ -542,6 +558,8 @@ pub struct Workspace {
     /// The settings file when it was left as it is at start (as for `library_read_only`), so
     /// it isn't saved over this run.
     settings_read_only: Option<crate::model::Held>,
+    /// What this Komando knows of the settings file, which another one may change too.
+    settings_seen: crate::model::SettingsSeen,
     #[cfg(windows)]
     tray: Option<crate::platform::Tray>,
     #[cfg(any(windows, unix))]
@@ -701,6 +719,7 @@ pub struct Loaded {
     compiled_highlights: PendingHighlights,
     // Data files that couldn't be read, each kept aside so the next save doesn't replace it.
     settings_unreadable: Option<Unreadable>,
+    settings_seen: crate::model::SettingsSeen,
     library_unreadable: Option<Unreadable>,
     highlights_unreadable: Option<Unreadable>,
     /// The library file as it was read (see `Workspace::library_revision`).
@@ -733,6 +752,7 @@ impl Loaded {
 
     fn load_inner(data_dir: &Path, background_startup: bool) -> Self {
         let (settings, settings_unreadable) = Settings::load(data_dir);
+        let settings_seen = crate::model::SettingsSeen::new(data_dir, &settings);
         crate::perf::startup("settings loaded");
         let (highlights, highlights_unreadable) = highlight::load(data_dir);
         crate::perf::startup("highlights loaded");
@@ -774,7 +794,7 @@ impl Loaded {
                 load()
             });
         crate::perf::startup("library loaded");
-        let tabs = settings.restore_tabs.then(|| crate::model::OpenTabs::load(data_dir));
+        let tabs = settings.restores_tabs().then(|| crate::model::OpenTabs::load(data_dir));
         let (favorite_folders, favorites_unreadable) = crate::favorites::Favorites::load(data_dir);
         let (serial, serial_unreadable) = serial_ports::SerialPorts::load(data_dir);
         let vault_startup = background_startup.then(|| {
@@ -788,6 +808,7 @@ impl Loaded {
             highlights,
             compiled_highlights,
             settings_unreadable,
+            settings_seen,
             library_unreadable,
             highlights_unreadable,
             library_revision,
@@ -803,7 +824,7 @@ impl Loaded {
     /// Where the first window opens: where it was when Komando last closed, if Restore tabs
     /// on start will reopen the tabs (see `Workspace::restore_tabs`).
     pub fn first_window_bounds(&self, startup: &Startup, cx: &App) -> gpui::WindowBounds {
-        let restores = self.settings.restore_tabs && !startup.tooling();
+        let restores = self.settings.restores_tabs() && !startup.tooling();
         // A file kept aside, or one a newer Komando wrote, isn't restored from.
         let saved = self.tabs.as_ref().filter(|(_, unreadable)| unreadable.is_none());
         let saved = saved.and_then(|(tabs, _)| tabs.windows.first());
@@ -839,6 +860,7 @@ impl Workspace {
             highlights,
             compiled_highlights,
             settings_unreadable,
+            settings_seen,
             library_unreadable,
             highlights_unreadable,
             library_revision,
@@ -899,6 +921,7 @@ impl Workspace {
             library_read_only: library_unreadable.as_ref().and_then(|u| u.in_place.clone()),
             library_revision: std::cell::Cell::new(library_revision),
             settings_read_only: settings_unreadable.as_ref().and_then(|u| u.in_place.clone()),
+            settings_seen,
             #[cfg(windows)]
             tray: crate::platform::Tray::new(window, settings.minimize_to_tray, !auxiliary),
             #[cfg(any(windows, unix))]
@@ -1040,6 +1063,7 @@ impl Workspace {
         // The welcome tour, on a fresh install. Development tooling that opens Sessions or
         // unlocks at start isn't interrupted by it.
         let tooling = startup.tooling();
+        let offering_tour = matches!(onboarding::should_offer(&this.settings, &this.library, this.vault_exists), Some(true)) && !tooling;
         match onboarding::should_offer(&this.settings, &this.library, this.vault_exists) {
             Some(true) if !tooling => cx.defer_entered(window, |this, window, cx| this.start_tour(window, cx)),
             None => {
@@ -1049,9 +1073,17 @@ impl Workspace {
         }
         if !startup.open.is_empty() || startup.open_shell.is_some() {
             cx.defer_entered(window, move |this, window, cx| this.run_startup(&startup, window, cx));
-        } else if this.settings.restore_tabs && !tooling {
-            let tabs = tabs.unwrap_or_else(|| crate::model::OpenTabs::load(&this.data_dir));
-            cx.defer_entered(window, move |this, window, cx| this.restore_tabs(tabs, window, cx));
+        } else if !tooling && !offering_tour {
+            match this.settings.on_launch.clone() {
+                crate::model::OnLaunch::Nothing => {}
+                crate::model::OnLaunch::RestoreTabs => {
+                    let tabs = tabs.unwrap_or_else(|| crate::model::OpenTabs::load(&this.data_dir));
+                    cx.defer_entered(window, move |this, window, cx| this.restore_tabs(tabs, window, cx));
+                }
+                target @ (crate::model::OnLaunch::Shell { .. } | crate::model::OnLaunch::Host { .. }) => {
+                    cx.defer_entered(window, move |this, window, cx| this.open_on_launch(target, window, cx));
+                }
+            }
         }
         this
     }
@@ -1217,7 +1249,7 @@ impl Render for Workspace {
         self.w.bounds = window.bounds();
         self.sync_claims(window, cx);
         self.sync_activity_timer(cx);
-        self.remember_tabs();
+        self.remember_tabs(cx);
         self.close_stale_forwards_menu(window, cx);
         self.close_stale_tab_panel(window, cx);
         self.focus_question(window, cx);

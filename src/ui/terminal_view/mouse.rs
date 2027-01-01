@@ -181,7 +181,7 @@ impl TerminalView {
         let (selected, can_type, hit, link, in_split) = {
             let this = this.read(cx);
             let highlighter = this.highlight.then(|| cx.try_global::<ActiveHighlights>().map(|h| h.0.clone())).flatten();
-            let selected = this.term.lock().selection_to_string().is_some_and(|t| !t.is_empty());
+            let selected = selection::selects_text(&*this.term.lock());
             let hit = highlighter.zip(this.menu_point).and_then(|(h, at)| highlighted_at(&*this.term.lock(), &h, at));
             let link = this.menu_point.and_then(|at| link_at(&*this.term.lock(), at)).map(|l| l.url);
             (selected, this.sink.is_some() && !this.is_disconnected(), hit, link, this.in_split)
@@ -595,7 +595,9 @@ impl TerminalView {
 
     pub(super) fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (_, ch) = self.cell.get();
-        let dy = f32::from(event.delta.pixel_delta(px(ch)).y);
+        let delta = event.delta.pixel_delta(px(ch));
+        // With Shift held, the wheel arrives as a sideways scroll.
+        let dy = f32::from(if event.modifiers.shift && delta.y == px(0.) { delta.x } else { delta.y });
         // Touchpads send many small deltas: keep the remainder so they add up to lines.
         if matches!(event.touch_phase, TouchPhase::Started) || dy * self.scroll_remainder < 0. {
             self.scroll_remainder = 0.;
