@@ -86,6 +86,11 @@ All notable changes to Komando are listed here. The format follows
 - **Serial ports:** On Windows, a session no longer ends when the device holds back what you type or paste
   through flow control.
 
+### Security
+
+- **Linux:** Updated the D-Bus library used for notifications and accessibility. A malformed message
+  from another program on the same D-Bus could stop Komando from receiving messages or use up its memory.
+
 ## [1.0.0] - 2026-12-26
 
 ### Changed
