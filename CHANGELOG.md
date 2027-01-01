@@ -6,6 +6,8 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.0.1] - 2027-01-01
+
 ### Added
 
 - **Startup:** Choose what opens when Komando launches in **Settings → General → On launch** — do
@@ -14,6 +16,7 @@ All notable changes to Komando are listed here. The format follows
 
 ### Changed
 
+- Updated dependencies.
 - **Appearance:** New Windows installs now default to the Blur (Mica) window background at 100%
   transparency, and the Background setting notes that Windows disables Mica while battery or energy
   saver is on or transparency effects are off.
@@ -3505,7 +3508,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/R4cc/komando/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/R4cc/komando/compare/v1.0.0-rc6...v1.0.0
 [1.0.0-rc6]: https://github.com/R4cc/komando/compare/v1.0.0-rc5...v1.0.0-rc6
 [1.0.0-rc5]: https://github.com/R4cc/komando/compare/v1.0.0-rc4...v1.0.0-rc5
