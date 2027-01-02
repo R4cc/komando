@@ -423,6 +423,7 @@ impl Transfers {
         // A failed download keeps its partial file for a retry. Nothing retries after quitting.
         cx.on_app_quit(|this, _| {
             this.items.iter().for_each(|t| t.download_retry.discard_now());
+            sftp::discard_staged();
             async {}
         })
         .detach();

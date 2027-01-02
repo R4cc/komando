@@ -312,22 +312,29 @@ async fn timed<T>(future: impl Future<Output = FtpResult<T>>) -> FtpResult<T> {
 const LISTING_LINES: usize = 1_000_000;
 const LISTING_BYTES: u64 = 256 * 1024 * 1024;
 
-/// The lines a listing `command` sends for the current folder.
+/// How long a whole listing may take, however slowly it arrives.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The lines a listing `command` sends for the current folder. A large folder on a slow link takes
+/// longer than [`COMMAND_TIMEOUT`], which is for each line and answer here, not for all of them.
 async fn listed(stream: &mut Stream, command: &str) -> FtpResult<Vec<String>> {
-    let (_, data) = stream.custom_data_command(command, &[Status::AboutToSend, Status::AlreadyOpen]).await?;
+    let (_, data) = timed(stream.custom_data_command(command, &[Status::AboutToSend, Status::AlreadyOpen])).await?;
     let mut data = tokio::io::BufReader::new(data);
-    let lines = read_listing(&mut data, LISTING_LINES, LISTING_BYTES).await?;
-    data.into_inner().finish().await?;
+    let lines = tokio::time::timeout(LISTING_TIMEOUT, read_listing(&mut data, LISTING_LINES, LISTING_BYTES))
+        .await
+        .unwrap_or_else(|_| Err(FtpError::ConnectionError(std::io::ErrorKind::TimedOut.into())))?;
+    timed(data.into_inner().finish()).await?;
     Ok(lines)
 }
 
-/// The lines of `data`, without empty ones. More than `max_lines` or `max_bytes` is an error.
+/// The lines of `data`, without empty ones. More than `max_lines` or `max_bytes` is an error, and so
+/// is one that takes longer than [`COMMAND_TIMEOUT`] to come.
 async fn read_listing(data: impl tokio::io::AsyncBufRead + Unpin, max_lines: usize, max_bytes: u64) -> FtpResult<Vec<String>> {
     use tokio::io::AsyncBufReadExt as _;
     let too_large = || FtpError::ConnectionError(std::io::ErrorKind::FileTooLarge.into());
     let mut data = data.take(max_bytes + 1);
     let (mut lines, mut line) = (Vec::new(), Vec::new());
-    while data.read_until(b'\n', &mut line).await.map_err(FtpError::ConnectionError)? > 0 {
+    while timed(async { data.read_until(b'\n', &mut line).await.map_err(FtpError::ConnectionError) }).await? > 0 {
         if data.limit() == 0 || lines.len() == max_lines {
             return Err(too_large());
         }
@@ -367,6 +374,11 @@ struct Raw {
     access: Access,
 }
 
+/// The path in PWD's answer, where a quote in it is doubled (RFC 959, appendix II).
+fn unquoted(path: String) -> String {
+    if path.contains("\"\"") { path.replace("\"\"", "\"") } else { path }
+}
+
 /// Takes a connection off `Ftp::open` when dropped, unless forgotten.
 struct Uncount<'a>(&'a AtomicUsize);
 
@@ -383,7 +395,7 @@ impl Ftp {
         // No answer: one could still arrive and be read as the next command's, so the pool
         // opens a fresh connection instead.
         let usable = !matches!(pwd, Err(FtpError::ConnectionError(_)));
-        let home = pwd.ok().filter(|home| home.starts_with('/')).unwrap_or_else(|| "/".into());
+        let home = pwd.ok().filter(|home| home.starts_with('/')).map_or_else(|| "/".into(), unquoted);
         let idle: Vec<Idle> = usable.then(|| Idle { stream, since: Instant::now() }).into_iter().collect();
         Self {
             server,
@@ -502,7 +514,13 @@ impl Ftp {
             Err(err) if err.kind == ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err),
         };
-        let Some(mut raw) = listed.into_iter().find(|raw| raw.name == name) else { return Ok(None) };
+        let Some(mut raw) = listed.into_iter().find(|raw| raw.name == name) else {
+            // Some servers leave files out of their listings (hidden ones, say), and a line can be in
+            // a style that isn't known. Taken for free, the name would be written over.
+            let size = timed(c.size(path)).await;
+            let size = revision_fact(c, size, path)?;
+            return Ok(size.map(|size| Raw { size: Some(size as u64), ..Raw::unknown(name, Seen::File) }));
+        };
         if raw.seen == Seen::Link {
             raw.seen = self.follow_on(c, path).await?;
         }
@@ -526,7 +544,7 @@ impl Ftp {
         c.settle(result).map_err(|err| ftp_error(err).at(path))?;
         let result = timed(c.pwd()).await;
         let dir = match c.settle(result) {
-            Ok(dir) if dir.starts_with('/') => dir,
+            Ok(dir) if dir.starts_with('/') => unquoted(dir),
             Ok(_) | Err(FtpError::UnexpectedResponse(_)) => path.to_string(),
             Err(err) => return Err(ftp_error(err).at(path)),
         };
@@ -536,7 +554,7 @@ impl Ftp {
 
     async fn list_current_on(&self, c: &mut Conn<'_>, dir: &str) -> Result<(Vec<Raw>, Access), OpError> {
         if self.features.mlsd {
-            let result = timed(listed(c, "MLSD")).await;
+            let result = listed(c, "MLSD").await;
             let lines = c.settle(result).map_err(|err| ftp_error(err).at(dir))?;
             let mut access = Access::UNKNOWN;
             let mut entries = Vec::with_capacity(lines.len());
@@ -559,7 +577,7 @@ impl Ftp {
     /// leave hidden files out of a plain LIST.
     async fn list_lines(&self, c: &mut Conn<'_>, dir: &str) -> Result<Vec<String>, OpError> {
         if self.dash_a.load(Ordering::Relaxed) != DASH_A_NO {
-            let result = timed(listed(c, "LIST -a")).await;
+            let result = listed(c, "LIST -a").await;
             match c.settle(result) {
                 // A server that took "-a" for a name may list nothing: not trusted until it
                 // has listed something.
@@ -574,7 +592,7 @@ impl Ftp {
                 Err(err) => return Err(ftp_error(err).at(dir)),
             }
         }
-        let result = timed(listed(c, "LIST")).await;
+        let result = listed(c, "LIST").await;
         c.settle(result).map_err(|err| ftp_error(err).at(dir))
     }
 
@@ -741,9 +759,19 @@ impl Ftp {
     /// if that fails.
     async fn replace_existing(&self, to: &str, put_in: impl Future<Output = Result<(), OpError>>) -> Result<(), OpError> {
         let aside = copy_partial_path(to, &crate::model::new_id());
-        {
+        let moved = {
             let mut c = self.conn().await?;
-            Self::rename_on(&mut c, to, &aside).await.map_err(|err| err.at(to))?;
+            Self::rename_on(&mut c, to, &aside).await
+        };
+        if let Err(err) = moved {
+            // Only the answer may have been lost: then it is there, under a name no one looks for.
+            if err.kind == ErrorKind::Connection
+                && let Ok(mut c) = self.conn().await
+                && Self::rename_on(&mut c, &aside, to).await.is_ok()
+            {
+                log::info!("put {to} back from {aside}");
+            }
+            return Err(err.at(to));
         }
         if let Err(mut err) = put_in.await {
             let restored = match self.conn().await {
@@ -1025,7 +1053,7 @@ impl Ftp {
         }
         .await;
         if result.is_err() {
-            let _ = tokio::fs::remove_dir_all(&partial).await;
+            super::discard_partial_folder(partial).await;
         }
         result
     }
@@ -1580,6 +1608,15 @@ fn cut_link_name(line: &str, name: &str) -> bool {
 /// that are neither (`total 12`), and for `.` and `..`.
 fn parse_list_line(line: &str) -> Option<Raw> {
     let line = line.trim_end_matches(['\r', '\n']);
+    // `ls` marks permissions that aren't all there is ("-rw-r--r--+" for an ACL, "." for a SELinux
+    // context, "@" for extended attributes), which the parser doesn't know.
+    let unmarked = match line.as_bytes() {
+        [b'-' | b'd' | b'l', rest @ ..] if matches!(rest.get(9..11), Some([b'+' | b'.' | b'@', b' '])) && line.is_char_boundary(10) => {
+            Some([&line[..10], &line[11..]].concat())
+        }
+        _ => None,
+    };
+    let line = unmarked.as_deref().unwrap_or(line);
     if let Ok(file) = ListParser::parse_posix(line) {
         let name = file.name().to_string();
         if !crate::sftp::one_name(&name) {

@@ -159,7 +159,8 @@ impl From<CopyOp> for ServerOp {
 
 enum Dialog {
     CopyMove { op: CopyOp, paths: Vec<String>, input: Entity<InputState>, _subscription: Subscription },
-    Delete { paths: Vec<String> },
+    /// `folders`: some of them are folders.
+    Delete { paths: Arc<[String]>, folders: bool },
     /// Uploads whose names already exist in the folder.
     Conflict { uploads: Vec<PathBuf>, dir: String, existing: Vec<String> },
     /// A copy or move into `dest`, where the names `existing` are taken.
@@ -1711,12 +1712,14 @@ impl FileBrowser {
             self.notify_error("You don't have permission to delete here: the folder isn't writable for you.", cx);
             return;
         }
-        self.dialog = Some(Dialog::Delete { paths });
+        // Looked up once: the dialog is drawn many times, and there may be thousands of them.
+        let folders = any_folder(&paths, self.entries());
+        self.dialog = Some(Dialog::Delete { paths: paths.into(), folders });
         cx.notify();
     }
 
-    fn delete(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
-        self.start_on_server(ServerOp::Delete, paths.into_iter().map(|path| (path, None)).collect(), false, cx);
+    fn delete(&mut self, paths: &[String], cx: &mut Context<Self>) {
+        self.start_on_server(ServerOp::Delete, paths.iter().map(|path| (path.clone(), None)).collect(), false, cx);
     }
 
     fn copy_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
@@ -1858,11 +1861,11 @@ impl FileBrowser {
         }
         // The delete question keeps the focus on the list: Enter answers it, as its button does.
         if key == "enter" && !mods.modified()
-            && let Some(Dialog::Delete { paths }) = &self.dialog
+            && let Some(Dialog::Delete { paths, .. }) = &self.dialog
         {
             let paths = paths.clone();
             self.dialog = None;
-            self.delete(paths, cx);
+            self.delete(&paths, cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -2079,11 +2082,12 @@ fn on_server_items(pairs: Vec<(String, String)>) -> Vec<(String, Option<String>)
 /// Where each item goes with "Keep both": the ones whose names are `existing` in `dest` get a
 /// free name, one not in `taken` (which holds the names there and those of the other items).
 fn keep_both_targets(pairs: Vec<(String, String)>, dest: &str, existing: &[String], mut taken: HashSet<String>) -> Vec<(String, String)> {
+    let existing: HashSet<&str> = existing.iter().map(String::as_str).collect();
     pairs
         .into_iter()
         .map(|(from, to)| {
             let name = sftp::file_name(&to).to_string();
-            if !existing.contains(&name) {
+            if !existing.contains(name.as_str()) {
                 return (from, to);
             }
             let free = sftp::unique_name(&name, |n| taken.contains(n));
@@ -2122,6 +2126,12 @@ fn taken_names(remote: Arc<Remote>, paths: Vec<String>) -> impl Future<Output = 
 fn with_kinds(paths: &[String], entries: &[Entry]) -> Vec<(String, bool)> {
     let folders: HashSet<&str> = entries.iter().filter(|e| e.is_dir()).map(|e| e.path.as_str()).collect();
     paths.iter().map(|path| (path.clone(), folders.contains(path.as_str()))).collect()
+}
+
+/// Whether any of `paths` is a folder among `entries`.
+fn any_folder(paths: &[String], entries: &[Entry]) -> bool {
+    let paths: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    entries.iter().any(|e| e.is_dir() && paths.contains(e.path.as_str()))
 }
 
 /// The title and text of a dialog asking whether to replace the items named `existing` in
@@ -3670,10 +3680,9 @@ impl FileBrowser {
                     ],
                 )
             }
-            Dialog::Delete { paths } => {
+            Dialog::Delete { paths, folders } => {
                 let names: Vec<String> = paths.iter().take(4).map(|p| sftp::file_name(p).to_string()).collect();
                 let more = paths.len().saturating_sub(4);
-                let has_dir = paths.iter().any(|p| self.entry(p).is_some_and(|e| e.is_dir()));
                 let paths = paths.clone();
                 (
                     format!("Delete {}?", describe(&paths)),
@@ -3686,7 +3695,7 @@ impl FileBrowser {
                         .text_color(p.text_muted)
                         .children(names.into_iter().map(|n| div().truncate().text_color(p.text).child(n)))
                         .when(more > 0, |el| el.child(format!("and {more} more")))
-                        .child(if has_dir {
+                        .child(if *folders {
                             "Folders are deleted with everything in them. This can't be undone."
                         } else {
                             "This can't be undone."
@@ -3697,7 +3706,7 @@ impl FileBrowser {
                         button("sftp-dialog-delete", "Delete", ButtonKind::Danger, p)
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.close_dialog(window, cx);
-                                this.delete(paths.clone(), cx);
+                                this.delete(&paths, cx);
                             }))
                             .into_any_element(),
                     ],
@@ -4264,6 +4273,17 @@ mod tests {
     }
 
     #[test]
+    fn a_delete_knows_whether_folders_are_among_its_items() {
+        let attrs = russh_sftp::protocol::FileAttributes::empty();
+        let entries = [("a", Kind::File), ("b", Kind::Dir), ("c", Kind::File)]
+            .map(|(name, kind)| Entry { kind, ..sftp_entry(name, &attrs, &Identity::default()) });
+        let paths = |picked: &[usize]| -> Vec<String> { picked.iter().map(|&i| entries[i].path.clone()).collect() };
+        assert!(any_folder(&paths(&[0, 1]), &entries));
+        assert!(!any_folder(&paths(&[0, 2]), &entries));
+        assert!(!any_folder(&[], &entries));
+    }
+
+    #[test]
     fn rows_dragged_from_another_browser_are_not_moved() {
         let (here, other) = (EntityId::from(1u64), EntityId::from(2u64));
         let dragged = DraggedFiles {
@@ -4503,6 +4523,14 @@ mod tests {
             std::hint::black_box(&rows);
             eprintln!("sort 50k by {label:<8} = {elapsed:?}");
         }
+
+        // What the delete dialog says of 10,000 files, as it did on each of its frames and does once.
+        let files: Vec<String> = entries.iter().filter(|e| !e.is_dir()).take(10_000).map(|e| e.path.clone()).collect();
+        let t0 = std::time::Instant::now();
+        let each = files.iter().any(|path| entries.iter().find(|e| e.path == *path).is_some_and(|e| e.is_dir()));
+        let (looked_up, t0) = (t0.elapsed(), std::time::Instant::now());
+        assert_eq!(any_folder(&files, &entries), each);
+        eprintln!("folders among 10k of 50k items: one by one {looked_up:?}, together {:?}", t0.elapsed());
 
         // Simulate 100 render frames with 10,000 items selected (e.g. scrolling after Ctrl+A).
         let rows: Vec<usize> = (0..entries.len()).collect();

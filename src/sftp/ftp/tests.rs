@@ -112,6 +112,73 @@ fn unix_list_lines_keep_their_permissions_and_links() {
     assert!(parse_list_line("drwxr-xr-x 2 0 0 4096 Mar 01  2023 ..").is_none());
 }
 
+/// `ls`, which many FTP servers run for LIST, marks the permissions of files with an ACL, a SELinux
+/// context or extended attributes.
+#[test]
+fn unix_list_lines_with_marked_permissions_are_read_too() {
+    for mark in ['+', '.', '@'] {
+        let file = parse_list_line(&format!("-rw-r-----{mark} 1 alice staff 4096 Jan 02 03:04 a  b.txt")).unwrap();
+        assert_eq!((file.name.as_str(), file.seen, file.size, file.mode), ("a  b.txt", Seen::File, Some(4096), Some(0o640)));
+        let link = format!("lrwxrwxrwx{mark} 1 0 0 9 Mar 01  2023 latest -> backups");
+        assert_eq!(parse_list_line(&link).unwrap().seen, Seen::Link);
+        let mut raws = [Raw::unknown("latest", Seen::Dir)];
+        mark_links(&mut raws, &[link]);
+        assert_eq!(raws[0].seen, Seen::Link);
+    }
+}
+
+/// Without MLST, a folder's listing says what is there. What a server leaves out of it isn't free
+/// to write over.
+#[test]
+fn a_file_the_server_does_not_list_is_not_written_over() {
+    let existing = fake::Node::File(b"existing".to_vec());
+    let mut fs = fake::Fs::with(&[("/.htaccess", existing.clone()), ("/notes", fake::Node::File(b"notes".to_vec()))]);
+    fs.hide_dotfiles_in_list = true;
+    let fs = std::sync::Arc::new(Mutex::new(fs));
+    let (runtime, ftp) = fake_ftp(&fs, false);
+    let local = std::env::temp_dir().join(format!("komando-ftp-unlisted-{}", crate::model::new_id()));
+    std::fs::write(&local, b"new").unwrap();
+    runtime.block_on(async {
+        let uploaded = ftp.upload(&local, "/", ".htaccess", false, &Progress::default()).await;
+        assert_eq!(uploaded.unwrap_err().kind, ErrorKind::Exists);
+        assert_eq!(ftp.rename("/notes", "/.htaccess").await.unwrap_err().kind, ErrorKind::Exists);
+        assert!(ftp.exists("/.htaccess").await.unwrap());
+        assert!(!ftp.exists("/.missing").await.unwrap());
+    });
+    std::fs::remove_file(local).unwrap();
+    assert_eq!(fs.lock().unwrap().nodes.get("/.htaccess"), Some(&existing));
+}
+
+#[test]
+fn a_folder_with_a_quote_in_its_name_is_browsed_as_any_other() {
+    use fake::Node::{Dir, File};
+    for mlsd in [true, false] {
+        let fs = fake::Fs::with(&[("/5\" disks", Dir), ("/5\" disks/list", File(b"data".to_vec()))]);
+        let (runtime, ftp) = fake_ftp(&std::sync::Arc::new(Mutex::new(fs)), mlsd);
+        runtime.block_on(async {
+            let listing = ftp.list("/5\" disks").await.unwrap();
+            assert_eq!(listing.path, "/5\" disks");
+            assert_eq!(listing.entries[0].path, "/5\" disks/list");
+            assert!(ftp.exists(&listing.entries[0].path).await.unwrap());
+        });
+    }
+}
+
+/// The file being replaced is moved aside first. If the answer to that is lost along with the
+/// connection, the move may have happened: the file mustn't be left under its hidden name.
+#[test]
+fn a_replaced_file_goes_back_when_the_connection_is_lost_as_it_moves_aside() {
+    use fake::Node::File;
+    let fs = fake::Fs::with(&[("/new", File(b"new".to_vec())), ("/old", File(b"old".to_vec()))]);
+    let fs = std::sync::Arc::new(Mutex::new(fs));
+    let (runtime, ftp) = fake_ftp(&fs, true);
+    fs.lock().unwrap().drop_after_rename = true;
+    let err = runtime.block_on(ftp.rename_replacing("/new", "/old")).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Connection);
+    let nodes = fs.lock().unwrap().nodes.clone();
+    assert_eq!(nodes, [("/new".into(), File(b"new".to_vec())), ("/old".into(), File(b"old".to_vec()))].into());
+}
+
 #[test]
 fn windows_list_lines_are_read_too() {
     let dir = parse_list_line("10-19-20  03:19PM       <DIR>          pub").unwrap();
@@ -269,6 +336,8 @@ mod fake {
         pub downloads: Vec<(usize, usize)>,
         /// Omit dotfiles from LIST replies (as servers that reject `LIST -a` do).
         pub hide_dotfiles_in_list: bool,
+        /// Close the connection once the next rename is done, without saying that it is.
+        pub drop_after_rename: bool,
     }
 
     fn parent(path: &str) -> &str {
@@ -380,7 +449,8 @@ mod fake {
                 "USER" => "331 Password".into(),
                 "PASS" => "230 In".into(),
                 "TYPE" | "OPTS" => "200 OK".into(),
-                "PWD" => format!("257 \"{cwd}\""),
+                // A quote in the path is doubled (RFC 959).
+                "PWD" => format!("257 \"{}\" is the current folder", cwd.replace('"', "\"\"")),
                 "CWD" => match fs.followed(&path) {
                     Some(Node::Dir) => {
                         cwd = if path.len() > 1 { path.trim_end_matches('/').to_string() } else { path };
@@ -486,6 +556,9 @@ mod fake {
                         for key in moved {
                             let node = fs.nodes.remove(&key).unwrap();
                             fs.nodes.insert(format!("{path}{}", &key[from.len()..]), node);
+                        }
+                        if std::mem::take(&mut fs.drop_after_rename) {
+                            return;
                         }
                         "250 Renamed".into()
                     }

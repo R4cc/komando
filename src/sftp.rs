@@ -1083,8 +1083,27 @@ impl Remote {
 /// Removes a temporary staging folder when dropped, even if the copy is canceled or panics.
 pub(crate) struct TempDirGuard(PathBuf);
 
+/// The folders of the copies under way, for [`discard_staged`].
+static STAGED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Remove what copies under way have on this computer, as Komando quits: nothing else would, and it
+/// is a server's files, whole and readable, in the temporary folder.
+pub fn discard_staged() {
+    remove_staged(&STAGED);
+}
+
+fn remove_staged(staged: &Mutex<Vec<PathBuf>>) {
+    let staged = std::mem::take(&mut *staged.lock().unwrap_or_else(|e| e.into_inner()));
+    for dir in staged {
+        if let Err(err) = crate::model::ignore_not_found(std::fs::remove_dir_all(&dir)) {
+            log::warn!("Could not remove {}: {err}", dir.display());
+        }
+    }
+}
+
 impl TempDirGuard {
     pub(crate) fn new(path: PathBuf) -> Self {
+        STAGED.lock().unwrap_or_else(|e| e.into_inner()).push(path.clone());
         Self(path)
     }
 
@@ -1095,8 +1114,32 @@ impl TempDirGuard {
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let dir = std::mem::take(&mut self.0);
+        STAGED.lock().unwrap_or_else(|e| e.into_inner()).retain(|staged| *staged != dir);
+        if crate::model::ignore_not_found(std::fs::remove_dir_all(&dir)).is_err() {
+            // Something still has a file in it open. What is in it came from a server and mustn't
+            // stay here, nor may waiting for that hold up this thread.
+            std::thread::spawn(move || remove_local_folder(&dir));
+        }
     }
+}
+
+/// Remove a folder of files that were only on their way, such as a download's that ended early. A
+/// file another task was just creating when it ended, or one a virus scanner holds, can keep the
+/// folder from going at first.
+fn remove_local_folder(dir: &Path) {
+    for tries in 0.. {
+        match crate::model::ignore_not_found(std::fs::remove_dir_all(dir)) {
+            Ok(()) => return,
+            Err(_) if tries < 30 => std::thread::sleep(Duration::from_millis(100)),
+            Err(err) => return log::warn!("Could not remove {}: {err}", dir.display()),
+        }
+    }
+}
+
+/// Remove what a folder download that failed or was canceled has written.
+async fn discard_partial_folder(partial: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || remove_local_folder(&partial)).await;
 }
 
 /// Run `work`, which reports to `inner`, showing its progress on `outer` as `show` turns it
@@ -1221,8 +1264,25 @@ impl PacedChannel {
 
     /// Open a remote file on this channel.
     async fn open_file(&self, path: &str, flags: OpenFlags) -> Result<RemoteHandle, OpError> {
-        let handle = timed_request(self.raw.open(path, flags, FileAttributes::empty())).await.map_err(|e| OpError::from(e).at(path))?;
-        Ok(RemoteHandle { raw: self.raw.clone(), name: handle.handle })
+        let (raw, at) = (self.raw.clone(), path.to_string());
+        let open = async move { raw.open(at, flags, FileAttributes::empty()).await };
+        self.opened(open).await.map_err(|e| OpError::from(e).at(path))
+    }
+
+    /// The handle `request` opens. A caller that stops waiting (a canceled folder, a listing ahead
+    /// the user went past) leaves the answer to a task, which closes what the server opened for it
+    /// after all. Otherwise it would stay open there until the channel ends, and after enough of
+    /// them the server opens nothing more.
+    async fn opened(
+        &self, request: impl Future<Output = Result<russh_sftp::protocol::Handle, SftpError>> + Send + 'static,
+    ) -> Result<RemoteHandle, SftpError> {
+        let raw = self.raw.clone();
+        let mut open = Box::pin(async move { Ok(RemoteHandle { raw, name: timed_request(request).await?.handle }) });
+        // Sent now: what is asked for after this comes after it.
+        match futures::poll!(open.as_mut()) {
+            std::task::Poll::Ready(opened) => opened,
+            std::task::Poll::Pending => tokio::spawn(open).await.unwrap_or_else(|_| Err(SftpError::UnexpectedBehavior("session closed".into()))),
+        }
     }
 
     async fn canonicalize(&self, path: &str) -> Result<String, SftpError> {
@@ -1265,7 +1325,8 @@ impl PacedChannel {
     /// several at once rather than a round trip each: two at first, as nearly every folder needs
     /// the second to say that it ends, then more for as long as there is more.
     async fn read_dir(&self, path: &str) -> Result<Vec<(String, FileAttributes)>, SftpError> {
-        let handle = RemoteHandle { raw: self.raw.clone(), name: self.raw.opendir(path).await?.handle };
+        let (raw, at) = (self.raw.clone(), path.to_string());
+        let handle = self.opened(async move { raw.opendir(at).await }).await?;
         let mut entries = vec![];
         let mut replies = VecDeque::new();
         let (mut at_once, mut largest, mut ended) = (2, 1, false);
@@ -2135,7 +2196,14 @@ impl Sftp {
     /// nothing is lost.
     async fn replace_existing(&self, to: &str, put_in: impl Future<Output = Result<(), OpError>>) -> Result<(), OpError> {
         let aside = copy_partial_path(to, &crate::model::new_id());
-        self.sftp.rename(to, aside.as_str()).await.map_err(|e| OpError::from(e).at(to))?;
+        self.sftp.rename(to, aside.as_str()).await.map_err(|e| {
+            let mut err = OpError::from(e).at(to);
+            if err.kind == ErrorKind::Connection {
+                // Only the answer may have been lost: say where to look for it then.
+                err.message = format!("{}. If \"{}\" is gone, it is kept as {aside}", err.message, file_name(to));
+            }
+            err
+        })?;
         if let Err(mut err) = put_in.await {
             if let Err(restore) = self.sftp.rename(aside.as_str(), to).await {
                 // Nothing removes it later: say where the original is, so it can be found.
@@ -2232,6 +2300,9 @@ impl Sftp {
             Ok(out) if out.code == Some(0) => Ok(()),
             // No cp on the server.
             Ok(out) if out.code == Some(127) => self.copy_tree(from, to).await,
+            // Nothing was even begun. Commands may see other paths than SFTP does (on a NAS whose SFTP
+            // starts in a list of its shared folders): what SFTP can read is there all the same.
+            Ok(_) if matches!(self.exists(to).await, Ok(false)) && matches!(self.exists(from).await, Ok(true)) => self.copy_tree(from, to).await,
             Ok(out) => Err(OpError::from_message(out.stderr.lines().next().unwrap_or_default()).at(from)),
             Err(err) if err.kind == ErrorKind::Unsupported => self.copy_tree(from, to).await,
             Err(err) => Err(err),
@@ -2558,7 +2629,7 @@ impl Sftp {
         }
         .await;
         if result.is_err() {
-            let _ = tokio::fs::remove_dir_all(&partial).await;
+            discard_partial_folder(partial).await;
         }
         result
     }
@@ -2708,6 +2779,11 @@ impl Sftp {
         }
         .await;
         if result.is_err() {
+            // Files the others of a folder just asked for come before this answer. Made later, one
+            // would keep the partial folder from being removed.
+            if let Some(Some(channel)) = self.paced.get() {
+                let _ = timed_request(channel.symlink_metadata(&partial)).await;
+            }
             let _ = self.remove(&partial).await;
         }
         result
@@ -3730,6 +3806,49 @@ mod tests {
         assert!(dir.join("a_b/nested").is_dir());
         assert!(create_download_dirs(&dir, &dirs[1..2]).await.is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Komando quits while a copy between servers still writes to its folder here.
+    #[test]
+    fn what_copies_under_way_have_here_goes_when_komando_quits() {
+        let dir = std::env::temp_dir().join(format!("komando-staged-{}", crate::model::new_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let guard = TempDirGuard::new(dir.clone());
+        let staged = || STAGED.lock().unwrap().contains(&dir);
+        assert!(staged());
+        let mut writing = std::fs::File::create(dir.join("secret")).unwrap();
+        std::io::Write::write_all(&mut writing, b"from a server").unwrap();
+        // Not all of them, as quitting does: other tests copy too.
+        remove_staged(&Mutex::new(vec![dir.clone(), dir.join("gone")]));
+        assert!(!dir.exists());
+        drop(writing);
+        drop(guard);
+        assert!(!staged(), "done with");
+    }
+
+    /// A scanner that has a file open without letting others delete it, for a moment.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_partial_folder_held_for_a_moment_is_still_removed() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        for staging in [false, true] {
+            let dir = std::env::temp_dir().join(format!("komando-held-{}", crate::model::new_id()));
+            std::fs::create_dir_all(dir.join("inner")).unwrap();
+            std::fs::write(dir.join("inner/file"), b"x").unwrap();
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(dir.join("inner/file")).unwrap();
+            let scanner = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(held);
+            });
+            if staging { drop(TempDirGuard::new(dir.clone())) } else { discard_partial_folder(dir.clone()).await }
+            scanner.join().unwrap();
+            for _ in 0..50 {
+                if dir.exists() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            assert!(!dir.exists(), "staging {staging}");
+        }
     }
 
     #[test]

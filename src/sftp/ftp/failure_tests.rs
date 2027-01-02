@@ -199,6 +199,59 @@ async fn a_failed_control_connection_does_not_reduce_the_pool_capacity() {
     server_task.abort();
 }
 
+/// A large folder on a slow link takes longer than a command may take to be answered, and arrives
+/// all the same as long as it keeps coming.
+#[tokio::test]
+async fn a_listing_may_take_long_while_it_keeps_coming() {
+    for stalls in [false, true] {
+        let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = Server { address: "127.0.0.1".into(), port: control.local_addr().unwrap().port(), tls: None };
+        let server_task = tokio::spawn(async move {
+            let data = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = data.local_addr().unwrap().port();
+            let mut socket = BufReader::new(control.accept().await.unwrap().0);
+            socket.write_all(b"220 Ready\r\n").await.unwrap();
+            let mut line = String::new();
+            while socket.read_line(&mut line).await.unwrap_or(0) != 0 {
+                let response = match line.split_whitespace().next().unwrap_or_default() {
+                    "USER" => "331 Password please".into(),
+                    "PASS" => "230 Welcome".into(),
+                    "TYPE" => "200 Binary".into(),
+                    "CWD" => "250 There".into(),
+                    "PWD" => "257 \"/\"".into(),
+                    "PASV" => format!("227 Passive Mode (127,0,0,1,{},{})", port >> 8, port & 255),
+                    "MLSD" => {
+                        socket.write_all(b"150 Here it comes\r\n").await.unwrap();
+                        let (mut data, _) = data.accept().await.unwrap();
+                        for i in 0..8 {
+                            tokio::time::sleep(Duration::from_secs(if stalls && i == 4 { 100 } else { 10 })).await;
+                            let _ = data.write_all(format!("type=file;size=1; file{i}\r\n").as_bytes()).await;
+                        }
+                        "226 Done".into()
+                    }
+                    _ => "502 Unsupported".into(),
+                };
+                let _ = socket.write_all(format!("{response}\r\n").as_bytes()).await;
+                line.clear();
+            }
+        });
+        let mut stream = connect(&server).await.unwrap();
+        let features = Features { mlsd: true, utf8: false };
+        let login = Login { user: "alice".into(), password: Zeroizing::new("secret".into()) };
+        sign_in(&mut stream, &login, &features).await.unwrap();
+        let ftp = Ftp::new(server, login, features, stream).await;
+        tokio::time::pause();
+        let listed = ftp.list("/").await;
+        tokio::time::resume();
+        if stalls {
+            assert_eq!(listed.unwrap_err().message, "The server stopped responding");
+        } else {
+            assert_eq!(listed.unwrap().entries.len(), 8);
+        }
+        server_task.abort();
+    }
+}
+
 /// A listing without an end was collected until the time ran out, however much came.
 #[tokio::test]
 async fn a_listing_without_an_end_stops_at_the_limit() {

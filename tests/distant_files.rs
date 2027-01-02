@@ -45,6 +45,10 @@ struct Disk {
     tree: Mutex<Tree>,
     open: AtomicUsize,
     most_open: AtomicUsize,
+    /// How long it works on making a file. What else is asked for on that channel waits.
+    create_takes: Mutex<Duration>,
+    /// It has a shell, which finds none of the files SFTP shows.
+    shell: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
@@ -83,8 +87,22 @@ impl server::Handler for Server {
         Ok(())
     }
 
-    /// It runs no commands.
-    async fn exec_request(&mut self, id: ChannelId, _: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+    /// It runs no commands, or as a NAS does: with other paths than SFTP has.
+    async fn exec_request(&mut self, id: ChannelId, command: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        if self.disk.shell.load(Ordering::SeqCst) {
+            session.channel_success(id)?;
+            let status = if command.starts_with(b"printf") {
+                session.data(id, &b"a$HOME!b'c"[..])?;
+                0
+            } else {
+                session.extended_data(id, 1, &b"cp: cannot stat: No such file or directory\n"[..])?;
+                1
+            };
+            session.exit_status_request(id, status)?;
+            session.close(id)?;
+            self.channels.lock().unwrap().remove(&id);
+            return Ok(());
+        }
         session.channel_failure(id)?;
         let channel = self.channels.lock().unwrap().remove(&id);
         if let Some(channel) = channel {
@@ -186,6 +204,9 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn open(&mut self, id: u32, path: String, flags: OpenFlags, _: FileAttributes) -> Result<Handle, StatusCode> {
         if flags.contains(OpenFlags::CREATE) {
+            let delay = *self.disk.create_takes.lock().unwrap();
+            tokio::time::sleep(delay).await;
+            self.node(path.rsplit_once('/').unwrap().0)?;
             self.disk.tree.lock().unwrap().insert(path.clone(), Node::File(vec![]));
         } else {
             self.node(&path)?;
@@ -245,6 +266,15 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn remove(&mut self, id: u32, path: String) -> Result<SftpStatus, StatusCode> {
         self.disk.tree.lock().unwrap().remove(&path).map(|_| ok(id)).ok_or(StatusCode::NoSuchFile)
+    }
+
+    async fn rmdir(&mut self, id: u32, path: String) -> Result<SftpStatus, StatusCode> {
+        let mut tree = self.disk.tree.lock().unwrap();
+        let prefix = format!("{path}/");
+        if tree.range(prefix.clone()..).next().is_some_and(|(path, _)| path.starts_with(&prefix)) {
+            return Err(StatusCode::Failure);
+        }
+        tree.remove(&path).map(|_| ok(id)).ok_or(StatusCode::NoSuchFile)
     }
 
     async fn rename(&mut self, id: u32, from: String, to: String) -> Result<SftpStatus, StatusCode> {
@@ -377,6 +407,102 @@ fn files_go_to_a_server_and_back() {
         rig.run(remote.run_on_server(ServerOp::Delete, &items, false, &Progress::default(), &Mutex::default())).unwrap();
         let left = rig.disk.tree.lock().unwrap().keys().filter(|path| path.starts_with("/home/up/file")).count();
         assert_eq!(left, 0);
+    }
+}
+
+/// Stopped at any moment, a transfer or a listing leaves no file open on the server and no partial
+/// on either side, also where the answer to something it asked for was still on its way.
+#[test]
+fn what_is_canceled_leaves_nothing_open_or_behind() {
+    let mut tree = Tree::from([("/home/many".into(), Node::Dir)]);
+    for i in 0..300 {
+        tree.insert(format!("/home/many/{i:04}"), Node::File(vec![1; 5000]));
+    }
+    let rig = Rig::new("cancel", Duration::from_millis(15), 1019, tree);
+    let (up, down) = (rig.local.join("up"), rig.local.join("down"));
+    small_files(&up, 300);
+    std::fs::create_dir_all(&down).unwrap();
+    let remote = Arc::new(rig.open());
+    // The channel transfers use is open from here on.
+    rig.run(remote.download("/home/many/0000", &rig.local, &Progress::default())).unwrap();
+    for after in (20..260).step_by(12).map(Duration::from_millis) {
+        for uploads in [true, false] {
+            let progress = Progress::default();
+            rig.run(async {
+                let transfer = async {
+                    if uploads {
+                        remote.upload(&up, "/home", "up", false, &progress).await.map(drop)
+                    } else {
+                        remote.download("/home/many", &down, &progress).await.map(drop)
+                    }
+                };
+                let cancel = async {
+                    tokio::time::sleep(after).await;
+                    progress.cancel();
+                };
+                let err = tokio::join!(transfer, cancel).0.expect_err("canceled before its end");
+                assert_eq!(err.kind, komando::sftp::ErrorKind::Canceled, "{err}");
+            });
+        }
+        // As listing ahead is stopped when the user goes elsewhere.
+        rig.run(async {
+            let listing = tokio::spawn({
+                let remote = remote.clone();
+                async move { remote.list("/home/many").await }
+            });
+            tokio::time::sleep(after / 4).await;
+            listing.abort();
+        });
+        let settled = Instant::now() + Duration::from_secs(5);
+        while rig.disk.open.load(Ordering::SeqCst) > 0 && Instant::now() < settled {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(rig.disk.open.load(Ordering::SeqCst), 0, "left open when stopped after {after:?}");
+        let partials: Vec<String> = rig.disk.tree.lock().unwrap().keys().filter(|path| path.contains(".komando-part")).cloned().collect();
+        assert!(partials.is_empty(), "left on the server when stopped after {after:?}: {partials:?}");
+        assert!(std::fs::read_dir(&down).unwrap().next().is_none(), "left here when stopped after {after:?}");
+    }
+}
+
+/// A server whose SFTP starts in a list of shared folders, which its shell knows by other paths.
+#[test]
+fn copies_work_where_the_shell_has_other_paths_than_sftp() {
+    let file = Node::File(b"data".to_vec());
+    let tree = Tree::from([("/home/a".into(), Node::Dir), ("/home/a/b".into(), Node::Dir), ("/home/a/b/file".into(), file.clone())]);
+    let rig = Rig::new("nas", Duration::ZERO, 1019, tree);
+    rig.disk.shell.store(true, Ordering::SeqCst);
+    let remote = rig.open();
+    rig.run(remote.copy("/home/a", "/home/copy", false)).unwrap();
+    rig.run(remote.copy("/home/a/b/file", "/home/one", false)).unwrap();
+    assert_eq!(rig.run(remote.copy("/home/absent", "/home/two", false)).unwrap_err().kind, komando::sftp::ErrorKind::NotFound);
+    let tree = rig.disk.tree.lock().unwrap();
+    assert_eq!((tree.get("/home/copy/b/file"), tree.get("/home/one")), (Some(&file), Some(&file)));
+    assert!(tree.keys().all(|path| !path.contains(".komando-part")));
+}
+
+/// Files asked for just before a folder upload was canceled, which a server slow at making them only
+/// gets to afterwards, don't come into the partial folder while it is removed.
+#[test]
+fn a_canceled_upload_to_a_busy_server_leaves_no_partial_folder() {
+    let rig = Rig::new("busy", Duration::from_millis(10), 1019, Tree::new());
+    let up = rig.local.join("up");
+    small_files(&up, 400);
+    let remote = rig.open();
+    rig.run(remote.upload(&up, "/home", "first", false, &Progress::default())).unwrap();
+    *rig.disk.create_takes.lock().unwrap() = Duration::from_millis(5);
+    for after in (150..400).step_by(50).map(Duration::from_millis) {
+        let progress = Progress::default();
+        rig.run(async {
+            let cancel = async {
+                tokio::time::sleep(after).await;
+                progress.cancel();
+            };
+            let (uploaded, ()) = tokio::join!(remote.upload(&up, "/home", "second", false, &progress), cancel);
+            assert_eq!(uploaded.unwrap_err().kind, komando::sftp::ErrorKind::Canceled);
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        let partials = rig.disk.tree.lock().unwrap().keys().filter(|path| path.contains(".komando-part")).count();
+        assert_eq!(partials, 0, "left on the server when stopped after {after:?}");
     }
 }
 
