@@ -1103,7 +1103,7 @@ fn signal_meter() -> gpui::Div {
 /// A connection's state as signal bars, with a stable footprint and a hover target larger
 /// than the bars. `hops` are an SSH connection's measured round trips; a connection that isn't
 /// measured (a Remote Desktop, `None`) shows full bars while connected. `protocol` names it for
-/// screen readers. Local shells keep their ordinary status dot. `searching_bars` is
+/// screen readers. A Local Shell has none. `searching_bars` is
 /// drawn while it connects.
 pub fn connection_indicator(
     status: &crate::session::Status,

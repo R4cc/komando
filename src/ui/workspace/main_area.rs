@@ -213,7 +213,11 @@ impl Workspace {
         // don't all fit (see `render_tab_row`).
         let narrow = f32::from(window.bounds().size.width) - if self.w.sidebar_visible { self.sidebar_width(window) } else { 0. } < 760.;
         let strip = self.render_session_strip(id, StripAt::Title, narrow, p, cx)?;
-        Some(div().id("session-strip").min_w_0().flex_1().h_full().flex().items_center().child(strip).child(end()).into_any_element())
+        // A Local Shell's row ends with its tabs: there is nothing for the line to set apart from
+        // the window buttons, only the room to keep.
+        let local = self.sessions.get(id).is_some_and(|entry| matches!(entry.kind(), SessionKind::Local { .. }));
+        let end = end().when(local, |el| el.border_0());
+        Some(div().id("session-strip").min_w_0().flex_1().h_full().flex().items_center().child(strip).child(end).into_any_element())
     }
 
     /// A Session's row: its item's tabs, one for each kind of Session it offers and one for each
@@ -240,7 +244,7 @@ impl Workspace {
                 .map(|h| format!("{}:{}", h.address, h.telnet_port))
                 .unwrap_or_default(),
             SessionKind::Ftp { host_id } => self.ftp_target(host_id),
-            SessionKind::Local { shell } => format!("Local · {}", shell.program),
+            SessionKind::Local { .. } => String::new(),
             SessionKind::Serial { port, cable, saved } => {
                 format!("{} · {}", crate::serial::short_name(port), self.serial_config(saved.as_deref(), cable).summary())
             }
@@ -261,32 +265,37 @@ impl Workspace {
             entry.kind(),
             SessionKind::Ssh { .. } | SessionKind::Files { .. } | SessionKind::Telnet { .. } | SessionKind::Ftp { .. } | SessionKind::Serial { .. }
         );
-        // The same signal bars for every connection; a Local Shell has none, only its dot.
+        // The same signal bars for every connection, and a dot for a Serial Port. A Local Shell
+        // has no connection to show the state of: its tab marks it starting or failed, and the
+        // sidebar has its dot.
         let indicator = match entry.kind() {
+            SessionKind::Local { .. } => None,
             SessionKind::Ssh { .. } | SessionKind::Files { .. } => {
                 let hops = entry.ui.view.terminal().map(|view| view.read(cx).latency.as_slice()).unwrap_or_default();
-                connection_indicator(entry.status(), Some(hops), "SSH", &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element()
+                Some(connection_indicator(entry.status(), Some(hops), "SSH", &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element())
             }
             SessionKind::Desktop { protocol, .. } => {
-                connection_indicator(entry.status(), None, protocol.label(), &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element()
+                Some(connection_indicator(entry.status(), None, protocol.label(), &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element())
             }
             SessionKind::Telnet { .. } => {
-                connection_indicator(entry.status(), None, "Telnet", &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element()
+                Some(connection_indicator(entry.status(), None, "Telnet", &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element())
             }
             SessionKind::Ftp { host_id } => {
                 let label = if self.library.host(host_id).is_none_or(|h| h.ftp_server.tls) { "FTPS" } else { "FTP" };
-                connection_indicator(entry.status(), None, label, &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element()
+                Some(connection_indicator(entry.status(), None, label, &target, &self.w.searching_bars, cx.reduce_motion(), p).into_any_element())
             }
-            SessionKind::Local { .. } | SessionKind::Serial { .. } => status_dot(match entry.status() {
-                Status::Connecting => p.warning,
-                Status::Connected => p.success,
-                Status::Disconnected(_) => p.text_faint,
-            })
-            .into_any_element(),
+            SessionKind::Serial { .. } => Some(
+                status_dot(match entry.status() {
+                    Status::Connecting => p.warning,
+                    Status::Connected => p.success,
+                    Status::Disconnected(_) => p.text_faint,
+                })
+                .into_any_element(),
+            ),
         };
         // The state's tooltip says it in words, and where it is connected: the tabs say which
-        // Session it is. The signal bars have their own; a Local Shell's dot needs this one.
-        let local = matches!(entry.kind(), SessionKind::Local { .. } | SessionKind::Serial { .. });
+        // Session it is. The signal bars have their own; a Serial Port's dot needs this one.
+        let serial = matches!(entry.kind(), SessionKind::Serial { .. });
         // A Serial Session's speed and framing, which a click changes.
         let serial_settings = match entry.kind() {
             SessionKind::Serial { port, cable, saved } => {
@@ -342,18 +351,18 @@ impl Workspace {
                 // and disconnects.
                 .children(forwards_button)
                 .children(serial_settings)
-                .child(
+                .children(indicator.map(|indicator| {
                     div()
                         .id("session-state")
                         .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .when(local, |el| {
+                        .when(serial, |el| {
                             el.aria_label(tip.clone()).tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         })
                         // The state is the icon's alone; its words are in the tooltip.
-                        .child(indicator),
-                )
+                        .child(indicator)
+                }))
                 .when(ssh, |el| {
                     // End the connection, keeping the terminal and its output to reconnect later.
                     // Its room stays when there is nothing to disconnect.

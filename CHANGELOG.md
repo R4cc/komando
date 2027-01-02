@@ -16,6 +16,8 @@ All notable changes to Komando are listed here. The format follows
 - **Remote desktops:** An RDP desktop that hasn't been visible for a minute stops receiving its picture, where
   the server supports it, and goes on as soon as you go back to it.
 - **Files:** The delete question stays quick with thousands of files selected.
+- **Title bar:** A local shell no longer has a status dot beside the window buttons. Its state still shows on
+  its tab and in the sidebar.
 - **Vault:** With a timed vault lock, Komando writes to disk less often while you type.
 
 ### Fixed
