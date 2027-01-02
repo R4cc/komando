@@ -577,8 +577,10 @@ fn compat_sftp_on_the_sessions_connection() {
     r.wait_text("sftp-ready");
     let answer = r.sink.open_sftp().expect("an SSH session opens SFTP");
     let remote = Arc::new(futures::executor::block_on(answer).expect("reply").expect("SFTP starts"));
-    let root = remote.identity.uid == Some(0);
-    assert!(remote.identity.uid.is_some(), "id ran on the server");
+    let listed = remote.clone();
+    futures::executor::block_on(sftp::spawn(async move { listed.list("/").await })).unwrap().unwrap();
+    let root = remote.identity().uid == Some(0);
+    assert!(remote.identity().uid.is_some(), "id ran on the server");
     let run = |f: futures::future::BoxFuture<'static, ()>| futures::executor::block_on(sftp::spawn(f)).unwrap();
 
     // Files on "the server" (this machine).
@@ -754,10 +756,10 @@ fn compat_sftp_uses_one_channel_when_the_server_refuses_another() {
     let mut r = sshd.connect_target(vec![sshd.hop("local", "127.0.0.1")], size, true);
     r.wait("sign-in", |r| r.hops.iter().any(|(_, step)| *step == HopStep::Done));
     let remote = futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap();
-    assert!(remote.identity.uid.is_none());
     let local = sshd.dir.join("local");
     futures::executor::block_on(sftp::spawn(async move {
         let listing = remote.list(source.to_str().unwrap()).await.unwrap();
+        assert!(remote.identity().uid.is_none());
         let file = &listing.entries[0];
         assert_eq!(file.name, "file");
         let saved = remote.download(&file.path, &local, &Progress::default()).await.unwrap();
@@ -786,10 +788,12 @@ fn compat_sftp_opens_for_an_account_forced_into_sftp() {
     r.wait("sign-in", |r| r.hops.iter().any(|(_, step)| *step == HopStep::Done));
     let start = Instant::now();
     let remote = futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap();
+    let (listed, remote) = futures::executor::block_on(komando::sftp::spawn(async move { (remote.list("/").await, remote) })).unwrap();
+    listed.unwrap();
     let opened = start.elapsed();
     eprintln!("forced into SFTP: ready in {opened:?}");
     assert!(opened < Duration::from_secs(5), "waited {opened:?} for a command that never ends");
-    assert!(remote.identity.uid.is_none());
+    assert!(remote.identity().uid.is_none());
     r.sink.close();
 }
 
@@ -833,7 +837,6 @@ fn compat_round_trips_to_a_distant_server() {
         let signed_in = start.elapsed();
         let start = Instant::now();
         let remote = futures::executor::block_on(r.sink.open_sftp().unwrap()).unwrap().unwrap();
-        assert!(remote.identity.uid.is_some(), "who is signed in");
         eprintln!("[{ms}ms one-way] sign-in {:.1} files {:.1}", signed_in.as_secs_f64() * 1e3, start.elapsed().as_secs_f64() * 1e3);
         if round + 1 == rounds {
             let (dir, up) = (sshd.dir.clone(), up.clone());

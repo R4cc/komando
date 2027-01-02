@@ -10,6 +10,11 @@ All notable changes to Komando are listed here. The format follows
 
 - **Startup:** The window opens sooner on PCs with a slow processor, most of all the first time after
   installing or updating Komando or the graphics driver.
+- **Files:** Komando only asks a server about folders you can see. Subfolders are no longer listed ahead, a
+  folder in a hidden tab is listed again when you go back to it, and `id` runs with the first folder you open
+  and then at most once an hour for each server, not with every connection.
+- **Remote desktops:** An RDP desktop that hasn't been visible for a minute stops receiving its picture, where
+  the server supports it, and goes on as soon as you go back to it.
 - **Files:** The delete question stays quick with thousands of files selected.
 - **Vault:** With a timed vault lock, Komando writes to disk less often while you type.
 

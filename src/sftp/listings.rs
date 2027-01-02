@@ -49,7 +49,8 @@ impl Listings {
     }
 
     /// Whether a listing of the folder at `path` is kept.
-    pub fn contains(&self, path: &str) -> bool {
+    #[cfg(test)]
+    fn contains(&self, path: &str) -> bool {
         self.folders.contains_key(self.resolve(path))
     }
 

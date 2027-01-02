@@ -5,9 +5,10 @@
 //! Each Session has its own browser, which keeps its folder, history and selection while it is
 //! closed. Transfers go to the shared [`Transfers`] list (the sidebar's Transfers entry).
 //!
-//! A folder listed before shows its last listing at once while it is listed again, and over SFTP
-//! the first subfolders of the folder shown are listed ahead (see [`sftp::listings`] and
-//! docs/adr/0027-folder-listings-are-kept-and-fetched-ahead.md).
+//! A folder listed before shows its last listing at once while it is listed again (see
+//! [`sftp::listings`] and docs/adr/0027-folder-listings-are-kept-and-fetched-ahead.md). Only folders
+//! the user opens are listed, and Komando lists one again by itself only while it is on screen: what
+//! is asked of a server may be recorded there.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -34,13 +35,6 @@ use crate::ui::popup::{self, Popup};
 use crate::ui::transfers::{self, CopiedFrom, Job, ServerOp, Transfers};
 use crate::ui::widgets::{Busy, BusyPhase, ButtonKind, busy_done, after_delay, button, focus_outline, icon_el, plural, spinner, status_dot};
 use crate::ui::widgets::{IconButtonSize, disabled_color, icon_button_sized, stable_label};
-
-/// How many subfolders of the folder shown are listed ahead, in the order they are shown.
-const PREFETCH: usize = 20;
-/// How many of those are listed at once. The server answers the requests on a channel in turn,
-/// so one the user makes waits behind at most this many; each is canceled before its next
-/// request when the user goes elsewhere.
-const PREFETCH_AT_ONCE: usize = 2;
 
 const ROW_HEIGHT: f32 = 30.;
 
@@ -306,8 +300,9 @@ pub struct FileBrowser {
     connect_seq: u64,
     /// The folders listed so far on this Session's server.
     listings: sftp::listings::Listings,
-    /// Subfolders being listed ahead, until the user goes elsewhere.
-    prefetch: Option<Prefetch>,
+    /// The folder shown is to be listed the next time the browser is drawn (see
+    /// `refresh_when_drawn`).
+    list_when_drawn: bool,
     _subscriptions: Vec<Subscription>,
     /// What is bound to the window it is shown in (see `bind`).
     _window_subscriptions: Vec<Subscription>,
@@ -364,20 +359,6 @@ impl SelectionCache {
                 .collect::<Vec<_>>()
                 .into()
         }))
-    }
-}
-
-/// Listing the subfolders of the folder shown ahead of the user opening them.
-struct Prefetch {
-    /// The listing on the SSH runtime: aborted between two requests when the user goes on.
-    job: tokio::task::AbortHandle,
-    /// Puts each listing in `listings` as it arrives.
-    _keep: gpui::Task<()>,
-}
-
-impl Drop for Prefetch {
-    fn drop(&mut self) {
-        self.job.abort();
     }
 }
 
@@ -455,7 +436,7 @@ impl FileBrowser {
             protocol: "SFTP",
             connect_seq: 0,
             listings: Default::default(),
-            prefetch: None,
+            list_when_drawn: false,
             _subscriptions: subscriptions,
             _window_subscriptions: vec![],
         };
@@ -592,9 +573,18 @@ impl FileBrowser {
         if !remote.endpoint.at.is_empty() {
             self.target = remote.endpoint.at.clone().into();
         }
-        let start = self.cwd.clone().unwrap_or_else(|| remote.home.clone());
         self.conn = Conn::Ready(Arc::new(remote));
-        self.load(start, History::Stay, cx);
+        self.refresh_when_drawn(cx);
+    }
+
+    /// Go on browsing on `remote`, the Session's own connection, after the terminal's. The folder
+    /// shown was listed on the same server a moment ago, as the same user: not again.
+    fn take_over(&mut self, remote: Remote, cx: &mut Context<Self>) {
+        let listed = self.loading || (self.listing.is_some() && !self.list_when_drawn);
+        self.use_remote(remote, cx);
+        if listed && self.cwd.is_some() && self.load_error.is_none() {
+            self.list_when_drawn = false;
+        }
     }
 
     /// Open SFTP on the Session's connection. Browsing on the terminal's connection (`borrow`)
@@ -629,7 +619,7 @@ impl FileBrowser {
                 }
                 if handover {
                     match result {
-                        Ok(Ok(remote)) => this.use_remote(remote, cx),
+                        Ok(Ok(remote)) => this.take_over(remote, cx),
                         // The terminal's channel still works: browse on there rather than fail.
                         Ok(Err(err)) => log::warn!("SFTP on the session's own connection: {err:#}"),
                         Err(_) => {}
@@ -654,7 +644,6 @@ impl FileBrowser {
     /// Forget the folder shown, the way there, and every folder listed.
     fn forget_folder(&mut self) {
         self.listings.clear();
-        self.prefetch = None;
         self.cwd = None;
         self.history.clear();
         self.history_ix = 0;
@@ -671,11 +660,10 @@ impl FileBrowser {
         self.listing.as_deref().map_or(&[], |l| l.entries.as_slice())
     }
 
-    /// Trim background folder caches, cancel speculative prefetching, and drop extra idle FTP
-    /// control connections while this File Browser is not displayed in any window.
+    /// Trim background folder caches and drop extra idle FTP control connections while this File
+    /// Browser is not displayed in any window.
     pub fn release_hidden(&mut self) -> bool {
-        let mut freed = self.prefetch.take().is_some();
-        freed |= self.listings.trim(16, 5_000, self.cwd.as_deref());
+        let mut freed = self.listings.trim(16, 5_000, self.cwd.as_deref());
         if let Some(remote) = self.remote() {
             freed |= remote.trim_idle();
         }
@@ -689,7 +677,7 @@ impl FileBrowser {
         self.connect_seq += 1;
         self.conn = Conn::Waiting("The session is disconnected. Reconnect it to browse files.".into());
         self.borrowed = false;
-        self.prefetch = None;
+        self.list_when_drawn = false;
         self.listings.trim(1, 5_000, self.cwd.as_deref());
         self.loading = false;
         self.busy = None;
@@ -700,7 +688,7 @@ impl FileBrowser {
     // ---- navigation ---------------------------------------------------------------
 
     fn identity(&self) -> Identity {
-        self.remote().map(|r| r.identity.clone()).unwrap_or_default()
+        self.remote().map(|r| r.identity()).unwrap_or_default()
     }
 
     /// `~` and relative paths are taken from the home folder and the current folder. The
@@ -730,6 +718,28 @@ impl FileBrowser {
         } else if let Some(remote) = self.remote() {
             self.load(remote.home.clone(), History::Stay, cx);
         }
+    }
+
+    /// List the folder shown again once the browser is on screen: at once if it is, and otherwise
+    /// when its tab is shown or its window no longer minimized. For what Komando lists by itself.
+    fn refresh_when_drawn(&mut self, cx: &mut Context<Self>) {
+        self.list_when_drawn = true;
+        cx.notify();
+    }
+
+    /// The browser is being drawn: list what waited for it.
+    fn list_if_due(&mut self, cx: &mut Context<Self>) {
+        if !self.list_when_drawn {
+            return;
+        }
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |this, cx| {
+                if std::mem::take(&mut this.list_when_drawn) {
+                    this.refresh(cx);
+                }
+            });
+        });
     }
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
@@ -774,7 +784,7 @@ impl FileBrowser {
         }
         let wait = self.listed.map_or(Duration::ZERO, |(at, took)| wait_to_list(at.elapsed(), took));
         if wait.is_zero() {
-            self.refresh(cx);
+            self.refresh_when_drawn(cx);
             return;
         }
         self.refresh_due = Some(cx.spawn(async move |this, cx| {
@@ -783,7 +793,7 @@ impl FileBrowser {
                 this.refresh_due = None;
                 // One on its way since, or another folder, was asked for after the change.
                 if !this.loading {
-                    this.refresh(cx);
+                    this.refresh_when_drawn(cx);
                 }
             });
         }));
@@ -799,8 +809,6 @@ impl FileBrowser {
 
     fn load(&mut self, path: String, history: History, cx: &mut Context<Self>) {
         let Some(remote) = self.remote() else { return };
-        // What is listed ahead would only queue in front of this.
-        self.prefetch = None;
         self.load_seq += 1;
         let seq = self.load_seq;
         let connection = self.connect_seq;
@@ -817,6 +825,7 @@ impl FileBrowser {
         self.sync_indicator(true, cx);
         // This one shows what changed until now.
         self.refresh_due = None;
+        self.list_when_drawn = false;
         let started = Instant::now();
         let asked = path.clone();
         let task = sftp::spawn(async move { remote.list(&path).await });
@@ -897,8 +906,6 @@ impl FileBrowser {
                         self.refresh(cx);
                     } else if by_transfer {
                         self.refresh_soon(cx);
-                    } else {
-                        self.prefetch_subfolders(cx);
                     }
                 }
             }
@@ -934,69 +941,9 @@ impl FileBrowser {
         cx.notify();
     }
 
-    /// List the first subfolders of the folder shown ahead, so opening one shows it at once.
-    /// Only over SFTP, where a listing is a few requests on the open channel, and not while a
-    /// transfer runs, whose data it would hold up.
-    fn prefetch_subfolders(&mut self, cx: &mut Context<Self>) {
-        self.prefetch = None;
-        let Some(remote) = self.remote().filter(|remote| remote.lists_cheaply()) else { return };
-        if self.transfers.read(cx).has_active() {
-            return;
-        }
-        let entries = self.entries();
-        let folders: Vec<String> = self
-            .rows
-            .iter()
-            .map(|&i| &entries[i])
-            .filter(|entry| entry.is_dir() && !entry.locked() && !self.listings.contains(&entry.path))
-            .take(PREFETCH)
-            .map(|entry| entry.path.clone())
-            .collect();
-        if folders.is_empty() {
-            return;
-        }
-        let (found, mut arrived) = futures::channel::mpsc::unbounded();
-        let job = crate::session::ssh::runtime().spawn(async move {
-            use futures::StreamExt as _;
-            let listed = futures::stream::iter(folders).map(|path| {
-                let remote = remote.clone();
-                async move {
-                    let listing = remote.list(&path).await;
-                    (path, listing)
-                }
-            });
-            let mut listed = std::pin::pin!(listed.buffer_unordered(PREFETCH_AT_ONCE));
-            while let Some((path, listing)) = listed.next().await {
-                // One that can't be listed is left for when the user opens it, to say why.
-                if let Ok(listing) = listing
-                    && found.unbounded_send((path, listing)).is_err()
-                {
-                    return;
-                }
-            }
-        });
-        let connection = self.connect_seq;
-        let keep = cx.spawn(async move |this, cx| {
-            use futures::StreamExt as _;
-            while let Some((path, listing)) = arrived.next().await {
-                let kept = this.update(cx, |this, _| {
-                    if this.connect_seq == connection {
-                        this.listings.put(&path, listing);
-                    }
-                });
-                if kept.is_err() {
-                    return;
-                }
-            }
-        });
-        self.prefetch = Some(Prefetch { job: job.abort_handle(), _keep: keep });
-    }
-
     /// Komando is about to change the items at `paths` on the server (create, rename, move,
-    /// delete, upload over them): the listings that would show them as they were are forgotten,
-    /// and what is being listed ahead stops, as it may read them mid-change.
+    /// delete, upload over them): the listings that would show them as they were are forgotten.
     fn changing(&mut self, paths: &[&str]) {
-        self.prefetch = None;
         for path in paths {
             self.listings.changed(path);
         }
@@ -3972,6 +3919,7 @@ fn folder_menu(menu: PopupMenu, view: &WeakEntity<FileBrowser>, cwd: Option<Stri
 impl Render for FileBrowser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::count("file browser render");
+        self.list_if_due(cx);
         let p = cx.global::<Appearance>().app;
         let me = cx.entity_id();
         let state = self.render_state(p, cx);
@@ -4113,6 +4061,26 @@ mod window_tests {
                 this.loaded(listing("/srv"), History::Push, false, cx);
                 assert_eq!(this.notice.as_ref().unwrap().text, "Couldn't rename a.");
             });
+        });
+    }
+
+    /// Komando lists a folder by itself only on screen: after transfers into one in a hidden tab it
+    /// waits, however many there were, until the browser is drawn.
+    #[test]
+    fn a_folder_that_changed_is_listed_again_once_it_is_drawn() {
+        on_a_browser(|_, browser, cx| {
+            browser.update(cx, |this, cx| {
+                this.loaded(listing("/srv"), History::Push, false, cx);
+                let seq = this.load_seq;
+                this.changed_on_server("/srv/app", cx);
+                assert!(!this.list_when_drawn, "another folder");
+                this.changed_on_server("/srv", cx);
+                this.changed_on_server("/srv", cx);
+                assert!(this.list_when_drawn && !this.loading && this.load_seq == seq, "nothing asked yet");
+                this.list_if_due(cx);
+            });
+            let due = browser.clone();
+            cx.defer(move |cx| assert!(!due.read(cx).list_when_drawn, "listed when drawn"));
         });
     }
 

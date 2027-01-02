@@ -30,7 +30,7 @@ pub use download::DownloadRetry;
 use download::{DownloadState, Origin, Revision};
 use russh_sftp::client::rawsession::Limits;
 use std::future::Future;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -721,7 +721,6 @@ impl Progress {
 /// Session's server (ADR 0023). The browser and transfers see the same operations on both.
 pub struct Remote {
     backend: Backend,
-    pub identity: Identity,
     /// The folder the browser starts in (the user's home).
     pub home: String,
     /// Where the connection signed in (see [`Endpoint`]).
@@ -785,12 +784,6 @@ impl Remote {
         }
     }
 
-    /// Whether listing a folder costs only a request on the connection that is open: SFTP's.
-    /// FTP needs a data connection of its own for each listing.
-    pub fn lists_cheaply(&self) -> bool {
-        matches!(self.backend, Backend::Sftp(_))
-    }
-
     /// Release extra idle connections kept by the backend while the browser is hidden.
     pub fn trim_idle(&self) -> bool {
         match &self.backend {
@@ -808,15 +801,24 @@ impl Remote {
 
     /// SFTP on an SSH Session's connection.
     pub(crate) async fn open(handle: Arc<Handle<Client>>, endpoint: Endpoint) -> Result<Remote> {
-        let sftp = Sftp::open(handle).await?;
-        Ok(Remote { identity: sftp.identity.clone(), home: sftp.home.clone(), endpoint, backend: Backend::Sftp(Box::new(sftp)) })
+        let sftp = Sftp::open(handle, endpoint.route.clone()).await?;
+        Ok(Remote { home: sftp.home.clone(), endpoint, backend: Backend::Sftp(Box::new(sftp)) })
+    }
+
+    /// Who is signed in: known once a folder was listed, on this connection or one before it to the
+    /// same place, and never over FTP.
+    pub fn identity(&self) -> Identity {
+        match &self.backend {
+            Backend::Sftp(sftp) => sftp.identity.get().cloned().or_else(|| Some(known_identity(&sftp.route)?.1)).unwrap_or_default(),
+            Backend::Ftp(_) => Identity::default(),
+        }
     }
 
     /// An FTP Session's server. FTP doesn't say who the user is: what they may do comes from
     /// the listings, where the server says.
     pub(crate) fn ftp(ftp: Arc<ftp::Ftp>) -> Remote {
         let endpoint = ftp.endpoint();
-        Remote { identity: Identity::default(), home: ftp.home.clone(), endpoint, backend: Backend::Ftp(ftp) }
+        Remote { home: ftp.home.clone(), endpoint, backend: Backend::Ftp(ftp) }
     }
 
     pub async fn exists(&self, path: &str) -> Result<bool, OpError> {
@@ -1170,12 +1172,27 @@ async fn mirror<T>(
     }
 }
 
+/// How long what `id` said of a user is taken as still so. Groups rarely change, and a user who just
+/// got one isn't kept out of its files for longer.
+const IDENTITY_KEPT: Duration = Duration::from_secs(60 * 60);
+
+/// What `id` said on each server, and when, by [`Endpoint::route`]: commands on a server may be
+/// recorded there, so Komando asks once rather than with every connection.
+static IDENTITIES: Mutex<BTreeMap<String, (Instant, Identity)>> = Mutex::new(BTreeMap::new());
+
+fn known_identity(route: &str) -> Option<(Instant, Identity)> {
+    IDENTITIES.lock().unwrap_or_else(|e| e.into_inner()).get(route).cloned()
+}
+
 /// An SFTP channel on a Session's connection, plus who is signed in.
 pub struct Sftp {
     /// Browsing and file operations, and transfers where a second channel is refused.
     sftp: PacedChannel,
     handle: Arc<Handle<Client>>,
-    pub identity: Identity,
+    /// Where the connection signed in ([`Endpoint::route`]).
+    route: String,
+    /// Who is signed in, from the first folder listed on (see [`Self::who`]).
+    identity: tokio::sync::OnceCell<Identity>,
     /// The folder SFTP starts in (the user's home).
     pub home: String,
     /// What the server says it allows.
@@ -1908,32 +1925,23 @@ pub struct ExecOutput {
 }
 
 impl Sftp {
-    pub(crate) async fn open(handle: Arc<Handle<Client>>) -> Result<Sftp> {
+    pub(crate) async fn open(handle: Arc<Handle<Client>>, route: String) -> Result<Sftp> {
         let channel = tokio::time::timeout(OPEN_TIMEOUT, handle.channel_open_session())
             .await
             .map_err(|_| anyhow!("The server did not open a channel for SFTP in time."))?
             .map_err(|e| anyhow!("Couldn't open a channel: {e}"))?;
         channel.request_subsystem(true, "sftp").await.map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
-        let start = async {
-            tokio::time::timeout(OPEN_TIMEOUT, PacedChannel::start(channel.into_stream(), REQUEST_TIMEOUT_SECS, None, true))
-                .await
-                .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
-                .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))
-        };
-        // The identity doesn't depend on SFTP: asked for while it starts, which saves a round
-        // trip. The server has opened SFTP's channel by now, so one with a single session slot
-        // gave it to SFTP, rather than to `id`.
-        let who = async { Ok(tokio::time::timeout(Duration::from_secs(10), Self::exec_on(&handle, "id")).await) };
-        let ((sftp, limits, home), who) = tokio::try_join!(start, who)?;
+        let start = PacedChannel::start(channel.into_stream(), REQUEST_TIMEOUT_SECS, None, true);
+        let (sftp, limits, home) = tokio::time::timeout(OPEN_TIMEOUT, start)
+            .await
+            .map_err(|_| anyhow!("The server did not start SFTP. It may not offer it."))?
+            .map_err(|e| anyhow!("Couldn't start SFTP: {e}"))?;
         let parallel = files_at_once(limits.and_then(|limits| limits.open_handles));
-        let identity = match who {
-            Ok(Ok(out)) if out.code == Some(0) => Identity::parse_id(&out.stdout),
-            _ => Identity::default(),
-        };
         Ok(Sftp {
             sftp,
             handle,
-            identity,
+            route,
+            identity: Default::default(),
             home: home.unwrap_or_else(|| "/".into()),
             limits,
             parallel,
@@ -1945,6 +1953,29 @@ impl Sftp {
             small_copies: tokio::sync::Semaphore::new(SHELL_COPIES as usize),
             deletes: tokio::sync::Semaphore::new(DELETES),
         })
+    }
+
+    /// Who is signed in, from `id` on the server. It says what the user may do with what a folder
+    /// shows, so it runs with the first one listed, not for a connection that only transfers, and
+    /// not where it ran in the last while ([`IDENTITIES`]).
+    async fn who(&self) -> &Identity {
+        let ask = || async {
+            if let Some((_, identity)) = known_identity(&self.route).filter(|(at, _)| at.elapsed() < IDENTITY_KEPT) {
+                return identity;
+            }
+            let identity = match tokio::time::timeout(Duration::from_secs(10), self.exec("id")).await {
+                Ok(Ok(out)) if out.code == Some(0) => Identity::parse_id(&out.stdout),
+                // It runs no commands, or has no `id`, and needn't be asked each time.
+                Ok(Ok(_)) => Identity::default(),
+                Ok(Err(err)) if err.kind == ErrorKind::Unsupported => Identity::default(),
+                // No answer, which says nothing about the next connection.
+                _ => return Identity::default(),
+            };
+            let mut known = IDENTITIES.lock().unwrap_or_else(|e| e.into_inner());
+            known.insert(self.route.clone(), (Instant::now(), identity.clone()));
+            identity
+        };
+        self.identity.get_or_init(ask).await
     }
 
     /// Run a command on the server (for what SFTP can't do: copying).
@@ -2019,9 +2050,9 @@ impl Sftp {
         }
     }
 
-    /// List a folder. Symlinks are followed to show what they point at.
-    pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
-        // For normalized absolute paths (every folder click, breadcrumb, Favorite and prefetch),
+    /// The folder at `path` as the server names it, its attributes and what is in it.
+    async fn read_folder(&self, path: &str) -> Result<(String, FileAttributes, Vec<(String, FileAttributes)>), OpError> {
+        // For normalized absolute paths (every folder click, breadcrumb and Favorite),
         // pipeline REALPATH, STAT and OPENDIR together to save a full round trip on slow links.
         // STAT and OPENDIR follow symlinks, and REALPATH supplies the canonical path for the
         // listing and its entries. Let READDIR finish even if STAT fails so the library closes
@@ -2042,8 +2073,15 @@ impl Sftp {
         if !is_dir_mode(attrs.permissions) && attrs.permissions.is_some() {
             return Err(OpError::new(ErrorKind::Other, format!("Not a folder: {path}")));
         }
-        let dir_access = access(&self.identity, attrs.permissions, attrs.uid, attrs.gid, true);
-        let raw = read?;
+        Ok((path, attrs, read?))
+    }
+
+    /// List a folder. Symlinks are followed to show what they point at.
+    pub async fn list(&self, path: &str) -> Result<Listing, OpError> {
+        // Side by side, as neither needs the other: the first folder waits no round trip longer.
+        let (folder, me) = tokio::join!(self.read_folder(path), self.who());
+        let (path, attrs, raw) = folder?;
+        let dir_access = access(me, attrs.permissions, attrs.uid, attrs.gid, true);
         // Look up only symlinks, a few at a time, avoiding path and future allocations for plain
         // files and folders.
         let links: Vec<(usize, String)> = raw
@@ -2053,7 +2091,7 @@ impl Sftp {
             .map(|(i, (name, _))| (i, join(&path, name)))
             .collect();
         let entries = if links.is_empty() {
-            raw.into_iter().map(|(name, attrs)| Entry::from_attrs(&path, name, &attrs, None, &self.identity)).collect()
+            raw.into_iter().map(|(name, attrs)| Entry::from_attrs(&path, name, &attrs, None, me)).collect()
         } else {
             let session = &self.sftp;
             let resolved: Vec<(usize, Option<FileAttributes>)> = futures::stream::iter(links)
@@ -2065,7 +2103,7 @@ impl Sftp {
                 resolved.into_iter().filter_map(|(i, attrs)| attrs.map(|a| (i, a))).collect();
             raw.into_iter()
                 .enumerate()
-                .map(|(i, (name, attrs))| Entry::from_attrs(&path, name, &attrs, targets.remove(&i).as_ref(), &self.identity))
+                .map(|(i, (name, attrs))| Entry::from_attrs(&path, name, &attrs, targets.remove(&i).as_ref(), me))
                 .collect()
         };
         Ok(Listing { path, entries, access: dir_access })

@@ -2,7 +2,9 @@
 status: accepted
 ---
 
-# Folder listings are kept, and subfolders are listed ahead
+# Folder listings are kept, and only folders on screen are listed
+
+_Changed in January 2027: subfolders were listed ahead at first. See "Only what the user can see"._
 
 Opening a folder in the File Browser always waited for the server. Over a slow link or through
 Jump Hosts that is a few round trips each time (resolving the path, reading its attributes,
@@ -17,9 +19,6 @@ its Files or FTP Session exists.
   exist, the scroll stays, and an item to select (the folder just left, a new folder) is selected
   once it shows. The footer's indicator works until the fresh listing is in. A refresh (F5, or
   after an operation) always waits for the server, as before.
-- **Subfolders are listed ahead over SFTP.** Once a folder is shown, the first 20 subfolders in
-  the order shown are listed, two at a time, unless they are kept already. Going elsewhere stops
-  this before its next request.
 - **What Komando changes is forgotten.** Creating a folder, renaming, moving, deleting and
   uploading forget the listing of the folder the item is in, and for a folder its own listing and
   everything below it, as soon as they start and again when they end; a finished transfer forgets
@@ -36,16 +35,23 @@ the server by others show then, as they would have before. Every action goes to 
 the paths the user picked, and the server says if one is gone. Changes Komando makes itself are
 never shown stale (above).
 
-## Never in the way
+## Only what the user can see
 
-- The server answers the requests on an SFTP channel in turn, so a listing the user asks for waits
-  behind those already sent. Two at a time keeps that to two folders' requests at most, and going
-  elsewhere stops the listing ahead between two of its requests (a large folder is read in many).
-  Listing ahead starts only after the user's listing has arrived.
-- Transfers have an SFTP channel of their own (`PacedChannel`), so they don't queue behind
-  listings; even so, nothing is listed ahead while a transfer runs, to leave the link to it.
-- **Not over FTP.** Each FTP listing needs a data connection of its own, which costs more than
-  what it saves, and FTP servers often limit connections per user.
+Servers may record what is asked of them, and some of Komando's users work on hosts where that is
+reviewed. Requests nobody made on purpose show up there, and a run of them looks like someone
+looking around. So Komando asks a server only about a folder that is on screen:
+
+- **Nothing is listed ahead.** A subfolder is listed when the user opens it. Komando used to list
+  the first 20 of each folder shown, two at a time; a folder opened for the first time now takes its
+  round trips again.
+- **A folder is listed again by itself only while it is drawn.** After a transfer into it or a
+  reconnect, one in a hidden tab or a minimized window waits until it is on screen again.
+- **Moving from the terminal's connection to the Session's own (ADR 0028) lists nothing again.** It
+  is the same server, as the same user, a moment later.
+- **`id` runs with the first folder listed**, not when SFTP starts: it is what the file permissions
+  shown are worked out from. What it said is kept in memory for an hour for that server and user, so
+  reconnecting or opening Files again doesn't run it again. A server that runs no commands isn't asked
+  again in that time either.
 
 ## Considered
 
@@ -53,8 +59,7 @@ never shown stale (above).
   they help, and the folder names of a server would sit on this PC unencrypted.
 - **Showing kept listings without asking the server again** for a while. Changes made by others
   (a log rotated, a deploy) would then stay hidden until a manual refresh.
-- **Listing every subfolder ahead.** A folder with hundreds of subfolders would send hundreds of
-  listings across a slow link for the few the user opens.
+- **A setting for listing ahead.** Whoever needs it off would have to know that it exists.
 
 ## Consequences
 

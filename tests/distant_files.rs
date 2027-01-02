@@ -49,6 +49,8 @@ struct Disk {
     create_takes: Mutex<Duration>,
     /// It has a shell, which finds none of the files SFTP shows.
     shell: std::sync::atomic::AtomicBool,
+    /// Every command and folder asked for, in order.
+    asked: Mutex<Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -89,6 +91,7 @@ impl server::Handler for Server {
 
     /// It runs no commands, or as a NAS does: with other paths than SFTP has.
     async fn exec_request(&mut self, id: ChannelId, command: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        self.disk.asked.lock().unwrap().push(String::from_utf8_lossy(command).into_owned());
         if self.disk.shell.load(Ordering::SeqCst) {
             session.channel_success(id)?;
             let status = if command.starts_with(b"printf") {
@@ -240,6 +243,7 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, StatusCode> {
         self.node(&path)?;
+        self.disk.asked.lock().unwrap().push(format!("list {path}"));
         let prefix = format!("{path}/");
         let tree = self.disk.tree.lock().unwrap();
         let inside = tree.range(prefix.clone()..).take_while(|(path, _)| path.starts_with(&prefix));
@@ -444,7 +448,7 @@ fn what_is_canceled_leaves_nothing_open_or_behind() {
                 assert_eq!(err.kind, komando::sftp::ErrorKind::Canceled, "{err}");
             });
         }
-        // As listing ahead is stopped when the user goes elsewhere.
+        // A listing stopped before its end.
         rig.run(async {
             let listing = tokio::spawn({
                 let remote = remote.clone();
@@ -462,6 +466,26 @@ fn what_is_canceled_leaves_nothing_open_or_behind() {
         assert!(partials.is_empty(), "left on the server when stopped after {after:?}: {partials:?}");
         assert!(std::fs::read_dir(&down).unwrap().next().is_none(), "left here when stopped after {after:?}");
     }
+}
+
+/// What a server sees may be recorded: connecting runs nothing, opening a folder lists that one
+/// alone, and `id` runs once, not with every folder or connection.
+#[test]
+fn only_what_the_user_opens_is_asked_of_the_server() {
+    let tree = ["/home/a", "/home/a/inner", "/home/b"].map(|path| (path.to_string(), Node::Dir));
+    let rig = Rig::new("asked", Duration::ZERO, 1019, Tree::from(tree));
+    let asked = || std::mem::take(&mut *rig.disk.asked.lock().unwrap());
+    let remote = rig.open();
+    assert_eq!(asked(), [""; 0]);
+    assert_eq!(rig.run(remote.list("/home")).unwrap().entries.len(), 2);
+    let mut first = asked();
+    first.sort();
+    assert_eq!(first, ["id", "list /home"]);
+    rig.run(remote.list("/home/a")).unwrap();
+    assert_eq!(asked(), ["list /home/a"]);
+    // The same server over another channel, as after a reconnect.
+    rig.run(rig.open().list("/home")).unwrap();
+    assert_eq!(asked(), ["list /home"]);
 }
 
 /// A server whose SFTP starts in a list of shared folders, which its shell knows by other paths.
