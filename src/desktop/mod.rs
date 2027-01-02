@@ -47,6 +47,10 @@ const ATTEMPTS: usize = 5;
 /// forever.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a desktop the view has let go of has to release the keys it holds on the server and
+/// sign off, before the connection is cut.
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
+
 /// The error for a handshake that took longer than [`HANDSHAKE_TIMEOUT`].
 fn handshake_timed_out() -> anyhow::Error {
     anyhow!("The server didn't finish connecting within {} seconds.", HANDSHAKE_TIMEOUT.as_secs())
@@ -725,6 +729,8 @@ struct Link {
     picture: SharedPicture,
     /// A `Picture` event is on its way and the view hasn't drawn since.
     pending: Arc<AtomicBool>,
+    /// Signed in: the desktop takes input, so it may hold keys on the server.
+    active: Arc<AtomicBool>,
 }
 
 impl Link {
@@ -816,6 +822,7 @@ async fn sign_in<C>(
                     link.send(DesktopEvent::Remember { user, password });
                 }
                 link.status(Status::Connected);
+                link.active.store(true, Ordering::Release);
                 return active(connection, link).await;
             }
             Attempt::Retry(why) => error = why,
@@ -823,6 +830,16 @@ async fn sign_in<C>(
         }
     }
     Ok("Signing in failed too many times.".into())
+}
+
+/// Run a desktop to its end, and say why it ended. A panic (in a decoder fed a broken picture,
+/// say) ends it too: the pane must not go on showing a dead desktop as connected.
+fn run_to_end(run: impl FnOnce() -> Result<String>) -> String {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(reason) => reason.unwrap_or_else(|err| format!("{err:#}")),
+        // The panic hook has logged what happened.
+        Err(_) => "Something went wrong in Komando while it showed this desktop. Reconnect to go on.".into(),
+    }
 }
 
 /// Start connecting. The connection ends when the view sends `Input::Close` or drops its
@@ -833,28 +850,35 @@ pub fn spawn(target: Target) -> Connection {
     let (cancel, canceled) = oneshot::channel::<()>();
     let picture = SharedPicture::default();
     let pending = Arc::new(AtomicBool::new(false));
-    let mut link = Link { events: events_tx, input: input_rx, picture: picture.clone(), pending: pending.clone() };
+    let mut link = Link { events: events_tx, input: input_rx, picture: picture.clone(), pending: pending.clone(), active: Arc::default() };
     // A thread of its own with a single-threaded runtime: IronRDP's connection futures can't
     // move between threads (rustc can't prove them `Send`), and a desktop's work is one stream.
     let errors = link.events.clone();
     let spawned = std::thread::Builder::new().name("komando-desktop".into()).spawn(move || {
         link.status(Status::Connecting);
-        let reason = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Ok(runtime) => runtime.block_on(async {
+        let active = link.active.clone();
+        let reason = run_to_end(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            runtime.block_on(async {
+                let mut run = std::pin::pin!(async {
+                    match target.protocol {
+                        Protocol::Rdp => rdp::run(target, &mut link).await,
+                        Protocol::Vnc => vnc::run(target, &mut link).await,
+                        Protocol::Ssh | Protocol::Sftp | Protocol::Telnet | Protocol::Ftp => Err(anyhow!("Not a remote desktop.")),
+                    }
+                });
                 tokio::select! {
-                    _ = canceled => Ok(CLOSED_BY_USER.into()),
-                    result = async {
-                        match target.protocol {
-                            Protocol::Rdp => rdp::run(target, &mut link).await,
-                            Protocol::Vnc => vnc::run(target, &mut link).await,
-                            Protocol::Ssh | Protocol::Sftp | Protocol::Telnet | Protocol::Ftp => Err(anyhow!("Not a remote desktop.")),
-                        }
-                    } => result,
+                    _ = canceled => {}
+                    result = &mut run => return result,
                 }
-            }),
-            Err(err) => Err(err.into()),
-        };
-        let reason = reason.unwrap_or_else(|err| format!("{err:#}"));
+                // A connected desktop still has the view's `Input::Close` to act on; a handshake
+                // or a prompt is cut short.
+                if active.load(Ordering::Acquire) {
+                    let _ = tokio::time::timeout(CLOSE_GRACE, run).await;
+                }
+                Ok(CLOSED_BY_USER.into())
+            })
+        });
         link.status(Status::Disconnected(reason));
     });
     if let Err(err) = spawned {
@@ -956,6 +980,12 @@ mod tests {
             clipboard: true,
             certificates: std::env::temp_dir().join(format!("komando-test-{}", crate::model::new_id())),
         }
+    }
+
+    #[test]
+    fn a_panic_ends_the_desktop_with_a_reason() {
+        assert_eq!(run_to_end(|| Ok("The server ended the session.".into())), "The server ended the session.");
+        assert!(run_to_end(|| panic!("a broken picture")).contains("Reconnect"));
     }
 
     #[tokio::test]

@@ -60,6 +60,23 @@ impl LogFile {
     }
 }
 
+/// The most detailed level a crate may log at, whatever `KOMANDO_LOG` asks for: a log collected
+/// for a bug report must not carry passwords or copied text.
+fn most_detailed(target: &str) -> LevelFilter {
+    let from = |name: &str| target == name || target.strip_prefix(name).is_some_and(|rest| rest.starts_with("::"));
+    if from("sspi") {
+        // RDP's sign-in logs what its functions return, at Debug: the user name and password it
+        // sends the server among them, as bytes.
+        LevelFilter::Info
+    } else if from("suppaftp") || from("vnc") {
+        // At Trace suppaftp logs every command it sends, `PASS` with the password among them, and
+        // vnc-rs every message it gets, with the text copied on the desktop.
+        LevelFilter::Debug
+    } else {
+        LevelFilter::Trace
+    }
+}
+
 fn format_line(timestamp: &str, record: &Record) -> String {
     format!("{timestamp} {:<5} {} {}\n", record.level(), record.target(), record.args())
 }
@@ -69,10 +86,7 @@ impl Log for FileLogger {
         // Other crates (gpui, russh) only log warnings and errors unless KOMANDO_LOG asks for more,
         // so their chatter can't grow the file during a long session.
         let level = if metadata.target().starts_with("komando") { self.level } else { self.others };
-        // suppaftp traces every command it sends, `PASS` with the password among them: a log
-        // collected for a bug report must not carry it.
-        let level = if metadata.target().starts_with("suppaftp") { level.min(LevelFilter::Debug) } else { level };
-        metadata.level() <= level
+        metadata.level() <= level.min(most_detailed(metadata.target()))
     }
 
     fn log(&self, record: &Record) {
@@ -207,5 +221,61 @@ mod tests {
         assert!(at(log::Level::Debug, "suppaftp::async_ftp"));
         assert!(at(log::Level::Trace, "russh::client"));
         assert!(at(log::Level::Trace, "komando::session"));
+    }
+
+    #[test]
+    fn text_copied_on_a_desktop_stays_out_of_a_trace_log() {
+        let logger = FileLogger { file: Mutex::new(None), level: LevelFilter::Trace, others: LevelFilter::Trace };
+        let at = |level, target| logger.enabled(&Metadata::builder().level(level).target(target).build());
+        assert!(!at(log::Level::Trace, "vnc::client::connection"), "it traces ServerCutText with the text");
+        assert!(at(log::Level::Debug, "vnc::client::connection"));
+        assert!(at(log::Level::Trace, "vncish"), "only that crate");
+        assert!(at(log::Level::Debug, "ironrdp_connector::credssp"));
+    }
+
+    thread_local! {
+        /// What this thread logged, as the file would hold it, while a test collects it.
+        static COLLECTED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    struct Collector(FileLogger);
+
+    impl Log for Collector {
+        fn enabled(&self, metadata: &Metadata) -> bool {
+            COLLECTED.with_borrow(Option::is_some) && self.0.enabled(metadata)
+        }
+
+        fn log(&self, record: &Record) {
+            if self.enabled(record.metadata()) {
+                COLLECTED.with_borrow_mut(|lines| lines.as_mut().unwrap().push_str(&format_line("", record)));
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// Runs the part of RDP's sign-in that writes the password for the server, with everything
+    /// logged that `KOMANDO_LOG=trace` lets through.
+    #[test]
+    fn a_remote_desktop_password_stays_out_of_a_trace_log() {
+        use ironrdp_connector::sspi::credssp::{CredSspMode, write_ts_credentials};
+        use ironrdp_connector::sspi::{AuthIdentity, CredentialsBuffers, Username};
+
+        let others = LevelFilter::Trace;
+        log::set_boxed_logger(Box::new(Collector(FileLogger { file: Mutex::new(None), level: others, others }))).unwrap();
+        let identity = AuthIdentity { username: Username::new("ada", None).unwrap(), password: "hunter2".to_string().into() };
+        let credentials = CredentialsBuffers::AuthIdentity(identity.into());
+        COLLECTED.set(Some(String::new()));
+        log::set_max_level(others);
+        log::info!(target: "sspi", "collecting");
+        let sent = write_ts_credentials(&credentials, CredSspMode::WithCredentials);
+        log::set_max_level(LevelFilter::Off);
+        let logged = COLLECTED.take().unwrap();
+
+        let password: Vec<u8> = "hunter2".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(sent.unwrap().windows(password.len()).any(|part| part == password), "the password is what was written");
+        let bytes = format!("{password:?}");
+        assert!(logged.contains("collecting"), "{logged}");
+        assert!(!logged.contains(bytes.trim_matches(['[', ']'])), "{logged}");
     }
 }

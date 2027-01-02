@@ -562,7 +562,9 @@ fn download_with_key(asset: &Asset, dest: &Path, progress: Arc<AtomicU64>, key: 
             total += read as u64;
             progress.store(total, Ordering::Relaxed);
         }
-        file.flush().with_context(saving)?;
+        // On the disk before it takes the program's place: a power cut soon after the update
+        // could otherwise leave a program of zeros there.
+        file.sync_all().with_context(saving)?;
         drop(file);
         if total != asset.size {
             bail!("The download is incomplete ({total} of {} bytes).", asset.size);
@@ -646,15 +648,24 @@ pub fn install_kind() -> InstallKind {
         }
         Err(_) => false,
     };
-    kind_for(exe.clone(), writable, dir.join(MSI_MARKER).is_file())
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let for_all_users = program_files.is_some_and(|program_files| is_inside(dir, &program_files));
+    kind_for(exe.clone(), writable, dir.join(MSI_MARKER).is_file(), for_all_users)
 }
 
-fn kind_for(exe: PathBuf, writable: bool, has_msi_marker: bool) -> InstallKind {
+/// `for_all_users`: it is where the MSI for all users goes. Run as administrator, Komando can
+/// write there too, and the MSI for one user would add a second copy beside the old one.
+fn kind_for(exe: PathBuf, writable: bool, has_msi_marker: bool, for_all_users: bool) -> InstallKind {
     match (writable, has_msi_marker) {
         (false, _) => InstallKind::Installer { all_users: true },
-        (true, true) => InstallKind::Installer { all_users: false },
+        (true, true) => InstallKind::Installer { all_users: for_all_users },
         (true, false) => InstallKind::Portable { exe },
     }
+}
+
+/// Whether `dir` is in `parent`, however either is written (case, short names, links).
+fn is_inside(dir: &Path, parent: &Path) -> bool {
+    matches!((fs::canonicalize(dir), fs::canonicalize(parent)), (Ok(dir), Ok(parent)) if dir.starts_with(&parent))
 }
 
 fn old_exe(exe: &Path) -> PathBuf {
@@ -1060,10 +1071,29 @@ jm4TwAL6fDKCQRWWkX+ngw0TV+Il/nP5eeH0ghbH6Hh3PaTIaMPjBJ8zIKEaRZFkdRbnBzWwR/SJ8A11
     #[test]
     fn install_kind_tells_msi_installs_from_portable_copies() {
         let exe = PathBuf::from(r"C:\Komando\komando.exe");
-        assert_eq!(kind_for(exe.clone(), false, false), InstallKind::Installer { all_users: true });
-        assert_eq!(kind_for(exe.clone(), false, true), InstallKind::Installer { all_users: true });
-        assert_eq!(kind_for(exe.clone(), true, true), InstallKind::Installer { all_users: false });
-        assert_eq!(kind_for(exe.clone(), true, false), InstallKind::Portable { exe });
+        assert_eq!(kind_for(exe.clone(), false, false, false), InstallKind::Installer { all_users: true });
+        assert_eq!(kind_for(exe.clone(), false, true, true), InstallKind::Installer { all_users: true });
+        assert_eq!(kind_for(exe.clone(), true, true, false), InstallKind::Installer { all_users: false });
+        assert_eq!(kind_for(exe.clone(), true, false, false), InstallKind::Portable { exe });
+    }
+
+    /// Run as administrator, Komando can write to Program Files: its installation for all users
+    /// must still be updated for all users, not joined by one for this user alone.
+    #[test]
+    fn an_administrator_updates_an_installation_for_all_users_in_place() {
+        let exe = PathBuf::from(r"C:\Program Files\Komando\komando.exe");
+        assert_eq!(kind_for(exe, true, true, true), InstallKind::Installer { all_users: true });
+
+        let dir = TestDir::new();
+        let program_files = dir.0.join("Program Files");
+        let installed = program_files.join("Komando");
+        fs::create_dir_all(&installed).unwrap();
+        fs::create_dir_all(dir.0.join("Program Files (x86)")).unwrap();
+        assert!(is_inside(&installed, &program_files));
+        assert!(!is_inside(&dir.0.join("Program Files (x86)"), &program_files), "a longer name isn't inside");
+        assert!(!is_inside(&dir.0, &program_files));
+        #[cfg(windows)]
+        assert!(is_inside(&dir.0.join("PROGRAM FILES").join("komando"), &program_files), "Windows ignores case");
     }
 
     #[test]

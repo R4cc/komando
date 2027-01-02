@@ -539,7 +539,33 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
      fn pre_draw(&self, clear_color: &[f32; 4]) -> Result<()> {
          let resources = self.resources.as_ref().expect("resources missing");
          let device_context = &self
-@@ -298,8 +301,7 @@
+@@ -254,15 +257,21 @@
+     }
+ 
+     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
++        // Komando: asked once, before the first attempt takes `direct_composition`. Asked in
++        // each, an attempt after a failed one went on without composition, and the window lost
++        // its transparency (Mica) until the app restarted.
++        let disable_direct_composition = self.direct_composition.is_none();
+         try_to_recover_from_device_lost(|| {
+-            self.handle_device_lost_impl(directx_devices)
++            self.handle_device_lost_impl(directx_devices, disable_direct_composition)
+                 .context("DirectXRenderer handling device lost")
+         })
+     }
+ 
+-    fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+-        let disable_direct_composition = self.direct_composition.is_none();
+-
++    fn handle_device_lost_impl(
++        &mut self,
++        directx_devices: &DirectXDevices,
++        disable_direct_composition: bool,
++    ) -> Result<()> {
+         unsafe {
+             #[cfg(debug_assertions)]
+             if let Some(devices) = &self.devices {
+@@ -298,8 +307,7 @@
          .context("Creating DirectX resources")?;
          let globals = DirectXGlobalElements::new(&devices.device)
              .context("Creating DirectXGlobalElements")?;
@@ -549,7 +575,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
  
          let direct_composition = if disable_direct_composition {
              None
-@@ -516,6 +518,12 @@
+@@ -516,6 +524,12 @@
          }
  
          resources.recreate_resources(devices, width, height)?;
@@ -562,7 +588,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
  
          unsafe {
              devices
-@@ -585,7 +593,7 @@
+@@ -585,7 +599,7 @@
              return Ok(());
          }
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -571,7 +597,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              &devices.device_context,
              self.globals
                  .batch_params_buffer
-@@ -601,7 +609,7 @@
+@@ -601,7 +615,7 @@
              return Ok(());
          }
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -580,7 +606,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              &devices.device_context,
              self.globals
                  .batch_params_buffer
-@@ -618,16 +626,23 @@
+@@ -618,16 +632,23 @@
          }
  
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -607,7 +633,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
                  None,
              );
          }
-@@ -650,7 +665,7 @@
+@@ -650,7 +671,7 @@
              &vertices,
          )?;
  
@@ -616,7 +642,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              &devices.device_context,
              D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
              vertices.len() as u32,
-@@ -660,9 +675,9 @@
+@@ -660,9 +681,9 @@
          // Resolve MSAA to non-MSAA intermediate texture
          unsafe {
              devices.device_context.ResolveSubresource(
@@ -628,7 +654,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
                  0,
                  RENDER_TARGET_FORMAT,
              );
-@@ -704,6 +719,7 @@
+@@ -704,6 +725,7 @@
  
          let devices = self.devices.as_ref().context("devices missing")?;
          let resources = self.resources.as_ref().context("resources missing")?;
@@ -636,7 +662,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
          self.pipelines.path_sprite_pipeline.update_buffer(
              &devices.device,
              &devices.device_context,
-@@ -711,9 +727,9 @@
+@@ -711,9 +733,9 @@
          )?;
  
          // Draw the sprites with the path texture
@@ -648,7 +674,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              slice::from_ref(&self.globals.sampler),
              sprites.len() as u32,
          )
-@@ -724,7 +740,7 @@
+@@ -724,7 +746,7 @@
              return Ok(());
          }
          let devices = self.devices.as_ref().context("devices missing")?;
@@ -657,7 +683,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              &devices.device_context,
              self.globals
                  .batch_params_buffer
-@@ -748,7 +764,7 @@
+@@ -748,7 +770,7 @@
          let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
              return Ok(());
          };
@@ -666,7 +692,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              &devices.device_context,
              &texture_view,
              self.globals
-@@ -774,7 +790,7 @@
+@@ -774,7 +796,7 @@
          let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
              return Ok(());
          };
@@ -675,7 +701,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              &devices.device_context,
              &texture_view,
              self.globals
-@@ -800,7 +816,7 @@
+@@ -800,7 +822,7 @@
          let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
              return Ok(());
          };
@@ -684,7 +710,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              &devices.device_context,
              &texture_view,
              self.globals
-@@ -889,25 +905,15 @@
+@@ -889,25 +911,15 @@
              )?
          };
  
@@ -713,7 +739,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
              viewport,
          })
      }
-@@ -919,95 +925,67 @@
+@@ -919,95 +931,67 @@
          width: u32,
          height: u32,
      ) -> Result<()> {
@@ -862,7 +888,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
      }
  }
  
-@@ -1096,6 +1074,63 @@
+@@ -1096,6 +1080,63 @@
      _marker: std::marker::PhantomData<T>,
  }
  
@@ -926,7 +952,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
  impl<T> PipelineState<T> {
      fn new(
          device: &ID3D11Device,
-@@ -1358,21 +1393,9 @@
+@@ -1358,21 +1399,9 @@
      swap_chain: &IDXGISwapChain1,
      width: u32,
      height: u32,
@@ -949,7 +975,7 @@ diff -ruN a/src/directx_renderer.rs b/src/directx_renderer.rs
      let viewport = D3D11_VIEWPORT {
          TopLeftX: 0.0,
          TopLeftY: 0.0,
-@@ -1381,15 +1404,48 @@
+@@ -1381,15 +1410,48 @@
          MinDepth: 0.0,
          MaxDepth: 1.0,
      };

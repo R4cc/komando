@@ -8,7 +8,8 @@ The first three are about how the window behaves while Windows moves, resizes, m
 hides it. The next two make startup shorter. None changes what a frame looks like. The sixth
 keeps copied secrets out of Clipboard History. The seventh stops resizing from reallocating
 GPU memory at every step. The eighth builds the first frame while the GPU driver loads. The
-ninth and tenth leave out work and memory the first frame doesn't need.
+ninth and tenth leave out work and memory the first frame doesn't need. The eleventh keeps the
+window transparent after a graphics device is lost.
 
 ## 1. A hidden or minimized window isn't invalidated every vblank
 
@@ -183,6 +184,14 @@ is visible): 292 → 221 ms with no shaders cached, 210 → 193 ms with them.
 `CreateInMemoryFontFileReference` copies the font unless it's given an owner for the memory.
 Fonts passed as `Cow::Borrowed` are `'static`, so `add_fonts` names the factory as the owner and
 DirectWrite reads them where they are, in the executable.
+
+## 11. A window stays transparent when recovering from a lost device takes two attempts
+
+`handle_device_lost` retries up to five times, as creating things fails for a moment while a driver
+resets. Each attempt asked whether the window uses DirectComposition by looking at
+`direct_composition`, which the attempt before had already taken: the second one went on without
+composition, with an opaque swap chain, and Mica was gone until Komando restarted. It is now asked
+once, before the first attempt. Not tested: it takes a driver reset with a failing first attempt.
 
 ## Checking it
 

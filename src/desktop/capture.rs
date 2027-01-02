@@ -166,7 +166,7 @@ pub fn stop(sender: &UnboundedSender<HookedKey>) {
 #[cfg(windows)]
 mod windows_hook {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicPtr, Ordering};
 
     use futures::channel::mpsc::UnboundedSender;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -174,8 +174,8 @@ mod windows_hook {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, VK_CONTROL};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN,
-        LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, SetWindowsHookExW, WH_KEYBOARD_LL,
+        CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN,
+        LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
     };
 
     use super::{Capture, Code, HookedKey, Taker, keysym_for_vk};
@@ -187,7 +187,8 @@ mod windows_hook {
     }
 
     static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
-    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    /// The hook installed last, null before the first.
+    static HOOK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
     pub fn start(capture: Capture, sender: UnboundedSender<HookedKey>) {
         install();
@@ -201,19 +202,26 @@ mod windows_hook {
         }
     }
 
-    /// On the UI thread, whose message loop runs the hook.
+    /// On the UI thread, whose message loop runs the hook. Installed anew each time a desktop
+    /// takes the keyboard: Windows removes a hook that answered late a few times (the UI thread
+    /// was busy) without telling, and the keys would stay with this PC until Komando restarts.
     fn install() {
-        if INSTALLED.swap(true, Ordering::AcqRel) {
-            return;
-        }
         // SAFETY: `hook` matches HOOKPROC and lives as long as the process.
         let installed = unsafe {
             let module = GetModuleHandleW(None).ok();
             SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module.map(Into::into), 0)
         };
-        if let Err(err) = installed {
-            log::warn!("keyboard hook for remote desktops: {err}");
-            INSTALLED.store(false, Ordering::Release);
+        match installed {
+            Ok(new) => {
+                let old = HOOK.swap(new.0, Ordering::AcqRel);
+                if !old.is_null() {
+                    // SAFETY: a handle from SetWindowsHookExW, used nowhere else. An error means
+                    // Windows has removed it already.
+                    let _ = unsafe { UnhookWindowsHookEx(HHOOK(old)) };
+                }
+            }
+            // The one before, if any, may still work.
+            Err(err) => log::warn!("keyboard hook for remote desktops: {err}"),
         }
     }
 
@@ -268,6 +276,22 @@ mod windows_hook {
             GetWindowThreadProcessId(window, Some(&mut pid));
             pid == GetCurrentProcessId()
         }
+    }
+
+    /// Regression: Windows had removed the hook, and no desktop got its keys again.
+    #[test]
+    fn a_hook_windows_removed_is_back_when_a_desktop_takes_the_keyboard() {
+        let (sender, _keys) = futures::channel::mpsc::unbounded();
+        let current = || HHOOK(HOOK.load(Ordering::Acquire));
+        // No message loop runs here, so each hook goes again at once.
+        start(Capture::default(), sender.clone());
+        if current().is_invalid() {
+            return; // No hooks in this login session.
+        }
+        unsafe { UnhookWindowsHookEx(current()) }.expect("installed");
+        start(Capture::default(), sender.clone());
+        unsafe { UnhookWindowsHookEx(current()) }.expect("installed again");
+        stop(&sender);
     }
 }
 

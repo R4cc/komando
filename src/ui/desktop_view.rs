@@ -290,7 +290,13 @@ impl DesktopView {
         // while the keyboard was elsewhere.
         let focused = cx.on_focus(&self.focus, window, |this, _, cx| this.offer_clipboard(cx));
         let activated = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() && this.focus.is_focused(window) {
+            if !window.is_window_active() {
+                // Not left to `on_blur`, which comes with the next frame: a window being
+                // minimized draws none, and its desktop would go on taking the Windows key from
+                // Komando's other windows, with the keys held here still down.
+                this.release_all();
+                this.stop_capture();
+            } else if this.focus.is_focused(window) {
                 this.offer_clipboard(cx);
             }
         });
@@ -299,9 +305,7 @@ impl DesktopView {
             for image in images.chain(this.blurred.take()).chain(this.stale.drain(..)) {
                 let _ = window.drop_image(image);
             }
-            if let Some((sender, _)) = this.capture.take() {
-                capture::stop(&sender);
-            }
+            this.stop_capture();
         });
         self._window_subscriptions = vec![blur, focused, activated, release];
         // A resize waiting to settle was measured in the other window.
@@ -321,6 +325,8 @@ impl DesktopView {
         }
         self.last_pointer = None;
         self.release_all();
+        // A window that closes draws no more frames to notice it in.
+        self.stop_capture();
     }
 
     /// Drop GPU textures and retained full-resolution frame copies while the desktop is not
@@ -487,7 +493,8 @@ impl DesktopView {
     fn take_connection(&mut self) -> Option<Connection> {
         let connection = self.connection.take()?;
         if self.image.is_none() && self.blurred.is_none() {
-            let mut picture = connection.picture.lock().expect("picture");
+            // A desktop that panicked while it drew still has its picture.
+            let mut picture = connection.picture.lock().unwrap_or_else(|err| err.into_inner());
             if picture.width > 0 && picture.height > 0 {
                 let update = picture.take_tiles(None);
                 self.remote_size = (update.grid.width, update.grid.height);
@@ -579,14 +586,16 @@ impl DesktopView {
                     }
                 }));
             }
-            (Some(_), false) => {
-                if let Some((sender, _)) = self.capture.take() {
-                    capture::stop(&sender);
-                }
-                self._captured = None;
-            }
-            (None, false) => {}
+            (_, false) => self.stop_capture(),
         }
+    }
+
+    /// Give Windows back the keys taken from it.
+    fn stop_capture(&mut self) {
+        if let Some((sender, _)) = self.capture.take() {
+            capture::stop(&sender);
+        }
+        self._captured = None;
     }
 
     /// A key taken from Windows for this desktop.
@@ -1082,7 +1091,7 @@ impl DesktopView {
         // Before reading: a change made while reading tells the view again.
         connection.drawn();
         let update = {
-            let mut picture = connection.picture.lock().expect("picture");
+            let mut picture = connection.picture.lock().unwrap_or_else(|err| err.into_inner());
             if picture.version == self.drawn_version || picture.width == 0 || picture.height == 0 {
                 return;
             }

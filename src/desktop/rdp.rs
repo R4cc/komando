@@ -372,6 +372,11 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
                     match event {
                         Input::Close if closing => {}
                         Input::Close => {
+                            // Keys still held would be down when the session is next used.
+                            let held = input.release_all();
+                            if !held.is_empty() {
+                                outputs.extend(stage.process_fastpath_input(&mut image, &held).map_err(|e| anyhow!("{e}"))?);
+                            }
                             // Let the server end it; if it doesn't answer soon, end it here.
                             closing = true;
                             deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(2));

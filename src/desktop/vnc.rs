@@ -29,6 +29,9 @@ const REFRESH: Duration = Duration::from_millis(33);
 const IDLE_REFRESH: Duration = Duration::from_secs(5);
 /// Maximum queued UI input events drained and coalesced per batch.
 const INPUT_BATCH_MAX: usize = 64;
+/// How long keys released as the desktop closes have to go out: vnc-rs hands them to a task of
+/// its own, which closing stops.
+const RELEASE_FLUSH: Duration = Duration::from_millis(50);
 /// Maximum queued VNC server events drained and applied under one `Picture` lock.
 const EVENT_BATCH_MAX: usize = 64;
 
@@ -330,6 +333,16 @@ async fn active(client: VncClient, link: &mut Link, format: PixelFormat, mut sha
                 for input in batch {
                     match input {
                         Input::Close => {
+                            // Not every server lets go of a viewer's keys when it leaves: Ctrl
+                            // and Shift of a shortcut that closed the pane would stay down for
+                            // whoever uses the desktop next.
+                            let held = pointer.events(Input::ReleaseAll);
+                            if !held.is_empty() {
+                                for event in held {
+                                    let _ = client.input(event).await;
+                                }
+                                tokio::time::sleep(RELEASE_FLUSH).await;
+                            }
                             stop_reason = Some(CLOSED_BY_USER.into());
                             break;
                         }
@@ -570,7 +583,7 @@ mod tests {
     fn link() -> (Link, futures::channel::mpsc::UnboundedReceiver<DesktopEvent>) {
         let (events, receiver) = futures::channel::mpsc::unbounded();
         let (_input, input) = tokio::sync::mpsc::unbounded_channel();
-        (Link { events, input, picture: Default::default(), pending: Default::default() }, receiver)
+        (Link { events, input, picture: Default::default(), pending: Default::default(), active: Default::default() }, receiver)
     }
 
     async fn connect_within(target: &Target, link: &Link) -> Result<VncClient, VncError> {
@@ -745,6 +758,67 @@ mod tests {
         assert_eq!(keys, [keys::CONTROL.keysym, 'a' as u32].into_iter().collect());
         assert!(released.iter().any(|e| matches!(e, X11Event::PointerEvent(e) if e.bottons == 0)));
         assert!(pointer.events(Input::ReleaseAll).is_empty());
+    }
+
+    /// The shortcut that closes a session leaves Ctrl and Shift down on the desktop: they are let
+    /// go before the connection ends, as x11vnc and others keep them down otherwise.
+    #[tokio::test]
+    async fn closing_the_pane_releases_the_keys_held_on_the_desktop() {
+        use futures::StreamExt as _;
+        use tokio::io::AsyncReadExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut target = target(Protocol::Vnc, listener.local_addr().unwrap().port());
+        target.password = None;
+        let (pressed, both_down) = futures::channel::oneshot::channel();
+        // Returns the keys still down when the viewer has gone.
+        let server = tokio::spawn(async move {
+            let mut socket = rfb_accept(&listener, false).await;
+            let (mut down, mut pressed) = (HashSet::new(), Some(pressed));
+            while let Ok(message) = socket.read_u8().await {
+                match message {
+                    0 => drop(socket.read_exact(&mut [0; 19]).await.unwrap()),
+                    2 => {
+                        socket.read_u8().await.unwrap();
+                        let count = socket.read_u16().await.unwrap();
+                        socket.read_exact(&mut vec![0; usize::from(count) * 4]).await.unwrap();
+                    }
+                    3 => drop(socket.read_exact(&mut [0; 9]).await.unwrap()),
+                    4 => {
+                        let is_down = socket.read_u8().await.unwrap() != 0;
+                        socket.read_u16().await.unwrap();
+                        let keysym = socket.read_u32().await.unwrap();
+                        if is_down { down.insert(keysym) } else { down.remove(&keysym) };
+                        if down.len() == 2 {
+                            pressed.take().unwrap().send(()).unwrap();
+                        }
+                    }
+                    other => panic!("unexpected RFB message {other}"),
+                }
+            }
+            down
+        });
+        let mut connection = super::super::spawn(target);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match connection.events.next().await.expect("desktop event") {
+                    DesktopEvent::Status(super::super::Status::Connected) => break,
+                    DesktopEvent::Status(super::super::Status::Disconnected(reason)) => panic!("ended: {reason}"),
+                    _ => {}
+                }
+            }
+            for code in [keys::CONTROL, keys::SHIFT] {
+                connection.send(Input::Key { key: Key::Code(code), down: true });
+            }
+            both_down.await.unwrap();
+            // As `DesktopView::close` does.
+            connection.send(Input::Close);
+            drop(connection);
+            let down = server.await.unwrap();
+            assert!(down.is_empty(), "keys left down on the desktop: {down:x?}");
+        })
+        .await
+        .expect("closing releases the keys and hangs up");
     }
 
     #[test]
