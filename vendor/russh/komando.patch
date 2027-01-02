@@ -408,11 +408,286 @@ index ec96ac3..dd29bc6 100644
  #[cfg(all(test, feature = "des"))]
  mod tests {
      use super::*;
+diff --git a/src/client/backlog.rs b/src/client/backlog.rs
+new file mode 100644
+index 0000000..429486f
+--- /dev/null
++++ b/src/client/backlog.rs
+@@ -0,0 +1,258 @@
++//! Komando patch: what a channel's reader hasn't taken yet, beyond what its queue holds.
++//!
++//! The session used to wait for room in a channel's queue, and every other channel with it: a
++//! forwarded connection whose program stopped reading held up the shell beside it. What doesn't
++//! fit is kept here instead, and the channel's window isn't topped up until the reader has caught
++//! up, so the server sends at most one window more.
++
++use std::collections::VecDeque;
++use std::sync::{Arc, Mutex, MutexGuard};
++
++use bytes::Bytes;
++use tokio::sync::Notify;
++use tokio::sync::mpsc::{Sender, UnboundedSender};
++
++use super::Msg;
++use crate::{ChannelId, ChannelMsg};
++
++/// Data is joined up to this size, so a server sending byte by byte costs no more than one
++/// sending whole packets.
++const JOINED: usize = 32 * 1024;
++/// Messages kept, joined ones counting once. A server only gets there with messages other than
++/// data, which no window holds back.
++const MESSAGES: usize = 4096;
++
++#[derive(Debug)]
++enum Held {
++    /// Data, or extended data of this type. Copied, as the packets share large buffers.
++    Data(Option<u32>, Vec<u8>),
++    Other(ChannelMsg),
++}
++
++#[derive(Debug, Default)]
++struct State {
++    messages: VecDeque<Held>,
++    bytes: usize,
++    /// The session is done with this: what is left goes to the reader, and no more comes.
++    ended: bool,
++    /// The reader went away.
++    unread: bool,
++}
++
++impl State {
++    fn add(&mut self, ext: Option<u32>, data: &[u8]) {
++        self.bytes += data.len();
++        if let Some(Held::Data(last, joined)) = self.messages.back_mut()
++            && *last == ext
++            && joined.len() + data.len() <= JOINED
++        {
++            joined.extend_from_slice(data);
++        } else {
++            self.messages.push_back(Held::Data(ext, data.to_vec()));
++        }
++    }
++
++    fn take(&mut self) -> Option<ChannelMsg> {
++        Some(match self.messages.pop_front()? {
++            Held::Data(ext, data) => {
++                self.bytes -= data.len();
++                let data = Bytes::from(data);
++                match ext {
++                    None => ChannelMsg::Data { data },
++                    Some(ext) => ChannelMsg::ExtendedData { data, ext },
++                }
++            }
++            Held::Other(msg) => msg,
++        })
++    }
++}
++
++#[derive(Debug, Default)]
++struct Shared {
++    state: Mutex<State>,
++    /// Something was added, or `ended`.
++    added: Notify,
++    /// Something was taken, or `unread`.
++    taken: Notify,
++}
++
++impl Shared {
++    fn state(&self) -> MutexGuard<'_, State> {
++        self.state.lock().unwrap_or_else(|e| e.into_inner())
++    }
++}
++
++/// The session's end. Once it is dropped, what it holds still reaches the reader.
++#[derive(Debug)]
++pub(super) struct Backlog {
++    shared: Arc<Shared>,
++    /// About the most data kept: a server that minds the window sends no more.
++    limit: usize,
++}
++
++impl Drop for Backlog {
++    fn drop(&mut self) {
++        self.shared.state().ended = true;
++        self.shared.added.notify_one();
++    }
++}
++
++impl Backlog {
++    /// A backlog of about `limit` bytes that goes to `reader` as it makes room. `session` gets
++    /// `Msg::ChannelCaughtUp` whenever all of it has.
++    pub(super) fn start(
++        id: ChannelId,
++        reader: Sender<ChannelMsg>,
++        session: UnboundedSender<Msg>,
++        limit: usize,
++    ) -> Self {
++        let shared = Arc::new(Shared::default());
++        drop(russh_util::runtime::spawn(hand_over(
++            id,
++            shared.clone(),
++            reader,
++            session,
++        )));
++        Self { shared, limit }
++    }
++
++    pub(super) fn is_empty(&self) -> bool {
++        self.shared.state().messages.is_empty()
++    }
++
++    /// Add `msg`. Waits for room only if the server ignores the channel's window.
++    pub(super) async fn push(&self, msg: ChannelMsg) {
++        loop {
++            {
++                let mut state = self.shared.state();
++                if state.unread {
++                    return;
++                }
++                if state.bytes <= self.limit && state.messages.len() < MESSAGES {
++                    match msg {
++                        ChannelMsg::Data { data } => state.add(None, &data),
++                        ChannelMsg::ExtendedData { data, ext } => state.add(Some(ext), &data),
++                        msg => state.messages.push_back(Held::Other(msg)),
++                    }
++                    break;
++                }
++            }
++            self.shared.taken.notified().await;
++        }
++        self.shared.added.notify_one();
++    }
++}
++
++async fn hand_over(
++    id: ChannelId,
++    shared: Arc<Shared>,
++    reader: Sender<ChannelMsg>,
++    session: UnboundedSender<Msg>,
++) {
++    loop {
++        // Room first, so a message that still waits for it counts as part of the backlog.
++        let Ok(room) = reader.reserve().await else {
++            {
++                let mut state = shared.state();
++                state.unread = true;
++                state.messages.clear();
++            }
++            shared.taken.notify_one();
++            let _ = session.send(Msg::ChannelCaughtUp { id });
++            return;
++        };
++        let (msg, caught_up) = loop {
++            {
++                let mut state = shared.state();
++                if let Some(msg) = state.take() {
++                    break (msg, state.messages.is_empty());
++                }
++                if state.ended {
++                    return;
++                }
++            }
++            shared.added.notified().await;
++        };
++        room.send(msg);
++        shared.taken.notify_one();
++        if caught_up {
++            let _ = session.send(Msg::ChannelCaughtUp { id });
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use tokio::sync::mpsc::{channel, unbounded_channel};
++
++    use super::*;
++
++    fn data(bytes: &[u8]) -> ChannelMsg {
++        ChannelMsg::Data {
++            data: Bytes::copy_from_slice(bytes),
++        }
++    }
++
++    #[tokio::test]
++    async fn everything_arrives_in_order_and_small_data_joined() {
++        let (reader, mut read) = channel(1);
++        let (session, mut told) = unbounded_channel();
++        reader.try_send(data(b"queued")).unwrap();
++        let backlog = Backlog::start(ChannelId(3), reader, session, 1 << 20);
++        for i in 0..10_000u32 {
++            backlog.push(data(&i.to_be_bytes())).await;
++        }
++        backlog
++            .push(ChannelMsg::ExtendedData {
++                data: Bytes::from_static(b"err"),
++                ext: 1,
++            })
++            .await;
++        backlog.push(ChannelMsg::ExitStatus { exit_status: 7 }).await;
++        assert!(!backlog.is_empty() && told.try_recv().is_err());
++        assert!(backlog.shared.state().messages.len() < 10, "joined");
++
++        // The session ends, as when the server closes the connection: the rest still arrives.
++        drop(backlog);
++        assert!(matches!(read.recv().await, Some(ChannelMsg::Data { data }) if data == "queued"));
++        let mut all = Vec::new();
++        let mut after = Vec::new();
++        while let Some(msg) = read.recv().await {
++            match msg {
++                ChannelMsg::Data { data } => all.extend_from_slice(&data),
++                other => after.push(other),
++            }
++        }
++        assert_eq!(all.len(), 40_000);
++        assert!(all.chunks(4).zip(0u32..).all(|(number, i)| number == i.to_be_bytes()));
++        assert!(matches!(
++            after[..],
++            [
++                ChannelMsg::ExtendedData { ext: 1, .. },
++                ChannelMsg::ExitStatus { exit_status: 7 }
++            ]
++        ));
++        assert!(matches!(
++            told.recv().await,
++            Some(Msg::ChannelCaughtUp { id: ChannelId(3) })
++        ));
++    }
++
++    #[tokio::test]
++    async fn only_a_server_that_ignores_the_window_waits_and_not_for_a_reader_that_left() {
++        let (reader, read) = channel(1);
++        let (session, mut told) = unbounded_channel();
++        reader.try_send(data(b"queued")).unwrap();
++        let backlog = Backlog::start(ChannelId(0), reader, session, 10);
++        backlog.push(data(&[1; 40_000])).await;
++        {
++            let more = backlog.push(data(b"more"));
++            tokio::pin!(more);
++            assert!(futures::poll!(&mut more).is_pending(), "over the limit");
++            drop(read);
++            more.await;
++        }
++        assert!(matches!(told.recv().await, Some(Msg::ChannelCaughtUp { .. })));
++        assert!(backlog.is_empty());
++    }
++}
 diff --git a/src/client/encrypted.rs b/src/client/encrypted.rs
-index 5b7a676..a64e56d 100644
+index 5b7a676..4157eba 100644
 --- a/src/client/encrypted.rs
 +++ b/src/client/encrypted.rs
-@@ -29,6 +29,7 @@ use crate::helpers::{AlgorithmExt, EncodedExt, NameList, sign_with_hash_alg};
+@@ -20,15 +20,18 @@ use bytes::Bytes;
+ use log::{debug, error, info, trace, warn};
+ use ssh_encoding::{Decode, Encode, Reader};
+ use ssh_key::{Algorithm, PublicKey, Signature};
++use tokio::sync::mpsc::error::TrySendError;
+ 
+ use super::IncomingSshPacket;
+ use crate::auth::AuthRequest;
+ use crate::cert::PublicKeyOrCertificate;
++use crate::client::backlog::Backlog;
+ use crate::client::{ChannelOpenHandle, Handler, Msg, Prompt, Reply, Session};
+ use crate::helpers::{AlgorithmExt, EncodedExt, NameList, sign_with_hash_alg};
  use crate::keys::key::parse_public_key;
  use crate::parsing::{ChannelOpenConfirmation, ChannelType, OpenChannelMessage, ensure_end};
  use crate::session::{Encrypted, EncryptedState, GlobalRequestResponse};
@@ -420,7 +695,7 @@ index 5b7a676..a64e56d 100644
  use crate::{
      Channel, ChannelId, ChannelMsg, ChannelOpenFailure, ChannelParams, CryptoVec, Error, MethodSet,
      Sig, auth, map_err, msg,
-@@ -80,6 +81,81 @@ impl Session {
+@@ -80,6 +83,59 @@ impl Session {
              pkt.buffer.len()
          );
  
@@ -443,20 +718,8 @@ index 5b7a676..a64e56d 100644
 +                    if !self.common.is_established_channel(channel_num) {
 +                        return Ok(());
 +                    }
-+                    let target = self.common.config.window_size;
-+                    #[allow(clippy::collapsible_if)]
-+                    if let Some(ref mut enc) = self.common.encrypted {
-+                        if enc.adjust_window_size(channel_num, &data, target)? {
-+                            let next_window =
-+                                client.adjust_window(channel_num, self.target_window_size);
-+                            if next_window > 0 {
-+                                self.target_window_size = next_window
-+                            }
-+                        }
-+                    }
-+                    if let Some(chan) = self.channels.get(&channel_num) {
-+                        let _ = chan.send(ChannelMsg::Data { data: data.clone() }).await;
-+                    }
++                    self.deliver(channel_num, ChannelMsg::Data { data: data.clone() }).await;
++                    self.received_data(client, channel_num, data.len())?;
 +                    return client.data(channel_num, &data, self).await;
 +                }
 +                Some(&msg::CHANNEL_EXTENDED_DATA) => {
@@ -472,25 +735,15 @@ index 5b7a676..a64e56d 100644
 +                    if !self.common.is_established_channel(channel_num) {
 +                        return Ok(());
 +                    }
-+                    let target = self.common.config.window_size;
-+                    #[allow(clippy::collapsible_if)]
-+                    if let Some(ref mut enc) = self.common.encrypted {
-+                        if enc.adjust_window_size(channel_num, &data, target)? {
-+                            let next_window =
-+                                client.adjust_window(channel_num, self.target_window_size);
-+                            if next_window > 0 {
-+                                self.target_window_size = next_window
-+                            }
-+                        }
-+                    }
-+                    if let Some(chan) = self.channels.get(&channel_num) {
-+                        let _ = chan
-+                            .send(ChannelMsg::ExtendedData {
-+                                ext: extended_code,
-+                                data: data.clone(),
-+                            })
-+                            .await;
-+                    }
++                    self.deliver(
++                        channel_num,
++                        ChannelMsg::ExtendedData {
++                            ext: extended_code,
++                            data: data.clone(),
++                        },
++                    )
++                    .await;
++                    self.received_data(client, channel_num, data.len())?;
 +                    return client
 +                        .extended_data(channel_num, extended_code, &data, self)
 +                        .await;
@@ -502,7 +755,7 @@ index 5b7a676..a64e56d 100644
          self.process_packet(client, &pkt.buffer).await
      }
  
-@@ -106,6 +182,9 @@ impl Session {
+@@ -106,6 +162,9 @@ impl Session {
                              if map_err!(Bytes::decode(&mut r))?.as_ref() == b"ssh-userauth" {
                                  map_err!(ensure_end(&r))?;
                                  *accepted = true;
@@ -512,7 +765,7 @@ index 5b7a676..a64e56d 100644
                                  if let Some(ref meth) = self.common.auth_method {
                                      let auth_request = AuthRequest::new(meth);
                                      if enc.write_auth_request(&self.common.auth_user, meth)? {
-@@ -121,6 +200,16 @@ impl Session {
+@@ -121,6 +180,16 @@ impl Session {
                          Some((&msg::EXT_INFO, mut r)) => {
                              return self.handle_ext_info(&mut r).map_err(Into::into);
                          }
@@ -529,6 +782,222 @@ index 5b7a676..a64e56d 100644
                          other => {
                              debug!("unknown message: {other:?}");
                              return Err(crate::Error::Inconsistent.into());
+@@ -482,6 +551,61 @@ impl Session {
+         Ok(())
+     }
+ 
++    /// Komando patch: hand `msg` to the channel's reader, without waiting for one that has
++    /// fallen behind (see `backlog`). Only a channel with a window of its own is waited for
++    /// (`Handle::set_channel_window`): that window is sized from pings, which have to wait
++    /// behind what its reader hasn't taken.
++    async fn deliver(&mut self, id: ChannelId, msg: ChannelMsg) {
++        if let Some(backlog) = self.backlogs.get(&id) {
++            return backlog.push(msg).await;
++        }
++        let Some(chan) = self.channels.get(&id) else {
++            return;
++        };
++        let own_window = self
++            .common
++            .encrypted
++            .as_ref()
++            .and_then(|enc| enc.channels.get(&id))
++            .is_some_and(|params| params.window_target.is_some());
++        if own_window {
++            let _ = chan.send(msg).await;
++            return;
++        }
++        if let Err(TrySendError::Full(msg)) = chan.try_send(msg) {
++            let backlog = Backlog::start(
++                id,
++                (**chan).clone(),
++                self.priority_sender.clone(),
++                self.common.config.window_size as usize,
++            );
++            backlog.push(msg).await;
++            self.backlogs.insert(id, backlog);
++        }
++    }
++
++    /// Komando patch: count `len` bytes of data against the channel's window, and top it up
++    /// unless its reader has fallen behind.
++    fn received_data<H: Handler>(
++        &mut self,
++        client: &mut H,
++        id: ChannelId,
++        len: usize,
++    ) -> Result<(), crate::Error> {
++        let target = self.common.config.window_size;
++        let Some(ref mut enc) = self.common.encrypted else {
++            return Ok(());
++        };
++        enc.use_window(id, len);
++        if !self.backlogs.contains_key(&id) && enc.adjust_window_size(id, &[], target)? {
++            let next_window = client.adjust_window(id, self.target_window_size);
++            if next_window > 0 {
++                self.target_window_size = next_window
++            }
++        }
++        Ok(())
++    }
++
+     fn handle_server_sig_algs_ext(&mut self, r: &mut impl Reader) -> Result<(), Error> {
+         let algs = NameList::decode(r)?;
+         debug!("* server-sig-algs");
+@@ -559,10 +683,9 @@ impl Session {
+                 // Forward the close to the channel before removing it, so that
+                 // consumers waiting on `Channel::wait()` receive an explicit
+                 // `ChannelMsg::Close` instead of just seeing `None`.
+-                if let Some(chan) = self.channels.get(&channel_num) {
+-                    let _ = chan.send(ChannelMsg::Close).await;
+-                }
++                self.deliver(channel_num, ChannelMsg::Close).await;
+                 self.channels.remove(&channel_num);
++                self.backlogs.remove(&channel_num);
+                 client.channel_close(channel_num, self).await
+             }
+             Some((&msg::CHANNEL_EOF, mut r)) => {
+@@ -572,9 +695,7 @@ impl Session {
+                 if !self.common.is_established_channel(channel_num) {
+                     return Ok(());
+                 }
+-                if let Some(chan) = self.channels.get(&channel_num) {
+-                    let _ = chan.send(ChannelMsg::Eof).await;
+-                }
++                self.deliver(channel_num, ChannelMsg::Eof).await;
+                 client.channel_eof(channel_num, self).await
+             }
+             Some((&msg::CHANNEL_OPEN_FAILURE, mut r)) => {
+@@ -613,21 +734,8 @@ impl Session {
+                 if !self.common.is_established_channel(channel_num) {
+                     return Ok(());
+                 }
+-                let target = self.common.config.window_size;
+-                #[allow(clippy::collapsible_if)]
+-                if let Some(ref mut enc) = self.common.encrypted {
+-                    if enc.adjust_window_size(channel_num, &data, target)? {
+-                        let next_window =
+-                            client.adjust_window(channel_num, self.target_window_size);
+-                        if next_window > 0 {
+-                            self.target_window_size = next_window
+-                        }
+-                    }
+-                }
+-
+-                if let Some(chan) = self.channels.get(&channel_num) {
+-                    let _ = chan.send(ChannelMsg::Data { data: data.clone() }).await;
+-                }
++                self.deliver(channel_num, ChannelMsg::Data { data: data.clone() }).await;
++                self.received_data(client, channel_num, data.len())?;
+ 
+                 client.data(channel_num, &data, self).await
+             }
+@@ -640,26 +748,15 @@ impl Session {
+                 if !self.common.is_established_channel(channel_num) {
+                     return Ok(());
+                 }
+-                let target = self.common.config.window_size;
+-                #[allow(clippy::collapsible_if)]
+-                if let Some(ref mut enc) = self.common.encrypted {
+-                    if enc.adjust_window_size(channel_num, &data, target)? {
+-                        let next_window =
+-                            client.adjust_window(channel_num, self.target_window_size);
+-                        if next_window > 0 {
+-                            self.target_window_size = next_window
+-                        }
+-                    }
+-                }
+-
+-                if let Some(chan) = self.channels.get(&channel_num) {
+-                    let _ = chan
+-                        .send(ChannelMsg::ExtendedData {
+-                            ext: extended_code,
+-                            data: data.clone(),
+-                        })
+-                        .await;
+-                }
++                self.deliver(
++                    channel_num,
++                    ChannelMsg::ExtendedData {
++                        ext: extended_code,
++                        data: data.clone(),
++                    },
++                )
++                .await;
++                self.received_data(client, channel_num, data.len())?;
+ 
+                 client
+                     .extended_data(channel_num, extended_code, &data, self)
+@@ -677,18 +774,14 @@ impl Session {
+                         map_err!(u8::decode(&mut r))?; // should be 0.
+                         let client_can_do = map_err!(u8::decode(&mut r))? != 0;
+                         map_err!(ensure_end(&r))?;
+-                        if let Some(chan) = self.channels.get(&channel_num) {
+-                            let _ = chan.send(ChannelMsg::XonXoff { client_can_do }).await;
+-                        }
++                        self.deliver(channel_num, ChannelMsg::XonXoff { client_can_do }).await;
+                         client.xon_xoff(channel_num, client_can_do, self).await
+                     }
+                     "exit-status" => {
+                         map_err!(u8::decode(&mut r))?; // should be 0.
+                         let exit_status = map_err!(u32::decode(&mut r))?;
+                         map_err!(ensure_end(&r))?;
+-                        if let Some(chan) = self.channels.get(&channel_num) {
+-                            let _ = chan.send(ChannelMsg::ExitStatus { exit_status }).await;
+-                        }
++                        self.deliver(channel_num, ChannelMsg::ExitStatus { exit_status }).await;
+                         client.exit_status(channel_num, exit_status, self).await
+                     }
+                     "exit-signal" => {
+@@ -699,16 +792,16 @@ impl Session {
+                         let error_message = map_err!(String::decode(&mut r))?;
+                         let lang_tag = map_err!(String::decode(&mut r))?;
+                         map_err!(ensure_end(&r))?;
+-                        if let Some(chan) = self.channels.get(&channel_num) {
+-                            let _ = chan
+-                                .send(ChannelMsg::ExitSignal {
+-                                    signal_name: signal_name.clone(),
+-                                    core_dumped,
+-                                    error_message: error_message.to_string(),
+-                                    lang_tag: lang_tag.to_string(),
+-                                })
+-                                .await;
+-                        }
++                        self.deliver(
++                            channel_num,
++                            ChannelMsg::ExitSignal {
++                                signal_name: signal_name.clone(),
++                                core_dumped,
++                                error_message: error_message.to_string(),
++                                lang_tag: lang_tag.to_string(),
++                            },
++                        )
++                        .await;
+                         client
+                             .exit_signal(
+                                 channel_num,
+@@ -838,9 +931,7 @@ impl Session {
+                 if !self.common.is_established_channel(channel_num) {
+                     return Ok(());
+                 }
+-                if let Some(chan) = self.channels.get(&channel_num) {
+-                    let _ = chan.send(ChannelMsg::Success).await;
+-                }
++                self.deliver(channel_num, ChannelMsg::Success).await;
+                 client.channel_success(channel_num, self).await
+             }
+             Some((&msg::CHANNEL_FAILURE, mut r)) => {
+@@ -849,9 +940,7 @@ impl Session {
+                 if !self.common.is_established_channel(channel_num) {
+                     return Ok(());
+                 }
+-                if let Some(chan) = self.channels.get(&channel_num) {
+-                    let _ = chan.send(ChannelMsg::Failure).await;
+-                }
++                self.deliver(channel_num, ChannelMsg::Failure).await;
+                 client.channel_failure(channel_num, self).await
+             }
+             Some((&msg::CHANNEL_OPEN, mut r)) => {
 @@ -875,6 +964,7 @@ impl Session {
                      pending_data: std::collections::VecDeque::new(),
                      pending_eof: false,
@@ -599,7 +1068,7 @@ index 1987f47..979be4d 100644
                      None
                  };
 diff --git a/src/client/mod.rs b/src/client/mod.rs
-index 442f1c7..a4a5121 100644
+index 442f1c7..81dbf6e 100644
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
 @@ -42,6 +42,7 @@ use std::pin::Pin;
@@ -619,7 +1088,24 @@ index 442f1c7..a4a5121 100644
  use tokio::pin;
  use tokio::sync::mpsc::{
      Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel,
-@@ -105,6 +106,9 @@ pub struct Session {
+@@ -73,6 +74,7 @@ use crate::{
+     map_err, msg, negotiation,
+ };
+ 
++mod backlog;
+ mod encrypted;
+ mod kex;
+ mod session;
+@@ -92,6 +94,8 @@ pub struct Session {
+     receiver: Receiver<Msg>,
+     sender: UnboundedSender<Reply>,
+     channels: HashMap<ChannelId, ChannelRef>,
++    /// Komando patch: what channels whose reader has fallen behind haven't taken.
++    backlogs: HashMap<ChannelId, backlog::Backlog>,
+     target_window_size: u32,
+     pending_reads: Vec<Vec<u8>>,
+     pending_len: u32,
+@@ -105,6 +109,9 @@ pub struct Session {
      ext_info_count: u8,
      /// USERAUTH_REQUESTs sent and not yet answered with success or failure
      pending_auth_requests: usize,
@@ -629,7 +1115,7 @@ index 442f1c7..a4a5121 100644
  }
  
  impl Drop for Session {
-@@ -179,6 +183,17 @@ pub enum Msg {
+@@ -179,6 +186,21 @@ pub enum Msg {
      ChannelOpenSession {
          channel_ref: ChannelRef,
      },
@@ -644,10 +1130,14 @@ index 442f1c7..a4a5121 100644
 +        window: u32,
 +        top_up: crate::TopUp,
 +    },
++    /// Komando patch: the channel's reader has taken all of its backlog.
++    ChannelCaughtUp {
++        id: ChannelId,
++    },
      ChannelOpenX11 {
          originator_address: String,
          originator_port: u32,
-@@ -473,12 +488,9 @@ impl<H: Handler> Handle<H> {
+@@ -473,12 +495,9 @@ impl<H: Handler> Handle<H> {
                          partial_success,
                      });
                  }
@@ -663,7 +1153,7 @@ index 442f1c7..a4a5121 100644
                  _ => {}
              }
          }
-@@ -855,6 +867,41 @@ impl<H: Handler> Handle<H> {
+@@ -855,6 +874,41 @@ impl<H: Handler> Handle<H> {
              .await
      }
  
@@ -705,7 +1195,7 @@ index 442f1c7..a4a5121 100644
      /// Request an X11 channel, on which the X11 protocol may be tunneled.
      pub async fn channel_open_x11<A: Into<String>>(
          &self,
-@@ -1281,37 +1328,61 @@ where
+@@ -1281,37 +1335,61 @@ where
      })
  }
  
@@ -776,7 +1266,14 @@ index 442f1c7..a4a5121 100644
      fn new(
          target_window_size: u32,
          common: CommonSession<Arc<Config>>,
-@@ -1337,6 +1408,7 @@ impl Session {
+@@ -1331,12 +1409,14 @@ impl Session {
+             inbound_channel_sender,
+             inbound_channel_receiver,
+             channels: HashMap::new(),
++            backlogs: HashMap::new(),
+             pending_reads: Vec::new(),
+             pending_len: 0,
+             open_global_requests: VecDeque::new(),
              server_sig_algs: None,
              ext_info_count: 0,
              pending_auth_requests: 0,
@@ -784,7 +1281,7 @@ index 442f1c7..a4a5121 100644
          }
      }
  
-@@ -1388,10 +1460,10 @@ impl Session {
+@@ -1388,10 +1468,10 @@ impl Session {
          }
      }
  
@@ -798,7 +1295,7 @@ index 442f1c7..a4a5121 100644
          handler: &mut H,
          kex_done_signal: &mut Option<
              tokio::sync::oneshot::Sender<Option<crate::keys::agent::AgentSessionBinding>>,
-@@ -1402,7 +1474,7 @@ impl Session {
+@@ -1402,7 +1482,7 @@ impl Session {
  
          map_err!(self.common.packet_writer.flush_into(stream_write).await)?;
  
@@ -807,7 +1304,7 @@ index 442f1c7..a4a5121 100644
  
          // Allow handing out references to the cipher
          let mut opening_cipher = Box::new(clear::Key) as Box<dyn OpeningKey + Send>;
-@@ -1411,12 +1483,21 @@ impl Session {
+@@ -1411,12 +1491,21 @@ impl Session {
          let keepalive_timer =
              crate::future_or_pending(self.common.config.keepalive_interval, tokio::time::sleep);
          pin!(keepalive_timer);
@@ -817,20 +1314,20 @@ index 442f1c7..a4a5121 100644
              crate::future_or_pending(self.common.config.inactivity_timeout, tokio::time::sleep);
          pin!(inactivity_timer);
 +        let mut last_inactivity_reset = tokio::time::Instant::now();
- 
--        let reading = start_reading(stream_read, buffer, opening_cipher);
++
 +        // Komando patch: reuse one pinned rekey timer across loop iterations instead of
 +        // creating and dropping a tokio timer wheel entry on every incoming packet.
 +        let rekey_sleep = tokio::time::sleep(Duration::from_secs(3600));
 +        pin!(rekey_sleep);
 +        let mut rekey_active = false;
 +        let mut rekey_armed_for: Option<Instant> = None;
-+
+ 
+-        let reading = start_reading(stream_read, buffer, opening_cipher);
 +        let reading = start_reading_packet(stream_read, packets, opening_cipher);
          pin!(reading);
  
          #[allow(clippy::panic)] // false positive in select! macro
-@@ -1429,54 +1510,111 @@ impl Session {
+@@ -1429,54 +1518,111 @@ impl Session {
              // application output in its bounded receivers while a channel is
              // window-blocked.
              let can_receive_outbound = !self.kex.active() && !self.common.has_any_pending_data();
@@ -974,7 +1471,7 @@ index 442f1c7..a4a5121 100644
                  }
                  () = &mut keepalive_timer => {
                      keepalive_elapsed = true;
-@@ -1542,12 +1680,14 @@ impl Session {
+@@ -1542,12 +1688,14 @@ impl Session {
              };
  
              self.flush()?;
@@ -995,7 +1492,7 @@ index 442f1c7..a4a5121 100644
  
              if let Some(ref mut enc) = self.common.encrypted
                  && let EncryptedState::InitCompression = enc.state
-@@ -1567,13 +1707,20 @@ impl Session {
+@@ -1567,13 +1715,20 @@ impl Session {
                  // data from it.
                  self.common.alive_timeouts = 0;
              }
@@ -1017,7 +1514,7 @@ index 442f1c7..a4a5121 100644
              }
              if !keepalive_elapsed
                  && let (futures::future::Either::Right(ref mut sleep), Some(d)) = (
-@@ -1581,7 +1728,12 @@ impl Session {
+@@ -1581,7 +1736,12 @@ impl Session {
                      self.common.config.inactivity_timeout,
                  )
              {
@@ -1031,7 +1528,7 @@ index 442f1c7..a4a5121 100644
              }
          }
  
-@@ -1648,6 +1800,16 @@ impl Session {
+@@ -1648,6 +1808,25 @@ impl Session {
                  let id = self.channel_open_session()?;
                  self.channels.insert(id, channel_ref);
              }
@@ -1045,10 +1542,19 @@ index 442f1c7..a4a5121 100644
 +            Msg::SetChannelWindow { id, window, top_up } => {
 +                self.set_channel_window(id, window, top_up)?;
 +            }
++            Msg::ChannelCaughtUp { id } => {
++                if self.backlogs.get(&id).is_some_and(|backlog| backlog.is_empty()) {
++                    self.backlogs.remove(&id);
++                    let target = self.common.config.window_size;
++                    if let Some(ref mut enc) = self.common.encrypted {
++                        enc.adjust_window_size(id, &[], target)?;
++                    }
++                }
++            }
              Msg::ChannelOpenX11 {
                  originator_address,
                  originator_port,
-@@ -1789,9 +1951,21 @@ impl Session {
+@@ -1789,9 +1968,21 @@ impl Session {
                  if let Some(ref mut enc) = self.common.encrypted {
                      // Drop if the extension has been seen already
                      if !enc.received_extensions.contains(&extension_name) {
@@ -1073,7 +1579,7 @@ index 442f1c7..a4a5121 100644
                              enc.extension_info_awaiters
                                  .entry(extension_name)
                                  .or_insert(vec![])
-@@ -1901,6 +2075,7 @@ impl Session {
+@@ -1901,6 +2092,7 @@ impl Session {
                  .is_some_and(|enc| matches!(enc.state, EncryptedState::Authenticated))
      }
  
@@ -1081,7 +1587,7 @@ index 442f1c7..a4a5121 100644
      fn rekey_time_remaining(&self) -> Option<Duration> {
          if cfg!(target_arch = "wasm32") || !self.automatic_rekey_allowed() {
              return None;
-@@ -2035,8 +2210,46 @@ async fn reply<H: Handler>(
+@@ -2035,8 +2227,46 @@ async fn reply<H: Handler>(
                      session.common.strict_kex =
                          session.common.strict_kex || newkeys.names.strict_kex();
  
@@ -1128,7 +1634,7 @@ index 442f1c7..a4a5121 100644
                          handler
                              .kex_done(newkeys.kex.shared_secret_bytes(), &newkeys.names, session)
                              .await?;
-@@ -2060,20 +2273,11 @@ async fn reply<H: Handler>(
+@@ -2060,20 +2290,11 @@ async fn reply<H: Handler>(
                          session.pending_len = 0;
                      } else {
                          // This is the initial kex
@@ -1152,7 +1658,7 @@ index 442f1c7..a4a5121 100644
                          }
  
                          handler
-@@ -2302,6 +2506,112 @@ mod tests {
+@@ -2302,6 +2523,112 @@ mod tests {
          assert!(replies.try_recv().is_err());
      }
  
@@ -1265,7 +1771,7 @@ index 442f1c7..a4a5121 100644
      #[tokio::test]
      async fn third_ext_info_is_rejected() {
          let (mut session, _sender, _reply) = keyboard_interactive_session();
-@@ -2316,12 +2626,20 @@ mod tests {
+@@ -2316,12 +2643,20 @@ mod tests {
                  .await
                  .unwrap();
          }
@@ -1291,7 +1797,7 @@ index 442f1c7..a4a5121 100644
              2
          );
      }
-@@ -2407,10 +2725,16 @@ mod tests {
+@@ -2407,10 +2742,16 @@ mod tests {
      #[test]
      fn limit_triggered_rekey_waits_for_authentication() {
          let (mut session, _sender, _replies) = keyboard_interactive_session();
@@ -1310,7 +1816,7 @@ index 442f1c7..a4a5121 100644
          assert_eq!(session.rekey_time_remaining(), None);
  
          session.common.encrypted.as_mut().unwrap().state = EncryptedState::Authenticated;
-@@ -2429,6 +2753,382 @@ mod tests {
+@@ -2429,6 +2770,382 @@ mod tests {
          assert!(session.kex.active());
      }
  
@@ -1693,7 +2199,7 @@ index 442f1c7..a4a5121 100644
      /// Drives the client event loop on one end of an in-memory stream and
      /// returns the type of the first packet it writes.
      async fn first_packet_from_event_loop(
-@@ -2578,7 +3278,8 @@ mod tests {
+@@ -2578,7 +3295,8 @@ mod tests {
  
          let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
          encoder.write_all(&payload).unwrap();
@@ -1703,7 +2209,7 @@ index 442f1c7..a4a5121 100644
          assert!(compressed.len() < 256 * 1024);
          compressed
      }
-@@ -2811,6 +3512,20 @@ impl Default for Config {
+@@ -2811,6 +3529,20 @@ impl Default for Config {
      }
  }
  
@@ -1724,7 +2230,7 @@ index 442f1c7..a4a5121 100644
  /// A client handler. Note that messages can be received from the
  /// server at any time during a session.
  ///
-@@ -2842,6 +3557,9 @@ pub trait Handler: Sized + Send {
+@@ -2842,6 +3574,9 @@ pub trait Handler: Sized + Send {
      /// The library verifies the key exchange signature before this call,
      /// but it's up to the implementation to decide whether the key or certificate
      /// is trusted.
@@ -1734,7 +2240,7 @@ index 442f1c7..a4a5121 100644
      #[allow(unused_variables)]
      fn check_server_key(
          &mut self,
-@@ -2850,12 +3568,48 @@ pub trait Handler: Sized + Send {
+@@ -2850,12 +3585,48 @@ pub trait Handler: Sized + Send {
          async { Ok(false) }
      }
  
@@ -2331,7 +2837,7 @@ index 423e64d..d29ee6b 100644
          compressed
      }
 diff --git a/src/session.rs b/src/session.rs
-index 882bb36..f93ef49 100644
+index 882bb36..a584dfa 100644
 --- a/src/session.rs
 +++ b/src/session.rs
 @@ -31,7 +31,8 @@ use crate::kex::dh::groups::DhGroup;
@@ -2344,7 +2850,24 @@ index 882bb36..f93ef49 100644
  };
  
  #[derive(Debug)]
-@@ -334,7 +335,19 @@ impl Encrypted {
+@@ -318,6 +319,16 @@ impl Encrypted {
+         }
+     }
+ 
++    /// Komando patch: count data as [`Self::adjust_window_size`] does, without topping the
++    /// channel's window up.
++    pub(crate) fn use_window(&mut self, channel: ChannelId, len: usize) {
++        if let Some(channel) = self.channels.get_mut(&channel)
++            && len as u32 <= channel.sender_window_size
++        {
++            channel.sender_window_size -= len as u32;
++        }
++    }
++
+     pub fn adjust_window_size(
+         &mut self,
+         channel: ChannelId,
+@@ -334,7 +345,19 @@ impl Encrypted {
              if data.len() as u32 <= channel.sender_window_size {
                  channel.sender_window_size -= data.len() as u32;
              }
@@ -2365,7 +2888,7 @@ index 882bb36..f93ef49 100644
                  debug!(
                      "sender_window_size {:?}, target {:?}",
                      channel.sender_window_size, target
-@@ -782,6 +795,17 @@ impl Encrypted {
+@@ -782,6 +805,17 @@ impl Encrypted {
          ChannelId(self.last_channel_id.0)
      }
      pub fn new_channel(&mut self, window_size: u32, maxpacket: u32) -> ChannelId {
@@ -2383,7 +2906,7 @@ index 882bb36..f93ef49 100644
          loop {
              self.last_channel_id += Wrapping(1);
              if let std::collections::hash_map::Entry::Vacant(vacant_entry) =
-@@ -799,6 +823,7 @@ impl Encrypted {
+@@ -799,6 +833,7 @@ impl Encrypted {
                      pending_data: std::collections::VecDeque::new(),
                      pending_eof: false,
                      pending_close: false,
@@ -2391,7 +2914,7 @@ index 882bb36..f93ef49 100644
                  });
                  return ChannelId(self.last_channel_id.0);
              }
-@@ -928,6 +953,7 @@ mod tests {
+@@ -928,6 +963,7 @@ mod tests {
              pending_data: VecDeque::from([(Bytes::from_static(b"hello"), None, 0)]),
              pending_eof,
              pending_close,
@@ -2399,7 +2922,7 @@ index 882bb36..f93ef49 100644
          }
      }
  
-@@ -982,6 +1008,7 @@ mod tests {
+@@ -982,6 +1018,7 @@ mod tests {
              pending_data: VecDeque::from([(Bytes::from_static(b"hello"), None, 0)]),
              pending_eof,
              pending_close,

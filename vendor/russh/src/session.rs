@@ -319,6 +319,16 @@ impl Encrypted {
         }
     }
 
+    /// Komando patch: count data as [`Self::adjust_window_size`] does, without topping the
+    /// channel's window up.
+    pub(crate) fn use_window(&mut self, channel: ChannelId, len: usize) {
+        if let Some(channel) = self.channels.get_mut(&channel)
+            && len as u32 <= channel.sender_window_size
+        {
+            channel.sender_window_size -= len as u32;
+        }
+    }
+
     pub fn adjust_window_size(
         &mut self,
         channel: ChannelId,

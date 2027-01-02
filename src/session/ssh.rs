@@ -19,7 +19,7 @@ use alacritty_terminal::index::Line;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::TermMode;
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 use anyhow::{Context as _, Result, anyhow};
 use futures::channel::oneshot;
 use russh::client::{self, AuthResult, Handle};
@@ -39,6 +39,8 @@ use zeroize::Zeroizing;
 
 pub enum Command {
     Input(Vec<u8>),
+    /// The terminal's answers to what programs asked it, sent like input.
+    Replies(super::Replies),
     Resize(GridSize),
     /// Open an SFTP channel on this Session's connection (no second sign-in).
     OpenSftp(oneshot::Sender<Result<crate::sftp::Remote>>),
@@ -49,6 +51,16 @@ pub enum Command {
     /// End without a word: a new connection is taking this terminal over (Reconnect), so no
     /// "Disconnected" line or status is shown for this one on the way.
     Replace,
+}
+
+impl Command {
+    /// About to be handled: the answers as input, with any that came since this was sent.
+    pub(super) fn now(self) -> Self {
+        match self {
+            Command::Replies(replies) => Command::Input(super::take_replies(&replies)),
+            other => other,
+        }
+    }
 }
 
 /// How the shell loop ends on `Command::Replace`.
@@ -575,11 +587,13 @@ struct WriteTimeout<S> {
     inner: S,
     limit: Duration,
     timer: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    /// Until the connection is made: dropped at the other end, nobody waits for it any more.
+    connecting: Option<oneshot::Receiver<()>>,
 }
 
 impl<S> WriteTimeout<S> {
     fn new(inner: S, limit: Duration) -> Self {
-        Self { inner, limit, timer: None }
+        Self { inner, limit, timer: None, connecting: None }
     }
 
     fn check_stall<T>(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<T>> {
@@ -593,12 +607,36 @@ impl<S> WriteTimeout<S> {
     }
 }
 
+/// Exchange keys with the server at the other end of `stream`. russh does that on a task of its
+/// own, which waits for the server for as long as the connection lasts: given up (timed out or
+/// canceled) before the keys are exchanged, this closes the connection too.
+async fn exchange_keys<H, S>(config: Arc<client::Config>, mut stream: WriteTimeout<S>, handler: H) -> Result<Handle<H>, H::Error>
+where
+    H: client::Handler + Send + 'static,
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (connected, connecting) = oneshot::channel();
+    stream.connecting = Some(connecting);
+    let handle = client::connect_stream(config, stream, handler).await?;
+    let _ = connected.send(());
+    Ok(handle)
+}
+
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteTimeout<S> {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
+        if let Some(connecting) = &mut self.connecting {
+            match std::pin::Pin::new(connecting).poll(cx) {
+                std::task::Poll::Ready(Ok(())) => self.connecting = None,
+                std::task::Poll::Ready(Err(oneshot::Canceled)) => {
+                    return std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
+                }
+                std::task::Poll::Pending => {}
+            }
+        }
         std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
     }
 }
@@ -1168,6 +1206,7 @@ fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(err) => return Err(err).with_context(|| format!("Reading {}", path.display())),
     };
+    let not_this_host = format!("!{host_port}");
     // Bytes, so a comment that isn't UTF-8 is kept as it is.
     let mut kept = Vec::with_capacity(existing.len());
     for line in existing.split_inclusive(|&b| b == b'\n') {
@@ -1183,11 +1222,17 @@ fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::
         let split_at = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
         let hosts = &trimmed[..split_at];
         let rest = &trimmed[split_at..];
-        let remaining: Vec<&str> = hosts
+        let mut remaining: Vec<&str> = hosts
             .split(',')
             .filter(|entry| !russh::keys::known_hosts::match_known_host_entry(host, port, entry))
             .collect();
-        if remaining.len() == hosts.split(',').count() {
+        // A pattern (`*.example.com`) still takes the host in: rule it out, and the key stays
+        // trusted for the others.
+        let pattern = super::host_cert::host_matches(&host_port, &remaining.join(","));
+        if pattern {
+            remaining.push(&not_this_host);
+        }
+        if !pattern && remaining.len() == hosts.split(',').count() {
             // Line did not match this host: keep it byte-for-byte.
             kept.extend_from_slice(line);
             kept.push(b'\n');
@@ -1205,9 +1250,9 @@ fn replace_known_host(host: &str, port: u16, key: &PublicKey, path: &std::path::
         crate::model::create_private_dir(dir)?;
     }
     crate::model::write_atomic(path, &kept)?;
-    // An entry this could not recognize (a hashed host name) would still hold the old key.
-    match russh::keys::check_known_hosts_path(host, port, key, path) {
-        Ok(true) => Ok(()),
+    // An entry this could not recognize would still hold the old key.
+    match russh::keys::known_hosts::known_host_keys_path(host, port, path) {
+        Ok(known) if !known.is_empty() && known.iter().all(|(_, known)| known.key_data() == key.key_data()) => Ok(()),
         _ => Err(anyhow!(
             "Couldn't replace the old host key of {host}: remove its line from {} and connect again.",
             path.display()
@@ -1375,170 +1420,179 @@ async fn run(
     log: ConnectLog,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Result<String> {
-    // Every hop's connection stays open: the next one runs through it.
-    let mut handles: Vec<Handle<Client>> = Vec::with_capacity(target.hops.len());
     let (authorities, revoked) = known_authorities_and_revoked(&target.known_hosts, &log)?;
     let revoked = Arc::new(revoked);
-    // The last hop's user and the password it signed in with, offered at sudo prompts.
-    let mut sudo = None;
-    // The Host's connection window: the most its shell's paced window grows to.
-    let mut host_window = WINDOW;
     let remote_forwards = super::forward::RemoteForwards::default();
-    // "user@address:port" of each hop signed in to: where SFTP channels on it lead.
-    let mut signed_in_at: Vec<String> = Vec::with_capacity(target.hops.len());
     let dropped = Dropped::default();
     if target.retry {
         log.erase_earlier();
     }
-    for (index, hop) in target.hops.iter().enumerate() {
-        // Closed or replaced while signing in (commands are read once the shell is open).
-        if !proxy.is_current() {
-            return Ok(REPLACED.to_string());
-        }
-        proxy.send(SessionEvent::Hop { index, step: HopStep::Reaching });
-        match index {
-            0 => log.line(LogKind::Step, &format!("Connecting to {}", describe(hop))),
-            _ => log.line(LogKind::Step, &format!("Opening a tunnel to {} through {}", describe(hop), target.hops[index - 1].name)),
-        }
-        let clock = ConnectClock::new();
-        let is_host = index + 1 == target.hops.len();
-        let binding = Arc::new(OnceLock::new());
-        let host_authorities: Vec<PublicKey> =
-            super::host_cert::for_host(&authorities, &hop.address, hop.port).into_iter().cloned().collect();
-        let handler = || Client {
-            host: hop.address.clone(),
-            port: hop.port,
-            authorities: host_authorities.clone(),
-            revoked: revoked.clone(),
-            known_hosts: target.known_hosts.clone(),
-            proxy: proxy.clone(),
-            log: log.clone(),
-            hop: index,
-            clock: clock.clone(),
-            keep_host_keys: target.policy.disable_changed_host_keys,
-            remote_forwards: if is_host { remote_forwards.clone() } else { Default::default() },
-            forward_agent: if is_host && target.forward_agent { target.agent.clone() } else { None },
-            agent_channels: Arc::new(tokio::sync::Semaphore::new(MAX_AGENT_CHANNELS)),
-            binding: binding.clone(),
-            dropped: dropped.clone(),
-        };
-        let timed_out = || anyhow::Error::new(super::Lost(format!("{}{}:{}", super::TIMED_OUT, hop.address, hop.port)));
-        let is_jump = index + 1 < target.hops.len();
-        // Reach the hop and exchange keys with it, over its own network connection or a tunnel
-        // through the hop before. Returns the window its connection got too.
-        let reach = async |offer: Offer| -> Result<(Handle<Client>, u32)> {
-            let Some(through) = handles.last() else {
-                return clock
-                    .limit(CONNECT_TIMEOUT, async {
-                        let (stream, handshake) = open_tcp_timed(&hop.address, hop.port).await?;
-                        // Bound stalled writes on blackholed links.
-                        let stream = WriteTimeout::new(stream, write_stall_limit(target.files_only));
-                        let window = if is_jump { MAX_WINDOW } else { WINDOW };
-                        let compression = compression_for(target.compression, handshake);
-                        log::debug!("connected to {} in {handshake:?}: compression {:?}", describe(hop), compression.first());
-                        let config = client_config(window, &offer, target.files_only, compression);
-                        Ok((client::connect_stream(config, stream, handler()).await?, window))
-                    })
-                    .await
-                    .ok_or_else(timed_out)?;
+    let connecting = async {
+        // Every hop's connection stays open: the next one runs through it.
+        let mut handles: Vec<Handle<Client>> = Vec::with_capacity(target.hops.len());
+        // The last hop's user and the password it signed in with, offered at sudo prompts.
+        let mut sudo = None;
+        // The Host's connection window: the most its shell's paced window grows to.
+        let mut host_window = WINDOW;
+        // "user@address:port" of each hop signed in to: where SFTP channels on it lead.
+        let mut signed_in_at: Vec<String> = Vec::with_capacity(target.hops.len());
+        for (index, hop) in target.hops.iter().enumerate() {
+            proxy.send(SessionEvent::Hop { index, step: HopStep::Reaching });
+            match index {
+                0 => log.line(LogKind::Step, &format!("Connecting to {}", describe(hop))),
+                _ => log.line(LogKind::Step, &format!("Opening a tunnel to {} through {}", describe(hop), target.hops[index - 1].name)),
+            }
+            let clock = ConnectClock::new();
+            let is_host = index + 1 == target.hops.len();
+            let binding = Arc::new(OnceLock::new());
+            let host_authorities: Vec<PublicKey> =
+                super::host_cert::for_host(&authorities, &hop.address, hop.port).into_iter().cloned().collect();
+            let handler = || Client {
+                host: hop.address.clone(),
+                port: hop.port,
+                authorities: host_authorities.clone(),
+                revoked: revoked.clone(),
+                known_hosts: target.known_hosts.clone(),
+                proxy: proxy.clone(),
+                log: log.clone(),
+                hop: index,
+                clock: clock.clone(),
+                keep_host_keys: target.policy.disable_changed_host_keys,
+                remote_forwards: if is_host { remote_forwards.clone() } else { Default::default() },
+                forward_agent: if is_host && target.forward_agent { target.agent.clone() } else { None },
+                agent_channels: Arc::new(tokio::sync::Semaphore::new(MAX_AGENT_CHANNELS)),
+                binding: binding.clone(),
+                dropped: dropped.clone(),
             };
-            let via = &target.hops[index - 1].name;
-            let opening = std::time::Instant::now();
-            let tunnel = tokio::time::timeout(
-                CONNECT_TIMEOUT,
-                through.channel_open_direct_tcpip(hop.address.as_str(), hop.port as u32, "127.0.0.1", 0),
-            )
-            .await
-            .map_err(|_| timed_out())?
-            .map_err(|err| {
-                let lost = super::transport_lost(&err);
-                let why = format!("{via} couldn't open a tunnel to {}:{}: {err}", hop.address, hop.port);
-                // The Host behind it is down or out of reach, as when it restarts.
-                if lost { anyhow::Error::new(super::Lost(why)) } else { anyhow!(why) }
-            })?;
-            // The Jump Host answers once its own connection onwards is up: about a round
-            // trip from here to this hop.
-            let round_trip = opening.elapsed();
-            let window = if is_jump { MAX_WINDOW } else { window_for(round_trip) };
-            let compression = compression_for(target.compression, round_trip);
-            log::debug!(
-                "tunnel to {} opened in {round_trip:?}: window {} KiB, compression {:?}",
-                describe(hop),
-                window / 1024,
-                compression.first()
-            );
-            let config = client_config(window, &offer, target.files_only, compression);
-            let stream = WriteTimeout::new(tunnel.into_stream(), write_stall_limit(target.files_only));
-            let connecting = client::connect_stream(config, stream, handler());
-            let handle = clock.limit(CONNECT_TIMEOUT, connecting).await.ok_or_else(timed_out)??;
-            Ok((handle, window))
-        };
-        // Only where a changed key can't be accepted: a server that got another type of key
-        // since must be recognized by the one trusted.
-        let known_keys = match target.policy.disable_changed_host_keys {
-            true => known_key_types(&target.known_hosts, hop),
-            false => vec![],
-        };
-        let certificates = !host_authorities.is_empty();
-        let offer = |outdated| Offer { certificates, outdated, known_keys: known_keys.clone() };
-        let allowed_outdated = outdated::beside(&target.known_hosts);
-        let allowed = !target.policy.disable_outdated_ssh && outdated::is_allowed(&allowed_outdated, &hop.address, hop.port);
-        let (mut handle, window) = match reach(offer(allowed)).await {
-            Err(err) if !allowed && let Some(algorithms) = outdated::only_offers(&err) => {
-                allow_outdated(&target.policy, &allowed_outdated, hop, algorithms, &proxy, &log).await?;
-                proxy.send(SessionEvent::Hop { index, step: HopStep::Reaching });
-                reach(offer(true)).await?
+            let timed_out = || anyhow::Error::new(super::Lost(format!("{}{}:{}", super::TIMED_OUT, hop.address, hop.port)));
+            let is_jump = index + 1 < target.hops.len();
+            // Reach the hop and exchange keys with it, over its own network connection or a tunnel
+            // through the hop before. Returns the window its connection got too.
+            let reach = async |offer: Offer| -> Result<(Handle<Client>, u32)> {
+                let Some(through) = handles.last() else {
+                    return clock
+                        .limit(CONNECT_TIMEOUT, async {
+                            let (stream, handshake) = open_tcp_timed(&hop.address, hop.port).await?;
+                            // Bound stalled writes on blackholed links.
+                            let stream = WriteTimeout::new(stream, write_stall_limit(target.files_only));
+                            let window = if is_jump { MAX_WINDOW } else { WINDOW };
+                            let compression = compression_for(target.compression, handshake);
+                            log::debug!("connected to {} in {handshake:?}: compression {:?}", describe(hop), compression.first());
+                            let config = client_config(window, &offer, target.files_only, compression);
+                            Ok((exchange_keys(config, stream, handler()).await?, window))
+                        })
+                        .await
+                        .ok_or_else(timed_out)?;
+                };
+                let via = &target.hops[index - 1].name;
+                let opening = std::time::Instant::now();
+                let tunnel = tokio::time::timeout(
+                    CONNECT_TIMEOUT,
+                    through.channel_open_direct_tcpip(hop.address.as_str(), hop.port as u32, "127.0.0.1", 0),
+                )
+                .await
+                .map_err(|_| timed_out())?
+                .map_err(|err| {
+                    let lost = super::transport_lost(&err);
+                    let why = format!("{via} couldn't open a tunnel to {}:{}: {err}", hop.address, hop.port);
+                    // The Host behind it is down or out of reach, as when it restarts.
+                    if lost { anyhow::Error::new(super::Lost(why)) } else { anyhow!(why) }
+                })?;
+                // The Jump Host answers once its own connection onwards is up: about a round
+                // trip from here to this hop.
+                let round_trip = opening.elapsed();
+                let window = if is_jump { MAX_WINDOW } else { window_for(round_trip) };
+                let compression = compression_for(target.compression, round_trip);
+                log::debug!(
+                    "tunnel to {} opened in {round_trip:?}: window {} KiB, compression {:?}",
+                    describe(hop),
+                    window / 1024,
+                    compression.first()
+                );
+                let config = client_config(window, &offer, target.files_only, compression);
+                let stream = WriteTimeout::new(tunnel.into_stream(), write_stall_limit(target.files_only));
+                let connecting = exchange_keys(config, stream, handler());
+                let handle = clock.limit(CONNECT_TIMEOUT, connecting).await.ok_or_else(timed_out)??;
+                Ok((handle, window))
+            };
+            // Only where a changed key can't be accepted: a server that got another type of key
+            // since must be recognized by the one trusted.
+            let known_keys = match target.policy.disable_changed_host_keys {
+                true => known_key_types(&target.known_hosts, hop),
+                false => vec![],
+            };
+            let certificates = !host_authorities.is_empty();
+            let offer = |outdated| Offer { certificates, outdated, known_keys: known_keys.clone() };
+            let allowed_outdated = outdated::beside(&target.known_hosts);
+            let allowed = !target.policy.disable_outdated_ssh && outdated::is_allowed(&allowed_outdated, &hop.address, hop.port);
+            let (mut handle, window) = match reach(offer(allowed)).await {
+                Err(err) if !allowed && let Some(algorithms) = outdated::only_offers(&err) => {
+                    allow_outdated(&target.policy, &allowed_outdated, hop, algorithms, &proxy, &log).await?;
+                    proxy.send(SessionEvent::Hop { index, step: HopStep::Reaching });
+                    reach(offer(true)).await?
+                }
+                reached => reached?,
+            };
+            host_window = window;
+            if let Some(context) = handle.agent_session_binding() {
+                let _ = binding.set(context.clone());
             }
-            reached => reached?,
-        };
-        host_window = window;
-        if let Some(context) = handle.agent_session_binding() {
-            let _ = binding.set(context.clone());
-        }
-        let (user, remember_user) = match hop.user.clone() {
-            Some(user) => (user, false),
-            None => {
-                log.line(LogKind::Step, "No user name saved for this host: waiting for one");
-                let answer = ask(&proxy, &clock, &format!("User name for {}", hop.name), false, Some(false), None)
-                    .await
-                    .ok_or_else(|| anyhow!(CANCELED))?;
-                (answer.value.to_string(), answer.remember)
+            let (user, remember_user) = match hop.user.clone() {
+                Some(user) => (user, false),
+                None => {
+                    log.line(LogKind::Step, "No user name saved for this host: waiting for one");
+                    let answer = ask(&proxy, &clock, &format!("User name for {}", hop.name), false, Some(false), None)
+                        .await
+                        .ok_or_else(|| anyhow!(CANCELED))?;
+                    (answer.value.to_string(), answer.remember)
+                }
+            };
+            proxy.send(SessionEvent::Hop { index, step: HopStep::SigningIn });
+            // Saved only once it signed in, so a mistyped user name is not remembered. Before the
+            // password, so the password's vault entry is labeled with it.
+            let agent_use = if is_host { target.host_agent.clone() } else { AgentUse::Any };
+            let agent = target.agent.as_ref().filter(|_| agent_use != AgentUse::Off);
+            let signed_in = clock
+                .limit(
+                    SIGN_IN_TIMEOUT,
+                    authenticate(
+                        &mut handle, &user, &hop.address, hop.secret.as_ref(), agent, &agent_use, &target.policy, &proxy, &log, &clock,
+                    ),
+                )
+                .await
+                .ok_or_else(|| super::Lost(format!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port)))?
+                .map_err(|err| match err.downcast_ref::<russh::Error>() {
+                    // It hung up instead of answering: restarting, or tired of wrong passwords.
+                    Some(russh::Error::RecvError | russh::Error::SendError) => hung_up(&hop.address),
+                    _ => err,
+                })?;
+            log.line(LogKind::Good, &format!("Signed in to {} as {user}", hop.name));
+            signed_in_at.push(hop.signed_in_as(&user));
+            let at = super::SignedInAt { address: hop.address.clone(), port: hop.port };
+            if remember_user {
+                proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::User(user.clone()) });
             }
+            if let Some(password) = &signed_in.password
+                && signed_in.remember
+            {
+                proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::Password(password.clone()) });
+            }
+            sudo = signed_in.password.map(|password| SudoPassword::new(user, &hop.address, password));
+            proxy.send(SessionEvent::Hop { index, step: HopStep::Done });
+            handles.push(handle);
+        }
+        anyhow::Ok((handles, sudo, host_window, signed_in_at))
+    };
+    // What is asked for meanwhile waits for the shell, but closed or replaced, signing in stops
+    // where it is: the user may have canceled it to keep a password from being sent.
+    let mut queued = std::collections::VecDeque::new();
+    let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
+    let (handles, sudo, host_window, signed_in_at) =
+        match super::unless_ended(connecting, &mut commands, &mut queued, ends).await {
+            Ok(connected) => connected?,
+            Err(Some(Command::Replace)) => return Ok(REPLACED.to_string()),
+            Err(_) => return Ok(super::CLOSED_BY_USER.to_string()),
         };
-        proxy.send(SessionEvent::Hop { index, step: HopStep::SigningIn });
-        // Saved only once it signed in, so a mistyped user name is not remembered. Before the
-        // password, so the password's vault entry is labeled with it.
-        let agent_use = if is_host { target.host_agent.clone() } else { AgentUse::Any };
-        let agent = target.agent.as_ref().filter(|_| agent_use != AgentUse::Off);
-        let signed_in = clock
-            .limit(
-                SIGN_IN_TIMEOUT,
-                authenticate(
-                    &mut handle, &user, &hop.address, hop.secret.as_ref(), agent, &agent_use, &target.policy, &proxy, &log, &clock,
-                ),
-            )
-            .await
-            .ok_or_else(|| super::Lost(format!("{}{}:{}", super::TIMED_OUT_SIGNING_IN, hop.address, hop.port)))?
-            .map_err(|err| match err.downcast_ref::<russh::Error>() {
-                // It hung up instead of answering: restarting, or tired of wrong passwords.
-                Some(russh::Error::RecvError | russh::Error::SendError) => hung_up(&hop.address),
-                _ => err,
-            })?;
-        log.line(LogKind::Good, &format!("Signed in to {} as {user}", hop.name));
-        signed_in_at.push(hop.signed_in_as(&user));
-        let at = super::SignedInAt { address: hop.address.clone(), port: hop.port };
-        if remember_user {
-            proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::User(user.clone()) });
-        }
-        if let Some(password) = &signed_in.password
-            && signed_in.remember
-        {
-            proxy.send(SessionEvent::Remember { hop: index, at: at.clone(), what: Remembered::Password(password.clone()) });
-        }
-        sudo = signed_in.password.map(|password| SudoPassword::new(user, &hop.address, password));
-        proxy.send(SessionEvent::Hop { index, step: HopStep::Done });
-        handles.push(handle);
-    }
     // Signed in everywhere: the shell starts where the log began. Without one, the log stays:
     // it is what a Files Session shows while it isn't browsing.
     if !target.files_only {
@@ -1576,11 +1630,11 @@ async fn run(
         let forward_agent = target.forward_agent && target.agent.is_some();
         let host = target.hops.last().map(|hop| format!("{}:{}", hop.address, hop.port)).unwrap_or_default();
         let result =
-            shell(handle, &endpoint, &host, &mut size, &term, &proxy, &log, &mut commands, sudo, host_window, forward_agent, &dropped).await;
+            shell(handle, &endpoint, &host, &mut size, &term, &proxy, &log, &mut commands, queued, sudo, host_window, forward_agent, &dropped).await;
         drop(forwards);
         result
     } else {
-        without_shell(handle, &endpoint, &proxy, &mut commands, &dropped).await
+        without_shell(handle, &endpoint, &proxy, &mut commands, queued, &dropped).await
     };
     monitors.shutdown().await;
     // Always end the connection with the terminal, so SFTP channels opened on it end too.
@@ -1606,6 +1660,8 @@ async fn shell(
     proxy: &EventProxy,
     log: &ConnectLog,
     commands: &mut mpsc::UnboundedReceiver<Command>,
+    // Commands to handle next, in order: asked for while connecting, or while typing was held up.
+    mut queued: std::collections::VecDeque<Command>,
     mut sudo: Option<SudoPassword>,
     max_window: u32,
     forward_agent: bool,
@@ -1665,8 +1721,6 @@ async fn shell(
     // every message into a flat buffer, and the message that ended it, handled next.
     let mut msgs = Vec::new();
     let mut held: Option<ChannelMsg> = None;
-    // Commands asked for while typing was held up: handled next, in order.
-    let mut queued = std::collections::VecDeque::new();
     // Coalesces rapid window/divider drag resizes so slow links don't drown in SIGWINCH redraws.
     let mut resizer = ResizeCoalescer::new(*size);
     // Until the server prints something: blank lines before it are dropped.
@@ -1791,7 +1845,7 @@ async fn shell(
                 } else {
                     commands.recv().await
                 }
-            } => match command {
+            } => match command.map(|command| if write_in_flight { command } else { command.now() }) {
                 Some(Command::OpenSftp(reply)) => {
                     let (handle, endpoint) = (handle.clone(), endpoint.clone());
                     tokio::spawn(async move {
@@ -1806,7 +1860,9 @@ async fn shell(
                 }
                 Some(Command::Close) | None => break super::CLOSED_BY_USER.to_string(),
                 Some(Command::Replace) => break REPLACED.to_string(),
-                Some(other) if pending_write.is_some() => queued.push_back(other),
+                Some(other) if write_in_flight => queued.push_back(other),
+                // Taken as input above.
+                Some(Command::Replies(_)) => {}
                 Some(Command::Input(mut bytes)) => {
                     // Flush any coalesced resize first so the shell sees the latest size before typing.
                     let apply = resizer.flush(Instant::now());
@@ -1937,6 +1993,7 @@ async fn without_shell(
     endpoint: &crate::sftp::Endpoint,
     proxy: &EventProxy,
     commands: &mut mpsc::UnboundedReceiver<Command>,
+    mut queued: std::collections::VecDeque<Command>,
     dropped: &Dropped,
 ) -> Result<String> {
     proxy.send(SessionEvent::Status(Status::Connected));
@@ -1944,7 +2001,7 @@ async fn without_shell(
     let mut check = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
-            command = commands.recv() => match command {
+            command = async { match queued.pop_front() { Some(command) => Some(command), None => commands.recv().await } } => match command {
                 Some(Command::OpenSftp(reply)) => {
                     let (handle, endpoint) = (handle.clone(), endpoint.clone());
                     tokio::spawn(async move {
@@ -1958,7 +2015,7 @@ async fn without_shell(
                     });
                 }
                 // No shell to type into or to size.
-                Some(Command::Input(_)) | Some(Command::Resize(_)) => {}
+                Some(Command::Input(_) | Command::Replies(_) | Command::Resize(_)) => {}
                 Some(Command::Close) | None => return Ok(super::CLOSED_BY_USER.to_string()),
                 Some(Command::Replace) => return Ok(REPLACED.to_string()),
             },
@@ -2126,17 +2183,41 @@ fn show_watching_sudo_slices(output: &mut Output, term: &SharedTerm, proxy: &Eve
 }
 
 fn offer_sudo_hint(output: &mut Output, term: &SharedTerm, proxy: &EventProxy, sudo: &mut SudoPassword) {
-    let room = {
+    // Inside a synchronized update neither the prompt nor the hint shows until it ends: a server
+    // could ask for a password unseen and have the next Enter answer it.
+    if output.sync_deadline().is_some() {
+        return;
+    }
+    let (room, color) = {
         let term = term.lock();
         if term.mode().contains(TermMode::ALT_SCREEN) {
-            0
-        } else {
-            term.columns().saturating_sub(term.grid().cursor.point.column.0 + 1)
+            return;
         }
+        (term.columns().saturating_sub(term.grid().cursor.point.column.0 + 1), sudo_hint_color(&term, proxy))
     };
-    if let Some(hint) = sudo.offer(room) {
+    if let Some(color) = color
+        && let Some(hint) = sudo.offer(room, color)
+    {
         output.feed(term, proxy, hint.as_bytes());
     }
+}
+
+/// The color (SGR) the sudo hint is drawn in: muted, or the text's where muted can't be read.
+/// `None` when neither stands out from the background: programs may change the terminal's colors,
+/// and a hint nobody can see mustn't have Enter send a password.
+fn sudo_hint_color(term: &Term<EventProxy>, proxy: &EventProxy) -> Option<&'static str> {
+    const READABLE: f32 = 2.;
+    let reports = proxy.reports.lock().unwrap();
+    let Some(palette) = &reports.palette else { return Some("90") };
+    let shown = |color| {
+        let rgb = palette.resolve(Color::Named(color), term.colors());
+        u32::from_be_bytes([0, rgb.r, rgb.g, rgb.b])
+    };
+    let background = shown(NamedColor::Background);
+    [("90", NamedColor::BrightBlack), ("39", NamedColor::Foreground)]
+        .into_iter()
+        .find(|(_, color)| crate::theme::contrast(shown(*color), background) >= READABLE)
+        .map(|(sgr, _)| sgr)
 }
 
 /// POSIX terminal modes for the remote PTY, as OpenSSH sends them from a local terminal.
@@ -3006,6 +3087,37 @@ mod tests {
         assert_eq!(&*sudo.typed(b"\r".to_vec()).send, b"\r");
     }
 
+    /// What Enter sends once `shown` arrived.
+    fn enter_after(shown: &[u8]) -> Vec<u8> {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let proxy = EventProxy::new(tx);
+        proxy.set_palette(&crate::theme::TerminalPalette::dark());
+        let term = new_term(GridSize { cols: 80, rows: 5, cell_width: 9, cell_height: 18 }, 100, proxy.clone());
+        let mut output = Output::default();
+        let mut sudo = SudoPassword::new("ana".into(), "web01", zeroize::Zeroizing::new("hunter2".into()));
+        show_watching_sudo(&mut output, &term, &proxy, &mut sudo, shown);
+        sudo.typed(b"\r".to_vec()).send.to_vec()
+    }
+
+    /// Regression: a server could ask inside a synchronized update, where neither the prompt nor
+    /// the hint shows, and have Enter send the password.
+    #[test]
+    fn a_sudo_prompt_inside_a_synchronized_update_gets_no_password() {
+        assert_eq!(enter_after(b"$ \x1b[?2026h\r\n[sudo] password for ana: "), b"\r");
+        assert_eq!(enter_after(b"\x1b[?2026h$ \x1b[?2026l\r\n[sudo] password for ana: "), b"hunter2\r", "after one");
+    }
+
+    /// Regression: as above, with the hint in the background's color.
+    #[test]
+    fn a_sudo_hint_that_can_not_be_read_sends_no_password() {
+        // The muted color is the background's: the hint takes the text's.
+        let muted = b"\x1b]11;#102030\x07\x1b]4;8;#102030\x07\r\n[sudo] password for ana: ";
+        assert_eq!(enter_after(muted), b"hunter2\r");
+        // The text's color too: nothing of it would show.
+        let hidden = b"\x1b]11;#102030\x07\x1b]4;8;#102030\x07\x1b]10;#102030\x07\r\n[sudo] password for ana: ";
+        assert_eq!(enter_after(hidden), b"\r");
+    }
+
     #[test]
     fn clearing_the_log_erases_its_lines_and_keeps_earlier_output() {
         let (tx, _rx) = futures::channel::mpsc::unbounded();
@@ -3307,7 +3419,14 @@ mod tests {
             &path,
             [
                 b"# caf\xe9\n".as_slice(),
-                format!("{}{}{}", line("web01", &old), line("[web01]:2222", &other), line("db01,web01", &old)).as_bytes(),
+                format!(
+                    "{}{}{}{}",
+                    line("web01", &old),
+                    line("[web01]:2222", &other),
+                    line("db01,web01", &old),
+                    line("web*,!web09", &old)
+                )
+                .as_bytes(),
             ]
             .concat(),
         )
@@ -3326,6 +3445,10 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains(&line("db01", &old)), "another host sharing the line keeps its key: {text}");
         assert!(!text.contains("db01,web01"), "the host leaves the shared line: {text}");
+        let trusted = |host| russh::keys::known_hosts::known_host_keys_path(host, 22, &path).unwrap();
+        assert!(trusted("web01").iter().all(|(_, key)| *key == new), "no pattern keeps the old key trusted: {text}");
+        assert_eq!(trusted("web02").len(), 1, "other hosts of the pattern keep it: {text}");
+        assert!(trusted("web09").is_empty(), "and it takes in no others: {text}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -3461,6 +3584,30 @@ mod tests {
             });
             timed.write_all(&[b'x'; 20]).await.unwrap();
             drain.await.unwrap();
+        });
+    }
+
+    /// Regression: each attempt at a server that stalls before the keys are exchanged left its
+    /// connection open, and russh's task waiting on it, for as long as the server kept it.
+    #[test]
+    fn a_connection_given_up_before_the_keys_are_exchanged_is_closed() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        struct Handler;
+        impl russh::client::Handler for Handler {
+            type Error = anyhow::Error;
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let (client, mut server) = tokio::io::duplex(64 * 1024);
+            let stream = super::WriteTimeout::new(client, Duration::from_secs(45));
+            let connecting = super::exchange_keys(Default::default(), stream, Handler);
+            server.write_all(b"SSH-2.0-stalls\r\n").await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(200), connecting).await.is_err(), "the server never answers");
+            let mut sent = Vec::new();
+            let closed = tokio::time::timeout(Duration::from_secs(5), server.read_to_end(&mut sent)).await;
+            closed.expect("the connection is closed").unwrap();
         });
     }
 

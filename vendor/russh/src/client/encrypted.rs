@@ -20,10 +20,12 @@ use bytes::Bytes;
 use log::{debug, error, info, trace, warn};
 use ssh_encoding::{Decode, Encode, Reader};
 use ssh_key::{Algorithm, PublicKey, Signature};
+use tokio::sync::mpsc::error::TrySendError;
 
 use super::IncomingSshPacket;
 use crate::auth::AuthRequest;
 use crate::cert::PublicKeyOrCertificate;
+use crate::client::backlog::Backlog;
 use crate::client::{ChannelOpenHandle, Handler, Msg, Prompt, Reply, Session};
 use crate::helpers::{AlgorithmExt, EncodedExt, NameList, sign_with_hash_alg};
 use crate::keys::key::parse_public_key;
@@ -100,20 +102,8 @@ impl Session {
                     if !self.common.is_established_channel(channel_num) {
                         return Ok(());
                     }
-                    let target = self.common.config.window_size;
-                    #[allow(clippy::collapsible_if)]
-                    if let Some(ref mut enc) = self.common.encrypted {
-                        if enc.adjust_window_size(channel_num, &data, target)? {
-                            let next_window =
-                                client.adjust_window(channel_num, self.target_window_size);
-                            if next_window > 0 {
-                                self.target_window_size = next_window
-                            }
-                        }
-                    }
-                    if let Some(chan) = self.channels.get(&channel_num) {
-                        let _ = chan.send(ChannelMsg::Data { data: data.clone() }).await;
-                    }
+                    self.deliver(channel_num, ChannelMsg::Data { data: data.clone() }).await;
+                    self.received_data(client, channel_num, data.len())?;
                     return client.data(channel_num, &data, self).await;
                 }
                 Some(&msg::CHANNEL_EXTENDED_DATA) => {
@@ -129,25 +119,15 @@ impl Session {
                     if !self.common.is_established_channel(channel_num) {
                         return Ok(());
                     }
-                    let target = self.common.config.window_size;
-                    #[allow(clippy::collapsible_if)]
-                    if let Some(ref mut enc) = self.common.encrypted {
-                        if enc.adjust_window_size(channel_num, &data, target)? {
-                            let next_window =
-                                client.adjust_window(channel_num, self.target_window_size);
-                            if next_window > 0 {
-                                self.target_window_size = next_window
-                            }
-                        }
-                    }
-                    if let Some(chan) = self.channels.get(&channel_num) {
-                        let _ = chan
-                            .send(ChannelMsg::ExtendedData {
-                                ext: extended_code,
-                                data: data.clone(),
-                            })
-                            .await;
-                    }
+                    self.deliver(
+                        channel_num,
+                        ChannelMsg::ExtendedData {
+                            ext: extended_code,
+                            data: data.clone(),
+                        },
+                    )
+                    .await;
+                    self.received_data(client, channel_num, data.len())?;
                     return client
                         .extended_data(channel_num, extended_code, &data, self)
                         .await;
@@ -571,6 +551,61 @@ impl Session {
         Ok(())
     }
 
+    /// Komando patch: hand `msg` to the channel's reader, without waiting for one that has
+    /// fallen behind (see `backlog`). Only a channel with a window of its own is waited for
+    /// (`Handle::set_channel_window`): that window is sized from pings, which have to wait
+    /// behind what its reader hasn't taken.
+    async fn deliver(&mut self, id: ChannelId, msg: ChannelMsg) {
+        if let Some(backlog) = self.backlogs.get(&id) {
+            return backlog.push(msg).await;
+        }
+        let Some(chan) = self.channels.get(&id) else {
+            return;
+        };
+        let own_window = self
+            .common
+            .encrypted
+            .as_ref()
+            .and_then(|enc| enc.channels.get(&id))
+            .is_some_and(|params| params.window_target.is_some());
+        if own_window {
+            let _ = chan.send(msg).await;
+            return;
+        }
+        if let Err(TrySendError::Full(msg)) = chan.try_send(msg) {
+            let backlog = Backlog::start(
+                id,
+                (**chan).clone(),
+                self.priority_sender.clone(),
+                self.common.config.window_size as usize,
+            );
+            backlog.push(msg).await;
+            self.backlogs.insert(id, backlog);
+        }
+    }
+
+    /// Komando patch: count `len` bytes of data against the channel's window, and top it up
+    /// unless its reader has fallen behind.
+    fn received_data<H: Handler>(
+        &mut self,
+        client: &mut H,
+        id: ChannelId,
+        len: usize,
+    ) -> Result<(), crate::Error> {
+        let target = self.common.config.window_size;
+        let Some(ref mut enc) = self.common.encrypted else {
+            return Ok(());
+        };
+        enc.use_window(id, len);
+        if !self.backlogs.contains_key(&id) && enc.adjust_window_size(id, &[], target)? {
+            let next_window = client.adjust_window(id, self.target_window_size);
+            if next_window > 0 {
+                self.target_window_size = next_window
+            }
+        }
+        Ok(())
+    }
+
     fn handle_server_sig_algs_ext(&mut self, r: &mut impl Reader) -> Result<(), Error> {
         let algs = NameList::decode(r)?;
         debug!("* server-sig-algs");
@@ -648,10 +683,9 @@ impl Session {
                 // Forward the close to the channel before removing it, so that
                 // consumers waiting on `Channel::wait()` receive an explicit
                 // `ChannelMsg::Close` instead of just seeing `None`.
-                if let Some(chan) = self.channels.get(&channel_num) {
-                    let _ = chan.send(ChannelMsg::Close).await;
-                }
+                self.deliver(channel_num, ChannelMsg::Close).await;
                 self.channels.remove(&channel_num);
+                self.backlogs.remove(&channel_num);
                 client.channel_close(channel_num, self).await
             }
             Some((&msg::CHANNEL_EOF, mut r)) => {
@@ -661,9 +695,7 @@ impl Session {
                 if !self.common.is_established_channel(channel_num) {
                     return Ok(());
                 }
-                if let Some(chan) = self.channels.get(&channel_num) {
-                    let _ = chan.send(ChannelMsg::Eof).await;
-                }
+                self.deliver(channel_num, ChannelMsg::Eof).await;
                 client.channel_eof(channel_num, self).await
             }
             Some((&msg::CHANNEL_OPEN_FAILURE, mut r)) => {
@@ -702,21 +734,8 @@ impl Session {
                 if !self.common.is_established_channel(channel_num) {
                     return Ok(());
                 }
-                let target = self.common.config.window_size;
-                #[allow(clippy::collapsible_if)]
-                if let Some(ref mut enc) = self.common.encrypted {
-                    if enc.adjust_window_size(channel_num, &data, target)? {
-                        let next_window =
-                            client.adjust_window(channel_num, self.target_window_size);
-                        if next_window > 0 {
-                            self.target_window_size = next_window
-                        }
-                    }
-                }
-
-                if let Some(chan) = self.channels.get(&channel_num) {
-                    let _ = chan.send(ChannelMsg::Data { data: data.clone() }).await;
-                }
+                self.deliver(channel_num, ChannelMsg::Data { data: data.clone() }).await;
+                self.received_data(client, channel_num, data.len())?;
 
                 client.data(channel_num, &data, self).await
             }
@@ -729,26 +748,15 @@ impl Session {
                 if !self.common.is_established_channel(channel_num) {
                     return Ok(());
                 }
-                let target = self.common.config.window_size;
-                #[allow(clippy::collapsible_if)]
-                if let Some(ref mut enc) = self.common.encrypted {
-                    if enc.adjust_window_size(channel_num, &data, target)? {
-                        let next_window =
-                            client.adjust_window(channel_num, self.target_window_size);
-                        if next_window > 0 {
-                            self.target_window_size = next_window
-                        }
-                    }
-                }
-
-                if let Some(chan) = self.channels.get(&channel_num) {
-                    let _ = chan
-                        .send(ChannelMsg::ExtendedData {
-                            ext: extended_code,
-                            data: data.clone(),
-                        })
-                        .await;
-                }
+                self.deliver(
+                    channel_num,
+                    ChannelMsg::ExtendedData {
+                        ext: extended_code,
+                        data: data.clone(),
+                    },
+                )
+                .await;
+                self.received_data(client, channel_num, data.len())?;
 
                 client
                     .extended_data(channel_num, extended_code, &data, self)
@@ -766,18 +774,14 @@ impl Session {
                         map_err!(u8::decode(&mut r))?; // should be 0.
                         let client_can_do = map_err!(u8::decode(&mut r))? != 0;
                         map_err!(ensure_end(&r))?;
-                        if let Some(chan) = self.channels.get(&channel_num) {
-                            let _ = chan.send(ChannelMsg::XonXoff { client_can_do }).await;
-                        }
+                        self.deliver(channel_num, ChannelMsg::XonXoff { client_can_do }).await;
                         client.xon_xoff(channel_num, client_can_do, self).await
                     }
                     "exit-status" => {
                         map_err!(u8::decode(&mut r))?; // should be 0.
                         let exit_status = map_err!(u32::decode(&mut r))?;
                         map_err!(ensure_end(&r))?;
-                        if let Some(chan) = self.channels.get(&channel_num) {
-                            let _ = chan.send(ChannelMsg::ExitStatus { exit_status }).await;
-                        }
+                        self.deliver(channel_num, ChannelMsg::ExitStatus { exit_status }).await;
                         client.exit_status(channel_num, exit_status, self).await
                     }
                     "exit-signal" => {
@@ -788,16 +792,16 @@ impl Session {
                         let error_message = map_err!(String::decode(&mut r))?;
                         let lang_tag = map_err!(String::decode(&mut r))?;
                         map_err!(ensure_end(&r))?;
-                        if let Some(chan) = self.channels.get(&channel_num) {
-                            let _ = chan
-                                .send(ChannelMsg::ExitSignal {
-                                    signal_name: signal_name.clone(),
-                                    core_dumped,
-                                    error_message: error_message.to_string(),
-                                    lang_tag: lang_tag.to_string(),
-                                })
-                                .await;
-                        }
+                        self.deliver(
+                            channel_num,
+                            ChannelMsg::ExitSignal {
+                                signal_name: signal_name.clone(),
+                                core_dumped,
+                                error_message: error_message.to_string(),
+                                lang_tag: lang_tag.to_string(),
+                            },
+                        )
+                        .await;
                         client
                             .exit_signal(
                                 channel_num,
@@ -927,9 +931,7 @@ impl Session {
                 if !self.common.is_established_channel(channel_num) {
                     return Ok(());
                 }
-                if let Some(chan) = self.channels.get(&channel_num) {
-                    let _ = chan.send(ChannelMsg::Success).await;
-                }
+                self.deliver(channel_num, ChannelMsg::Success).await;
                 client.channel_success(channel_num, self).await
             }
             Some((&msg::CHANNEL_FAILURE, mut r)) => {
@@ -938,9 +940,7 @@ impl Session {
                 if !self.common.is_established_channel(channel_num) {
                     return Ok(());
                 }
-                if let Some(chan) = self.channels.get(&channel_num) {
-                    let _ = chan.send(ChannelMsg::Failure).await;
-                }
+                self.deliver(channel_num, ChannelMsg::Failure).await;
                 client.channel_failure(channel_num, self).await
             }
             Some((&msg::CHANNEL_OPEN, mut r)) => {

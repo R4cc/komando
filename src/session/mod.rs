@@ -272,6 +272,31 @@ impl InputSink {
         }
     }
 
+    /// Send what the terminal answers a program. To a server over SSH or Telnet, answers that
+    /// wait there go as one, up to [`MAX_REPLIES`]: output can ask much faster than anything
+    /// takes the answers, and would fill the memory with them.
+    fn reply(&self, text: String, waiting: &Replies) {
+        if matches!(self, InputSink::Ssh(_) | InputSink::Telnet(_)) {
+            let mut replies = waiting.lock().unwrap();
+            let first = replies.is_empty();
+            if replies.len() + text.len() <= MAX_REPLIES {
+                replies.extend_from_slice(text.as_bytes());
+            }
+            if !first {
+                return;
+            }
+        }
+        match self {
+            InputSink::Ssh(sender) => {
+                let _ = sender.send(ssh::Command::Replies(waiting.clone()));
+            }
+            InputSink::Telnet(sender) => {
+                let _ = sender.send(telnet::Command::Replies(waiting.clone()));
+            }
+            InputSink::Local(_) | InputSink::Serial(_) | InputSink::Ftp(_) => self.write(text.into_bytes()),
+        }
+    }
+
     /// Ask an SSH Session for an SFTP channel on its connection, or an FTP Session for its
     /// server. `None` for other Sessions and for a Session whose connection has already ended.
     pub fn open_sftp(&self) -> Option<oneshot::Receiver<anyhow::Result<crate::sftp::Remote>>> {
@@ -367,6 +392,18 @@ impl InputSink {
     }
 }
 
+/// What the terminal answered programs and the Session hasn't taken yet.
+pub type Replies = Arc<Mutex<Vec<u8>>>;
+
+/// The most answers kept for a Session that isn't taking them. Programs ask a few things at a
+/// time; only output made to ask without end gets here, and answers past it are dropped.
+const MAX_REPLIES: usize = 64 * 1024;
+
+/// The answers waiting in `replies`, which is empty for the next ones then.
+fn take_replies(replies: &Replies) -> Vec<u8> {
+    std::mem::take(&mut *replies.lock().unwrap())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GridSize {
     pub cols: u16,
@@ -405,7 +442,7 @@ pub struct EventProxy {
     tx: mpsc::UnboundedSender<SessionEvent>,
     dirty: Arc<AtomicBool>,
     /// Replies the terminal must send back to the program (e.g. cursor position reports).
-    responder: Arc<Mutex<Option<InputSink>>>,
+    responder: Arc<Mutex<Option<(InputSink, Replies)>>>,
     /// What programs may ask about (colors, window size), kept current by the view.
     ///
     /// Queries are answered here, on the parser's thread and in order with the other
@@ -527,7 +564,7 @@ impl EventProxy {
     }
 
     pub fn set_responder(&self, sink: InputSink) {
-        *self.responder.lock().unwrap() = Some(sink);
+        *self.responder.lock().unwrap() = Some((sink, Replies::default()));
     }
 
     /// The colors OSC 4/10/11/12 queries are answered with.
@@ -573,9 +610,9 @@ impl EventProxy {
     }
 
     fn reply(&self, text: String) {
-        let sink = self.responder.lock().unwrap().clone();
-        if let Some(sink) = sink {
-            sink.write(text.into_bytes());
+        let responder = self.responder.lock().unwrap().clone();
+        if let Some((sink, waiting)) = responder {
+            sink.reply(text, &waiting);
         }
     }
 }
@@ -1044,6 +1081,33 @@ mod tests {
         assert_eq!(titles, ["after"]);
     }
 
+    /// Security regression: output that asks the terminal something over and over (a file of
+    /// `ESC [ c`) queued every answer, many times the output's size, until the memory was full.
+    #[test]
+    fn answers_nobody_takes_do_not_pile_up() {
+        let (tx, _rx) = mpsc::unbounded();
+        let proxy = EventProxy::new(tx);
+        let term = new_term(GridSize { cols: 20, rows: 3, cell_width: 8, cell_height: 16 }, 100, proxy.clone());
+        let mut parser: Processor = Processor::new();
+        let (ssh, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        proxy.set_responder(InputSink::Ssh(ssh));
+        let mut ask = |times| parser.advance(&mut *term.lock(), &b"\x1b[c".repeat(times));
+        ask(100_000);
+        let Ok(ssh::Command::Replies(replies)) = asked.try_recv() else { panic!("no answer") };
+        assert!(asked.try_recv().is_err(), "one command for all of them");
+        let answers = take_replies(&replies);
+        assert!(answers.starts_with(b"\x1b[?6c\x1b[?6c") && answers.len() <= MAX_REPLIES, "{} bytes", answers.len());
+        // Once taken, the next question is answered again.
+        ask(1);
+        assert!(matches!(asked.try_recv(), Ok(ssh::Command::Replies(replies)) if take_replies(&replies) == b"\x1b[?6c"));
+        // Left behind by a connection that ended, answers don't keep the next one's from it.
+        ask(1);
+        let (next, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        proxy.set_responder(InputSink::Telnet(next));
+        ask(1);
+        assert!(matches!(asked.try_recv(), Ok(telnet::Command::Replies(replies)) if take_replies(&replies) == b"\x1b[?6c"));
+    }
+
     /// Security regression: one long title pushed onto the title stack again and again would
     /// keep a copy each time (vendor/alacritty_terminal cuts titles short).
     #[test]
@@ -1342,7 +1406,7 @@ mod tests {
     fn replies(rx: &mut tokio::sync::mpsc::UnboundedReceiver<ssh::Command>) -> String {
         let mut out = Vec::new();
         while let Ok(command) = rx.try_recv() {
-            if let ssh::Command::Input(bytes) = command {
+            if let ssh::Command::Input(bytes) = command.now() {
                 out.extend(bytes);
             }
         }

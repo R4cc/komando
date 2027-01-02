@@ -267,6 +267,66 @@ fn password_question(error: Option<&str>, remember: bool) -> Asked {
     }
 }
 
+/// Regression: a session closed while it was connecting signed in all the same, with the saved
+/// password, and only then noticed.
+#[test]
+fn closing_while_connecting_sends_no_password() {
+    /// Takes its time to say which methods it takes, and notes each password it gets.
+    #[derive(Clone)]
+    struct SlowServer(std::sync::mpsc::Sender<()>);
+    impl server::Server for SlowServer {
+        type Handler = Self;
+        fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
+            self.clone()
+        }
+    }
+    impl server::Handler for SlowServer {
+        type Error = russh::Error;
+        async fn auth_none(&mut self, _: &str) -> Result<server::Auth, Self::Error> {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            Ok(server::Auth::reject())
+        }
+        async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, Self::Error> {
+            let _ = self.0.send(());
+            Ok(server::Auth::Accept)
+        }
+    }
+    let (noted, passwords) = std::sync::mpsc::channel();
+    let (port, _server) = ssh_server::start(SlowServer(noted), ssh_server::config(HOST_KEY_SEED), 1);
+
+    let dir = std::env::temp_dir().join(format!("komando-sign-in-closed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let size = GridSize { cols: 80, rows: 24, cell_width: 9, cell_height: 18 };
+    let (tx, mut events) = futures::channel::mpsc::unbounded();
+    let proxy = EventProxy::new(tx);
+    let term = new_term(size, 1000, proxy.clone());
+    let hop = komando::session::ssh::Hop {
+        name: "switch".into(),
+        address: "127.0.0.1".into(),
+        port,
+        user: Some("alice".into()),
+        secret: Some(Secret::Password { password: PASSWORD.into() }),
+    };
+    let target = komando::session::ssh::Target { hops: vec![hop], known_hosts: dir.join("known_hosts"), ..Default::default() };
+    let sink = komando::session::ssh::spawn(target, size, term, proxy);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ended = loop {
+        assert!(Instant::now() < deadline, "timed out");
+        match events.try_recv() {
+            Ok(SessionEvent::Prompt(Prompt::HostKey { reply, .. })) => {
+                let _ = reply.send(true);
+            }
+            Ok(SessionEvent::Hop { step: HopStep::SigningIn, .. }) => sink.close(),
+            Ok(SessionEvent::Status(Status::Disconnected(reason))) => break reason,
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    assert_eq!(ended, komando::session::CLOSED_BY_USER);
+    assert!(passwords.recv_timeout(Duration::from_secs(1)).is_err(), "the password was sent after closing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn keyboard_interactive_takes_the_saved_password() {
     let (port, _server) = start(Mode::Interactive);

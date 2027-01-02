@@ -74,6 +74,7 @@ use crate::{
     map_err, msg, negotiation,
 };
 
+mod backlog;
 mod encrypted;
 mod kex;
 mod session;
@@ -93,6 +94,8 @@ pub struct Session {
     receiver: Receiver<Msg>,
     sender: UnboundedSender<Reply>,
     channels: HashMap<ChannelId, ChannelRef>,
+    /// Komando patch: what channels whose reader has fallen behind haven't taken.
+    backlogs: HashMap<ChannelId, backlog::Backlog>,
     target_window_size: u32,
     pending_reads: Vec<Vec<u8>>,
     pending_len: u32,
@@ -193,6 +196,10 @@ pub enum Msg {
         id: ChannelId,
         window: u32,
         top_up: crate::TopUp,
+    },
+    /// Komando patch: the channel's reader has taken all of its backlog.
+    ChannelCaughtUp {
+        id: ChannelId,
     },
     ChannelOpenX11 {
         originator_address: String,
@@ -1402,6 +1409,7 @@ impl Session {
             inbound_channel_sender,
             inbound_channel_receiver,
             channels: HashMap::new(),
+            backlogs: HashMap::new(),
             pending_reads: Vec::new(),
             pending_len: 0,
             open_global_requests: VecDeque::new(),
@@ -1809,6 +1817,15 @@ impl Session {
             }
             Msg::SetChannelWindow { id, window, top_up } => {
                 self.set_channel_window(id, window, top_up)?;
+            }
+            Msg::ChannelCaughtUp { id } => {
+                if self.backlogs.get(&id).is_some_and(|backlog| backlog.is_empty()) {
+                    self.backlogs.remove(&id);
+                    let target = self.common.config.window_size;
+                    if let Some(ref mut enc) = self.common.encrypted {
+                        enc.adjust_window_size(id, &[], target)?;
+                    }
+                }
             }
             Msg::ChannelOpenX11 {
                 originator_address,

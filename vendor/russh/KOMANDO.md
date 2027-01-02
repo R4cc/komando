@@ -152,6 +152,24 @@ cargo test --manifest-path vendor/russh/Cargo.toml --no-default-features --featu
 
 `tests::compress::compress_local_test` fails on Windows and Linux with or without this change.
 
+## The change: a channel nobody reads doesn't hold up the others
+
+Every message of a channel goes through a bounded queue (`Config::channel_buffer_size`), and the
+client's session waited for room in it. While it waited it read nothing, so one channel whose reader
+stopped held up the whole connection: a forwarded connection whose program didn't read (a paused
+download through the SOCKS proxy) froze the shell. The window didn't help, as it is topped up when data
+arrives, not when it is read.
+
+What doesn't fit in the queue now goes to a `Backlog` (`src/client/backlog.rs`), which a task of its own
+hands on as the reader makes room. Until it is empty (`Msg::ChannelCaughtUp`) the channel's window isn't
+topped up, so it holds at most one window; only a server that ignores the window is waited for as
+before. `Session::deliver` (`src/client/encrypted.rs`) does this for every channel but those with a
+window of their own (the shell): that window is sized from pings, which have to wait behind the output
+Komando hasn't taken.
+
+`a_program_that_stops_reading_a_forward_does_not_hold_up_the_shell` (`tests/forwards.rs`) covers it, and
+`client::backlog` has tests of its own.
+
 ## Why the receive window needs a patch
 
 russh 0.65.1 to 0.65.4 (and its main branch as of November 2026) gives a client no say over window

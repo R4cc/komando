@@ -18,7 +18,9 @@ pub const OPENSSH_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
 
 /// How long the agent may take to list its keys. Some ask the user first (1Password's
 /// approval, KeePassXC with a locked database), so this is generous.
-const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+// Shortened for this crate's unit tests.
+const LIST_TIMEOUT: std::time::Duration =
+    if cfg!(test) { std::time::Duration::from_millis(300) } else { std::time::Duration::from_secs(60) };
 
 /// Where Komando reaches the SSH Agent, as Settings → Security & privacy's "SSH agent" names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,8 +88,16 @@ impl Agent {
         }
     }
 
-    /// [`Self::open`] for one agent (not [`Agent::Windows`]).
+    /// [`Self::open`] for one agent (not [`Agent::Windows`]). Reaching it and binding count
+    /// towards the time limit too: an agent that hangs may take the connection and never answer,
+    /// or leave its pipe busy.
     async fn open_one(&self, binding: Option<&AgentSessionBinding>) -> Result<Opened> {
+        tokio::time::timeout(LIST_TIMEOUT, self.list_keys(binding))
+            .await
+            .map_err(|_| anyhow!("{} did not list its keys in time", self.label()))?
+    }
+
+    async fn list_keys(&self, binding: Option<&AgentSessionBinding>) -> Result<Opened> {
         let mut client = self.client().await?;
         if let Some(binding) = binding
             && let Err(err) = client.bind_session(binding, false).await
@@ -96,9 +106,9 @@ impl Agent {
             // servers need it.
             log::debug!("{}: no session binding: {err}", self.label());
         }
-        let keys = tokio::time::timeout(LIST_TIMEOUT, client.request_identities())
+        let keys = client
+            .request_identities()
             .await
-            .map_err(|_| anyhow!("{} did not list its keys in time", self.label()))?
             .map_err(|err| anyhow!("{} did not list its keys: {err}", self.label()))?;
         Ok(Opened { client, keys, agent: self.clone() })
     }
@@ -352,6 +362,20 @@ mod tests {
             relay.await.unwrap().ok();
             assert_eq!(seen.await.unwrap(), [REQUEST_IDENTITIES, EXTENSION, SIGN_REQUEST], "only these reached the agent");
         });
+    }
+
+    /// Regression: only listing the keys had a time limit, so signing in hung on an agent whose
+    /// pipe stays busy or that takes the connection and never answers.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_agent_that_hangs_is_given_up() {
+        use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+        let name = format!(r"\\.\pipe\komando-test-agent-{}", uuid::Uuid::new_v4());
+        let _server = ServerOptions::new().first_pipe_instance(true).max_instances(1).create(&name).unwrap();
+        let _other = ClientOptions::new().open(&name).unwrap();
+        let opened = tokio::time::timeout(std::time::Duration::from_secs(5), Agent::At(name).open(None)).await;
+        let Err(err) = opened.expect("given up") else { panic!("nothing answered") };
+        assert!(err.to_string().contains("did not list its keys in time"), "{err:#}");
     }
 
     #[test]

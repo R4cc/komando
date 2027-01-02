@@ -16,12 +16,13 @@ use zeroize::Zeroizing;
 /// Erases the hint: the cursor sits where the hint begins, so clear to the end of the line.
 pub(crate) const CLEAR: &[u8] = b"\x1b[K";
 
-/// The hint for the password of `account` ("ana@web01"), from widest to narrowest. Drawn after
-/// saving the cursor and followed by restoring it, so the cursor stays at the prompt.
-fn hints(account: &str) -> [String; 2] {
+/// The hint for the password of `account` ("ana@web01") in `color` (SGR), from widest to
+/// narrowest. Drawn after saving the cursor and followed by restoring it, so the cursor stays at
+/// the prompt.
+fn hints(account: &str, color: &str) -> [String; 2] {
     [
-        format!("\x1b[0m \x1b[7;90m Komando \x1b[0m \x1b[90mEnter sends your password for {account}\x1b[0m"),
-        format!("\x1b[0m \x1b[90mEnter: password for {account}\x1b[0m"),
+        format!("\x1b[0m \x1b[7;{color}m Komando \x1b[0m \x1b[{color}mEnter sends your password for {account}\x1b[0m"),
+        format!("\x1b[0m \x1b[{color}mEnter: password for {account}\x1b[0m"),
     ]
 }
 
@@ -215,9 +216,10 @@ impl SudoPassword {
         })
     }
 
-    /// The hint that fits in `room` columns, if one does; showing it offers the password.
-    pub(crate) fn offer(&mut self, room: usize) -> Option<String> {
-        let hint = hints(&self.account).into_iter().find(|hint| columns(hint) <= room)?;
+    /// The hint that fits in `room` columns, in `color`, if one does; showing it offers the
+    /// password.
+    pub(crate) fn offer(&mut self, room: usize, color: &str) -> Option<String> {
+        let hint = hints(&self.account, color).into_iter().find(|hint| columns(hint) <= room)?;
         self.offered = true;
         Some(format!("\x1b7{hint}\x1b8"))
     }
@@ -301,7 +303,7 @@ mod tests {
         assert_eq!(&*typed.send, b"\r");
 
         assert!(s.output_shown(b"[sudo] password for ana: "));
-        assert!(s.offer(80).is_some());
+        assert!(s.offer(80, "90").is_some());
         let typed = s.typed(b"\r".to_vec());
         assert!(typed.clear);
         assert_eq!(&*typed.send, b"hunter2\r");
@@ -313,7 +315,7 @@ mod tests {
     fn another_key_dismisses_the_hint() {
         let mut s = sudo();
         assert!(s.output_shown(b"[sudo] password for ana: "));
-        s.offer(80);
+        s.offer(80, "90");
         assert!(!s.typed(b"\x1b[I".to_vec()).clear, "focus reports leave the hint");
         let typed = s.typed(b"x".to_vec());
         assert!(typed.clear);
@@ -325,7 +327,7 @@ mod tests {
     fn output_takes_the_hint_away() {
         let mut s = sudo();
         assert!(s.output_shown(b"[sudo] password for ana: "));
-        s.offer(80);
+        s.offer(80, "90");
         assert!(s.output_arrives());
         assert!(!s.output_arrives());
         assert_eq!(&*s.typed(b"\r".to_vec()).send, b"\r");
@@ -335,7 +337,7 @@ mod tests {
     fn a_rejected_password_is_not_offered_again() {
         let mut s = sudo();
         assert!(s.output_shown(b"[sudo] password for ana: "));
-        s.offer(80);
+        s.offer(80, "90");
         s.typed(b"\r".to_vec());
         assert!(!s.output_shown(b"\r\nSorry, try again.\r\n[sudo] password for ana: "));
         // Once the user types something, later prompts are offered again.
@@ -345,11 +347,11 @@ mod tests {
 
     #[test]
     fn hint_widths_are_right() {
-        assert_eq!(hints("ana@web01").map(|hint| columns(&hint)), [50, 30]);
+        assert_eq!(hints("ana@web01", "90").map(|hint| columns(&hint)), [50, 30]);
         // Named whole or not offered: a cut-off name could be another host's.
         let mut s = sudo();
-        assert!(s.offer(49).unwrap().contains("Enter: password for ana@web01"));
-        assert!(s.offer(29).is_none());
+        assert!(s.offer(49, "90").unwrap().contains("Enter: password for ana@web01"));
+        assert!(s.offer(29, "90").is_none());
     }
 
     #[test]
@@ -377,10 +379,10 @@ mod tests {
     #[test]
     fn the_hint_fits_the_room_left_on_the_line() {
         let mut s = sudo();
-        assert!(s.offer(80).unwrap().contains("Enter sends your password for ana@web01"));
-        assert!(s.offer(30).unwrap().contains("Enter: password for ana@web01"));
+        assert!(s.offer(80, "90").unwrap().contains("Enter sends your password for ana@web01"));
+        assert!(s.offer(30, "90").unwrap().contains("Enter: password for ana@web01"));
         let mut s = sudo();
-        assert!(s.offer(10).is_none());
+        assert!(s.offer(10, "90").is_none());
         assert!(!s.output_arrives(), "nothing offered, nothing to erase");
     }
 
@@ -399,7 +401,7 @@ mod tests {
                         offered = false;
                     }
                     if s.output_shown(part) {
-                        offered = s.offer(1 + part.len() % 120).is_some();
+                        offered = s.offer(1 + part.len() % 120, "90").is_some();
                     }
                 } else {
                     let was_offered = offered;

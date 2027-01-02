@@ -56,6 +56,12 @@ impl server::Handler for TestServer {
         Ok(())
     }
 
+    /// The shell echoes what is typed.
+    async fn data(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
+        session.data(channel, data.to_vec())?;
+        Ok(())
+    }
+
     async fn channel_open_direct_tcpip(
         &mut self,
         channel: Channel<Msg>,
@@ -139,6 +145,7 @@ struct Connected {
     sink: komando::session::InputSink,
     events: futures::channel::mpsc::UnboundedReceiver<SessionEvent>,
     seen: Vec<ForwardStatus>,
+    term: komando::session::SharedTerm,
     dir: std::path::PathBuf,
 }
 
@@ -159,8 +166,8 @@ impl Connected {
             secret: Some(Secret::Password { password: PASSWORD.into() }),
         };
         let target = komando::session::ssh::Target { hops: vec![hop], known_hosts: dir.join("known_hosts"), forwards, ..Default::default() };
-        let sink = komando::session::ssh::spawn(target, size, term, proxy);
-        Self { sink, events, seen: vec![], dir }
+        let sink = komando::session::ssh::spawn(target, size, term.clone(), proxy);
+        Self { sink, events, seen: vec![], term, dir }
     }
 
     /// Wait for forward `index` to report a state that passes `check`, answering the Host Key
@@ -255,6 +262,59 @@ fn a_remote_forward_reaches_an_address_from_this_computers_side() {
     let on_server = *listening.lock().unwrap().get(&8022).expect("the server listens for port 8022");
     assert_eq!(round_trip(&runtime, on_server, b"from the server"), b"from the server");
     session.wait(0, |state| matches!(state, ForwardState::Open { connections: 1, .. }));
+}
+
+/// Regression: a program that stops reading its forwarded connection (a paused download through
+/// the SOCKS proxy) held up the whole connection, the shell included, once the messages kept for
+/// that one channel were full. Now it gets one SSH window's worth, and only it waits.
+#[test]
+fn a_program_that_stops_reading_a_forward_does_not_hold_up_the_shell() {
+    let (port, server) = start(TestServer::default());
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // Numbers in order, so what arrives later can be checked.
+    let listener = server.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let target = listener.local_addr().unwrap().port();
+    const TOTAL: u32 = 12 * 1024 * 1024;
+    let counted = sent.clone();
+    server.spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let numbers: Vec<u8> = (0..TOTAL).flat_map(u32::to_be_bytes).collect();
+        for chunk in numbers.chunks(1000) {
+            stream.write_all(chunk).await.unwrap();
+            counted.fetch_add(chunk.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let listen = free_port();
+    let mut session = Connected::new("stalled", port, vec![PortForward::local(listen, "127.0.0.1", target)]);
+    session.wait(0, is_open);
+    let mut program = server.block_on(tokio::net::TcpStream::connect(("127.0.0.1", listen))).unwrap();
+
+    // Until nothing more of it gets through.
+    let mut before = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = sent.load(std::sync::atomic::Ordering::Relaxed);
+        if now > 0 && now == before {
+            break;
+        }
+        before = now;
+    }
+    assert!(before < TOTAL as usize * 4, "the server was held back, rather than all of it kept here");
+
+    session.sink.write(b"still here".to_vec());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !komando::session::scrollback_text(&*session.term.lock()).contains("still here") {
+        assert!(Instant::now() < deadline, "the shell is held up by the forward");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Reading again gets all of it, in order.
+    server.block_on(async {
+        let mut all = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), program.read_to_end(&mut all)).await.expect("the rest arrives").unwrap();
+        assert_eq!(all.len(), TOTAL as usize * 4);
+        assert!(all.chunks_exact(4).zip(0u32..).all(|(number, n)| number == n.to_be_bytes()), "in order");
+    });
 }
 
 #[test]

@@ -21,6 +21,8 @@ use super::{CLOSED_BY_USER, EventProxy, GridSize, InputSink, SessionEvent, Share
 /// What the Session's task is asked to do.
 pub enum Command {
     Input(Vec<u8>),
+    /// The terminal's answers to what programs asked it, sent like input.
+    Replies(super::Replies),
     Resize(GridSize),
     /// Send a break (Telnet's BRK), as a serial line's break: console servers pass it on.
     Break,
@@ -75,6 +77,10 @@ const NAWS: u8 = 31;
 /// TTYPE's subnegotiation: the server asks (SEND), the client answers (IS).
 const TTYPE_IS: u8 = 0;
 const TTYPE_SEND: u8 = 1;
+
+/// How much of the answers to the server's commands may wait to be sent before no more of them are
+/// read: a server that asks without end and never reads mustn't fill the memory.
+const MAX_ANSWERS: usize = 64 * 1024;
 
 /// The longest subnegotiation kept: Komando only reads TTYPE SEND, a few bytes long.
 const MAX_SUBNEGOTIATION: usize = 256;
@@ -397,31 +403,30 @@ async fn run(
     let size = proxy.size().unwrap_or(size);
     let mut nvt = Nvt::new(size.cols, size.rows);
     let dropped = |err: std::io::Error| anyhow::Error::new(super::Lost(format!("The connection dropped: {err}")));
-    writer.write_all(&nvt.start()).await.map_err(dropped)?;
     let mut output = Output::default();
     let mut buf = vec![0u8; 16 * 1024];
-    let (mut data, mut reply) = (Vec::new(), Vec::new());
-    // Asked for while a write was held up: handled next, in order.
+    let mut data = Vec::new();
+    // On its way to the server, up to `sent` of it gone already. Written alongside reading, so
+    // output still shows while a paste crawls into a slow console.
+    let (mut outgoing, mut sent) = (nvt.start(), 0);
+    // How much of it was typed: what comes after answers the server (see `MAX_ANSWERS`).
+    let mut typed = outgoing.len();
+    // Asked for while something was being sent: handled next, in order.
     let mut queued = std::collections::VecDeque::new();
     let mut resizer = ResizeCoalescer::new(size);
-    let ends = |c: &Command| matches!(c, Command::Close | Command::Replace);
     let reason = loop {
         let sync_deadline = output.sync_deadline();
         let resize_deadline = resizer.deadline();
+        let sending = sent < outgoing.len();
         tokio::select! {
-            read = reader.read(&mut buf) => match read {
-                Ok(0) => break CLOSED_BY_HOST.to_string(),
+            read = reader.read(&mut buf), if outgoing.len() <= typed + MAX_ANSWERS => match read {
+                Ok(0) => {
+                    output.flush(term, proxy);
+                    break CLOSED_BY_HOST.to_string();
+                }
                 Ok(n) => {
                     data.clear();
-                    reply.clear();
-                    nvt.receive(&buf[..n], &mut data, &mut reply);
-                    if !reply.is_empty() {
-                        match super::unless_ended(writer.write_all(&reply), &mut commands, &mut queued, ends).await {
-                            Ok(written) => written.map_err(dropped)?,
-                            Err(Some(Command::Replace)) => break REPLACED.to_string(),
-                            Err(_) => break CLOSED_BY_USER.to_string(),
-                        }
-                    }
+                    nvt.receive(&buf[..n], &mut data, &mut outgoing);
                     if !data.is_empty() {
                         output.feed(term, proxy, &data);
                     }
@@ -429,77 +434,69 @@ async fn run(
                         data.clear();
                         data.shrink_to(4 * 1024);
                     }
-                    if reply.capacity() > 4 * 1024 {
-                        reply.clear();
-                        reply.shrink_to(1024);
-                    }
                 }
-                Err(err) => return Err(dropped(err)),
+                Err(err) => {
+                    output.flush(term, proxy);
+                    return Err(dropped(err));
+                }
             },
-            command = async { match queued.pop_front() { Some(command) => Some(command), None => commands.recv().await } } => match command {
+            written = writer.write(&outgoing[sent..]), if sending => {
+                sent += match written.map_err(dropped)? {
+                    0 => return Err(dropped(std::io::ErrorKind::WriteZero.into())),
+                    n => n,
+                };
+                if sent == outgoing.len() {
+                    outgoing.clear();
+                    outgoing.shrink_to(4 * 1024);
+                    (sent, typed) = (0, 0);
+                }
+            }
+            command = async {
+                if !sending && let Some(command) = queued.pop_front() { Some(command) } else { commands.recv().await }
+            } => match command {
+                Some(Command::Replace) => break REPLACED.to_string(),
+                Some(Command::Close) | None => break CLOSED_BY_USER.to_string(),
+                Some(other) if sending => queued.push_back(other),
+                Some(Command::Replies(replies)) => {
+                    outgoing.extend_from_slice(&nvt.send(&super::take_replies(&replies)));
+                    typed = outgoing.len();
+                }
                 Some(Command::Input(mut bytes)) => {
                     // Flush any coalesced resize first so the host sees the latest size before typing.
                     if let Some(apply) = resizer.flush(Instant::now()) {
-                        let naws = nvt.resize(apply.cols, apply.rows);
-                        if !naws.is_empty() {
-                            match super::unless_ended(writer.write_all(&naws), &mut commands, &mut queued, ends).await {
-                                Ok(written) => written.map_err(dropped)?,
-                                Err(Some(Command::Replace)) => break REPLACED.to_string(),
-                                Err(_) => break CLOSED_BY_USER.to_string(),
-                            }
-                        }
+                        outgoing.extend(nvt.resize(apply.cols, apply.rows));
                     }
                     drain_queued_input(&mut bytes, &mut queued, &mut commands);
                     if nvt.local_echo() {
                         output.feed(term, proxy, &crate::serial::SerialConfig::echo(&bytes));
                     }
-                    // A server that stops reading mustn't keep a closed tab's connection open.
-                    let wire = nvt.send(&bytes);
-                    match super::unless_ended(writer.write_all(&wire), &mut commands, &mut queued, ends).await {
-                        Ok(written) => written.map_err(dropped)?,
-                        Err(Some(Command::Replace)) => break REPLACED.to_string(),
-                        Err(_) => break CLOSED_BY_USER.to_string(),
-                    }
+                    outgoing.extend_from_slice(&nvt.send(&bytes));
+                    typed = outgoing.len();
                 }
                 Some(Command::Resize(mut new_size)) => {
                     drain_queued_resizes(&mut new_size, &mut queued, &mut commands);
                     if let Some(apply) = resizer.request(new_size, Instant::now()) {
-                        let bytes = nvt.resize(apply.cols, apply.rows);
-                        if !bytes.is_empty() {
-                            match super::unless_ended(writer.write_all(&bytes), &mut commands, &mut queued, ends).await {
-                                Ok(written) => written.map_err(dropped)?,
-                                Err(Some(Command::Replace)) => break REPLACED.to_string(),
-                                Err(_) => break CLOSED_BY_USER.to_string(),
-                            }
-                        }
+                        outgoing.extend(nvt.resize(apply.cols, apply.rows));
+                        typed = outgoing.len();
                     }
                 }
                 Some(Command::Break) => {
-                    match super::unless_ended(writer.write_all(&[IAC, BRK]), &mut commands, &mut queued, ends).await {
-                        Ok(written) => written.map_err(dropped)?,
-                        Err(Some(Command::Replace)) => break REPLACED.to_string(),
-                        Err(_) => break CLOSED_BY_USER.to_string(),
-                    }
+                    outgoing.extend_from_slice(&[IAC, BRK]);
+                    typed = outgoing.len();
                     note(&mut output, term, proxy, LogKind::Good, "Break sent");
                 }
-                Some(Command::Replace) => break REPLACED.to_string(),
-                Some(Command::Close) | None => break CLOSED_BY_USER.to_string(),
             },
             _ = sleep_until(sync_deadline), if sync_deadline.is_some() => output.flush(term, proxy),
-            _ = sleep_until(resize_deadline), if resize_deadline.is_some() => {
+            _ = sleep_until(resize_deadline), if !sending && resize_deadline.is_some() => {
                 if let Some(apply) = resizer.take_due(Instant::now()) {
-                    let bytes = nvt.resize(apply.cols, apply.rows);
-                    if !bytes.is_empty() {
-                        match super::unless_ended(writer.write_all(&bytes), &mut commands, &mut queued, ends).await {
-                            Ok(written) => written.map_err(dropped)?,
-                            Err(Some(Command::Replace)) => break REPLACED.to_string(),
-                            Err(_) => break CLOSED_BY_USER.to_string(),
-                        }
-                    }
+                    outgoing.extend(nvt.resize(apply.cols, apply.rows));
+                    typed = outgoing.len();
                 }
             }
         }
     };
+    // What was typed just before, as far as it goes out at once.
+    let _ = writer.try_write(&outgoing[sent..]);
     // Said goodbye properly where the server still listens; a server that stopped answering
     // doesn't hold the tab.
     let _ = tokio::time::timeout(Duration::from_secs(2), writer.shutdown()).await;
@@ -774,6 +771,59 @@ mod tests {
         assert!(screen.contains("login:") && screen.contains("Switch>"), "{screen:?}");
         assert!(!screen.contains("admin"), "the server echoes, so Komando doesn't: {screen:?}");
         assert!(screen.contains("Disconnected: The host closed the connection."), "{screen:?}");
+    }
+
+    /// Regression: while a server took in a paste slowly, nothing it printed showed, as the
+    /// Session only read again once all of it was sent.
+    #[test]
+    fn output_shows_while_a_paste_waits_to_be_sent() {
+        use std::io::Write as _;
+        use std::time::Instant;
+
+        use crate::session::{EventProxy, new_term, scrollback_text};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, mut events) = futures::channel::mpsc::unbounded();
+        let proxy = EventProxy::new(tx);
+        let size = GridSize { cols: 40, rows: 5, cell_width: 8, cell_height: 16 };
+        let term = new_term(size, 100, proxy.clone());
+        let target = Target { name: "core-sw".into(), address: "127.0.0.1".into(), port, skips_jump_hosts: false, retry: false };
+        let sink = spawn(target, size, term.clone(), proxy);
+        let shows = |text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !scrollback_text(&*term.lock()).contains(text) {
+                if Instant::now() > deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            true
+        };
+
+        // It never reads what is typed.
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.write_all(&[IAC, WILL, ECHO]).unwrap();
+        socket.write_all(b"Switch#").unwrap();
+        assert!(shows("Switch#"));
+        // More than the system's buffers hold, in parts: Windows takes the first whole.
+        for _ in 0..4 {
+            sink.write(vec![b'x'; 4 * 1024 * 1024]);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        socket.write_all(b"line 1 done").unwrap();
+        assert!(shows("line 1 done"));
+
+        // Closing doesn't wait for the paste either.
+        sink.close();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(SessionEvent::Status(Status::Disconnected(reason))) = events.try_recv() {
+                break assert_eq!(reason, CLOSED_BY_USER);
+            }
+            assert!(Instant::now() < deadline, "still open");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

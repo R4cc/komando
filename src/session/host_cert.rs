@@ -88,7 +88,7 @@ pub fn for_host<'a>(all: &'a [Authority], host: &str, port: u16) -> Vec<&'a Publ
 /// OpenSSH's host pattern list: comma-separated, with `*` and `?`, case-insensitive. A `!`
 /// pattern that matches rules the host out whatever else matches. Hashed names (`|1|…`) are
 /// for single hosts and never appear on authority lines in practice; they don't match.
-fn host_matches(name: &str, patterns: &str) -> bool {
+pub(super) fn host_matches(name: &str, patterns: &str) -> bool {
     let name = name.to_lowercase();
     let mut matched = false;
     for pattern in patterns.split(',') {
