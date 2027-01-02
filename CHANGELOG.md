@@ -44,6 +44,8 @@ All notable changes to Komando are listed here. The format follows
   that clear the screen for every update use less CPU.
 - **Terminal:** On Windows, copying a large selection with colors and styles is about 6 times faster and
   needs far less memory.
+- **Files:** The delete question stays quick with thousands of files selected.
+- **Vault:** With a timed vault lock, Komando writes to disk less often while you type.
 
 ### Fixed
 
@@ -87,6 +89,62 @@ All notable changes to Komando are listed here. The format follows
   rejected.
 - **Serial ports:** On Windows, a session no longer ends when the device holds back what you type or paste
   through flow control.
+- **SSH:** A program that stops reading a port forward, such as a paused download through the SOCKS proxy, no
+  longer freezes the terminal.
+- **SSH:** Closing a session while it connects stops at once instead of signing in first.
+- **SSH:** Repeated attempts at a server that stops answering no longer leave connections open.
+- **SSH:** Signing in no longer hangs when the SSH agent doesn't respond.
+- **Telnet:** Output keeps showing while a large paste is being sent.
+- **Terminal:** Komando no longer crashes when a program deletes half of a wide character (Chinese, Japanese,
+  emoji) at the start of a line.
+- **Terminal:** A program that clears the screen again and again no longer makes a session's memory grow by
+  hundreds of MB.
+- **Terminal:** The view stays where you scrolled it while a program scrolls part of the screen.
+- **Terminal:** Erasing up to the cursor on the second line also clears the first line.
+- **Files:** Uploading or renaming over FTP no longer replaces a file the server leaves out of its listings,
+  such as a hidden one, without asking.
+- **Files:** Canceling folder transfers no longer leaves files open on the server, or partial folders on either
+  side.
+- **Files:** Large FTP folders on slow connections open instead of failing after 30 seconds.
+- **Files:** FTP shows files whose permissions are marked with `+`, `.` or `@`, and opens folders with a quote in
+  their name.
+- **Files:** A file being replaced over FTP goes back to its place if the connection drops while it is moved aside.
+- **Files:** Copying on a server works where its shell uses other paths than SFTP, as on some NAS devices.
+- **Remote desktops:** Closing a desktop with a keyboard shortcut no longer leaves Ctrl and Shift pressed on it.
+- **Remote desktops:** A desktop in a minimized or closed window no longer takes the Windows key and Alt+Tab from
+  Komando's other windows.
+- **Remote desktops:** The Windows key and system shortcuts reach desktops again after Komando was busy for a
+  moment, without a restart.
+- **Remote desktops:** A desktop that fails unexpectedly says so and can be reconnected, instead of freezing.
+- **Updates:** Updating while Komando runs as administrator updates an installation for all users instead of
+  adding a second copy for your account.
+- **Updates:** A power cut right after an update no longer risks leaving the portable Komando unable to start.
+- **Appearance:** The window keeps its Mica background after the graphics driver restarts.
+- **Settings:** Fields and sliders work again after the window Settings was first opened in is closed.
+- **Settings:** Settings saved by a newer Komando are no longer overwritten by an older one still running.
+- **Settings:** Saving or deleting a highlight rule no longer changes another rule when a second window changed
+  the list.
+- **Projects:** A host moved to another project takes its remote desktop's actions, and a connection waiting for
+  the vault, with it.
+- **Welcome tour:** **Add host** no longer adds another "My hosts" project each time.
+
+### Security
+
+- **Remote desktops:** Passwords, and text copied on a VNC desktop, no longer end up in the log when detailed
+  logging (`KOMANDO_LOG`) is on. If you shared such a log after an RDP sign-in, change that password.
+- **Terminal:** Typing shown ahead of the server's echo no longer shows a password when something was typed before
+  the question appeared.
+- **Terminal:** Enter sends your password at a sudo prompt only when the hint that says so can be seen.
+- **Terminal:** Output that keeps querying the terminal can no longer fill the memory, and links with extremely
+  long addresses are shown as plain text.
+- **SSH:** Trusting a changed host key also stops trusting the old one where a pattern such as `*.example.com` in
+  Komando's `known_hosts` covered it.
+- **Files:** Quitting while files are copied between servers no longer leaves them in this computer's temporary
+  folder.
+- **Vault:** A copied password or key is taken off the clipboard when Komando closes, not only after 30 seconds.
+- **Import:** Project files, SSH configs and Tabby configurations made to use up memory are refused or cut short.
+- **Terminal:** Output copied as a file is removed from the temporary folder after a day even while Komando stays
+  open.
 
 ## [1.0.0] - 2026-12-26
 
