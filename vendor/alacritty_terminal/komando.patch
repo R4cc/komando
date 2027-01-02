@@ -25,7 +25,7 @@ index 9b55cb5..dd7cf97 100644
              let poll_opts = PollMode::Level;
              let mut interest = PollingEvent::readable(0);
 diff --git a/src/grid/mod.rs b/src/grid/mod.rs
-index 4e394d9..e382ffa 100644
+index 4e394d9..94f8342 100644
 --- a/src/grid/mod.rs
 +++ b/src/grid/mod.rs
 @@ -1,7 +1,9 @@
@@ -86,7 +86,7 @@ index 4e394d9..e382ffa 100644
      /// Perform an opinionated cell reset based on a template cell.
      fn reset(&mut self, template: &Self);
  
-@@ -135,6 +163,16 @@ pub struct Grid<T> {
+@@ -135,6 +163,21 @@ pub struct Grid<T> {
  
      /// Maximum number of lines in history.
      max_scroll_limit: usize,
@@ -100,19 +100,25 @@ index 4e394d9..e382ffa 100644
 +    /// went through them (it may count more rows than the history has).
 +    #[cfg_attr(feature = "serde", serde(skip))]
 +    untrimmed: usize,
++
++    /// Komando patch: how many of the newest hidden rows `trim_history` has yet to go through (it
++    /// may count more than there are).
++    #[cfg_attr(feature = "serde", serde(skip))]
++    untrimmed_hidden: usize,
  }
  
  impl<T: GridCell + Default + PartialEq> Grid<T> {
-@@ -143,6 +181,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -143,6 +186,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              raw: Storage::with_capacity(lines, columns),
              max_scroll_limit,
              display_offset: 0,
 +            hidden: VecDeque::new(),
 +            untrimmed: 0,
++            untrimmed_hidden: 0,
              saved_cursor: Cursor::default(),
              cursor: Cursor::default(),
              lines,
-@@ -158,6 +198,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -158,6 +204,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
          self.display_offset = min(self.display_offset, history_size);
          self.max_scroll_limit = history_size;
@@ -121,7 +127,7 @@ index 4e394d9..e382ffa 100644
      }
  
      pub fn scroll_display(&mut self, scroll: Scroll) {
-@@ -172,11 +214,139 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -172,13 +220,162 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          };
      }
  
@@ -135,9 +141,9 @@ index 4e394d9..e382ffa 100644
 +            true
 +        } else {
 +            false
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// Komando patch: print raw `lines` on the blank bottom line, scrolling up by one after each,
 +    /// as `scroll_up_one_fast` would. The bottom line is blank again after.
 +    pub(crate) fn push_raw(&mut self, lines: &[RawLine], bytes: &[u8]) {
@@ -186,7 +192,21 @@ index 4e394d9..e382ffa 100644
 +    /// it, store it only up to its blank end (see `Row::trim`).
 +    /// Returns how many such rows are left. For when output pauses: it costs about as much as
 +    /// parsing the lines did.
++    ///
++    /// The hidden rows go first: a program that clears the screen for every frame fills them with
++    /// rows that were on the screen, each stored in full.
 +    pub fn trim_history(&mut self, max_rows: usize) -> usize {
++        let hidden = min(self.untrimmed_hidden, self.hidden.len());
++        let count = min(hidden, max_rows);
++        let first = self.hidden.len() - hidden;
++        for slot in self.hidden.range_mut(first..first + count) {
++            if !self.raw.raw_store().pack(slot, self.columns) {
++                self.raw.raw_store().row_mut(slot).trim();
++            }
++        }
++        self.untrimmed_hidden = hidden - count;
++        let max_rows = max_rows - count;
++
 +        let pending = min(self.untrimmed, self.history_size());
 +        let count = min(pending, max_rows);
 +        // The oldest of them first, so the ones left are still the newest rows.
@@ -197,11 +217,12 @@ index 4e394d9..e382ffa 100644
 +            }
 +        }
 +        self.untrimmed = pending - count;
-+        if self.untrimmed == 0 {
++        let left = self.untrimmed + self.untrimmed_hidden;
++        if left == 0 {
 +            self.raw.raw_store().release_spare();
 +            self.raw.drop_spare_rows();
-         }
-+        self.untrimmed
++        }
++        left
 +    }
 +
 +    /// Komando patch: the most rows the history holds.
@@ -211,7 +232,7 @@ index 4e394d9..e382ffa 100644
 +
 +    /// Komando patch: how many rows `trim_history` has yet to go through.
 +    pub fn untrimmed_history(&self) -> usize {
-+        min(self.untrimmed, self.history_size())
++        min(self.untrimmed, self.history_size()) + min(self.untrimmed_hidden, self.hidden.len())
 +    }
 +
 +    /// Komando patch: drop the oldest hidden rows the Scrollback no longer has room for.
@@ -237,6 +258,11 @@ index 4e394d9..e382ffa 100644
 +        // The newest hidden row must not wrap into the row after it, or a reflow would join them.
 +        let last = self.last_column();
 +        self.raw[Line(-1)][last].flags_mut().remove(Flags::WRAPLINE);
++        // Older hidden rows still to be trimmed have all of these after them.
++        self.untrimmed_hidden = match min(self.untrimmed_hidden, self.hidden.len()) {
++            0 => min(self.untrimmed, self.history_size()),
++            pending => pending + self.history_size(),
++        };
 +        self.hidden.extend(self.raw.take_history());
 +        self.display_offset = 0;
 +        self.untrimmed = 0;
@@ -258,11 +284,14 @@ index 4e394d9..e382ffa 100644
 +        self.raw.put_history_above(rows.into_iter());
 +        // Komando patch: whatever the hidden rows missed of trimming, `trim_history` makes up.
 +        self.untrimmed = self.history_size();
++        self.untrimmed_hidden = 0;
 +        self.report_rows_left();
-     }
- 
++    }
++
      fn decrease_scroll_limit(&mut self, count: usize) {
-@@ -246,6 +416,97 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+         let count = min(count, self.history_size());
+         if count != 0 {
+@@ -246,6 +443,97 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
      }
  
@@ -360,7 +389,7 @@ index 4e394d9..e382ffa 100644
      /// Move lines at the bottom toward the top.
      ///
      /// This is the performance-sensitive part of scrolling.
-@@ -254,6 +515,36 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -254,6 +542,36 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          T: ResetDiscriminant<D>,
          D: PartialEq,
      {
@@ -397,7 +426,28 @@ index 4e394d9..e382ffa 100644
          // When rotating the entire region with fixed lines at the top, just reset everything.
          if region.end - region.start <= positions && region.start != 0 {
              for i in (region.start.0..region.end.0).map(Line::from) {
-@@ -293,6 +584,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -263,13 +581,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+             return;
+         }
+ 
+-        // Update display offset when not pinned to active area.
+-        if self.display_offset != 0 {
+-            self.display_offset = min(self.display_offset + positions, self.max_scroll_limit);
+-        }
+-
+         // Only rotate the entire history if the active region starts at the top.
+         if region.start == 0 {
++            // Update display offset when not pinned to active area.
++            // Komando patch: only here. Below, no line enters the history, and a view scrolled up
++            // moved a line further up for each one, past the oldest line even.
++            if self.display_offset != 0 {
++                self.display_offset = min(self.display_offset + positions, self.max_scroll_limit);
++            }
++
+             // Create scrollback for the new lines.
+             self.increase_scroll_limit(positions);
+ 
+@@ -293,6 +613,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              for i in (region.end.0..screen_lines).rev().map(Line::from) {
                  self.raw.swap(i, i - positions);
              }
@@ -414,7 +464,7 @@ index 4e394d9..e382ffa 100644
          } else {
              // Rotate lines without moving anything into history.
              for i in (region.start.0..region.end.0 - positions as i32).map(Line::from) {
-@@ -339,6 +640,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -339,6 +669,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          D: PartialEq,
      {
          self.clear_history();
@@ -424,7 +474,7 @@ index 4e394d9..e382ffa 100644
  
          self.saved_cursor = Cursor::default();
          self.cursor = Cursor::default();
-@@ -353,6 +657,44 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -353,6 +686,44 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
  }
  
  impl<T> Grid<T> {
@@ -469,7 +519,7 @@ index 4e394d9..e382ffa 100644
      /// Reset a visible region within the grid.
      pub fn reset_region<D, R: RangeBounds<Line>>(&mut self, bounds: R)
      where
-@@ -383,6 +725,7 @@ impl<T> Grid<T> {
+@@ -383,6 +754,7 @@ impl<T> Grid<T> {
      pub fn clear_history(&mut self) {
          // Explicitly purge all lines from history.
          self.raw.shrink_lines(self.history_size());
@@ -477,7 +527,7 @@ index 4e394d9..e382ffa 100644
  
          // Reset display offset.
          self.display_offset = 0;
-@@ -405,6 +748,14 @@ impl<T> Grid<T> {
+@@ -405,6 +777,21 @@ impl<T> Grid<T> {
      #[inline]
      pub fn truncate(&mut self) {
          self.raw.truncate();
@@ -489,10 +539,17 @@ index 4e394d9..e382ffa 100644
 +    #[cfg(test)]
 +    pub(crate) fn assert_raw_counts(&self) {
 +        self.raw.assert_raw_counts(self.hidden.iter());
++    }
++
++    /// Komando patch: the memory the hidden rows' cells take, in cells, and how many are raw lines.
++    #[cfg(test)]
++    pub(crate) fn hidden_cells(&self) -> (usize, usize) {
++        let cells = self.hidden.iter().filter_map(Slot::stored).map(Row::capacity).sum();
++        (cells, self.hidden.iter().filter(|slot| slot.is_raw()).count())
      }
  
      /// Iterate over all cells in the grid starting at a specific point.
-@@ -434,13 +785,16 @@ impl<T> Grid<T> {
+@@ -434,13 +821,16 @@ impl<T> Grid<T> {
      }
  
      #[inline]
@@ -511,7 +568,7 @@ index 4e394d9..e382ffa 100644
      fn eq(&self, other: &Self) -> bool {
          // Compare struct fields and check result of grid comparison.
          self.raw.eq(&other.raw)
-@@ -466,7 +820,7 @@ impl<T> IndexMut<Line> for Grid<T> {
+@@ -466,7 +856,7 @@ impl<T> IndexMut<Line> for Grid<T> {
      }
  }
  
@@ -520,7 +577,7 @@ index 4e394d9..e382ffa 100644
      type Output = T;
  
      #[inline]
-@@ -475,7 +829,7 @@ impl<T> Index<Point> for Grid<T> {
+@@ -475,7 +865,7 @@ impl<T> Index<Point> for Grid<T> {
      }
  }
  
@@ -529,7 +586,7 @@ index 4e394d9..e382ffa 100644
      #[inline]
      fn index_mut(&mut self, point: Point) -> &mut T {
          &mut self[point.line][point.column]
-@@ -577,7 +931,7 @@ pub struct GridIterator<'a, T> {
+@@ -577,7 +967,7 @@ pub struct GridIterator<'a, T> {
      end: Point,
  }
  
@@ -538,7 +595,7 @@ index 4e394d9..e382ffa 100644
      /// Current iterator position.
      pub fn point(&self) -> Point {
          self.point
-@@ -589,7 +943,7 @@ impl<'a, T> GridIterator<'a, T> {
+@@ -589,7 +979,7 @@ impl<'a, T> GridIterator<'a, T> {
      }
  }
  
@@ -547,7 +604,7 @@ index 4e394d9..e382ffa 100644
      type Item = Indexed<&'a T>;
  
      fn next(&mut self) -> Option<Self::Item> {
-@@ -633,7 +987,7 @@ pub trait BidirectionalIterator: Iterator {
+@@ -633,7 +1023,7 @@ pub trait BidirectionalIterator: Iterator {
      fn prev(&mut self) -> Option<Self::Item>;
  }
  
@@ -1005,7 +1062,7 @@ index 0000000..ab1f980
 +    slot.row.take();
 +}
 diff --git a/src/grid/resize.rs b/src/grid/resize.rs
-index 37f9369..b5e1c59 100644
+index 37f9369..1556daf 100644
 --- a/src/grid/resize.rs
 +++ b/src/grid/resize.rs
 @@ -6,6 +6,7 @@ use std::mem;
@@ -1032,7 +1089,7 @@ index 37f9369..b5e1c59 100644
          match self.columns.cmp(&columns) {
              Ordering::Less => self.grow_columns(reflow, columns),
              Ordering::Greater => self.shrink_columns(reflow, columns),
-@@ -33,6 +43,30 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -33,6 +43,32 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
  
          // Restore template cell.
          self.cursor.template = template;
@@ -1060,10 +1117,12 @@ index 37f9369..b5e1c59 100644
 +        self.hidden = grid.raw.take_history().into();
 +        mem::swap(self.raw.raw_store(), grid.raw.raw_store());
 +        self.trim_hidden();
++        // Rows that were joined or split are stored in full again.
++        self.untrimmed_hidden = self.hidden.len();
      }
  
      /// Add lines to the visible area.
-@@ -97,6 +131,48 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -97,6 +133,48 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          self.lines = target;
      }
  
@@ -1112,7 +1171,7 @@ index 37f9369..b5e1c59 100644
      /// Grow number of columns in each row, reflowing if necessary.
      fn grow_columns(&mut self, reflow: bool, columns: usize) {
          // Check if a row needs to be wrapped.
-@@ -107,7 +183,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -107,7 +185,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
  
          self.columns = columns;
  
@@ -1121,7 +1180,7 @@ index 37f9369..b5e1c59 100644
          let mut cursor_line_delta = 0;
  
          // Remove the linewrap special case, by moving the cursor outside of the grid.
-@@ -117,16 +193,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -117,16 +195,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
  
          let mut rows = self.raw.take_all();
@@ -1153,7 +1212,7 @@ index 37f9369..b5e1c59 100644
  
              // Remove wrap flag before appending additional cells.
              if let Some(cell) = last_row.last_mut() {
-@@ -206,14 +291,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -206,14 +293,20 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                  cell.flags_mut().insert(Flags::WRAPLINE);
              }
  
@@ -1176,7 +1235,7 @@ index 37f9369..b5e1c59 100644
          }
  
          // Pull content down to put cursor in correct position, or move cursor up if there's no
-@@ -222,17 +313,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -222,17 +315,22 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
              let available = min(cursor_buffer_line, reversed.len() - self.lines);
              let overflow = cursor_line_delta.saturating_sub(available);
@@ -1204,7 +1263,7 @@ index 37f9369..b5e1c59 100644
          }
  
          self.raw.replace_inner(new_raw);
-@@ -251,11 +347,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -251,11 +349,26 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
              self.cursor.point.column += 1;
          }
  
@@ -1233,7 +1292,7 @@ index 37f9369..b5e1c59 100644
              // Append lines left over from the previous row.
              if let Some(buffered) = buffered.take() {
                  // Add a column for every cell added before the cursor, if it goes beyond the new
-@@ -280,7 +391,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -280,7 +393,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                              Vec::new()
                          } else {
                              // Since it fits, just push the existing line without any reflow.
@@ -1242,7 +1301,7 @@ index 37f9369..b5e1c59 100644
                              break;
                          }
                      },
-@@ -302,7 +413,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -302,7 +415,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                  if len > 0 && wrapped[len - 1].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                      if len == 1 {
                          row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
@@ -1251,7 +1310,7 @@ index 37f9369..b5e1c59 100644
                          break;
                      } else {
                          // Remove the leading spacer from the end of the wrapped row.
-@@ -311,12 +422,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -311,12 +424,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                      }
                  }
  
@@ -1266,7 +1325,7 @@ index 37f9369..b5e1c59 100644
  
                  if wrapped
                      .last()
-@@ -364,8 +474,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
+@@ -364,8 +476,16 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
          }
  
          // Reverse iterator and use it as the new grid storage.
@@ -2994,10 +3053,10 @@ index 484eabe..93dd417 100644
          }
 diff --git b/src/term/komando_hidden_tests.rs b/src/term/komando_hidden_tests.rs
 new file mode 100644
-index 0000000..00c20a8
+index 0000000..f3a9785
 --- /dev/null
 +++ b/src/term/komando_hidden_tests.rs
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,232 @@
 +//! Komando patch: a clear hides the Scrollback instead of erasing it, and it can come back.
 +
 +use std::sync::Arc;
@@ -3133,6 +3192,51 @@ index 0000000..00c20a8
 +    assert!(asked < hidden + 2 * 1000, "{asked} rows for {hidden}");
 +}
 +
++
++/// A program that clears the screen before it draws each frame fills the hidden history with rows
++/// that were on the screen, each stored in full: 400 MB in the end. They are trimmed like the
++/// rest, and read the same when they come back.
++#[test]
++fn rows_hidden_by_a_clear_for_every_frame_are_trimmed() {
++    let draw = |trim: bool| {
++        let (mut term, mut p) = term(177, 24, 3_000);
++        for frame in 0..200 {
++            feed(&mut term, &mut p, "\x1b[H\x1b[2J");
++            for i in 0..20 {
++                // A link is one of the rows that can't be kept as bytes.
++                let link = if i == 7 { "\x1b]8;id=a;http://a\x07a\x1b]8;;\x07" } else { "" };
++                feed(&mut term, &mut p, &format!("\x1b[3{}mframe {frame}\x1b[0m row {i} {link}\r\n", i % 8));
++            }
++            if trim && frame % 3 == 0 {
++                while term.grid_mut().trim_history(7) > 0 {}
++                assert_eq!(term.grid().untrimmed_history(), 0);
++            }
++            term.grid().assert_raw_counts();
++        }
++        term
++    };
++    let (mut trimmed, mut full) = (draw(true), draw(false));
++    assert_eq!(trimmed.grid().hidden_history(), 3_000);
++    while trimmed.grid_mut().trim_history(1_000) > 0 {}
++    let ((cells, raw), (all, _)) = (trimmed.grid().hidden_cells(), full.grid().hidden_cells());
++    assert!(raw >= 2_800 && cells < 3_000 * 5, "{cells} cells, {raw} rows as bytes");
++    assert!(all >= 3_000 * 177, "{all}");
++
++    for term in [&mut trimmed, &mut full] {
++        term.resize(TermSize::new(20, 24));
++    }
++    assert_eq!(trimmed.grid().untrimmed_history(), trimmed.grid().hidden_history());
++    while trimmed.grid_mut().trim_history(1_000) > 0 {}
++    for term in [&mut trimmed, &mut full] {
++        term.grid_mut().restore_history();
++    }
++    assert_eq!(trimmed.grid().total_lines(), full.grid().total_lines());
++    for line in (full.grid().topmost_line().0..24).map(Line) {
++        assert_eq!(trimmed.grid()[line], full.grid()[line], "{line:?}");
++    }
++    trimmed.grid().assert_raw_counts();
++}
++
 +/// The spare rows a clear keeps hold old text, colors and bytes: none of it shows again.
 +#[test]
 +fn spare_rows_kept_by_a_clear_come_back_blank() {
@@ -3187,10 +3291,10 @@ index 0000000..00c20a8
 +}
 diff --git b/src/term/komando_tests.rs b/src/term/komando_tests.rs
 new file mode 100644
-index 0000000..9af1fd4
+index 0000000..a69547d
 --- /dev/null
 +++ b/src/term/komando_tests.rs
-@@ -0,0 +1,905 @@
+@@ -0,0 +1,1021 @@
 +//! Komando patch: tests that `Term::input_ascii` leaves the terminal exactly as calling
 +//! `Term::input` for each character does.
 +
@@ -4096,8 +4200,124 @@ index 0000000..9af1fd4
 +    }
 +    assert!(found > 500 && missing > 500 && raw_rows > 1000, "{found} {missing} {raw_rows}");
 +}
++
++/// Komando patch: whatever a program prints, the screen can be drawn, selected and copied. Deleting
++/// or inserting characters leaves halves of wide ones behind, also in the first column.
++#[test]
++fn odd_output_can_be_drawn_selected_and_copied() {
++    use crate::index::Side;
++    use crate::selection::{Selection, SelectionType};
++
++    let mut rng = Rng(0x3c6e_f372_fe94_f82b);
++    for case in 0..1500 {
++        let (columns, lines) = (2 + rng.below(12), 1 + rng.below(6));
++        let config = Config { scrolling_history: rng.below(3) * 10, ..Config::default() };
++        let mut term = Term::new(config, &TermSize::new(columns, lines), VoidListener);
++        let mut parser: Processor = Processor::new();
++        for _ in 0..30 {
++            let mut bytes = Vec::new();
++            for _ in 0..rng.below(6) {
++                token(&mut rng, term.columns(), term.screen_lines(), &mut bytes);
++            }
++            parser.advance(&mut term, &bytes);
++            match rng.below(12) {
++                0 => term.resize(TermSize::new(2 + rng.below(12), 1 + rng.below(6))),
++                1 => term.scroll_display(Scroll::Delta(rng.below(9) as i32 - 4)),
++                2 => term.grid_mut().restore_history(),
++                3 => drop(term.grid_mut().trim_history(5)),
++                _ => {},
++            }
++            assert!(term.grid().display_offset() <= term.history_size(), "case {case}");
++            let content = term.renderable_content();
++            assert!(content.cursor.point.column < term.columns(), "case {case}");
++            content.display_iter.count();
++            let mut point = || {
++                let line = term.topmost_line() + rng.below(term.total_lines());
++                let side = if rng.below(2) == 0 { Side::Left } else { Side::Right };
++                (Point::new(line, Column(rng.below(term.columns()))), side)
++            };
++            let ((start, start_side), (end, end_side)) = (point(), point());
++            for kind in [SelectionType::Simple, SelectionType::Semantic, SelectionType::Lines] {
++                let mut selection = Selection::new(kind, start, start_side);
++                selection.update(end, end_side);
++                term.selection = Some(selection);
++                let _ = term.renderable_content().selection;
++                let _ = term.selection_to_string();
++            }
++            term.selection = None;
++        }
++    }
++}
++
++/// Komando patch: `CSI P` in the middle of a wide character leaves its spacer in the first column.
++#[test]
++fn half_a_wide_character_in_the_first_column_is_drawn_and_copied() {
++    let mut term = Term::new(Config::default(), &TermSize::new(8, 2), VoidListener);
++    let mut parser: Processor = Processor::new();
++    parser.advance(&mut term, "中ab\r\x1b[P".as_bytes());
++    assert!(term.grid()[Line(0)][Column(0)].flags.contains(Flags::WIDE_CHAR_SPACER));
++    assert_eq!(term.renderable_content().cursor.point, Point::new(Line(0), Column(0)));
++    assert_eq!(term.bounds_to_string(Point::default(), Point::new(Line(0), Column(7))), "ab");
++}
++
++/// Komando patch: only lines that enter the history move a view scrolled up.
++#[test]
++fn a_region_scrolling_below_the_top_leaves_the_view_where_it_is() {
++    let mut term = Term::new(Config::default(), &TermSize::new(8, 4), VoidListener);
++    let mut parser: Processor = Processor::new();
++    for i in 0..20 {
++        parser.advance(&mut term, format!("{i}\r\n").as_bytes());
++    }
++    term.scroll_display(Scroll::Delta(5));
++    parser.advance(&mut term, b"\x1b[2;4r\x1b[4;1Hx\ny\nz\x1b[2S");
++    assert_eq!(term.grid().display_offset(), 5);
++    parser.advance(&mut term, b"\x1b[1;3r\x1b[3;1Hx\ny\nz");
++    assert_eq!(term.grid().display_offset(), 7);
++}
++
++/// Komando patch: erasing up to the cursor on the second line takes the first one too.
++#[test]
++fn erasing_above_the_second_line_clears_the_first() {
++    let mut term = Term::new(Config::default(), &TermSize::new(4, 3), VoidListener);
++    let mut parser: Processor = Processor::new();
++    parser.advance(&mut term, b"aaaa\r\nbbbb\r\ncccc\x1b[2;2H\x1b[1J");
++    let text = term.bounds_to_string(Point::default(), Point::new(Line(2), Column(3)));
++    assert_eq!(text, "\n  bb\ncccc");
++}
++
++/// Komando patch: without tab stops, going back a number of them doesn't look again each time. It
++/// took seconds for 64 KiB of such output, with the terminal locked.
++#[test]
++fn going_back_tabs_without_any_ends_at_once() {
++    let mut term = Term::new(Config::default(), &TermSize::new(200, 3), VoidListener);
++    let mut parser: Processor = Processor::new();
++    parser.advance(&mut term, b"\x1b[3g\x1b[999C");
++    let start = std::time::Instant::now();
++    parser.advance(&mut term, &b"\x1b[65535Z".repeat(1000));
++    assert!(start.elapsed() < std::time::Duration::from_secs(2), "took {:?}", start.elapsed());
++    assert_eq!(term.grid().cursor.point.column, Column(199));
++    parser.advance(&mut term, b"\x1b[9G\x1bH\x1b[999C\x1b[65535Z");
++    assert_eq!(term.grid().cursor.point.column, Column(8));
++}
++
++/// Komando patch: a link with megabytes of address isn't kept, nor cut short to another address.
++#[test]
++fn a_link_with_an_endless_address_is_plain_text() {
++    let mut term = Term::new(Config::default(), &TermSize::new(20, 3), VoidListener);
++    let mut parser: Processor = Processor::new();
++    let mut link = |address: &str, id: &str| {
++        let output = format!("\r\x1b]8;{id};https://a.lan/{address}\x07x\x1b]8;;\x07");
++        parser.advance(&mut term, output.as_bytes());
++        let cell = &term.grid()[Line(0)][Column(0)];
++        assert_eq!(cell.c, 'x');
++        cell.hyperlink().map(|link| link.uri().len())
++    };
++    assert_eq!(link(&"b".repeat(4000), ""), Some(4014));
++    assert_eq!(link(&"b".repeat(1 << 20), ""), None);
++    assert_eq!(link("b", &format!("id={}", "c".repeat(1 << 20))), None);
++}
 diff --git a/src/term/mod.rs b/src/term/mod.rs
-index 8eb6797..990cd60 100644
+index 8eb6797..8138148 100644
 --- a/src/term/mod.rs
 +++ b/src/term/mod.rs
 @@ -14,11 +14,13 @@ use log::{debug, trace};
@@ -4122,7 +4342,7 @@ index 8eb6797..990cd60 100644
  pub mod search;
  
  /// Minimum number of columns.
-@@ -41,6 +44,11 @@ pub const MIN_SCREEN_LINES: usize = 1;
+@@ -41,6 +44,17 @@ pub const MIN_SCREEN_LINES: usize = 1;
  /// Max size of the window title stack.
  const TITLE_STACK_MAX_DEPTH: usize = 4096;
  
@@ -4131,10 +4351,16 @@ index 8eb6797..990cd60 100644
 +/// A tab shows far fewer characters than this.
 +const TITLE_MAX_CHARS: usize = 1024;
 +
++/// Komando patch: the longest address (and id) a hyperlink may have, in bytes. Each link on the
++/// screen and in the history is kept, and an OSC may be 4 MiB long: a few hundred of them took
++/// gigabytes, however short the history. Programs keep to about 2,000 bytes, where other
++/// terminals stop too.
++const HYPERLINK_MAX_BYTES: usize = 8 * 1024;
++
  /// Default semantic escape characters.
  pub const SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t";
  
-@@ -255,7 +263,9 @@ impl TermDamageState {
+@@ -255,7 +269,9 @@ impl TermDamageState {
      /// Expand `line`'s damage to span at least `left` to `right` column.
      #[inline]
      fn damage_line(&mut self, line: usize, left: usize, right: usize) {
@@ -4145,7 +4371,7 @@ index 8eb6797..990cd60 100644
      }
  
      /// Reset information about terminal damage.
-@@ -327,6 +337,31 @@ pub struct Term<T> {
+@@ -327,6 +343,31 @@ pub struct Term<T> {
  
      /// Config directly for the terminal.
      config: Config,
@@ -4177,7 +4403,7 @@ index 8eb6797..990cd60 100644
  }
  
  /// Configuration options for the [`Term`].
-@@ -412,8 +447,11 @@ impl<T> Term<T> {
+@@ -412,8 +453,11 @@ impl<T> Term<T> {
          let num_lines = dimensions.screen_lines();
  
          let history_size = config.scrolling_history;
@@ -4191,7 +4417,7 @@ index 8eb6797..990cd60 100644
  
          let tabs = TabStops::new(grid.columns());
  
-@@ -428,6 +466,8 @@ impl<T> Term<T> {
+@@ -428,6 +472,8 @@ impl<T> Term<T> {
              event_proxy,
              damage,
              config,
@@ -4200,7 +4426,7 @@ index 8eb6797..990cd60 100644
              grid,
              tabs,
              inactive_keyboard_mode_stack: Default::default(),
-@@ -562,12 +602,58 @@ impl<T> Term<T> {
+@@ -562,12 +608,58 @@ impl<T> Term<T> {
              let start_col = if line == start.line { start.column } else { Column(0) };
              let end_col = if line == end.line { end.column } else { self.last_column() };
  
@@ -4259,7 +4485,7 @@ index 8eb6797..990cd60 100644
      /// Convert a single line in the grid to a String.
      fn line_to_string(
          &self,
-@@ -577,7 +663,9 @@ impl<T> Term<T> {
+@@ -577,11 +669,14 @@ impl<T> Term<T> {
      ) -> String {
          let mut text = String::new();
  
@@ -4270,7 +4496,13 @@ index 8eb6797..990cd60 100644
          let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
  
          // Include wide char when trailing spacer is selected.
-@@ -615,18 +703,21 @@ impl<T> Term<T> {
+-        if grid_line[cols.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
++        // Komando patch: a spacer in the first column has no character before it.
++        if cols.start > 0 && grid_line[cols.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
+             cols.start -= 1;
+         }
+ 
+@@ -615,18 +710,21 @@ impl<T> Term<T> {
  
          if cols.end >= self.columns() - 1
              && (line_length.0 == 0
@@ -4295,7 +4527,7 @@ index 8eb6797..990cd60 100644
          }
  
          text
-@@ -651,6 +742,13 @@ impl<T> Term<T> {
+@@ -651,6 +749,13 @@ impl<T> Term<T> {
          &mut self.grid
      }
  
@@ -4309,7 +4541,17 @@ index 8eb6797..990cd60 100644
      /// Resize terminal to new dimensions.
      pub fn resize<S: Dimensions>(&mut self, size: S) {
          let old_cols = self.columns();
-@@ -979,6 +1077,52 @@ impl<T> Term<T> {
+@@ -910,7 +1015,8 @@ impl<T> Term<T> {
+                 point.column = cmp::min(point.column + 1, self.last_column());
+             },
+             Direction::Left if flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER) => {
+-                if flags.contains(Flags::WIDE_CHAR_SPACER) {
++                // Komando patch: a spacer in the first column has no character before it.
++                if point.column > 0 && flags.contains(Flags::WIDE_CHAR_SPACER) {
+                     point.column -= 1;
+                 }
+ 
+@@ -979,6 +1085,52 @@ impl<T> Term<T> {
          self.damage_cursor();
      }
  
@@ -4362,7 +4604,7 @@ index 8eb6797..990cd60 100644
      /// Write `c` to the cell at the cursor position.
      #[inline(always)]
      fn write_at_cursor(&mut self, c: char) {
-@@ -1025,6 +1169,107 @@ impl<T> Term<T> {
+@@ -1025,6 +1177,107 @@ impl<T> Term<T> {
          self.damage.damage_point(point);
      }
  
@@ -4470,7 +4712,7 @@ index 8eb6797..990cd60 100644
      #[inline]
      fn set_keyboard_mode(&mut self, mode: TermMode, apply: KeyboardModesApplyBehavior) {
          let active_mode = self.mode & TermMode::KITTY_KEYBOARD_PROTOCOL;
-@@ -1081,6 +1326,7 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1081,6 +1334,7 @@ impl<T: EventListener> Handler for Term<T> {
              }
  
              self.grid[line][column].push_zerowidth(c);
@@ -4478,7 +4720,7 @@ index 8eb6797..990cd60 100644
              return;
          }
  
-@@ -1137,6 +1383,425 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1137,6 +1391,425 @@ impl<T: EventListener> Handler for Term<T> {
          }
      }
  
@@ -4904,7 +5146,29 @@ index 8eb6797..990cd60 100644
      #[inline]
      fn decaln(&mut self) {
          trace!("Decalnning");
-@@ -1798,12 +2463,18 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1581,6 +2254,11 @@ impl<T: EventListener> Handler for Term<T> {
+                     break;
+                 }
+             }
++            // Komando patch: no tab stop to the left, so none the next time either. Looking again
++            // up to 65,535 times took 3 ms for 8 bytes of output.
++            if self.grid.cursor.point.column == col {
++                break;
++            }
+             self.grid.cursor.point.column = col;
+         }
+ 
+@@ -1758,7 +2436,8 @@ impl<T: EventListener> Handler for Term<T> {
+                 let cursor = self.grid.cursor.point;
+ 
+                 // If clearing more than one line.
+-                if cursor.line > 1 {
++                // Komando patch: upstream's `> 1` left the first line there on the second one.
++                if cursor.line > 0 {
+                     // Fully clear all lines before the current line.
+                     self.grid.reset_region(..cursor.line);
+                 }
+@@ -1798,12 +2477,18 @@ impl<T: EventListener> Handler for Term<T> {
  
                      self.vi_mode_cursor.point.line =
                          (self.vi_mode_cursor.point.line - lines).grid_clamp(self, Boundary::Grid);
@@ -4924,17 +5188,22 @@ index 8eb6797..990cd60 100644
  
                  self.vi_mode_cursor.point.line =
                      self.vi_mode_cursor.point.line.grid_clamp(self, Boundary::Cursor);
-@@ -1873,6 +2544,9 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1873,6 +2558,14 @@ impl<T: EventListener> Handler for Term<T> {
      #[inline]
      fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
          trace!("Setting hyperlink: {hyperlink:?}");
++        // Komando patch: see `HYPERLINK_MAX_BYTES`. Cut short, it would open another address.
++        let hyperlink = hyperlink.filter(|link| {
++            link.uri.len() <= HYPERLINK_MAX_BYTES
++                && link.id.as_ref().is_none_or(|id| id.len() <= HYPERLINK_MAX_BYTES)
++        });
 +        if hyperlink.is_some() {
 +            self.grid_has_extra = true;
 +        }
          self.grid.cursor.template.set_hyperlink(hyperlink.map(|e| e.into()));
      }
  
-@@ -1884,12 +2558,19 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -1884,12 +2577,19 @@ impl<T: EventListener> Handler for Term<T> {
          match attr {
              Attr::Foreground(color) => cursor.template.fg = color,
              Attr::Background(color) => cursor.template.bg = color,
@@ -4956,7 +5225,7 @@ index 8eb6797..990cd60 100644
              },
              Attr::Reverse => cursor.template.flags.insert(Flags::INVERSE),
              Attr::CancelReverse => cursor.template.flags.remove(Flags::INVERSE),
-@@ -2218,9 +2899,14 @@ impl<T: EventListener> Handler for Term<T> {
+@@ -2218,9 +2918,14 @@ impl<T: EventListener> Handler for Term<T> {
      }
  
      #[inline]
@@ -4972,7 +5241,7 @@ index 8eb6797..990cd60 100644
          self.title.clone_from(&title);
  
          let title_event = match title {
-@@ -2318,17 +3004,22 @@ pub enum ClipboardType {
+@@ -2318,17 +3023,22 @@ pub enum ClipboardType {
  
  struct TabStops {
      tabs: Vec<bool>,
@@ -4996,7 +5265,7 @@ index 8eb6797..990cd60 100644
          unsafe {
              ptr::write_bytes(self.tabs.as_mut_ptr(), 0, self.tabs.len());
          }
-@@ -2356,6 +3047,7 @@ impl Index<Column> for TabStops {
+@@ -2356,6 +3066,7 @@ impl Index<Column> for TabStops {
  
  impl IndexMut<Column> for TabStops {
      fn index_mut(&mut self, index: Column) -> &mut bool {
@@ -5004,7 +5273,18 @@ index 8eb6797..990cd60 100644
          self.tabs.index_mut(index.0)
      }
  }
-@@ -2504,6 +3196,12 @@ pub mod test {
+@@ -2372,7 +3083,9 @@ impl RenderableCursor {
+         // Cursor position.
+         let vi_mode = term.mode().contains(TermMode::VI);
+         let mut point = if vi_mode { term.vi_mode_cursor.point } else { term.grid.cursor.point };
+-        if term.grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) {
++        // Komando patch: deleting half of a wide character (`CSI P`) leaves its spacer in the first
++        // column. With the cursor on it, drawing the terminal panicked.
++        if point.column > 0 && term.grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) {
+             point.column -= 1;
+         }
+ 
+@@ -2504,6 +3217,12 @@ pub mod test {
      }
  }
  
@@ -5017,7 +5297,7 @@ index 8eb6797..990cd60 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -2775,7 +3473,9 @@ mod tests {
+@@ -2775,7 +3494,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -5028,7 +5308,7 @@ index 8eb6797..990cd60 100644
      }
  
      #[test]
-@@ -2800,8 +3500,9 @@ mod tests {
+@@ -2800,8 +3521,9 @@ mod tests {
          // Clear the viewport.
          term.clear_screen(ansi::ClearMode::All);
  
@@ -5040,7 +5320,7 @@ index 8eb6797..990cd60 100644
      }
  
      #[test]
-@@ -3300,3 +4001,151 @@ mod tests {
+@@ -3300,3 +4022,151 @@ mod tests {
          assert_eq!(version_number("999.99.99"), 9_99_99_99);
      }
  }

@@ -67,6 +67,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.hidden = grid.raw.take_history().into();
         mem::swap(self.raw.raw_store(), grid.raw.raw_store());
         self.trim_hidden();
+        // Rows that were joined or split are stored in full again.
+        self.untrimmed_hidden = self.hidden.len();
     }
 
     /// Add lines to the visible area.

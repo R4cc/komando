@@ -42,7 +42,9 @@ impl KeyboardSelection {
         if !shift || !matches!(key, "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown") {
             return false;
         }
-        if self.previous != term.selection {
+        // Blank Scrollback is dropped without the selection changing (`drop_blank_scrollback`).
+        let top = term.grid().topmost_line();
+        if self.previous != term.selection || self.endpoints.is_some_and(|(a, b)| a.line.min(b.line) < top) {
             self.endpoints = None;
         }
         let (anchor, end) = self.endpoints.unwrap_or_else(|| {
@@ -358,6 +360,17 @@ mod tests {
         s.term.lock().selection = Some(mouse);
         s.key("right", false, true);
         assert_eq!(s.text(), "echo ");
+    }
+
+    #[test]
+    fn endpoints_in_dropped_scrollback_no_longer_apply() {
+        let mut s = Shell::new(20, 3);
+        s.feed(&"\r\n".repeat(4));
+        assert!(s.key("home", true, true));
+        assert!(crate::session::drop_blank_scrollback(&mut *s.term.lock()));
+        for key in ["left", "up", "end", "right"] {
+            assert!(s.key(key, true, true));
+        }
     }
 
     #[test]

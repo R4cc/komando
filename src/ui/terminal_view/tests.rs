@@ -506,6 +506,9 @@ fn grid_lays_out_only_the_rows_that_change() {
     assert!(g.frame("attributes, marks, wide characters") <= 1);
     g.feed("\x1b[5;3H");
     assert!(g.frame("cursor on a wide character") <= 1);
+    // Half of it deleted: what is left is in the first column, and the cursor on it.
+    g.feed("\x1b[5;1H\u{65e5}\r\x1b[P");
+    assert!(g.frame("half a wide character in the first column") <= 1);
 
     g.focused = false;
     assert!(g.frame("unfocused") <= 1);
@@ -552,15 +555,14 @@ fn grid_lays_out_only_the_rows_that_change() {
     g.frame("Scrollback dropped while scrolled up");
     g.term.lock().scroll_display(Scroll::Bottom);
     g.frame("back at the bottom");
-    // Scrolled up, a region below the top scrolling raises the terminal's offset past its
-    // Scrollback (see `view_offset`).
+    // Scrolled up, a region below the top scrolling leaves the view where it is.
     g.feed("\r\none\r\ntwo\r\n");
     g.term.lock().scroll_display(Scroll::Top);
     g.frame("scrolled to the top");
     g.feed("\x1b7\x1b[3;8r\x1b[8;1H\n\n\n\n\n\n\x1b[r\x1b8");
     g.frame("a region scrolled while scrolled up");
     g.feed("z");
-    g.frame("typing with the offset past the Scrollback");
+    g.frame("typing while scrolled to the top");
     g.term.lock().scroll_display(Scroll::Bottom);
     g.frame("back at the bottom again");
 

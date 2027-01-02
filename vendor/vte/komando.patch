@@ -1,7 +1,16 @@
 diff --git a/src/ansi.rs b/src/ansi.rs
-index 592266e..579fe2d 100644
+index 592266e..78dde7b 100644
 --- a/src/ansi.rs
 +++ b/src/ansi.rs
+@@ -26,7 +26,7 @@ use bitflags::bitflags;
+ #[doc(inline)]
+ pub use cursor_icon;
+ use cursor_icon::CursorIcon;
+-use log::debug;
++use log::{Level, debug, log_enabled};
+ #[cfg(feature = "serde")]
+ use serde::{Deserialize, Serialize};
+ 
 @@ -260,7 +260,9 @@ struct SyncState<T: Timeout> {
  
  impl<T: Timeout> Default for SyncState<T> {
@@ -68,7 +77,19 @@ index 592266e..579fe2d 100644
      #[inline]
      fn execute(&mut self, byte: u8) {
          match byte {
-@@ -1524,6 +1567,14 @@ where
+@@ -1330,6 +1373,11 @@ where
+         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
+ 
+         fn unhandled(params: &[&[u8]]) {
++            // Komando patch: only for the log. An image in an OSC is megabytes, each byte of them
++            // formatted on its own.
++            if !log_enabled!(Level::Debug) {
++                return;
++            }
+             let mut buf = String::new();
+             for items in params {
+                 buf.push('[');
+@@ -1524,6 +1572,14 @@ where
          }
      }
  
@@ -83,7 +104,7 @@ index 592266e..579fe2d 100644
      #[allow(clippy::cognitive_complexity)]
      #[inline]
      fn csi_dispatch(
-@@ -1827,6 +1878,68 @@ where
+@@ -1827,6 +1883,68 @@ where
      }
  }
  
@@ -152,7 +173,7 @@ index 592266e..579fe2d 100644
  #[inline]
  fn attrs_from_sgr_parameters<H: Handler>(handler: &mut H, params: &mut ParamsIter<'_>) {
      while let Some(param) = params.next() {
-@@ -2092,6 +2205,53 @@ mod tests {
+@@ -2092,6 +2210,53 @@ mod tests {
          }
      }
  
@@ -206,7 +227,7 @@ index 592266e..579fe2d 100644
      #[test]
      fn parse_control_attribute() {
          static BYTES: &[u8] = &[0x1B, b'[', b'1', b'm'];
-@@ -2455,4 +2615,17 @@ mod tests {
+@@ -2455,4 +2620,17 @@ mod tests {
          let rgb2 = Rgb { r: 0xFE, g: 0xDC, b: 0xBA };
          assert!((rgb1.contrast(rgb2) - 9.786_558_997_257_74).abs() < f64::EPSILON);
      }

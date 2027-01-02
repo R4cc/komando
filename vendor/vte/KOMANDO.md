@@ -1,6 +1,6 @@
 # vte 0.15.0, patched for Komando
 
-This is vte 0.15.0 from crates.io with six changes, used through `[patch.crates-io]` in
+This is vte 0.15.0 from crates.io with the changes below, used through `[patch.crates-io]` in
 Komando's `Cargo.toml` (alacritty_terminal's dependency on vte resolves to it too).
 `komando.patch` holds the changes as a diff against the published crate. The first goes with the
 change to `vendor/alacritty_terminal` (see its `KOMANDO.md`): neither does much without the other.
@@ -143,6 +143,12 @@ when updating unless vte bounds the `std` buffer itself.
 Every `Processor` reserved 2 MiB for synchronized updates (`CSI ? 2026 h`), which most programs never
 send. The buffer starts empty now and keeps the size it grew to. How much is taken at most is
 checked against its length, as before.
+
+## The change: unknown OSCs are only formatted for the log
+
+`osc_dispatch` wrote every byte of an OSC it doesn't know into a string for `debug!`, whether that was
+logged or not. Shells send such OSCs with every prompt (7, 133), and an inline image (1337) is
+megabytes: 4 MB took 43 ms, with the terminal locked, and takes 12 ms now.
 
 ## Why
 

@@ -133,6 +133,51 @@ fn clearing_for_every_frame_keeps_the_spare_rows() {
     assert!(asked < hidden + 2 * 1000, "{asked} rows for {hidden}");
 }
 
+
+/// A program that clears the screen before it draws each frame fills the hidden history with rows
+/// that were on the screen, each stored in full: 400 MB in the end. They are trimmed like the
+/// rest, and read the same when they come back.
+#[test]
+fn rows_hidden_by_a_clear_for_every_frame_are_trimmed() {
+    let draw = |trim: bool| {
+        let (mut term, mut p) = term(177, 24, 3_000);
+        for frame in 0..200 {
+            feed(&mut term, &mut p, "\x1b[H\x1b[2J");
+            for i in 0..20 {
+                // A link is one of the rows that can't be kept as bytes.
+                let link = if i == 7 { "\x1b]8;id=a;http://a\x07a\x1b]8;;\x07" } else { "" };
+                feed(&mut term, &mut p, &format!("\x1b[3{}mframe {frame}\x1b[0m row {i} {link}\r\n", i % 8));
+            }
+            if trim && frame % 3 == 0 {
+                while term.grid_mut().trim_history(7) > 0 {}
+                assert_eq!(term.grid().untrimmed_history(), 0);
+            }
+            term.grid().assert_raw_counts();
+        }
+        term
+    };
+    let (mut trimmed, mut full) = (draw(true), draw(false));
+    assert_eq!(trimmed.grid().hidden_history(), 3_000);
+    while trimmed.grid_mut().trim_history(1_000) > 0 {}
+    let ((cells, raw), (all, _)) = (trimmed.grid().hidden_cells(), full.grid().hidden_cells());
+    assert!(raw >= 2_800 && cells < 3_000 * 5, "{cells} cells, {raw} rows as bytes");
+    assert!(all >= 3_000 * 177, "{all}");
+
+    for term in [&mut trimmed, &mut full] {
+        term.resize(TermSize::new(20, 24));
+    }
+    assert_eq!(trimmed.grid().untrimmed_history(), trimmed.grid().hidden_history());
+    while trimmed.grid_mut().trim_history(1_000) > 0 {}
+    for term in [&mut trimmed, &mut full] {
+        term.grid_mut().restore_history();
+    }
+    assert_eq!(trimmed.grid().total_lines(), full.grid().total_lines());
+    for line in (full.grid().topmost_line().0..24).map(Line) {
+        assert_eq!(trimmed.grid()[line], full.grid()[line], "{line:?}");
+    }
+    trimmed.grid().assert_raw_counts();
+}
+
 /// The spare rows a clear keeps hold old text, colors and bytes: none of it shows again.
 #[test]
 fn spare_rows_kept_by_a_clear_come_back_blank() {

@@ -556,9 +556,8 @@ impl MinimapState {
 
 /// The Scrollback line at the top of the view, counted from the oldest.
 ///
-/// The terminal's display offset can exceed its Scrollback: while the view is scrolled up, a
-/// program scrolling a region that doesn't start at the top raises the offset without adding
-/// to the Scrollback (alacritty_terminal 0.26). The view then starts at the oldest line.
+/// Never above the oldest line, whatever the terminal's display offset says: alacritty_terminal
+/// 0.26, before it was patched, let it exceed the Scrollback.
 fn viewport_top<T>(term: &Term<T>) -> usize {
     let grid = term.grid();
     grid.history_size() - grid.display_offset().min(grid.history_size())
@@ -2242,7 +2241,7 @@ mod tests {
     }
 
     #[test]
-    fn a_region_scrolled_while_scrolled_up_keeps_the_view_at_the_oldest_line() {
+    fn a_region_scrolled_while_scrolled_up_leaves_the_view_where_it_is() {
         // A few lines of Scrollback, viewed from the top.
         let mut term = Term::new(Config { scrolling_history: 100, ..Config::default() }, &TermSize::new(80, 8), VoidListener);
         let mut parser: Processor = Processor::new();
@@ -2250,15 +2249,16 @@ mod tests {
         term.scroll_display(Scroll::Top);
         let history = term.grid().history_size();
         assert!(history > 0);
-        // A region below the top scrolls: the terminal's offset passes its Scrollback.
+        // A region below the top scrolls: nothing enters the Scrollback, and the view stays.
         parser.advance(&mut term, b"\x1b7\x1b[3;8r\x1b[8;1H\n\n\n\n\x1b[r\x1b8");
-        assert!(term.grid().display_offset() > history, "the state this test is about");
+        assert_eq!((term.grid().display_offset(), term.grid().history_size()), (history, history));
         assert_eq!(viewport_top(&term), 0);
-        // The minimap's layout reads the view's top too, and used to underflow here.
         let (g, _, _) = layout(&term, &mut LineCache::default(), &TerminalPalette::dark(), &bundled_rules(), strip());
         assert_eq!(g.start, 0);
         // A drag from there scrolls within the Scrollback.
         scroll_to(&mut term, 1);
+        assert_eq!(viewport_top(&term), 1);
+        parser.advance(&mut term, b"\x1b7\x1b[3;8r\x1b[8;1H\n\n\n\n\x1b[r\x1b8");
         assert_eq!(viewport_top(&term), 1);
     }
 

@@ -26,7 +26,7 @@ use bitflags::bitflags;
 #[doc(inline)]
 pub use cursor_icon;
 use cursor_icon::CursorIcon;
-use log::debug;
+use log::{Level, debug, log_enabled};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -1373,6 +1373,11 @@ where
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
         fn unhandled(params: &[&[u8]]) {
+            // Komando patch: only for the log. An image in an OSC is megabytes, each byte of them
+            // formatted on its own.
+            if !log_enabled!(Level::Debug) {
+                return;
+            }
             let mut buf = String::new();
             for items in params {
                 buf.push('[');

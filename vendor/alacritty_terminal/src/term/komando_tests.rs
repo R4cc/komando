@@ -903,3 +903,119 @@ fn brackets_match_in_raw_lines_as_in_cells() {
     }
     assert!(found > 500 && missing > 500 && raw_rows > 1000, "{found} {missing} {raw_rows}");
 }
+
+/// Komando patch: whatever a program prints, the screen can be drawn, selected and copied. Deleting
+/// or inserting characters leaves halves of wide ones behind, also in the first column.
+#[test]
+fn odd_output_can_be_drawn_selected_and_copied() {
+    use crate::index::Side;
+    use crate::selection::{Selection, SelectionType};
+
+    let mut rng = Rng(0x3c6e_f372_fe94_f82b);
+    for case in 0..1500 {
+        let (columns, lines) = (2 + rng.below(12), 1 + rng.below(6));
+        let config = Config { scrolling_history: rng.below(3) * 10, ..Config::default() };
+        let mut term = Term::new(config, &TermSize::new(columns, lines), VoidListener);
+        let mut parser: Processor = Processor::new();
+        for _ in 0..30 {
+            let mut bytes = Vec::new();
+            for _ in 0..rng.below(6) {
+                token(&mut rng, term.columns(), term.screen_lines(), &mut bytes);
+            }
+            parser.advance(&mut term, &bytes);
+            match rng.below(12) {
+                0 => term.resize(TermSize::new(2 + rng.below(12), 1 + rng.below(6))),
+                1 => term.scroll_display(Scroll::Delta(rng.below(9) as i32 - 4)),
+                2 => term.grid_mut().restore_history(),
+                3 => drop(term.grid_mut().trim_history(5)),
+                _ => {},
+            }
+            assert!(term.grid().display_offset() <= term.history_size(), "case {case}");
+            let content = term.renderable_content();
+            assert!(content.cursor.point.column < term.columns(), "case {case}");
+            content.display_iter.count();
+            let mut point = || {
+                let line = term.topmost_line() + rng.below(term.total_lines());
+                let side = if rng.below(2) == 0 { Side::Left } else { Side::Right };
+                (Point::new(line, Column(rng.below(term.columns()))), side)
+            };
+            let ((start, start_side), (end, end_side)) = (point(), point());
+            for kind in [SelectionType::Simple, SelectionType::Semantic, SelectionType::Lines] {
+                let mut selection = Selection::new(kind, start, start_side);
+                selection.update(end, end_side);
+                term.selection = Some(selection);
+                let _ = term.renderable_content().selection;
+                let _ = term.selection_to_string();
+            }
+            term.selection = None;
+        }
+    }
+}
+
+/// Komando patch: `CSI P` in the middle of a wide character leaves its spacer in the first column.
+#[test]
+fn half_a_wide_character_in_the_first_column_is_drawn_and_copied() {
+    let mut term = Term::new(Config::default(), &TermSize::new(8, 2), VoidListener);
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, "中ab\r\x1b[P".as_bytes());
+    assert!(term.grid()[Line(0)][Column(0)].flags.contains(Flags::WIDE_CHAR_SPACER));
+    assert_eq!(term.renderable_content().cursor.point, Point::new(Line(0), Column(0)));
+    assert_eq!(term.bounds_to_string(Point::default(), Point::new(Line(0), Column(7))), "ab");
+}
+
+/// Komando patch: only lines that enter the history move a view scrolled up.
+#[test]
+fn a_region_scrolling_below_the_top_leaves_the_view_where_it_is() {
+    let mut term = Term::new(Config::default(), &TermSize::new(8, 4), VoidListener);
+    let mut parser: Processor = Processor::new();
+    for i in 0..20 {
+        parser.advance(&mut term, format!("{i}\r\n").as_bytes());
+    }
+    term.scroll_display(Scroll::Delta(5));
+    parser.advance(&mut term, b"\x1b[2;4r\x1b[4;1Hx\ny\nz\x1b[2S");
+    assert_eq!(term.grid().display_offset(), 5);
+    parser.advance(&mut term, b"\x1b[1;3r\x1b[3;1Hx\ny\nz");
+    assert_eq!(term.grid().display_offset(), 7);
+}
+
+/// Komando patch: erasing up to the cursor on the second line takes the first one too.
+#[test]
+fn erasing_above_the_second_line_clears_the_first() {
+    let mut term = Term::new(Config::default(), &TermSize::new(4, 3), VoidListener);
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, b"aaaa\r\nbbbb\r\ncccc\x1b[2;2H\x1b[1J");
+    let text = term.bounds_to_string(Point::default(), Point::new(Line(2), Column(3)));
+    assert_eq!(text, "\n  bb\ncccc");
+}
+
+/// Komando patch: without tab stops, going back a number of them doesn't look again each time. It
+/// took seconds for 64 KiB of such output, with the terminal locked.
+#[test]
+fn going_back_tabs_without_any_ends_at_once() {
+    let mut term = Term::new(Config::default(), &TermSize::new(200, 3), VoidListener);
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, b"\x1b[3g\x1b[999C");
+    let start = std::time::Instant::now();
+    parser.advance(&mut term, &b"\x1b[65535Z".repeat(1000));
+    assert!(start.elapsed() < std::time::Duration::from_secs(2), "took {:?}", start.elapsed());
+    assert_eq!(term.grid().cursor.point.column, Column(199));
+    parser.advance(&mut term, b"\x1b[9G\x1bH\x1b[999C\x1b[65535Z");
+    assert_eq!(term.grid().cursor.point.column, Column(8));
+}
+
+/// Komando patch: a link with megabytes of address isn't kept, nor cut short to another address.
+#[test]
+fn a_link_with_an_endless_address_is_plain_text() {
+    let mut term = Term::new(Config::default(), &TermSize::new(20, 3), VoidListener);
+    let mut parser: Processor = Processor::new();
+    let mut link = |address: &str, id: &str| {
+        let output = format!("\r\x1b]8;{id};https://a.lan/{address}\x07x\x1b]8;;\x07");
+        parser.advance(&mut term, output.as_bytes());
+        let cell = &term.grid()[Line(0)][Column(0)];
+        assert_eq!(cell.c, 'x');
+        cell.hyperlink().map(|link| link.uri().len())
+    };
+    assert_eq!(link(&"b".repeat(4000), ""), Some(4014));
+    assert_eq!(link(&"b".repeat(1 << 20), ""), None);
+    assert_eq!(link("b", &format!("id={}", "c".repeat(1 << 20))), None);
+}

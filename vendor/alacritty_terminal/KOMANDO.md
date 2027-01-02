@@ -460,6 +460,39 @@ lines through cells take as long as before.
 The PTY thread's read buffer is 256 KiB on the heap instead of 1 MiB on its stack, all of which was
 touched as the thread started. The ConPTY pipes keep their 1 MiB.
 
+## Hidden rows are trimmed too
+
+The rows a clear hides (`Grid::hide_history`) left the history as they were, and `trim_history` only
+went through the history. A program that clears the normal screen for every frame (`clear` in a shell
+loop) so filled the hidden history with full-width rows: 100,000 rows of 177 columns took 405 MiB.
+`untrimmed_hidden` now counts the newest hidden rows still to be trimmed, `trim_history` goes through
+them first, and `untrimmed_history` includes them. The same rows take about 10 MiB as bytes, and
+trimming after each 40-row frame takes 24 us. Rewrapping the hidden rows has all of them trimmed again.
+`rows_hidden_by_a_clear_for_every_frame_are_trimmed` covers it.
+
+## Half a wide character in the first column
+
+`CSI P` with the cursor on a wide character moves its spacer into the character's column. In the first
+column there is no cell before the spacer, which upstream took for granted when it drew the cursor
+(`RenderableCursor::new`), copied (`line_to_string`) and widened a point (`expand_wide`): the column
+wrapped around and reading the cell panicked, so `中`, `CR`, `CSI P` ended the app. They now stay
+in the first column. `odd_output_can_be_drawn_selected_and_copied` draws, selects and copies random
+output, which the other random tests only compare.
+
+## A view scrolled up stays put when a region scrolls
+
+`Grid::scroll_up` raised the display offset for every line scrolled, also in a region that doesn't start
+at the top, whose lines don't enter the history. The view crept up, past the oldest line in the end.
+It is raised only with the history now.
+
+## Smaller fixes
+
+- `CSI 1 J` on the second line clears the first one too; upstream's check was off by one.
+- `CSI Ps Z` stops once there is no tab stop to the left. With none at all it looked through the row up
+  to 65,535 times, 3 ms for 8 bytes of output.
+- `Term::set_hyperlink` takes no address or id longer than 8 KiB (`HYPERLINK_MAX_BYTES`): each link in
+  the history is kept, and each may be as long as an OSC, 4 MiB.
+
 ## Updating alacritty_terminal
 
 Copy the new release's crate source over this folder (leaving out `Cargo.lock`, `.cargo-ok`,

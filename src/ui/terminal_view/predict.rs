@@ -309,8 +309,8 @@ fn row_equals_chars<T>(term: &Term<T>, line: Line, expected: &[char]) -> bool {
         })
 }
 
-/// Whether typing on row `line`, starting at column `x`, can be guessed.
-fn row_ok<T>(term: &Term<T>, line: Line, x: usize, text: &[char]) -> bool {
+/// Whether typing on row `line`, started at column `x` and now at column `cursor`, can be guessed.
+fn row_ok<T>(term: &Term<T>, line: Line, x: usize, cursor: usize, text: &[char]) -> bool {
     let row = &term.grid()[line];
     let cols = term.columns();
     let tricky = Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
@@ -325,7 +325,8 @@ fn row_ok<T>(term: &Term<T>, line: Line, x: usize, text: &[char]) -> bool {
     if x == 1 && line.0 == term.screen_lines() as i32 - 1 && text.first() == Some(&':') {
         return false;
     }
-    let before: String = text[..x.min(text.len())].iter().collect();
+    // Up to the cursor: a question can come after something typed ahead of it on the row.
+    let before: String = text[..cursor.min(text.len())].iter().collect();
     !asks_for_password(&before)
 }
 
@@ -446,6 +447,11 @@ impl Predictor {
             row.line == cursor.line && self.history == grid.history_size() && text[..kept] == row.prompt[..kept]
         });
         if same {
+            // Without a key, the shell moved the cursor or wrote left of it since its last echo: a
+            // question after something typed ahead, perhaps. It must echo again first.
+            if x != self.base_cursor || self.base.get(..x) != Some(&text[..x]) {
+                self.epoch += 1;
+            }
             let row = self.row.as_mut().expect("the row");
             row.start = row.start.min(x);
             row.prompt.truncate(row.start);
@@ -456,12 +462,12 @@ impl Predictor {
                 end -= 1;
             }
             row.end = end;
-            row.off = !row_ok(term, cursor.line, row.start, &text);
+            row.off = !row_ok(term, cursor.line, row.start, x, &text);
         } else {
             // The first key on a line shows once the shell has echoed it.
             self.epoch += 1;
             self.history = grid.history_size();
-            let off = !row_ok(term, cursor.line, x, &text);
+            let off = !row_ok(term, cursor.line, x, x, &text);
             self.row = Some(Row { line: cursor.line, prompt: text[..x].to_vec(), start: x, end: x, off });
         }
         self.row.as_ref().is_some_and(|row| !row.off)
@@ -901,6 +907,26 @@ mod tests {
         assert_eq!(s.shown(), "[sudo] password for ana: |");
         s.later(600);
         assert_eq!(s.shown(), "[sudo] password for ana: |");
+    }
+
+    /// Typed ahead while a command was starting, a key is echoed at the start of the row its
+    /// password question then goes on. The question looked like typing already echoed, so the
+    /// password showed.
+    #[test]
+    fn nothing_typed_at_a_question_after_typing_ahead_shows() {
+        for question in ["ana@web01's password: ", "PIN? "] {
+            let mut s = Shell::new(PredictiveEcho::Always);
+            s.warm_up("ssh web01", 50);
+            s.typed("\r");
+            s.output("\r\n");
+            s.warm_up("y", 50);
+            s.output(question);
+            for key in ["s", "e", "c", "\x7f", "r"] {
+                s.typed(key);
+                assert_eq!(s.shown(), format!("y{}|", question), "after {key:?}");
+                s.later(20);
+            }
+        }
     }
 
     #[test]

@@ -49,6 +49,12 @@ const TITLE_STACK_MAX_DEPTH: usize = 4096;
 /// A tab shows far fewer characters than this.
 const TITLE_MAX_CHARS: usize = 1024;
 
+/// Komando patch: the longest address (and id) a hyperlink may have, in bytes. Each link on the
+/// screen and in the history is kept, and an OSC may be 4 MiB long: a few hundred of them took
+/// gigabytes, however short the history. Programs keep to about 2,000 bytes, where other
+/// terminals stop too.
+const HYPERLINK_MAX_BYTES: usize = 8 * 1024;
+
 /// Default semantic escape characters.
 pub const SEMANTIC_ESCAPE_CHARS: &str = ",│`|:\"' ()[]{}<>\t";
 
@@ -669,7 +675,8 @@ impl<T> Term<T> {
         let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
 
         // Include wide char when trailing spacer is selected.
-        if grid_line[cols.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
+        // Komando patch: a spacer in the first column has no character before it.
+        if cols.start > 0 && grid_line[cols.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
             cols.start -= 1;
         }
 
@@ -1008,7 +1015,8 @@ impl<T> Term<T> {
                 point.column = cmp::min(point.column + 1, self.last_column());
             },
             Direction::Left if flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER) => {
-                if flags.contains(Flags::WIDE_CHAR_SPACER) {
+                // Komando patch: a spacer in the first column has no character before it.
+                if point.column > 0 && flags.contains(Flags::WIDE_CHAR_SPACER) {
                     point.column -= 1;
                 }
 
@@ -2246,6 +2254,11 @@ impl<T: EventListener> Handler for Term<T> {
                     break;
                 }
             }
+            // Komando patch: no tab stop to the left, so none the next time either. Looking again
+            // up to 65,535 times took 3 ms for 8 bytes of output.
+            if self.grid.cursor.point.column == col {
+                break;
+            }
             self.grid.cursor.point.column = col;
         }
 
@@ -2423,7 +2436,8 @@ impl<T: EventListener> Handler for Term<T> {
                 let cursor = self.grid.cursor.point;
 
                 // If clearing more than one line.
-                if cursor.line > 1 {
+                // Komando patch: upstream's `> 1` left the first line there on the second one.
+                if cursor.line > 0 {
                     // Fully clear all lines before the current line.
                     self.grid.reset_region(..cursor.line);
                 }
@@ -2544,6 +2558,11 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn set_hyperlink(&mut self, hyperlink: Option<Hyperlink>) {
         trace!("Setting hyperlink: {hyperlink:?}");
+        // Komando patch: see `HYPERLINK_MAX_BYTES`. Cut short, it would open another address.
+        let hyperlink = hyperlink.filter(|link| {
+            link.uri.len() <= HYPERLINK_MAX_BYTES
+                && link.id.as_ref().is_none_or(|id| id.len() <= HYPERLINK_MAX_BYTES)
+        });
         if hyperlink.is_some() {
             self.grid_has_extra = true;
         }
@@ -3064,7 +3083,9 @@ impl RenderableCursor {
         // Cursor position.
         let vi_mode = term.mode().contains(TermMode::VI);
         let mut point = if vi_mode { term.vi_mode_cursor.point } else { term.grid.cursor.point };
-        if term.grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) {
+        // Komando patch: deleting half of a wide character (`CSI P`) leaves its spacer in the first
+        // column. With the cursor on it, drawing the terminal panicked.
+        if point.column > 0 && term.grid[point].flags.contains(Flags::WIDE_CHAR_SPACER) {
             point.column -= 1;
         }
 

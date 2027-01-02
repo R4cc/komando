@@ -173,6 +173,11 @@ pub struct Grid<T> {
     /// went through them (it may count more rows than the history has).
     #[cfg_attr(feature = "serde", serde(skip))]
     untrimmed: usize,
+
+    /// Komando patch: how many of the newest hidden rows `trim_history` has yet to go through (it
+    /// may count more than there are).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    untrimmed_hidden: usize,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -183,6 +188,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             display_offset: 0,
             hidden: VecDeque::new(),
             untrimmed: 0,
+            untrimmed_hidden: 0,
             saved_cursor: Cursor::default(),
             cursor: Cursor::default(),
             lines,
@@ -274,7 +280,21 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     /// it, store it only up to its blank end (see `Row::trim`).
     /// Returns how many such rows are left. For when output pauses: it costs about as much as
     /// parsing the lines did.
+    ///
+    /// The hidden rows go first: a program that clears the screen for every frame fills them with
+    /// rows that were on the screen, each stored in full.
     pub fn trim_history(&mut self, max_rows: usize) -> usize {
+        let hidden = min(self.untrimmed_hidden, self.hidden.len());
+        let count = min(hidden, max_rows);
+        let first = self.hidden.len() - hidden;
+        for slot in self.hidden.range_mut(first..first + count) {
+            if !self.raw.raw_store().pack(slot, self.columns) {
+                self.raw.raw_store().row_mut(slot).trim();
+            }
+        }
+        self.untrimmed_hidden = hidden - count;
+        let max_rows = max_rows - count;
+
         let pending = min(self.untrimmed, self.history_size());
         let count = min(pending, max_rows);
         // The oldest of them first, so the ones left are still the newest rows.
@@ -285,11 +305,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         }
         self.untrimmed = pending - count;
-        if self.untrimmed == 0 {
+        let left = self.untrimmed + self.untrimmed_hidden;
+        if left == 0 {
             self.raw.raw_store().release_spare();
             self.raw.drop_spare_rows();
         }
-        self.untrimmed
+        left
     }
 
     /// Komando patch: the most rows the history holds.
@@ -299,7 +320,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
     /// Komando patch: how many rows `trim_history` has yet to go through.
     pub fn untrimmed_history(&self) -> usize {
-        min(self.untrimmed, self.history_size())
+        min(self.untrimmed, self.history_size()) + min(self.untrimmed_hidden, self.hidden.len())
     }
 
     /// Komando patch: drop the oldest hidden rows the Scrollback no longer has room for.
@@ -325,6 +346,11 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         // The newest hidden row must not wrap into the row after it, or a reflow would join them.
         let last = self.last_column();
         self.raw[Line(-1)][last].flags_mut().remove(Flags::WRAPLINE);
+        // Older hidden rows still to be trimmed have all of these after them.
+        self.untrimmed_hidden = match min(self.untrimmed_hidden, self.hidden.len()) {
+            0 => min(self.untrimmed, self.history_size()),
+            pending => pending + self.history_size(),
+        };
         self.hidden.extend(self.raw.take_history());
         self.display_offset = 0;
         self.untrimmed = 0;
@@ -346,6 +372,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         self.raw.put_history_above(rows.into_iter());
         // Komando patch: whatever the hidden rows missed of trimming, `trim_history` makes up.
         self.untrimmed = self.history_size();
+        self.untrimmed_hidden = 0;
         self.report_rows_left();
     }
 
@@ -554,13 +581,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             return;
         }
 
-        // Update display offset when not pinned to active area.
-        if self.display_offset != 0 {
-            self.display_offset = min(self.display_offset + positions, self.max_scroll_limit);
-        }
-
         // Only rotate the entire history if the active region starts at the top.
         if region.start == 0 {
+            // Update display offset when not pinned to active area.
+            // Komando patch: only here. Below, no line enters the history, and a view scrolled up
+            // moved a line further up for each one, past the oldest line even.
+            if self.display_offset != 0 {
+                self.display_offset = min(self.display_offset + positions, self.max_scroll_limit);
+            }
+
             // Create scrollback for the new lines.
             self.increase_scroll_limit(positions);
 
@@ -756,6 +785,13 @@ impl<T> Grid<T> {
     #[cfg(test)]
     pub(crate) fn assert_raw_counts(&self) {
         self.raw.assert_raw_counts(self.hidden.iter());
+    }
+
+    /// Komando patch: the memory the hidden rows' cells take, in cells, and how many are raw lines.
+    #[cfg(test)]
+    pub(crate) fn hidden_cells(&self) -> (usize, usize) {
+        let cells = self.hidden.iter().filter_map(Slot::stored).map(Row::capacity).sum();
+        (cells, self.hidden.iter().filter(|slot| slot.is_raw()).count())
     }
 
     /// Iterate over all cells in the grid starting at a specific point.
