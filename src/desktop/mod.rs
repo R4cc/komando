@@ -14,7 +14,7 @@ pub mod trust;
 mod vnc;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -731,6 +731,21 @@ struct Link {
     pending: Arc<AtomicBool>,
     /// Signed in: the desktop takes input, so it may hold keys on the server.
     active: Arc<AtomicBool>,
+    draws: Arc<Draws>,
+}
+
+/// How often the view has drawn the desktop, so an engine can tell when nobody sees it.
+#[derive(Default)]
+struct Draws {
+    count: AtomicU64,
+    /// Told of each.
+    drawn: tokio::sync::Notify,
+}
+
+impl Draws {
+    fn count(&self) -> u64 {
+        self.count.load(Ordering::Acquire)
+    }
 }
 
 impl Link {
@@ -779,6 +794,7 @@ pub struct Connection {
     pub events: events::UnboundedReceiver<DesktopEvent>,
     pub picture: SharedPicture,
     pending: Arc<AtomicBool>,
+    draws: Arc<Draws>,
     /// Dropping the connection cancels even a stalled handshake or an unanswered prompt.
     _cancel: oneshot::Sender<()>,
 }
@@ -788,6 +804,8 @@ impl Connection {
     /// before reading the picture, so a change made while it reads is not missed.
     pub fn drawn(&self) {
         self.pending.store(false, Ordering::Release);
+        self.draws.count.fetch_add(1, Ordering::AcqRel);
+        self.draws.drawn.notify_one();
     }
 
     pub fn send(&self, input: Input) {
@@ -850,7 +868,15 @@ pub fn spawn(target: Target) -> Connection {
     let (cancel, canceled) = oneshot::channel::<()>();
     let picture = SharedPicture::default();
     let pending = Arc::new(AtomicBool::new(false));
-    let mut link = Link { events: events_tx, input: input_rx, picture: picture.clone(), pending: pending.clone(), active: Arc::default() };
+    let draws = Arc::new(Draws::default());
+    let mut link = Link {
+        events: events_tx,
+        input: input_rx,
+        picture: picture.clone(),
+        pending: pending.clone(),
+        active: Arc::default(),
+        draws: draws.clone(),
+    };
     // A thread of its own with a single-threaded runtime: IronRDP's connection futures can't
     // move between threads (rustc can't prove them `Send`), and a desktop's work is one stream.
     let errors = link.events.clone();
@@ -885,7 +911,7 @@ pub fn spawn(target: Target) -> Connection {
         log::error!("starting a remote desktop: {err}");
         let _ = errors.unbounded_send(DesktopEvent::Status(Status::Disconnected(format!("Couldn't start the remote desktop: {err}"))));
     }
-    Connection { input: input_tx, events: events_rx, picture, pending, _cancel: cancel }
+    Connection { input: input_tx, events: events_rx, picture, pending, draws, _cancel: cancel }
 }
 
 /// Text with Windows' line breaks (CRLF), as RDP's clipboard expects.

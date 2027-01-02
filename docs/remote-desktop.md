@@ -21,6 +21,10 @@ uses. Shortcuts with Ctrl or Alt (Cmd or Option on a Mac) are sent over RDP as t
 types that character in your keyboard layout, so with the same layout on the remote side,
 Ctrl+Z on a German keyboard is Ctrl+Z there too. VNC sends the character itself.
 
+A desktop you can't see, because its tab isn't shown or the window is minimized, saves bandwidth and
+work on both sides: VNC soon slows to a picture every few seconds, and RDP stops after about a minute
+if the server supports it. Both go on as soon as you go back to the desktop.
+
 ## Direct or through SSH
 
 A desktop connects either directly or through a tunnel on the host's SSH connection, which

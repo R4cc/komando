@@ -7,6 +7,8 @@
 
 mod clipboard;
 
+use std::time::{Duration, Instant};
+
 use anyhow::{Context as _, Result, anyhow};
 use ironrdp_connector::connection_activation::ConnectionActivationState;
 use ironrdp_connector::sspi::generator::NetworkRequest;
@@ -288,6 +290,41 @@ impl ironrdp_tokio::NetworkClient for NoKerberos {
     }
 }
 
+/// How long a desktop's picture may change without the view drawing it before the server is asked to
+/// send no more of it: its tab isn't shown, or the window is minimized. Long enough that going back
+/// and forth between tabs keeps every desktop live.
+const HIDDEN_AFTER: Duration = Duration::from_secs(60);
+/// How often that is looked at.
+const HIDDEN_CHECK: Duration = Duration::from_secs(5);
+
+/// Whether the server sends the picture of a desktop, by whether anybody sees it.
+struct Viewing {
+    /// How often the view had drawn when it was last looked at, and when that last changed or
+    /// nothing waited to be drawn.
+    draws: u64,
+    seen: Instant,
+    paused: bool,
+}
+
+impl Viewing {
+    fn new(now: Instant) -> Self {
+        Self { draws: 0, seen: now, paused: false }
+    }
+
+    /// Look again: the view has drawn `draws` times, and the picture has changed since the last
+    /// one if `undrawn`. `Some(true)` when the server is to stop sending it, `Some(false)` when it is
+    /// to go on.
+    fn look(&mut self, now: Instant, draws: u64, undrawn: bool) -> Option<bool> {
+        let drawn = std::mem::replace(&mut self.draws, draws) != draws;
+        // A busy desktop on screen nearly always has changes waiting for its next frame.
+        if drawn || (!undrawn && !self.paused) {
+            self.seen = now;
+        }
+        let paused = now.duration_since(self.seen) >= HIDDEN_AFTER;
+        (std::mem::replace(&mut self.paused, paused) != paused).then_some(paused)
+    }
+}
+
 /// The connected desktop: frames in, input out, until either side ends it.
 async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboard, link: &mut Link) -> Result<String> {
     let (mut reader, mut writer) = split_tokio_framed(framed);
@@ -295,6 +332,10 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
     let mut image = DecodedImage::new(PixelFormat::BgrA32, result.desktop_size.width, result.desktop_size.height);
     link.draw(|p| p.resize(image.width().into(), image.height().into()))?;
     let activation = result.activation_factory;
+    let can_pause = result.suppress_output_support;
+    let mut viewing = Viewing::new(Instant::now());
+    let mut look = tokio::time::interval(HIDDEN_CHECK);
+    look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut stage = ActiveStageBuilder {
         static_channels: result.static_channels,
         user_channel_id: result.user_channel_id,
@@ -318,6 +359,22 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
             _ = async { tokio::time::sleep_until(deadline.expect("a deadline")).await }, if deadline.is_some() => {
                 return Ok(CLOSED_BY_USER.into());
             }
+            _ = async {
+                // Paused, the next frame drawn is what it waits for.
+                if viewing.paused {
+                    link.draws.drawn.notified().await;
+                } else {
+                    look.tick().await;
+                }
+            }, if can_pause && !closing => match viewing.look(Instant::now(), link.draws.count(), link.undrawn()) {
+                Some(paused) => {
+                    log::debug!("desktop {}", if paused { "not seen for a while: its picture is paused" } else { "seen again" });
+                    // The server sends the whole desktop anew when it goes on.
+                    let whole = (!paused).then(|| (image.width(), image.height()));
+                    vec![ActiveStageOutput::ResponseFrame(stage.encode_suppress_output(whole).map_err(|e| anyhow!("{e}"))?)]
+                }
+                None => continue,
+            },
             frame = reader.read_pdu() => {
                 let (action, payload) = match frame {
                     Ok(frame) => frame,
@@ -473,6 +530,8 @@ async fn active(framed: Framed, result: ConnectionResult, mut clipboard: Clipboa
                                 ) {
                                     return Err(anyhow!("The server sent settings Komando can't use after changing the desktop."));
                                 }
+                                // Activated anew, the server sends the picture again.
+                                viewing = Viewing { draws: viewing.draws, ..Viewing::new(Instant::now()) };
                                 break;
                             }
                         }
@@ -628,6 +687,9 @@ fn operations(event: Input) -> smallvec::SmallVec<[Operation; 2]> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::Viewing;
 
     use base64::Engine as _;
     use tokio_rustls::rustls;
@@ -701,6 +763,32 @@ mod tests {
             let err = handshake(OTHER_KEY, version).await.expect_err("an impostor's handshake must fail");
             assert!(format!("{err:#}").contains("TLS with the server failed"), "{version:?}: {err:#}");
         }
+    }
+
+    #[test]
+    fn a_desktop_nobody_sees_is_paused_after_a_while_and_goes_on_once_drawn() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut viewing = Viewing::new(start);
+        // On screen and busy: something waits to be drawn whenever it is looked at.
+        for i in 1..=100 {
+            assert_eq!(viewing.look(at(i * 5), i, true), None);
+        }
+        // Not drawn, but nothing changed either: there is nothing to save.
+        for i in 101..=200 {
+            assert_eq!(viewing.look(at(i * 5), 100, false), None);
+        }
+        // It changes, and nobody draws it.
+        for secs in (1005..1060).step_by(5) {
+            assert_eq!(viewing.look(at(secs), 100, true), None, "{secs}");
+        }
+        assert_eq!(viewing.look(at(1060), 100, true), Some(true));
+        // Woken by a frame drawn long before, which was counted then.
+        assert_eq!(viewing.look(at(1061), 100, true), None);
+        assert!(viewing.paused);
+        // Shown again, hours later: at once.
+        assert_eq!(viewing.look(at(9000), 101, false), Some(false));
+        assert_eq!(viewing.look(at(9005), 101, true), None, "and not paused again right away");
     }
 
     #[test]

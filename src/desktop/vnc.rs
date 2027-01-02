@@ -583,7 +583,7 @@ mod tests {
     fn link() -> (Link, futures::channel::mpsc::UnboundedReceiver<DesktopEvent>) {
         let (events, receiver) = futures::channel::mpsc::unbounded();
         let (_input, input) = tokio::sync::mpsc::unbounded_channel();
-        (Link { events, input, picture: Default::default(), pending: Default::default(), active: Default::default() }, receiver)
+        (Link { events, input, picture: Default::default(), pending: Default::default(), active: Default::default(), draws: Default::default() }, receiver)
     }
 
     async fn connect_within(target: &Target, link: &Link) -> Result<VncClient, VncError> {
