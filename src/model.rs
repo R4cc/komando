@@ -2040,6 +2040,13 @@ impl Settings {
                 now if now == seen.revision => None,
                 _ => fs::read_to_string(&path).ok().and_then(|text| text.parse::<toml::Table>().ok()),
             };
+            // A later Komando saved it since this one started: as at start, it isn't saved over.
+            if let Some(version) = theirs.as_ref().and_then(|t| t.get("version")?.as_integer())
+                && version > i64::from(Self::VERSION)
+            {
+                let held = Held { path: path.clone(), newer: true };
+                anyhow::bail!("{} {}. {}.", path.display(), held.why(), held.remedy());
+            }
             seen.revision = match theirs {
                 None => Some(save_toml_revision(dir, Self::FILE, Self::VERSION, self)?),
                 Some(mut merged) => {
@@ -2760,6 +2767,25 @@ mod tests {
         assert_eq!((&saved.on_launch, saved.font_family.as_str()), (&OnLaunch::Nothing, "Admin"));
         assert!(saved.collapsed_projects.contains("p"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_a_newer_komando_saved_meanwhile_are_not_saved_over() {
+        let dir = std::env::temp_dir().join(format!("komando-settings-newer-{}", new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        Settings::default().save(&dir).unwrap();
+        let mut settings = Settings::load(&dir).0;
+        let mut seen = SettingsSeen::new(&dir, &settings);
+        let newer = format!("version = {}
+font_size = 20.0
+something_new = \"x\"
+", Settings::VERSION + 1);
+        fs::write(dir.join(Settings::FILE), &newer).unwrap();
+        settings.font_family = "Main".into();
+        let err = settings.save_changes(&dir, &mut seen).unwrap_err();
+        assert!(err.to_string().contains("newer version of Komando"), "{err}");
+        assert_eq!(fs::read_to_string(dir.join(Settings::FILE)).unwrap(), newer);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

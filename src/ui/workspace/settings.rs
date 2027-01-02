@@ -147,8 +147,32 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Sliders and inputs keep their own state, so they are created once and reused.
-    fn ensure_settings_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The Settings fields are one set for every window, but what is typed in one, and leaving it,
+    /// reach the Workspace through the window it was made in: with that one closed, a font typed
+    /// in another was never saved. Used in another window, they are made again there.
+    fn claim_settings_controls(&mut self, window: &Window) {
+        let here = window.window_handle().window_id();
+        // A shell being added or edited in another window keeps what was typed.
+        let shell_form = self.states().any(|state| matches!(state.overlay, Some(Overlay::ShellForm)));
+        if self.settings_controls_in == Some(here) || shell_form {
+            return;
+        }
+        self.settings_controls_in = Some(here);
+        self.blur_slider = None;
+        self.font_slider = None;
+        self.presentation_slider = None;
+        self.shell_editor = None;
+        self.word_separators_input = None;
+        self.ssh_agent_input = None;
+        self.font_input = None;
+        self.font_suggest = None;
+        self.weight_inputs = None;
+        self.settings_search.forget_input();
+    }
+
+    /// Sliders and inputs keep their own state, so they are created once and reused in a window.
+    pub(super) fn ensure_settings_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.claim_settings_controls(window);
         self.ensure_settings_search(window, cx);
         if self.blur_slider.is_none() {
             let value = self.settings.background_blur_intensity as f32;

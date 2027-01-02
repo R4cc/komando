@@ -17,10 +17,15 @@ fn export_dir() -> PathBuf {
 }
 
 /// Remove exports older than a day. They hold terminal output, which can include secrets,
-/// and only need to live long enough to be pasted somewhere.
+/// and only need to live long enough to be pasted somewhere. Done at start and with each export:
+/// Komando often stays open for weeks.
 pub fn clean_up() {
+    clean_up_in(&export_dir());
+}
+
+fn clean_up_in(dir: &std::path::Path) {
     let day = std::time::Duration::from_secs(24 * 60 * 60);
-    crate::model::remove_older_than(&export_dir(), day, |path| path.extension().is_some_and(|ext| ext == "txt"));
+    crate::model::remove_older_than(dir, day, |path| path.extension().is_some_and(|ext| ext == "txt"));
 }
 
 /// Returns a short note for the confirmation toast. When the file can't be written the
@@ -36,6 +41,7 @@ fn write_then_copy(
     copy: impl FnOnce(&std::path::Path) -> Result<String>,
 ) -> Result<String> {
     create_private_dir(dir)?;
+    clean_up_in(dir);
     let path = dir.join(name);
     write_private(&path, &export_bytes(text))?;
     copy(&path)
@@ -136,6 +142,24 @@ mod tests {
         std::fs::remove_file(&blocker).unwrap();
         assert!(result.is_err());
         assert!(!copied);
+    }
+
+    #[test]
+    fn an_export_takes_earlier_days_ones_away() {
+        let dir = std::env::temp_dir().join(format!("komando-export-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, hours: u64| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 60 * 60)).unwrap();
+        };
+        write("old.txt", 25);
+        write("today.txt", 23);
+        write("old.log", 25);
+        write_then_copy(&dir, "new.txt", "hi", |_| Ok(String::new())).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(left, ["new.txt", "old.log", "today.txt"]);
     }
 
     #[test]

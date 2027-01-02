@@ -5,13 +5,14 @@
 use gpui::{HighlightStyle, StyledText};
 
 use super::*;
-use crate::highlight::{Rgb8, RuleDraft, SWATCHES, parse_hex, tint};
+use crate::highlight::{Keyword, Rgb8, RuleDraft, SWATCHES, parse_hex, tint};
 use crate::ui::widgets::labeled_checkbox;
 
-/// Add a Highlight Rule to a set, or edit the one at `index`.
+/// Add a Highlight Rule to a set, or edit one of its rules.
 pub struct RuleForm {
     set: String,
-    index: Option<usize>,
+    /// The rule being edited as it was when the form opened, and its place in the set then.
+    editing: Option<(usize, Keyword)>,
     pattern: Entity<InputState>,
     group: Entity<InputState>,
     foreground: Entity<InputState>,
@@ -46,6 +47,15 @@ impl RuleForm {
         }
     }
 }
+
+/// Where the rule a form was opened on, then at `index`, is in its set now: another window may have
+/// moved or removed rules since. `None` when it is gone, or was changed there.
+fn rule_place(rules: &[Keyword], (index, rule): &(usize, Keyword)) -> Option<usize> {
+    if rules.get(*index) == Some(rule) { Some(*index) } else { rules.iter().position(|r| r == rule) }
+}
+
+/// What a rule form says when another window changed or removed its rule.
+const RULE_CHANGED: &str = "This rule was changed or deleted in another window. Close this and open it again.";
 
 /// Create a Highlight Set, or rename the one with the id in `editing`.
 pub struct SetForm {
@@ -143,7 +153,7 @@ impl Workspace {
         pattern.update(cx, |f, cx| f.focus(window, cx));
         self.w.overlay = Some(Overlay::RuleForm(Box::new(RuleForm {
             set: set.to_string(),
-            index,
+            editing: index.and_then(|i| Some((i, highlight_set.keywords.get(i)?.clone()))),
             pattern,
             group,
             foreground,
@@ -163,10 +173,15 @@ impl Workspace {
 
     fn save_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.rule_form() else { return };
-        let (set, index) = (form.set.clone(), form.index);
+        let (set, editing) = (form.set.clone(), form.editing.clone());
         let draft = form.draft(cx);
-        let base = self.highlights.iter().find(|s| s.id == set).and_then(|s| index.and_then(|i| s.keywords.get(i)));
-        let rule = match draft.build(base) {
+        let Some(rules) = self.highlights.iter().find(|s| s.id == set).map(|s| &s.keywords) else { return };
+        let place = editing.as_ref().map(|editing| rule_place(rules, editing));
+        let built = match place {
+            Some(None) => Err(RULE_CHANGED.to_string()),
+            _ => draft.build(editing.as_ref().map(|(_, rule)| rule)),
+        };
+        let rule = match built {
             Ok(rule) => rule,
             Err(error) => {
                 if let Some(form) = self.rule_form() {
@@ -177,7 +192,7 @@ impl Workspace {
             }
         };
         let Some(highlight_set) = self.highlights.iter_mut().find(|s| s.id == set) else { return };
-        match index.and_then(|i| highlight_set.keywords.get_mut(i)) {
+        match place.flatten().and_then(|i| highlight_set.keywords.get_mut(i)) {
             Some(slot) => *slot = rule,
             None => highlight_set.keywords.push(rule),
         }
@@ -188,10 +203,15 @@ impl Workspace {
 
     fn delete_highlight_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.rule_form() else { return };
-        let (set, index) = (form.set.clone(), form.index);
-        if let (Some(highlight_set), Some(index)) = (self.highlights.iter_mut().find(|s| s.id == set), index)
-            && index < highlight_set.keywords.len()
-        {
+        let (set, editing) = (form.set.clone(), form.editing.clone());
+        if let (Some(highlight_set), Some(editing)) = (self.highlights.iter_mut().find(|s| s.id == set), editing) {
+            let Some(index) = rule_place(&highlight_set.keywords, &editing) else {
+                if let Some(form) = self.rule_form() {
+                    form.error = Some(RULE_CHANGED.to_string());
+                }
+                cx.notify();
+                return;
+            };
             highlight_set.keywords.remove(index);
             self.save_highlights(cx);
         }
@@ -284,7 +304,7 @@ impl Workspace {
     }
 
     pub(super) fn render_rule_form(&self, form: &RuleForm, p: AppPalette, cx: &mut Context<Self>) -> AnyElement {
-        let editing = form.index.is_some();
+        let editing = form.editing.is_some();
         let title = if editing { "Edit highlight rule" } else { "Add highlight rule" };
         let set_name = self.highlights.iter().find(|s| s.id == form.set).map(|s| s.name.clone()).unwrap_or_default();
         let draft = form.draft(cx);
@@ -731,4 +751,24 @@ fn rule_row(label: &'static str, control: AnyElement, p: AppPalette) -> AnyEleme
 /// A line of help under a control.
 fn hint(text: &str, p: AppPalette) -> gpui::Div {
     div().text_size(px(12.)).line_height(px(17.)).text_color(p.text_muted).child(text.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two windows on Settings: one edits a rule while the other moves or removes those before it.
+    #[test]
+    fn a_rule_is_found_where_another_window_left_it() {
+        let rule = |text: &str| RuleDraft { text: text.into(), foreground: Some("#ff0000".into()), ..RuleDraft::default() }.build(None).unwrap();
+        let editing = (2, rule("ERROR"));
+        let mut rules = vec![rule("WARN"), rule("INFO"), rule("ERROR"), rule("DEBUG")];
+        assert_eq!(rule_place(&rules, &editing), Some(2));
+        rules.remove(0);
+        assert_eq!(rule_place(&rules, &editing), Some(1), "not DEBUG, which has its place now");
+        rules[1].enabled = false;
+        assert_eq!(rule_place(&rules, &editing), None, "changed");
+        rules.remove(1);
+        assert_eq!(rule_place(&rules, &editing), None, "deleted");
+    }
 }

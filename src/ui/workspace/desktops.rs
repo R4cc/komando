@@ -55,10 +55,10 @@ impl Workspace {
         let target = self.desktop_target(project_id, host_id, protocol);
         self.set_project_collapsed(project_id, false, cx);
         let kind = SessionKind::Desktop { host_id: host_id.to_string(), protocol };
-        let (project, host) = (project_id.to_string(), host_id.to_string());
+        let host = host_id.to_string();
         let id = self.sessions.add(item.clone(), kind, &name, |id, label| {
             let view = cx.new(|cx| DesktopView::new(protocol, name.clone().into(), target.into(), window, cx));
-            let sub = Self::subscribe_desktop(id, &view, project.clone(), host.clone(), protocol, window, cx);
+            let sub = Self::subscribe_desktop(id, &view, host.clone(), protocol, window, cx);
             SessionParts::new(SessionView::Desktop(view), label, sub, window)
         });
         self.activate(id, window, cx);
@@ -69,7 +69,6 @@ impl Workspace {
     pub(super) fn subscribe_desktop(
         id: usize,
         view: &Entity<DesktopView>,
-        project: String,
         host: String,
         protocol: Protocol,
         window: &Window,
@@ -85,8 +84,8 @@ impl Workspace {
                 this.remember_desktop_password(&host, protocol, user.clone(), password.clone(), endpoint.clone(), window, cx)
             }
             DesktopViewEvent::Reconnect => this.connect_desktop(id, window, cx),
-            DesktopViewEvent::EditHost => this.open_edit_host(project.clone(), host.clone(), window, cx),
-            DesktopViewEvent::OpenSsh => this.show_terminal_of(&project, &host, window, cx),
+            DesktopViewEvent::EditHost => this.open_edit_host(this.project_of(id), host.clone(), window, cx),
+            DesktopViewEvent::OpenSsh => this.show_terminal_of(&this.project_of(id), &host, window, cx),
             DesktopViewEvent::MoveToNewWindow => {
                 // Finish the emitting view's update before moving it to another window.
                 let ws = cx.entity().downgrade();
@@ -106,6 +105,11 @@ impl Workspace {
                 }
             }
         })
+    }
+
+    /// The Project Session `id` is in now: its Host may have moved to another since it opened.
+    pub(super) fn project_of(&self, id: usize) -> String {
+        self.sessions.get(id).and_then(|s| s.project_id()).unwrap_or_default().to_string()
     }
 
     /// "10.0.4.21:3389", or "port 5900 through SSH".

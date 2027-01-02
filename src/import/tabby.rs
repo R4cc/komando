@@ -37,6 +37,12 @@ impl std::error::Error for Encrypted {}
 /// The file name Tabby keeps its configuration in.
 pub const CONFIG_FILE: &str = "config.yaml";
 
+/// How much a file's profiles may come to once the defaults are merged into each, as `weight`
+/// counts it. A file within the size limit could otherwise come to more than memory holds:
+/// thousands of profiles, each with thousands of forwarded ports from the defaults. 2000 profiles
+/// with 200 settings of their group's each come to less than a tenth of it.
+const MAX_MERGED: usize = 5_000_000;
+
 /// The project name for profiles that are in no group (Tabby lists them as "Ungrouped").
 pub const UNGROUPED: &str = "Tabby";
 
@@ -126,6 +132,11 @@ pub fn parse(text: &str, is_icon: &dyn Fn(&str) -> bool) -> Result<Found> {
     let profiles: Vec<&Map<String, Value>> = list(config.get("profiles")).filter_map(Value::as_object).collect();
     let groups: Vec<&Map<String, Value>> = list(config.get("groups")).filter_map(Value::as_object).collect();
     let global = config.get("profileDefaults").and_then(|d| d.get("ssh")).cloned().unwrap_or(Value::Null);
+    let group_defaults = |g: &&Map<String, Value>| g.get("defaults").and_then(|d| d.get("ssh")).map_or(0, weight);
+    let inherited = weight(&global) + groups.iter().map(group_defaults).max().unwrap_or(0);
+    if inherited.saturating_mul(profiles.len() + groups.len()) > MAX_MERGED {
+        bail!("This Tabby configuration is too large.");
+    }
     let builtin = builtin_defaults();
     let global_user = set_value(&global, &builtin, &["options", "user"]).and_then(|v| text_of(Some(v))).map(str::to_string);
 
@@ -574,6 +585,16 @@ fn number(value: Option<&Value>) -> Option<u64> {
     }
 }
 
+/// About what copying `value` costs: one for each setting in it, more for long text.
+fn weight(value: &Value) -> usize {
+    1 + match value {
+        Value::String(text) => text.len() / 64,
+        Value::Array(list) => list.iter().map(weight).sum(),
+        Value::Object(map) => map.iter().map(|(key, value)| key.len() / 64 + weight(value)).sum(),
+        _ => 0,
+    }
+}
+
 fn flag(value: Option<&Value>) -> bool {
     value.and_then(Value::as_bool).unwrap_or(false)
 }
@@ -838,6 +859,28 @@ profileDefaults:
         assert!(parse("key: [unclosed\n", &any_icon).is_err());
         let empty = parse("version: 8\nprofiles: []\n", &any_icon).unwrap();
         assert!(empty.groups.is_empty() && empty.notes.is_empty());
+    }
+
+    /// Security regression: defaults with thousands of forwarded ports, for thousands of profiles.
+    #[test]
+    fn a_configuration_that_comes_to_far_more_is_refused() {
+        let file = |ports: usize, profiles: usize| {
+            let ports = "        - {port: 1, targetAddress: a, targetPort: 1}
+".repeat(ports);
+            let profiles = "  - {type: ssh, name: a, options: {host: a}}
+".repeat(profiles);
+            format!("version: 8
+profileDefaults:
+  ssh:
+    options:
+      forwardedPorts:
+{ports}profiles:
+{profiles}")
+        };
+        let err = parse(&file(2_000, 2_000), &any_icon).unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+        let found = parse_ok(&file(20, 2_000));
+        assert_eq!((found.host_count(), found.groups[0].hosts[0].port_forwards.as_ref().unwrap().len()), (2_000, 20));
     }
 
     #[test]

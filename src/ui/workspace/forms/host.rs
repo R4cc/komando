@@ -12,6 +12,16 @@ use super::startup_commands::{COMMANDS_HINT, commands_preview, read_command_rows
 /// Why a Host can't be saved offering nothing.
 const NO_SESSION: &str = "Switch on at least one session: the terminal, files, Telnet, FTP or a remote desktop.";
 
+/// The project for a Host added from the start screen or the welcome tour, by its place: made for
+/// the first one, and the same one after that (the tour can be taken again, and another window may
+/// have added the first).
+fn first_project(projects: &mut Vec<Project>) -> usize {
+    projects.iter().position(|p| p.name == FIRST_PROJECT_NAME).unwrap_or_else(|| {
+        projects.push(Project::new(FIRST_PROJECT_NAME, FIRST_PROJECT_COLOR, "folder"));
+        projects.len() - 1
+    })
+}
+
 impl Workspace {
     // ---- host form ----------------------------------------------------------------------
 
@@ -378,15 +388,9 @@ impl Workspace {
             match library.hosts.iter_mut().find(|h| h.id == host.id) {
                 Some(existing) => *existing = host,
                 None => {
-                    match library.projects.iter_mut().find(|p| p.id == project_id) {
-                        Some(project) => project.hosts.push(host.id.clone()),
-                        // The first connection, added from the start screen: give it a project.
-                        None => {
-                            let mut project = Project::new(FIRST_PROJECT_NAME, FIRST_PROJECT_COLOR, "folder");
-                            project.hosts.push(host.id.clone());
-                            library.projects.push(project);
-                        }
-                    }
+                    let index = library.projects.iter().position(|p| p.id == project_id);
+                    let index = index.unwrap_or_else(|| first_project(&mut library.projects));
+                    library.projects[index].hosts.push(host.id.clone());
                     library.hosts.push(host);
                 }
             }
@@ -804,5 +808,18 @@ impl Workspace {
             .child(settings_block("Startup commands", p, commands.into_any_element()))
             .child(settings_block("Output", p, group(p, vec![highlight, clipboard])))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_added_without_a_project_share_one() {
+        let mut projects = vec![Project::new("Atlas", "red", "folder")];
+        assert_eq!(first_project(&mut projects), 1);
+        assert_eq!(first_project(&mut projects), 1, "not another of the same name");
+        assert_eq!(projects.len(), 2);
     }
 }

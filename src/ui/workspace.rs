@@ -574,6 +574,8 @@ pub struct Workspace {
     highlight_skipped: Vec<(String, String)>,
     highlights_generation: u64,
     highlights_expanded: Option<String>,
+    /// The window the Settings fields below were made in (see `claim_settings_controls`).
+    settings_controls_in: Option<gpui::WindowId>,
     /// Updates from GitHub (sidebar footer and Settings → About).
     update: UpdateState,
     /// The highlight set whose delete button was clicked once and now asks for a second click.
@@ -609,6 +611,9 @@ pub struct Workspace {
     /// Settings → Vault: the Credentials whose secret is shown. Cleared when the Vault locks
     /// or the page is left.
     vault_revealed: HashSet<model::CredentialId>,
+    /// The password or key last copied from the Vault, and when, until it is taken off the
+    /// clipboard (see `copy_secret`).
+    copied_secret: Option<(Instant, zeroize::Zeroizing<String>)>,
     /// A Vault file is on this PC (looked up when its state can change, not on every frame).
     /// With it locked, the sidebar shows the vault row.
     vault_exists: bool,
@@ -924,6 +929,7 @@ impl Workspace {
             highlights_generation: 0,
             highlights_expanded: None,
             confirm_delete_set: settings::ConfirmTwice::default(),
+            settings_controls_in: None,
             blur_slider: None,
             font_slider: None,
             presentation_slider: None,
@@ -940,6 +946,7 @@ impl Workspace {
             confirm_remove_shell: settings::ConfirmTwice::default(),
             vault: None,
             vault_revealed: HashSet::new(),
+            copied_secret: None,
             vault_exists: false,
             pending: vec![],
             sessions: Default::default(),

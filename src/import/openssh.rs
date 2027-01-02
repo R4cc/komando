@@ -16,6 +16,7 @@
 //! `Match` blocks count when they depend only on the name (`all`, `host`, `originalhost`,
 //! `final`); one that depends on the user, a command or the network is left out with a note.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -34,6 +35,11 @@ const MAX_DEPTH: usize = 16;
 const MAX_INCLUDE_READS: usize = 128;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_EXPANDED_LINES: usize = 50_000;
+/// How much of the configuration is gone through for all its hosts together, in bytes. Each host
+/// gets the settings of every block that matches it, so a file within the limits above (thousands of
+/// hosts, and a `Host *` with thousands of forwards) could still come to more than memory holds.
+/// 5000 hosts with 200 patterns and 30 settings each come to about a quarter of this.
+const MAX_HOST_BYTES: usize = 128 * 1024 * 1024;
 
 /// `~/.ssh`, where the configuration lives and relative `Include`s start.
 pub fn ssh_dir() -> Option<PathBuf> {
@@ -381,11 +387,13 @@ struct Config<'a> {
     named: HashMap<String, Vec<usize>>,
     /// Of `starts`, by index: every other one, which can matter to any name.
     open: Vec<usize>,
+    /// How much has been gone through for the names looked up so far (see `MAX_HOST_BYTES`).
+    read: Cell<usize>,
 }
 
 impl<'a> Config<'a> {
     fn new(lines: &'a [Line]) -> Self {
-        let mut config = Self { lines, starts: vec![], named: HashMap::new(), open: vec![] };
+        let mut config = Self { lines, starts: vec![], named: HashMap::new(), open: vec![], read: Cell::new(0) };
         for (i, line) in lines.iter().enumerate() {
             if !matches!(line.key.as_str(), ENTER | LEAVE | "host" | "match") {
                 continue;
@@ -401,6 +409,16 @@ impl<'a> Config<'a> {
             }
         }
         config
+    }
+
+    /// Count `bytes` more as gone through.
+    fn spend(&self, bytes: usize) {
+        self.read.set(self.read.get().saturating_add(bytes));
+    }
+
+    /// `MAX_HOST_BYTES` are used up: what is looked up from now on isn't complete.
+    fn exhausted(&self) -> bool {
+        self.read.get() > MAX_HOST_BYTES
     }
 
     /// The `starts` that can matter to `name`, by index and in file order. The others are `Host`
@@ -438,9 +456,14 @@ impl Settings {
         let (mut gate, mut applies) = (true, true);
         // For each file being read, the gate and block of the file that includes it.
         let mut outer: Vec<(bool, bool)> = vec![];
-        settings.take(&lines[..config.starts.first().copied().unwrap_or(lines.len())]);
+        if config.exhausted() {
+            return (settings, read);
+        }
+        settings.take(&lines[..config.starts.first().copied().unwrap_or(lines.len())], config);
         let mut next = 0;
-        for at in config.starts_for(name) {
+        let starts = config.starts_for(name);
+        config.spend(starts.len() * 16);
+        for at in starts {
             // The blocks skipped since the last one don't match: none applies here.
             if at != next {
                 applies = false;
@@ -469,15 +492,19 @@ impl Settings {
             }
             if gate && applies {
                 let end = config.starts.get(next).copied().unwrap_or(lines.len());
-                settings.take(&lines[start + 1..end]);
+                settings.take(&lines[start + 1..end], config);
             }
         }
         (settings, read)
     }
 
     /// Take the lines of a block that applies.
-    fn take(&mut self, lines: &[Line]) {
+    fn take(&mut self, lines: &[Line], config: &Config) {
         for line in lines {
+            if config.exhausted() {
+                return;
+            }
+            config.spend(64 + line.args.iter().map(String::len).sum::<usize>());
             if MULTIPLE.contains(&line.key.as_str()) || !self.values.iter().any(|(k, _)| *k == line.key) {
                 self.values.push((line.key.clone(), line.args.clone()));
             }
@@ -578,6 +605,9 @@ fn route(config: &Config, jumps: &str, depth: usize, left: &mut Vec<LeftOut>) ->
     }
     let mut route = vec![];
     for (i, jump) in jumps.split(',').enumerate() {
+        if config.exhausted() {
+            return None;
+        }
         let (user, name, port) = parse_jump(jump.trim())?;
         let settings = Settings::for_host(config, &name);
         if let Some(before) = settings.first("proxyjump").filter(|_| i == 0) {
@@ -753,10 +783,11 @@ fn found(lines: &[Line]) -> Found {
         }
         // A block in a file included from a block that doesn't apply to its name is never read.
         let (settings, read) = Settings::walk(&config, name, Some(i));
-        if !read {
+        if !read && !config.exhausted() {
             continue;
         }
         names.insert(name.to_ascii_lowercase());
+        config.spend(name.len());
         let (address, port, user) = address_of(&settings, name);
         let mut left = left_out(&settings);
         let jump_hosts = match settings.first("proxyjump") {
@@ -775,6 +806,10 @@ fn found(lines: &[Line]) -> Found {
                 }
             }
         };
+        if config.exhausted() {
+            notes.push("The hosts from here on were left out because the configuration exceeded Komando's size limit.".into());
+            break;
+        }
         let (port_forwards, forwards_left) = forwards(&settings);
         left.extend(forwards_left);
         hosts.push(FoundHost {
@@ -1359,6 +1394,40 @@ Host bastion
         let names: Vec<&str> = found.groups.iter().flat_map(|g| &g.hosts).map(|h| h.name.as_str()).collect();
         assert_eq!(names, ["plain", "linked"]);
         assert!(found.notes.is_empty(), "{:?}", found.notes);
+    }
+
+    /// Security regression: a `Host *` with thousands of forwards, for thousands of hosts, came to
+    /// gigabytes from a file of a few hundred KB.
+    #[test]
+    fn a_config_that_comes_to_far_more_for_its_hosts_is_cut_short() {
+        let hosts: String = (0..3000).map(|i| format!("Host h{i}
+  HostName h{i}.lan
+")).collect();
+        let forwards: String = (0..3000).map(|i| format!("  LocalForward {} db:1
+", 1024 + i)).collect();
+        let cut = parse(&format!("{hosts}Host *
+{forwards}"));
+        let kept = cut.groups[0].hosts.len();
+        assert!(kept > 0 && kept < 1000, "{kept}");
+        assert!(cut.groups[0].hosts.iter().all(|h| h.port_forwards.as_ref().unwrap().len() == 3000), "none half read");
+        assert!(cut.notes.iter().any(|n| n.contains("size limit")), "{:?}", cut.notes);
+        // A way through a million hops, each looked up in the file.
+        let hops = vec!["a"; 1_000_000].join(",");
+        let cut = parse(&format!("Host web
+  ProxyJump {hops}
+Host *
+{forwards}"));
+        assert!(cut.groups.is_empty() && cut.notes.iter().any(|n| n.contains("size limit")), "{:?}", cut.notes);
+
+        // A very large one that someone may have.
+        let patterns: String = (0..100).map(|i| format!("Host *.site{i}.lan
+  User ops{i}
+  ProxyJump gw{i}
+")).collect();
+        let whole = parse(&format!("{hosts}{patterns}Host *
+  LocalForward 8080 db:5432
+"));
+        assert_eq!((whole.groups[0].hosts.len(), whole.notes.len()), (3000, 0));
     }
 
     /// Fuzzed: SSH configs with their Includes, in a folder of their own. Paths stay relative

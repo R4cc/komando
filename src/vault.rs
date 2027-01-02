@@ -75,6 +75,28 @@ struct Contents {
     credentials: BTreeMap<CredentialId, Credential>,
 }
 
+impl Contents {
+    /// The Credentials as encrypted, measured first: a buffer that grows as it fills leaves each
+    /// smaller copy of itself behind in memory, with the secrets in it, and only the last is wiped.
+    fn to_plaintext(&self) -> Result<Zeroizing<Vec<u8>>> {
+        struct Length(usize);
+        impl std::io::Write for Length {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 += bytes.len();
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut length = Length(0);
+        serde_json::to_writer(&mut length, self)?;
+        let mut plaintext = Zeroizing::new(Vec::with_capacity(length.0));
+        serde_json::to_writer(&mut *plaintext, self)?;
+        Ok(plaintext)
+    }
+}
+
 /// An unlocked Vault. The derived key is wiped from memory when this is dropped (locking).
 pub struct Vault {
     path: PathBuf,
@@ -158,7 +180,7 @@ impl Vault {
     fn write(&self, contents: &Contents) -> Result<()> {
         let mut nonce = [0u8; 24];
         rand::rng().fill_bytes(&mut nonce);
-        let plaintext = Zeroizing::new(serde_json::to_vec(contents)?);
+        let plaintext = contents.to_plaintext()?;
         let cipher = XChaCha20Poly1305::new(&(*self.key).into());
         let ciphertext = cipher
             .encrypt(&XNonce::from(nonce), plaintext.as_ref())
@@ -427,6 +449,17 @@ mod tests {
         let raw = fs::read_to_string(Vault::path_in(&dir)).unwrap();
         assert!(!raw.contains("very-secret-value"));
         fs::remove_dir_all(dir).ok();
+    }
+
+    /// Written into a buffer that never grew, so no copy of the secrets is left behind unwiped.
+    #[test]
+    fn credentials_are_encoded_in_one_buffer() {
+        let credentials = (0..50).map(|i| (format!("id{i}"), password(&format!("secret \"{i}\"
+")))).collect();
+        let contents = Contents { credentials };
+        let plaintext = contents.to_plaintext().unwrap();
+        assert_eq!(plaintext.capacity(), plaintext.len());
+        assert_eq!(*plaintext, serde_json::to_vec(&contents).unwrap(), "the format is the same");
     }
 
     #[test]

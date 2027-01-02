@@ -418,17 +418,28 @@ impl Workspace {
         // Remote desktops share it only when asked.
         CopiedSecret::copied(&text, if what == "Password" { "password" } else { "key" }, cx);
         self.show_toast(format!("{what} copied. It's cleared from the clipboard in 30 seconds."), cx);
-        let text = zeroize::Zeroizing::new(text);
-        cx.spawn(async move |_, cx| {
+        let copied = Instant::now();
+        self.copied_secret = Some((copied, zeroize::Zeroizing::new(text)));
+        cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CLIPBOARD_CLEAR).await;
-            cx.update(|cx| {
-                if cx.read_from_clipboard().and_then(|item| item.text()).is_some_and(|now| now == *text) {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+            let _ = this.update(cx, |this, cx| {
+                // Unless it, or another one, was copied since: that copy has 30 seconds of its own.
+                if this.copied_secret.as_ref().is_some_and(|(at, _)| *at == copied) {
+                    this.clear_copied_secret(cx);
                 }
-                CopiedSecret::cleared(&text, cx);
             });
         })
         .detach();
+    }
+
+    /// Take the secret last copied off the clipboard, if it is still there: its time is up, or
+    /// Komando is closing, and nothing would clear it afterwards.
+    pub(super) fn clear_copied_secret(&mut self, cx: &mut Context<Self>) {
+        let Some((_, text)) = self.copied_secret.take() else { return };
+        if cx.read_from_clipboard().and_then(|item| item.text()).is_some_and(|now| now == *text) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        }
+        CopiedSecret::cleared(&text, cx);
     }
 
     fn confirm_delete_credential(&mut self, id: CredentialId, cx: &mut Context<Self>) {

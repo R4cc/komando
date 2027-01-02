@@ -232,9 +232,8 @@ impl Workspace {
             return;
         }
         let Some((password_input, confirm_input)) = self.tour_mut().map(|t| (t.password.clone(), t.confirm.clone())) else { return };
-        let password = password_input.read(cx).value().to_string();
-        let confirm = confirm_input.read(cx).value().to_string();
-        let result = if password != confirm {
+        let password = zeroize::Zeroizing::new(password_input.read(cx).value().to_string());
+        let result = if *password != *confirm_input.read(cx).value() {
             Err(anyhow::anyhow!("The two passwords don't match."))
         } else {
             Vault::create(&self.data_dir, &password)

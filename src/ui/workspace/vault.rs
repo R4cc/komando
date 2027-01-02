@@ -10,6 +10,14 @@ const NO_RECOVERY: &str =
 pub(super) const MASTER_PASSWORD_HINT: &str =
     "Use at least 8 characters. This password unlocks your vault and is separate from your server login.";
 
+/// Whether the auto-lock timer saves the last activity (`now`) for a remembered unlock, `saved` being
+/// what was saved before. It is an encrypted file written through to the disk, from the UI thread, so
+/// not at every look while someone types: a twentieth of the time behind is close enough, and only
+/// shortens the unlock after a crash. Closing Komando saves the activity as it is.
+fn activity_worth_saving(saved: SystemTime, now: SystemTime, minutes: u32) -> bool {
+    now.duration_since(saved).map_or(true, |since| since >= Duration::from_secs(u64::from(minutes) * 60 / 20))
+}
+
 /// A line under a password field, with its icon: an error, or what the password is for.
 pub(super) fn field_note(icon: &str, text: impl IntoElement, color: Hsla) -> gpui::Div {
     div()
@@ -288,9 +296,13 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(Duration::from_secs(20)).await;
                 let alive = this.update(cx, |this, cx| {
+                    let minutes = this.auto_lock_minutes();
+                    let saved = this.remembered_unlock.filter(|(_, saved)| *saved == minutes);
                     if this.idle_past_auto_lock() {
                         this.lock_vault(cx);
-                    } else if let Err(err) = this.sync_remembered_unlock() {
+                    } else if saved.is_none_or(|(at, _)| activity_worth_saving(at, this.last_activity, minutes))
+                        && let Err(err) = this.sync_remembered_unlock()
+                    {
                         log::warn!("Could not refresh remembered vault unlock: {err:#}");
                     }
                 });
@@ -513,6 +525,33 @@ impl Workspace {
                 .with_priority(5),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    #[test]
+    fn typing_saves_the_unlock_only_now_and_then() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        // An hour of typing, looked at every 20 seconds: how often the unlock is written.
+        let writes = |minutes: u32| {
+            let (mut saved, mut writes) = (start, 0);
+            for tick in 1..=180 {
+                let now = start + Duration::from_secs(20 * tick);
+                if activity_worth_saving(saved, now, minutes) {
+                    (saved, writes) = (now, writes + 1);
+                }
+                // Never so far behind that the vault would lock much early after a crash.
+                let behind = now.duration_since(saved).unwrap();
+                assert!(behind <= Duration::from_secs(u64::from(minutes) * 3 + 20), "{minutes}: {behind:?}");
+            }
+            writes
+        };
+        assert_eq!([5, 15, 60, 8 * 60].map(writes), [180, 60, 20, 2]);
+        // The clock went back: saved as it is now.
+        assert!(activity_worth_saving(start, start - Duration::from_secs(5), 60));
     }
 }
 

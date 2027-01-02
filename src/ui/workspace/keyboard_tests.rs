@@ -233,3 +233,61 @@ fn a_form_closed_while_it_waits_for_the_vault_waits_no_more() {
         });
     });
 }
+
+/// Settings opened first in a window closed since: what is typed there in another is still saved.
+#[test]
+fn settings_fields_work_once_the_window_they_were_made_in_is_closed() {
+    Probe::run(|probe, cx| {
+        probe.with(cx, |this, window, cx| this.new_window(window, cx));
+        let other = probe.with(cx, |this, _, _| this.parked[0].handle);
+        let ws = probe.ws.clone();
+        other
+            .update(cx, |_, window, cx| {
+                ws.update(cx, |this, cx| {
+                    this.enter(window, cx);
+                    this.open_settings(SettingsSection::Security, window, cx);
+                });
+                window.remove_window();
+            })
+            .unwrap();
+        probe.with(cx, |this, window, cx| {
+            this.open_settings(SettingsSection::Security, window, cx);
+            let field = this.ssh_agent_input.clone().unwrap();
+            field.update(cx, |field, cx| {
+                field.set_value("none", window, cx);
+                cx.emit(InputEvent::PressEnter { secondary: false, shift: false });
+            });
+        });
+        assert_eq!(probe.with(cx, |this, _, _| this.settings.ssh_agent.clone()), "none");
+    });
+}
+
+/// What is asked for from a Session, or waits for the vault, follows its Host to another Project.
+#[test]
+fn a_host_moved_to_another_project_takes_its_desktop_and_what_waits_along() {
+    use super::split::{DraggedItem, DropTarget};
+    Probe::run(|probe, cx| {
+        let desktop = probe.with(cx, |this, window, cx| {
+            let mut library = this.library.clone();
+            let mut other = Project::new("Other", "red", "folder");
+            other.id = "other".into();
+            library.projects.push(other);
+            this.commit_library(library).unwrap();
+            this.open_desktop("lab", "web01", Protocol::Vnc, window, cx);
+            let open = Pending::Open { project_id: "lab".into(), host_id: "web01".into(), protocol: Protocol::Ssh, shown: None };
+            this.pending.push((this.w.id, open));
+            let key = ItemKey::Host { project: "lab".into(), host: "web01".into() };
+            let dragged = DraggedItem { key, session: None, label: "web01".into(), icon: "server".into(), color: gpui::white() };
+            this.w.drop_target = Some(DropTarget::Project { id: "other".into(), row: 0 });
+            this.drop_on_project("other", &dragged, cx);
+            assert!(this.library.projects[0].hosts.is_empty(), "moved");
+            this.sessions.active().unwrap()
+        });
+        probe.with(cx, |this, _, _| {
+            assert!(matches!(&this.pending[..], [(_, Pending::Open { project_id, .. })] if project_id == "other"));
+            this.pending.clear();
+            // Where its "Open SSH session" and "Edit host" go.
+            assert_eq!(this.project_of(desktop), "other");
+        });
+    });
+}

@@ -411,6 +411,10 @@ impl Workspace {
                 this.last_active = Some(id);
                 this.activation_order.retain(|&window| window != id);
                 this.activation_order.push(id);
+                // Its fields may be another window's, or those of one closed since.
+                if matches!(this.w.page, Page::Settings(_)) {
+                    this.ensure_settings_controls(window, cx);
+                }
                 this.follow_active_window(window, cx);
             }
         });
@@ -677,12 +681,12 @@ impl Workspace {
             SessionView::Terminal(terminal) => Self::subscribe_terminal(id, terminal, window, cx),
             SessionView::Desktop(desktop) => {
                 let entry = self.sessions.get(id);
-                let (project, host) = match entry.map(|s| s.item()) {
-                    Some(ItemKey::Host { project, host }) => (project.clone(), host.clone()),
+                let host = match entry.map(|s| s.item()) {
+                    Some(ItemKey::Host { host, .. }) => host.clone(),
                     _ => Default::default(),
                 };
                 let protocol = entry.and_then(desktop_protocol).unwrap_or(Protocol::Rdp);
-                Self::subscribe_desktop(id, desktop, project, host, protocol, window, cx)
+                Self::subscribe_desktop(id, desktop, host, protocol, window, cx)
             }
         }
     }
@@ -917,7 +921,8 @@ impl Workspace {
 
     /// Komando quits: Restore tabs on start keeps every window open now, where it is.
     pub(super) fn watch_quit(cx: &mut Context<Self>) -> Subscription {
-        cx.on_app_quit(|this, _| {
+        cx.on_app_quit(|this, cx| {
+            this.clear_copied_secret(cx);
             this.write_tabs();
             this.quitting = true;
             async {}
@@ -939,8 +944,12 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         cx.on_window_closed(move |cx, closed| {
             let Some(ws) = ws.upgrade() else { return };
-            let next = ws.update(cx, |this, _| {
+            let next = ws.update(cx, |this, cx| {
                 let next = this.window_closed(closed);
+                // The last one: the Workspace goes with it, before the app says it quits.
+                if next.is_none() {
+                    this.clear_copied_secret(cx);
+                }
                 // Without it, while others stay open. The last one stays in the list (it is
                 // kept when it closes, see `window_closed`), as Komando quits with it. Windows
                 // closed by quitting (Cmd+Q closes them one by one) stay in it too.

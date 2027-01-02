@@ -85,7 +85,7 @@ impl Workspace {
             return Err("Unlock the vault to import a key.".into());
         };
         let path = expand_home(path, dirs::home_dir().as_deref());
-        let bytes = std::fs::read(&path).map_err(|err| format!("Couldn't read {}: {err}", path.display()))?;
+        let bytes = zeroize::Zeroizing::new(std::fs::read(&path).map_err(|err| format!("Couldn't read {}: {err}", path.display()))?);
         let key = decode_key_text(&bytes)
             .map_err(|why| format!("Couldn't read {}: {why}. Save the key as plain text and try again.", path.display()))?;
         vault

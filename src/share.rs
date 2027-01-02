@@ -22,6 +22,12 @@ pub const EXTENSION: &str = "komando";
 /// The newest file layout this version writes and reads.
 const FORMAT: u32 = 1;
 
+/// How much a file's hosts may come to once each carries the Project's Jump Hosts, Startup Commands
+/// and Port Forwards too, in bytes. A file within the size limit could otherwise come to more than
+/// memory holds: a hundred thousand hosts, each with a hundred thousand commands. 1000 hosts with 50
+/// long commands each come to less than a fifth of it.
+const MAX_HOST_BYTES: usize = 64 * 1024 * 1024;
+
 const HEADER: &str = "# A Komando project, made with \"Share project…\".\n\
 # Import it in Komando under Settings → Import. It holds no passwords or keys.\n\n";
 
@@ -291,6 +297,9 @@ pub fn read(text: &str, is_icon: &dyn Fn(&str) -> bool) -> Result<Found> {
     project.startup_commands = shareable(&shared.startup_commands);
     project.port_forwards = shared.port_forwards.iter().filter(|f| usable(f)).cloned().collect();
     project.forward_agent = shared.forward_agent;
+    if inherited_bytes(&project).saturating_mul(file.hosts.len()) > MAX_HOST_BYTES {
+        bail!("This Komando project file is too large.");
+    }
 
     let mut notes = vec![];
     let mut hosts = vec![];
@@ -365,6 +374,14 @@ pub fn read(text: &str, is_icon: &dyn Fn(&str) -> bool) -> Result<Found> {
         }],
         notes,
     })
+}
+
+/// About how much memory what every Host takes from `project` needs, for each of them.
+fn inherited_bytes(project: &Project) -> usize {
+    let commands = project.startup_commands.iter().map(|c| 64 + c.command.len() + c.wait_for.as_ref().map_or(0, String::len));
+    let jumps = project.jump_hosts.iter().map(|j| 128 + j.address.len() + j.user.as_ref().map_or(0, String::len));
+    let forwards = project.port_forwards.iter().map(|f| 64 + f.to_host.len());
+    commands.chain(jumps).chain(forwards).sum()
 }
 
 /// The Session a shared Host comes over as, with its port and user, and what of the Host's other
@@ -599,6 +616,26 @@ mod tests {
         assert!(host("nas").ftp && host("nas").opens == Protocol::Ftp);
         assert_eq!(host("desk").rdp.as_ref().map(|d| d.port), Some(3390));
         assert_eq!(host("kiosk").opens, Protocol::Vnc);
+    }
+
+    /// Security regression: about 300 KB of text that would have come to 10 GB of hosts.
+    #[test]
+    fn a_small_file_that_comes_to_far_more_is_refused() {
+        let file = |commands: usize, hosts: usize| {
+            let commands = vec!["\"aa\""; commands].join(",");
+            let hosts = "[[hosts]]
+name = \"a\"
+address = \"a\"
+".repeat(hosts);
+            format!("komando_project = 1
+[project]
+name = \"Lab\"
+startup_commands = [{commands}]
+{hosts}")
+        };
+        let err = read(&file(20_000, 7_000), &any_icon).unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+        assert_eq!(read(&file(50, 1_000), &any_icon).unwrap().host_count(), 1_000);
     }
 
     #[test]

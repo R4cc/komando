@@ -54,6 +54,12 @@ impl SettingsSearch {
         !self.query.trim().is_empty()
     }
 
+    /// The field is made again in another window, with the same text (see
+    /// `Workspace::claim_settings_controls`).
+    pub(super) fn forget_input(&mut self) {
+        self.input = None;
+    }
+
     /// Whether the field holds anything, spaces included: Escape empties it first.
     pub(in crate::ui::workspace) fn has_text(&self) -> bool {
         !self.query.is_empty()
@@ -265,7 +271,8 @@ impl Workspace {
         if self.settings_search.input.is_some() {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let query = self.settings_search.query.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings").default_value(query));
         let sub = cx.subscribe_entered(&input, window, |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 let query = input.read(cx).value().to_string();
