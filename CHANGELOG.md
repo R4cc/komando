@@ -6,89 +6,15 @@ All notable changes to Komando are listed here. The format follows
 
 ## [Unreleased]
 
-### Added
-
-- **Startup:** Choose what opens when Komando launches in **Settings → General → On launch** — do
-  nothing, restore your last open tabs, open a local shell, or pick any project shell or host
-  session (SSH, Files, Telnet, FTP, RDP, or VNC) via a searchable picker.
-
 ### Changed
 
-- **Appearance:** New Windows installs now default to the Blur (Mica) window background at 100%
-  transparency, and the Background setting notes that Windows disables Mica while battery or energy
-  saver is on or transparency effects are off.
-- **Files:** On distant servers, folders with thousands of items open up to 10 times faster, and
-  deleting large folders over SFTP is more than 5 times faster.
-- **Files:** Copying, moving or deleting many selected files over SFTP now works on several files at once.
-  If one fails, a retry takes only the items that weren't finished.
-- **Files:** On distant servers, opening a folder with thousands of links is about 5 times faster, moving or
-  deleting thousands of selected files about 4 times, and transferring many small files about 3 times where the
-  server says it allows more open files, as OpenSSH does.
-- **Files:** Opening Files and the first download on a connection take fewer round trips.
-- **Files:** The folder shown is no longer listed again without a break while many files upload into it.
-- **Files:** Copying folders with many small files is much faster on servers that only allow SFTP.
-- **Transfers:** Starting thousands of uploads at once no longer freezes the window for several seconds.
-- **Import:** Reading a large SSH config no longer freezes the window, and choosing and reviewing
-  thousands of hosts scrolls smoothly.
-- **Projects:** Deleting or sharing a project with many hosts is much faster.
-- **Vault:** The vault page stays responsive with hundreds of saved passwords and keys.
-- **Connecting:** The window uses about 80% less CPU while a session connects and its latency is first measured.
-- **Transfers:** The panel stays smooth with thousands of transfers in the list, and transfers whose size isn't
-  known yet use much less CPU.
 - **Startup:** The window opens sooner on PCs with a slow processor, most of all the first time after
   installing or updating Komando or the graphics driver.
-- **Startup:** With **Restore last tabs** on, switching tabs no longer waits for the disk.
-- **Terminal:** Sessions use less memory: 2 to 6 MB less each, and more after making the window taller.
-- **Terminal:** Searching a long scrollback no longer holds up output and typing noticeably while it is copied.
-- **Terminal:** The right-click menu opens without delay after you select the whole scrollback, and programs
-  that clear the screen for every update use less CPU.
-- **Terminal:** On Windows, copying a large selection with colors and styles is about 6 times faster and
-  needs far less memory.
 - **Files:** The delete question stays quick with thousands of files selected.
 - **Vault:** With a timed vault lock, Komando writes to disk less often while you type.
 
 ### Fixed
 
-- **Microsoft Store:** Package unplated and high-DPI icon assets indexed in `resources.pri` so the
-  taskbar and Start icons render cleanly without an accent-colored square behind them.
-- **Terminal:** Selecting a bracket that has no match no longer makes a terminal with a long scrollback stutter.
-- **Startup:** Restored tabs that wait for the vault to be unlocked are remembered when you close Komando before
-  unlocking it.
-- **Startup:** **On launch** keeps opening a shell you rename and a host you move to another project.
-- **Settings:** Settings changed in one window are no longer undone by a window running as administrator, or the
-  other way round.
-- **Quick connect:** The list of hosts shrinks to fit low windows again instead of running off the dialog.
-- **Terminal:** Search finds text in output brought back with **Restore scrollback** right away.
-- **Terminal:** With a full scrollback, a command's mark no longer turns up on an unrelated line of output, where
-  it also kept highlight rules from coloring the line.
-- **Terminal:** Shift and the mouse wheel scroll the scrollback on Windows, also in programs that use the mouse.
-- **Remote desktops:** Dead keys combine with the next letter again (´ then e types é), and text composed with an
-  input method reaches the desktop.
-- **Remote desktops:** Shortcuts with Shift and a digit or symbol, such as Ctrl+Shift+1, keep their Shift in RDP.
-- **Remote desktops:** Clearing a shared vault password no longer empties the desktop's clipboard when something
-  newer was copied there.
-- **Remote desktops:** A desktop that disconnects in a background tab shows its blurred last picture, not an empty
-  pane.
-- **Remote desktops:** On macOS, keys pressed together with Cmd no longer stay held down on the desktop.
-- **Files:** Copying between servers, or on an FTP server, keeps names that this computer can't store (such as
-  `12:30.log`, or `README` next to `readme` on Windows) instead of changing them without saying so.
-- **Files:** Copying from one server to another over SFTP keeps permissions: scripts stay executable and private
-  files stay private.
-- **Files:** Copying a folder that has a named pipe or socket in it no longer blocks all transfers on servers that only
-  allow SFTP. Pipes, sockets and devices are left out, as in downloads.
-- **Files:** After an FTP folder couldn't be deleted completely, the next actions no longer fail or show the wrong
-  result.
-- **Files:** A name can be changed in upper and lower case only, such as `readme.txt` to `README.txt`, on Windows and
-  macOS servers.
-- **SSH:** Signing in with a saved key works again on servers that send their login banner right away.
-- **SSH:** When a server hangs up while you sign in, such as during a restart, Komando says so and automatic
-  reconnect keeps trying, instead of asking for a password on the closed connection.
-- **SSH:** A host with several keys of the same type in `known_hosts` is trusted when any of them matches,
-  instead of being reported as changed.
-- **SSH:** A mistyped one-time code no longer makes Komando ask for the saved password, or say that it was
-  rejected.
-- **Serial ports:** On Windows, a session no longer ends when the device holds back what you type or paste
-  through flow control.
 - **SSH:** A program that stops reading a port forward, such as a paused download through the SOCKS proxy, no
   longer freezes the terminal.
 - **SSH:** Closing a session while it connects stops at once instead of signing in first.
@@ -145,6 +71,94 @@ All notable changes to Komando are listed here. The format follows
 - **Import:** Project files, SSH configs and Tabby configurations made to use up memory are refused or cut short.
 - **Terminal:** Output copied as a file is removed from the temporary folder after a day even while Komando stays
   open.
+
+## [1.0.1] - 2027-01-01
+
+### Added
+
+- **Startup:** Choose what opens when Komando launches in **Settings → General → On launch** — do
+  nothing, restore your last open tabs, open a local shell, or pick any project shell or host
+  session (SSH, Files, Telnet, FTP, RDP, or VNC) via a searchable picker.
+
+### Changed
+
+- Updated dependencies.
+- **Appearance:** New Windows installs now default to the Blur (Mica) window background at 100%
+  transparency, and the Background setting notes that Windows disables Mica while battery or energy
+  saver is on or transparency effects are off.
+- **Files:** On distant servers, folders with thousands of items open up to 10 times faster, and
+  deleting large folders over SFTP is more than 5 times faster.
+- **Files:** Copying, moving or deleting many selected files over SFTP now works on several files at once.
+  If one fails, a retry takes only the items that weren't finished.
+- **Files:** On distant servers, opening a folder with thousands of links is about 5 times faster, moving or
+  deleting thousands of selected files about 4 times, and transferring many small files about 3 times where the
+  server says it allows more open files, as OpenSSH does.
+- **Files:** Opening Files and the first download on a connection take fewer round trips.
+- **Files:** The folder shown is no longer listed again without a break while many files upload into it.
+- **Files:** Copying folders with many small files is much faster on servers that only allow SFTP.
+- **Transfers:** Starting thousands of uploads at once no longer freezes the window for several seconds.
+- **Import:** Reading a large SSH config no longer freezes the window, and choosing and reviewing
+  thousands of hosts scrolls smoothly.
+- **Projects:** Deleting or sharing a project with many hosts is much faster.
+- **Vault:** The vault page stays responsive with hundreds of saved passwords and keys.
+- **Connecting:** The window uses about 80% less CPU while a session connects and its latency is first measured.
+- **Transfers:** The panel stays smooth with thousands of transfers in the list, and transfers whose size isn't
+  known yet use much less CPU.
+- **Startup:** With **Restore last tabs** on, switching tabs no longer waits for the disk.
+- **Terminal:** Sessions use less memory: 2 to 6 MB less each, and more after making the window taller.
+- **Terminal:** Searching a long scrollback no longer holds up output and typing noticeably while it is copied.
+- **Terminal:** The right-click menu opens without delay after you select the whole scrollback, and programs
+  that clear the screen for every update use less CPU.
+- **Terminal:** On Windows, copying a large selection with colors and styles is about 6 times faster and
+  needs far less memory.
+
+### Fixed
+
+- **Microsoft Store:** Package unplated and high-DPI icon assets indexed in `resources.pri` so the
+  taskbar and Start icons render cleanly without an accent-colored square behind them.
+- **Terminal:** Selecting a bracket that has no match no longer makes a terminal with a long scrollback stutter.
+- **Startup:** Restored tabs that wait for the vault to be unlocked are remembered when you close Komando before
+  unlocking it.
+- **Startup:** **On launch** keeps opening a shell you rename and a host you move to another project.
+- **Settings:** Settings changed in one window are no longer undone by a window running as administrator, or the
+  other way round.
+- **Quick connect:** The list of hosts shrinks to fit low windows again instead of running off the dialog.
+- **Terminal:** Search finds text in output brought back with **Restore scrollback** right away.
+- **Terminal:** With a full scrollback, a command's mark no longer turns up on an unrelated line of output, where
+  it also kept highlight rules from coloring the line.
+- **Terminal:** Shift and the mouse wheel scroll the scrollback on Windows, also in programs that use the mouse.
+- **Remote desktops:** Dead keys combine with the next letter again (´ then e types é), and text composed with an
+  input method reaches the desktop.
+- **Remote desktops:** Shortcuts with Shift and a digit or symbol, such as Ctrl+Shift+1, keep their Shift in RDP.
+- **Remote desktops:** Clearing a shared vault password no longer empties the desktop's clipboard when something
+  newer was copied there.
+- **Remote desktops:** A desktop that disconnects in a background tab shows its blurred last picture, not an empty
+  pane.
+- **Remote desktops:** On macOS, keys pressed together with Cmd no longer stay held down on the desktop.
+- **Files:** Copying between servers, or on an FTP server, keeps names that this computer can't store (such as
+  `12:30.log`, or `README` next to `readme` on Windows) instead of changing them without saying so.
+- **Files:** Copying from one server to another over SFTP keeps permissions: scripts stay executable and private
+  files stay private.
+- **Files:** Copying a folder that has a named pipe or socket in it no longer blocks all transfers on servers that only
+  allow SFTP. Pipes, sockets and devices are left out, as in downloads.
+- **Files:** After an FTP folder couldn't be deleted completely, the next actions no longer fail or show the wrong
+  result.
+- **Files:** A name can be changed in upper and lower case only, such as `readme.txt` to `README.txt`, on Windows and
+  macOS servers.
+- **SSH:** Signing in with a saved key works again on servers that send their login banner right away.
+- **SSH:** When a server hangs up while you sign in, such as during a restart, Komando says so and automatic
+  reconnect keeps trying, instead of asking for a password on the closed connection.
+- **SSH:** A host with several keys of the same type in `known_hosts` is trusted when any of them matches,
+  instead of being reported as changed.
+- **SSH:** A mistyped one-time code no longer makes Komando ask for the saved password, or say that it was
+  rejected.
+- **Serial ports:** On Windows, a session no longer ends when the device holds back what you type or paste
+  through flow control.
+
+### Security
+
+- **Linux:** Updated the D-Bus library used for notifications and accessibility. A malformed message
+  from another program on the same D-Bus could stop Komando from receiving messages or use up its memory.
 
 ## [1.0.0] - 2026-12-26
 
@@ -3560,7 +3574,8 @@ First version.
 - Island layout, KOMANDO serif wordmark and KO app icon (window, taskbar, installer).
 - MSI installer attached to GitHub releases by the release workflow.
 
-[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/R4cc/komando/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/R4cc/komando/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/R4cc/komando/compare/v1.0.0-rc6...v1.0.0
 [1.0.0-rc6]: https://github.com/R4cc/komando/compare/v1.0.0-rc5...v1.0.0-rc6
 [1.0.0-rc5]: https://github.com/R4cc/komando/compare/v1.0.0-rc4...v1.0.0-rc5
